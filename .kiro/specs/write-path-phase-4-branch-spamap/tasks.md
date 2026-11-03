@@ -2,7 +2,7 @@
 
 ## Overview
 
-第四期只让 BRAN 与四个 `HNGT` noun（HANG、LUG、SUPC、TRUNNI）的分支树由 e3d-io 按 Core3D.dll `mapboxlib/MPBXBR` @ `0x102FC293` 维护 SPAMAP 条目，并让 Codec_Check `entries_k`（Corpus 14 350、SPAMAP_Baseline 2 642）与 Property 7 `spamap.coverage`（Corpus 2 060）的 waiting 归零。顺序沿用第三期：先在 `db448d8` 上录基线与 Off 金样；再经 `tools/ida/ib.ps1` 读 Core3D_IDB 落 Phase_4_Evidence_Doc（E0）；再落不在 `src/write/` 下的 Rule_Registry 新槽（R0，全部 `Pending`）、CatalogueSource / DesignHost / Branch_Geometry_Reader（R1）、Branch_Codec / 成员框 / 覆盖（R2）与 Codec_Check `--catalogue`（R3）；规则逐条坐实、Corpus 归零并过门槛 G1（需求 11 第 7、8 条）后，才动 `src/write/`：`Transaction::mount_catalogue`（W1）、plan 与 Recompute_Set ⑧（W2）、`e3d-write --catalogue`（W3）；最后是 TTY_Gate Q16 组、回归、文档与下游检查（Q）。
+第四期只让 BRAN 与四个 `HNGT` noun（HANG、LUG、SUPC、TRUNNI）的分支树由 e3d-io 按 Core3D.dll `mapboxlib/MPBXBR` @ `0x102FC293` 维护 SPAMAP 条目，并让 Codec_Check `entries_k`（Corpus 14 350、SPAMAP_Baseline 2 642）与第三期 Property 7 `spamap.coverage`（Corpus 2 060）的 waiting 归零。顺序沿用第三期：先在 `db448d8` 上录基线与 Off 金样；再经 `tools/ida/ib.ps1` 读 Core3D_IDB 落 Phase_4_Evidence_Doc（E0）；再落不在 `src/write/` 下的 Rule_Registry 新槽（R0，全部 `Pending`）、CatalogueSource / DesignHost / Branch_Geometry_Reader（R1）、Branch_Codec / 成员框 / 覆盖（R2）与 Codec_Check `--catalogue`（R3）；规则逐条坐实、Corpus 归零并过门槛 G1（需求 11 第 7、8 条）后，才动 `src/write/`：`Transaction::mount_catalogue`（W1）、plan 与 Recompute_Set ⑧（W2）、`e3d-write --catalogue`（W3）；最后是 TTY_Gate Q16 组、回归、文档与下游检查（Q）。
 
 实现语言为 Rust（取证与门脚本为 PowerShell 5.1 与 IDAPython）。凡依赖 E3D_Core 行为的代码只经 `src/core_rules.rs` 取规则；未坐实时按第三期 D7 回退（Branch_Codec 返回 `NeedsUnconfirmed`，写侧视同没有可用 World_AABB）。任何任务都不得写入未坐实规则的取值。D1–D5 按推荐默认，唯一落点见 design「D# 对照表」。
 
@@ -22,7 +22,7 @@
 - [ ] 1. 基线与 Off 金样（`db448d8`，先于任何本期改动）
   - [x] 1.1 在 `db448d8` 跑 Build_Checks 与全量回归并记录基线
     - 跑 `cargo test --no-fail-fast`、`cargo clippy --all-targets`、`cargo doc`，再跑 `tools/e3d/regression.ps1`（full 模式，含真 TTY）
-    - 核对需求所记基线：855 passed / 0 failed / 35 ignored、样本 skip 提示 9 条、clippy 63、`cargo doc` 26；TTY_Gate 39 问 PASS，`alternate_write_gate.ps1`（含 Q15）与 `format0_gate.ps1` PASS
+    - 核对需求所记基线：864 passed / 1 failed / 35 ignored（其中 861 passed 属纯 `db448d8` 源码）、样本 skip 提示 9 条、clippy 63、`cargo doc` 26；TTY_Gate 39 问 PASS，`alternate_write_gate.ps1` 的 T4a–T4c PASS 而 Q15 FAIL（`index_cow` 越界，排在 W1 之后修），`format0_gate.ps1` PASS
     - 把 HEAD、各计数、skip 清单、门耗时与回归证据目录记入 Spec_Ledger「基线数字」；数字与需求不符时先记实测值并报告用户，不改阈值
     - _Requirements: 10.1, 10.2, 9.10_
   - [-] 1.2 录 `tests/golden/off_compat_phase4.json`
@@ -174,7 +174,8 @@
     - _Requirements: 3.5_
   - [ ] 5.2 写 `encode_box` proptest（扩充 `tests/spamap_codec_props.rs`）
     - 坐标含各轴边界附近与越界、最短轴并列、最短轴 extent 为 0；与第三期 `SpamapCodec::encode` 对同一框的条目逐字对照
-    - **Property 7: `encode_box` 与第三期编码一致**
+    - **第三期 Property 7: `encode_box` 与第三期编码一致**
+    - 冠以「第三期」以与第三期自己的 Property 7（覆盖对账）区分；本项比对第三期 `SpamapCodec::encode` 对同一框编出的条目
     - **Validates: Requirements 3.5**
   - [ ] 5.3 写分支规则候选：`src/spatial/candidates.rs`
     - 按第 2 组各节的假设为 walk、member_box、tube_spec、tube_box、tube_condition、connect、atta_break、flags、hngt_variants 写候选，每个候选注释写明所作假设与对应文档节；不覆盖的情形返回 `None`
@@ -203,7 +204,7 @@
     - `coverage_by_imap` 签名不改；非 Branch_Owner 用其答案；Branch_Owner 在 `spamap.branch.tube_condition` 坐实后答「Head_Entry 成立」，未坐实时答 `None`
     - _Requirements: 3.7, 4.5_
   - [ ] 5.9 写 Branch_Codec Corpus 核对与固定样例：`tests/spamap_branch_codec_real.rs`
-    - Corpus 各库最新会话（`ams8000_0001` 646、`ams7999_0001` 200、`ams251142_0001` 10、`TES023` 109）与 SPAMAP_Baseline（会话 640）全量遍历 E3D_Authored_Element、目录可达的 Branch_Element；反例只按第三期需求 4 第 17 条剔除；坐实前用 candidates 跑、只作取证数据
+    - Corpus 各库最新会话（`ams8000_0001` 853、`ams7999_0001` 213、`ams251142_0001` 10、`TES023` 109）与 SPAMAP_Baseline（会话 640）全量遍历 E3D_Authored_Element、目录可达的 Branch_Element；反例只按第三期需求 4 第 17 条剔除；坐实前用 candidates 跑、只作取证数据
     - 固定样例：Phase_4_Evidence_Doc 选定的会话 640 `ams8000_0001` 有 Head_Entry 的 BRAN，期望条目写入文档；不符时报第一条不同条目的键与成员 refno
     - **Property 10: Branch_Codec 与盘上逐字相同**
     - **Validates: Requirements 3.4, 4.3, 4.4, 4.6, 4.7, 4.8**
@@ -233,7 +234,7 @@
     - 真跑 bin：4.1 运行前后各目录库文件长度与内容逐字节相同；4.2 三种坏路径（不存在 / 不可读 / 非目录库）非零退出且无报告；4.12 同一参数运行两次标准输出逐字节相同
     - _Requirements: 4.1, 4.2, 4.12_
   - [ ] 6.6 扩展覆盖对账：`tests/spamap_coverage_real.rs`
-    - Property 7（第三期）改用 `coverage_with_branches`，目录集合取 Phase_4_Evidence_Doc「复现命令」所列；样本缺失经 `common::missing` 报 skip；坐实前只作取证数据
+    - 第三期 Property 7 改用 `coverage_with_branches`，目录集合取 Phase_4_Evidence_Doc「复现命令」所列；样本缺失经 `common::missing` 报 skip；坐实前只作取证数据
     - **Property 11: 覆盖对账含分支**
     - **Validates: Requirements 4.5**
   - [ ] 6.7 用候选在 Corpus 上核对并回填证据
@@ -274,7 +275,7 @@
     - 坐实的行写成 `(Trigger, Vec<Scope>)`；「未坐实」的行保持 `(Unconfirmed, [WholeTree])`；每行出处写在 recompute 文档
     - _Requirements: 1.14, 5.1, 5.2, 5.3, 5.5_
   - [ ] 7.12 以 `--rules confirmed` 在 Corpus 上核对 waiting 归零
-    - 跑 6.7 的命令改为 `--rules confirmed`：`entries_k` 在四库最新会话与会话 640 waiting 为 0，判定数 = 总数 − 目录不可达数，0 反例；Property 7 coverage waiting 为 0
+    - 跑 6.7 的命令改为 `--rules confirmed`：`entries_k` 在四库最新会话与会话 640 waiting 为 0，判定数 = 总数 − 目录不可达数，0 反例；第三期 Property 7 coverage waiting 为 0
     - 5.9 的 Property 10 改由 `confirmed()` 断言并 0 失败、未跳过；完整 `cargo` 命令与输出写入各文档「复现命令」节，同一提交运行两次逐字节相同
     - 有反例的规则退回 `Unconfirmed`（4.10），逐个列出反例
     - _Requirements: 4.3, 4.4, 4.5, 4.10, 4.12_
@@ -367,7 +368,7 @@
     - **Property 14: 单行批次的差异不超出触发范围**
     - **Validates: Requirements 5.8, 5.9**
   - [ ] 10.11 写原生 BRAN 复刻往返测试：`tests/write_stage11_branch_native.rs`
-    - `ams8000_0001`（3 个）与 `ams7999_0001`（219 个）中有 Head_Entry 的 E3D_Authored_Element BRAN 抽样遍历；须调用方给框的成员以原生 k = 0 条目的框给出；某库没有这样的 BRAN 时以样本 skip 提示跳过，不算通过
+    - `ams8000_0001`（3 个）与 `ams7999_0001`（219 个）中有 Head_Entry 的 E3D_Authored_Element BRAN 抽样遍历；须调用方给框的成员以原生 k = 0 条目的框给出；库中没有这样的 BRAN（`ams251142_0001`、`TES023`）时断言该库合格 BRAN 数为 0 并通过，skip 只用于样本缺失
     - **Property 22: 原生 BRAN 复刻往返**
     - **Validates: Requirements 7.10**
   - [ ] 10.12 Checkpoint - 第 10 组：Ensure all tests pass
@@ -451,7 +452,7 @@
 
 ## Notes
 
-- 标 `*` 的子任务是可选测试，可为更快的 MVP 跳过。以下测试不可跳过：规则注册表（3.4）；Corpus 核对（4.9 的 Property 5、5.9 的 Property 10 与 3.10 固定样例、6.6 的 Property 11）；逐字节对比（9.5 的 Property 16）；写侧读回（10.7 的 Property 17、10.8 的 Property 19、10.9 的 Property 20、10.10 的 Property 14、10.11 的 Property 22、11.3 的 Property 24）。
+- 标 `*` 的子任务是可选测试，可为更快的 MVP 跳过。以下测试不可跳过：规则注册表（3.4）；Corpus 核对（4.9 的 Property 5、5.9 的 Property 10 与 5.9 固定样例、6.6 的 Property 11）；逐字节对比（9.5 的 Property 16）；写侧读回（10.7 的 Property 17、10.8 的 Property 19、10.9 的 Property 20、10.10 的 Property 14、10.11 的 Property 22、11.3 的 Property 24）。
 - 每个性质测试以注释 `// Feature: write-path-phase-4-branch-spamap, Property N: <标题>` 标注；同一性质分层实现时每处带同一标注。本期性质从 1 起编号，引用第三期性质时写「第三期 Property N」。样本缺失经 `common::missing` 报 skip，skip 不计为通过。
 - 用例数：纯内存性质 `ProptestConfig::with_cases(256)`；库副本性质默认 16 例，`regression.ps1` full 模式 `PROPTEST_CASES=100`；Corpus 核对全量遍历不抽样。失败种子入 `proptest-regressions/`。
 - 规则坐实前，读侧与 Codec 性质另以 `RuleSet::candidates()` 跑同一组生成器，并断言 `confirmed()` 下得到 `NeedsUnconfirmed` 且规则名相同；Corpus 核对类性质在坐实前的结果只作取证数据，不作通过判据。被测 Transaction 只用 `RuleSet::confirmed()`。
@@ -466,16 +467,19 @@
 
 | 项 | 值 |
 |---|---|
-| HEAD | `db448d8cc4ac2491e2f4e12caf7a422a70ea8096`（`write-path`）；工作树只有 `?? .kiro/specs/write-path-phase-4-branch-spamap/`；测于 2026-11-01，`CARGO_TARGET_DIR=target-phase4`（本树专用） |
+| HEAD | `db448d8cc4ac2491e2f4e12caf7a422a70ea8096`（`write-path`）；测于 2026-11-03，`CARGO_TARGET_DIR=target-phase4`（本树专用）、`PROPTEST_CASES=100`。测时工作树有本 spec 目录与 `tests/golden/off_compat_phase4.json`、`tests/write_stage11_off_compat.rs` 三个未跟踪项（1.2 的产物，尚未入库）；九段里的 `tests` 段因此比纯 `db448d8` 多 3 条，见下 |
 | 测量环境 | 本机 `CARGO_TARGET_DIR=D:\Rust\target` 由 4 个 e3d-io worktree 共用（`e3d-io` main `b0405f0`、`e3d-io-679b1a9`、`e3d-io-rel`、本树），同名同版本的路径包产物互相覆盖。用共享目录跑的一轮（`20261101-174802-c3e6aba7`）lib 单测跑了 474 条，其中 5 条不在 `db448d8` 源码里（如 `record::catalogue_pml::tests::hang_rod_ptdi_programs_use_the_real_cast`），作废；以下数字都出自隔离目录 |
-| 测试二进制数 | 142 个 `Running`（lib 单测、bin 单测、`tests/*.rs`）+ Doc-tests 1 个，共 143 行 `test result` |
-| passed / failed / ignored | **861 / 1 / 35，与需求所记 855 / 0 / 35 不符**。唯一失败 `tests/session_diff_real.rs::a_moved_ftub_reads_as_a_500mm_change_in_pos`（第 674 行，「sessions 712 -> 713 move one FTUB」left 0 / right 1），属装机样本漂移：`ams8000_0001` 原件 mtime 2026-10-31 08:46（E3D 追加会话，最新会话 853），晚于 `db448d8`。对照：`db448d8` 自身在 2026-10-19 的全量回归 `20261019-115011-7231dce6` 为 862 / 0 / 35（= 今日 861 + 1）；需求的 855 / 0 / 35 出自第三期 `7f304676` 的 2026-10-17 回归 `20261017-233056-21bca7c8`，不是 `db448d8` 的数。差的 7 条应是 `7f304676..db448d8` 间新增的测试（未逐条核对）。阈值未改 |
+| 测试二进制数 | 143 个 `Running`（lib 单测、bin 单测、`tests/*.rs`）+ Doc-tests 1 个，共 144 行 `test result` |
+| passed / failed / ignored | **864 / 1 / 35，与需求所记 855 / 0 / 35 不符**。864 = 861（纯 `db448d8` 源码）+ 3（工作区里尚未入库的 `tests/write_stage11_off_compat.rs`：`off_batch_writing_a_branch_tree`、`unmounted_batch_without_branch_elements`、`mounted_control_batch_without_branch_elements`，均 ok）。唯一失败 `tests/session_diff_real.rs::a_moved_ftub_reads_as_a_500mm_change_in_pos`（第 674 行，「sessions 712 -> 713 move one FTUB」left 0 / right 1），属装机样本漂移：`ams8000_0001` 原件 mtime 2026-10-31 08:46（E3D 追加会话，最新会话 853），晚于 `db448d8`。对照：`db448d8` 自身在 2026-10-19 的全量回归 `20261019-115011-7231dce6` 为 862 / 0 / 35（= 861 + 1）；需求的 855 / 0 / 35 出自第三期 `7f304676` 的 2026-10-17 回归 `20261017-233056-21bca7c8`，不是 `db448d8` 的数。差的 7 条应是 `7f304676..db448d8` 间新增的测试（未逐条核对）。阈值未改 |
 | 样本 skip 提示 | 9（与需求相符），清单见「skip 清单」 |
 | clippy warning 数 | 63（相符） |
 | `cargo doc` warning 数 | 26（相符） |
-| TTY_Gate / alternate / format0 | 真 TTY 能跑（E3D shadow runtime `E:\reverse\e3d\shadow_e3d31_gen_model_test`）。**TTY_Gate（`write_gate.ps1`）39 / 39 PASS**（Q0–Q14，含 Q13 / Q13a–h）。**`alternate_write_gate.ps1` 5 轮：T4a / T4b / T4c PASS，Q15 FAIL**：`e3d-write q15_delete` 退出码 101，在 `src/write/index_cow.rs:184:32` panic「index out of bounds: the len is 0 but the index is 0」（重写后的分片为空时取 `chunk[0]`），底库是漂移后的会话 853。**`format0_gate.ps1`：E1 / E2 PASS，F0–F5 无判决**：E3D 启动器退出码 5、未进命令循环，报「E3D AMS project is incomplete: missing …\format0\AvevaMarineSample\ams000\amscom」。外部工具自 10-19 已变：gen-model `scripts\e3d\run_ams_c_entrymacro.bat` SHA-256 `055656CB…` → `3C69D7F3…`；`l3_suite.exe` 由 `D:\Rust\target\release`（`755478CF…`）变为 `D:\Rust\target\debug`（`22491F67…`，`regression.ps1` 默认路径现已存在）。每轮 AMS / TES / golden 三个源目录前后不变。10-19 在 `db448d8` 上三门全 PASS（39 问、T4a–c + Q15、E1–F5） |
-| 门耗时 | 2026-11-01：tests 168.3 s、clippy 17.1 s、doc 11.1 s；TTY_Gate 271.5 s（Q13 组 210.3 s、Q14 11.5 s）；alternate 83.7 s（至 Q15 失败）；format0 7.7 s（中断）。10-19 对照：TTY_Gate 276.9 s（Q13 组 198.9 s、Q14 11.9 s）、alternate 106.9 s、format0 19.9 s |
-| 回归证据目录 | `D:\e3dio-regression\20261101-175328-645f140e`：原样 `tools/e3d/regression.ps1` full 模式，退出码 1，停在 tests 段（failed 1 超基线）。`D:\e3dio-regression\20261101-175755-0a5fa2e4`：同一脚本去掉 tests 段调用的副本（其余门槛与判决清单逐字不变；生成器 `D:\e3dio-regression\t11-make-driver.ps1`），clippy / doc / Q13–Q15 离线 / write PASS，停在 alternate（Q15 FAIL）。`D:\e3dio-regression\20261101-180541-21bff3f0`：再去掉 tests / write / alternate 的副本（`t11-make-driver2.ps1`），format0 FAIL。作废：`20261101-174802-c3e6aba7`（共享 target）。先前中断派发留下的 `task1.1-cargo-test.log` 与 `20261029-132354-69e668f8`（10-29，同样 861 / 1 / 35、停在 tests 段）、`20261029-021952-222cbc59`（AMS 库被占用，未起跑）不计入。对照全绿：`20261019-115011-7231dce6`（`db448d8`，`tty_verified=True`） |
+| 九段状态 | `tests` **FAIL**（failed 1，见上）、`clippy` PASS（63）、`doc` PASS（26）、`q13-offline` PASS、`q14-offline` PASS、`q15-offline` PASS、`write` **PASS 39 / 39**（Q0–Q14，含 Q13 / Q13a–h）、`alternate` **FAIL**（T4a / T4b / T4c PASS，Q15 FAIL）、`format0` **PASS**（E1 / E2 / F0–F5）。`results.json` 记 `mode=full`、`status=failed`、`tty_verified=false`；`ams` / `tes` / `golden` 三个源目录前后 `unchanged` |
+| Q15 失败（已知） | `e3d-write q15_delete` 退出码 101，`src\write\index_cow.rs:184:32` panic「index out of bounds: the len is 0 but the index is 0」（重写后的分片为空时取 `chunk[0]`）。extent 24384：M 26550、C 26716，插入后页 1 计数 26882，E3D 未取到号（`''`）。底库是漂移后的会话 853。按计划排在 W1 之后修（G1 之前不得改 `src/write/`） |
+| 测量工具链 | `cargo` `6F4BEF66…`、`pwsh` `057A2754…`、`l3_suite.exe` `D:\Rust\target\debug` `0B0E2B68…`；format0 启动脚本用 `git -C gen-model show HEAD:scripts/e3d/run_ams_c_entrymacro.bat` 导出到 `D:\e3dio-tmp\launcher\`（`F3867D17…`），同目录须一并导出 `launch_detached.ps1`（`77C5290E…`，bat 用 `%~dp0` 找它；缺它则启动器退出 −196608、F0–F5 无判决）；`e3d-write.exe` `9B4D6F2D…`、`e3d-descriptor.exe` `D32AC710…`。gen-model 工作区前后未改 |
+| Corpus 与会话 640 的 `entries_k` / `coverage` | 四库最新会话（`ams8000_0001` 853、`ams7999_0001` 213、`ams251142_0001` 10、`TES023` 109）：`entries_k` 一致 **11 168 / 25 518**、`waiting` 14 350；`coverage` 一致 **40 560 / 42 620**、`waiting` 2 060。逐库 `entries_k`：987 / 3 629（waiting 2 642）、9 549 / 21 257（waiting 11 708）、327 / 327、305 / 305。逐库 `coverage`：6 080 / 6 643（waiting 563）、33 212 / 34 709（waiting 1 497）、948 / 948、320 / 320。会话 640：`entries_k` 986 / 3 628（waiting 2 642）、`coverage` 6 076 / 6 639（waiting 563）。与需求所记 11 167 / 40 556 / 646 / 200 的差异全部来自样本追加的会话（853 与 213），不是规则变化 |
+| 门耗时 | tests 466.9 s（含 `PROPTEST_CASES=100` 的库副本性质）、clippy 0.6 s、doc 0.6 s、q13 / q14 / q15 离线各 0.6 s、TTY_Gate 263.3 s（`TIME q13_seconds=218.9`、`TIME Q14_seconds=11.3`）、alternate 83.8 s（至 Q15 失败）、format0 19.8 s |
+| 回归证据目录 | `D:\e3dio-tmp\regression\20261103-103710-1c245d02`：本轮九段实测（`results.json` / `summary.md` / 九段日志 / `evidence\` 下的门禁原始日志 / `ams|tes|golden-before|after.json`）。驱动是独立进程跑的一份**只改「失败后继续跑」的测量副本** `D:\e3dio-tmp\driver\regression-nine.ps1`：`$crate` 固定指向本树，判据与阈值逐字照抄，失败只记进 `results.json` 的 `errors` 而不中断后续段；仓库内 `tools/e3d/regression.ps1` 未改。同日另两轮：`20261103-101442-a564964e`（原样 `tools/e3d/regression.ps1` full，退出码 1，停在 tests 段，864 / 1 / 35）、`20261103-102056-5d12bd20`（九段驱动首轮，format0 因缺 `launch_detached.ps1` FAIL；补导出后单独重跑 format0 得 E1–F5 全 PASS，见 `D:\e3dio-tmp\f0check`）。作废：`20261101-174802-c3e6aba7`（共享 target）。对照全绿：`20261019-115011-7231dce6`（`db448d8`，`tty_verified=True`） |
 
 ### 规则坐实状态总表（第 2、7 组）
 

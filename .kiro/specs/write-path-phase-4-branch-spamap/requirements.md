@@ -10,14 +10,14 @@ e3d-io 写路径第四期——BRAN / HNGT 分支树的 SPAMAP
 
 | 核对 | 判定 | waiting | 出处 |
 |---|---|---|---|
-| Codec_Check `entries_k`，Corpus 各库最新会话 | 11 167 / 11 167 | 14 350（`ams8000_0001` 2 642、`ams7999_0001` 11 708、`ams251142_0001` 0、`TES023` 0） | branch-entries 文档复现命令第 16 条 |
+| Codec_Check `entries_k`，Corpus 各库最新会话 | 11 168 / 11 168 | 14 350（`ams8000_0001` 2 642、`ams7999_0001` 11 708、`ams251142_0001` 0、`TES023` 0） | branch-entries 文档复现命令第 16 条 |
 | Codec_Check `entries_k`，SPAMAP_Baseline（会话 640） | 986 / 986 | 2 642 | 同上第 17 条 |
-| Property 7 `spamap.coverage`，Corpus | 40 556 / 40 556 | 2 060（BRAN 1 819、HANG 241） | coverage 文档复现命令第 33 条 |
+| 第三期 Property 7 `spamap.coverage`，Corpus | 40 560 / 40 560 | 2 060（BRAN 1 819、HANG 241） | coverage 文档复现命令第 33 条 |
 | BRAN 有条目的个数 | `ams8000_0001` 3 / 563、`ams7999_0001` 219 / 1 256 | — | coverage 文档 |
 
 本期只做一件事：让 BRAN / HNGT 分支树的 SPAMAP 条目由 e3d-io 按 E3D_Core 的算法写出，并让上表的 waiting 归零。方法论与第三期相同：先经 `tools/ida/ib.ps1` 读 Core3D_IDB 落 Evidence_Doc，再做读侧（读侧是写侧的验收方），再做写侧，最后过真 E3D 3.1 TTY 门。规则在 `src/core_rules.rs` 登记，未坐实的留 Unconfirmed 并按第三期 D7 回退。
 
-基线：分支 `write-path` @ `db448d8`；`cargo test` 855 passed / 0 failed / 35 ignored，样本 skip 提示 9 条，`cargo clippy --all-targets` 63 条 warning，`cargo doc` 26 条 warning（`tools/e3d/regression.ps1` 的阈值）；TTY_Gate 39 问 PASS（Q0、既有 28 问、Q13 / Q13a–h、Q14），`alternate_write_gate.ps1` 含 Q15 PASS，`format0_gate.ps1` PASS。
+基线：分支 `write-path` @ `db448d8`；`cargo test` 864 passed / 1 failed / 35 ignored（实测：861 passed 为纯 `db448d8` 源码，另 3 条来自尚未入库的 `tests/write_stage11_off_compat.rs`；唯一失败是 `session_diff_real` 依赖装机样本追加会话所致，1.3 起改读 `phase3` 快照），样本 skip 提示 9 条，`cargo clippy --all-targets` 63 条 warning，`cargo doc` 26 条 warning（`tools/e3d/regression.ps1` 的阈值）；TTY_Gate 39 问 PASS（Q0、既有 28 问、Q13 / Q13a–h、Q14），`alternate_write_gate.ps1` 的 T4a–T4c PASS 而 Q15 FAIL（`src/write/index_cow.rs:184` 越界 panic，排在 W1 之后修），`format0_gate.ps1` PASS。
 
 **`MPBXBR` 已知 / 待取证**（已知项出自 branch-entries 文档「结论」节，n 为 `pseudocode.n`）
 
@@ -140,15 +140,15 @@ e3d-io 写路径第四期——BRAN / HNGT 分支树的 SPAMAP
 
 ### Requirement 4: Corpus 核对使 waiting 归零
 
-**User Story:** 作为仓库维护者，我想让 Codec_Check 与 Property 7 在全量语料上对分支树逐字核对、waiting 归零，以便本期结论有 0 反例的全量出处。
+**User Story:** 作为仓库维护者，我想让 Codec_Check 与第三期 Property 7 在全量语料上对分支树逐字核对、waiting 归零，以便本期结论有 0 反例的全量出处。
 
 #### Acceptance Criteria
 
 1. THE Codec_Check SHALL 接受 Catalogue_Source 参数（`--catalogue PATH`，可重复，每次一个目录库路径），以只读方式挂载各库，且运行前后各库全部文件逐字节不变（以运行前后各文件的字节长度与内容逐字节比较判定）。
 2. IF 某个 Catalogue_Source 路径不存在、不可读或不是可打开的目录库，THEN THE Codec_Check SHALL 在开始任何核对之前终止，以非零退出码结束，输出一条指明该路径与失败原因（不存在 / 不可读 / 非目录库）的错误信息，不输出任何核对报告，且不修改任何输入库或 Catalogue_Source。
-3. WHEN Codec_Check 以 `--rules confirmed` 运行于 Corpus 各库最新会话（`ams8000_0001` 646、`ams7999_0001` 200、`ams251142_0001` 10、`TES023` 109），且所带 Catalogue_Source 为 Phase_4_Evidence_Doc「复现命令」节所列的目录库集合（`D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000` 下的 `ams5052_0001`、`ams7351_0001` 等），THE Codec_Check SHALL 报告：`entries_k` 一项 waiting 为 0；四库合计判定数等于合计总数减合计「目录不可达」数（现状合计总数为 11 167 判定 + 14 350 waiting = 25 517）；0 反例。
+3. WHEN Codec_Check 以 `--rules confirmed` 运行于 Corpus 各库最新会话（`ams8000_0001` 853、`ams7999_0001` 213、`ams251142_0001` 10、`TES023` 109），且所带 Catalogue_Source 为 Phase_4_Evidence_Doc「复现命令」节所列的目录库集合（`D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000` 下的 `ams5052_0001`、`ams7351_0001` 等），THE Codec_Check SHALL 报告：`entries_k` 一项 waiting 为 0；四库合计判定数等于合计总数减合计「目录不可达」数（现状合计总数为 11 168 判定 + 14 350 waiting = 25 518）；0 反例。
 4. WHEN Codec_Check 以第 3 条的同样参数运行于 SPAMAP_Baseline（会话 640），THE Codec_Check SHALL 报告：`entries_k` waiting 为 0（现状 2 642）；判定数等于总数减「目录不可达」数（现状总数为 986 + 2 642 = 3 628）；0 反例。
-5. WHEN `tests/spamap_coverage_real.rs` 的 Property 7 以 `RuleSet::confirmed` 运行于 Corpus 各库最新会话，THE Codec_Check SHALL 报告 coverage waiting 为 0（现状 2 060：BRAN 1 819、HANG 241），判定数等于总数减「目录不可达」数（现状总数为 40 556 + 2 060 = 42 616），并且每个 Branch_Owner 在盘上有 SPAMAP_Entry 当且仅当 Branch_Codec 判其 Head_Entry 成立，0 反例。
+5. WHEN `tests/spamap_coverage_real.rs` 的第三期 Property 7 以 `RuleSet::confirmed` 运行于 Corpus 各库最新会话，THE Codec_Check SHALL 报告 coverage waiting 为 0（现状 2 060：BRAN 1 819、HANG 241），判定数等于总数减「目录不可达」数（现状总数为 40 560 + 2 060 = 42 620），并且每个 Branch_Owner 在盘上有 SPAMAP_Entry 当且仅当 Branch_Codec 判其 Head_Entry 成立，0 反例。
 6. FOR ALL Corpus 各库最新会话与 SPAMAP_Baseline 中键 refno 为 E3D_Authored_Element 且不属「目录不可达」的 Branch_Element，Branch_Codec 由该元素在所读会话中的状态算出的 Tube_Entry 与 Head_Entry SHALL 与盘上条目逐条 11 字相同，条数与 k 也相同（反例只按第三期需求 4 第 17 条剔除）。
 7. FOR ALL 第 6 条所述元素中 Member_Entry 的框属 Built_In_AABB（需求 3 第 6 条）的 Branch_Member，Branch_Codec 算出的 Member_Entry SHALL 与盘上条目逐条 11 字相同。
 8. FOR ALL 第 6 条所述元素中 Member_Entry 的框按 D1 须由调用方给出的 Branch_Member，Branch_Codec 以盘上该条目的 6 个值字作为调用方所给的框，编出的 Member_Entry SHALL 与盘上条目逐条 11 字相同（这是对 Key0 与 Spatial_Flags 的核对）。
@@ -205,7 +205,7 @@ e3d-io 写路径第四期——BRAN / HNGT 分支树的 SPAMAP
 7. WHERE Spatial_Policy 为「关闭」，THE Transaction SHALL 对 `tests/write_stage*.rs` 的每个批次写出与 0.5.0 逐字节相同的文件（固定 `SessionRequest.clock` 与预铸 refno），且新会话的 SPAMAP 表与上一会话的逐条相同，不论批次是否含 Branch_Element 写入。
 8. WHEN Transaction 对含 Branch_Element 写入的批次做 Merge_Commit，THE SPAMAP_Writer SHALL 以 Merge_Latest 的 SPAMAP 表为起点，按 Merged_State 中的 Branch_Tree 算 Target_Entries，使第 2 条的性质在以 Merge_Latest 代替上一会话后成立（第三期需求 8 第 1–4 条扩至分支树）。
 9. WHEN Transaction 对含 Branch_Element 写入的批次做 dry run，THE Transaction SHALL 报告的分支树待登记条目与待删去条目逐条等于在同一文件状态上提交该批时写出的结果（若提交会被拒，则报告相同的拒绝与相同的 refno、原因列表）。rollback 之后，设计库与 Catalogue_Source 各文件逐字节不变。
-10. WHEN Transaction 提交的批次在 Corpus 库副本上插入一个 BRAN 及一列成员，THE SPAMAP_Writer SHALL 写出与原生 BRAN 的 Branch_Entries 除键第 2、3 字外逐条相同的条目，k、值与 Spatial_Flags 逐位相等。原生 BRAN 指该库中一个有 Head_Entry 的 E3D_Authored_Element BRAN。插入的 BRAN 的 HPOS、TPOS、HBOR、TBOR、HSTU、LSTU 取自该原生 BRAN；插入的成员按原顺序排列，SPRE、POS、ORI 与原生 BRAN 的成员相同。这一结果由只用读侧解码的 `cargo test` 断言（第三期需求 2 第 5 条）。若某个 Corpus 库中没有这样的 BRAN，该库的测试以样本 skip 提示跳过，不算通过。
+10. WHEN Transaction 提交的批次在 Corpus 库副本上插入一个 BRAN 及一列成员，THE SPAMAP_Writer SHALL 写出与原生 BRAN 的 Branch_Entries 除键第 2、3 字外逐条相同的条目，k、值与 Spatial_Flags 逐位相等。原生 BRAN 指该库中一个有 Head_Entry 的 E3D_Authored_Element BRAN。插入的 BRAN 的 HPOS、TPOS、HBOR、TBOR、HSTU、LSTU 取自该原生 BRAN；插入的成员按原顺序排列，SPRE、POS、ORI 与原生 BRAN 的成员相同。这一结果由只用读侧解码的 `cargo test` 断言（第三期需求 2 第 5 条）。skip 只用于样本缺失：库中没有这样的 BRAN（`ams251142_0001`、`TES023`）时，测试改为断言该库合格 BRAN 数为 0 并通过，不以 skip 记过。
 11. IF 调用方为一个 Branch_Member 给出的 World_AABB 不是可用 World_AABB，THEN THE Transaction SHALL 按第三期对不可用 World_AABB 的处理来处理该值，不把它用作 Member_Entry 的框，并在 Spatial_Policy「要求」下按第 5 条、「跳过」下按第 6 条对待该成员（原因为「成员框须调用方给出」）。只有在该成员的框也不能由 Built_In_AABB 算出时，才这样对待它。
 12. WHEN Recompute_Set 中一个 Branch_Member 没有调用方给出的可用 World_AABB，且按 D1 该成员的 k = 0 框能由成员属性、目录 P_Point 与管径闭式算出（含 `MBXPOI` 点框情形），THE SPAMAP_Writer SHALL 以 Built_In_AABB 算出的框作为该成员 Member_Entry 的框（D1）。
 
@@ -248,7 +248,7 @@ e3d-io 写路径第四期——BRAN / HNGT 分支树的 SPAMAP
 
 #### Acceptance Criteria
 
-1. THE Build_Checks SHALL 在发布提交上以 `cargo test --no-fail-fast` 运行时 0 失败，且 `db448d8` 上通过的每条测试（基线 855 passed / 0 failed / 35 ignored）以同名继续通过；被删除、改名或改为 ignored 的基线测试须在 `CHANGELOG.md` 的 `Unreleased` 节逐条列出原名与替代测试名，ignored 总数不超过 35 加本期新增且注明原因的 ignored 条数；样本 skip 提示不超过 9 条，skip 不计为通过。
+1. THE Build_Checks SHALL 在发布提交上以 `cargo test --no-fail-fast` 运行时 0 失败，且 `db448d8` 上通过的每条测试（实测基线 864 passed / 1 failed / 35 ignored，其中 861 passed 属纯 `db448d8` 源码、另 3 条属 1.2 的 `tests/write_stage11_off_compat.rs`）以同名继续通过；被删除、改名或改为 ignored 的基线测试须在 `CHANGELOG.md` 的 `Unreleased` 节逐条列出原名与替代测试名，ignored 总数不超过 35 加本期新增且注明原因的 ignored 条数；样本 skip 提示不超过 9 条，skip 不计为通过。
 2. THE Build_Checks SHALL 在发布提交上使 `cargo clippy --all-targets` 0 error、warning 不超过 63 条，`cargo doc` 0 error、warning 不超过 26 条，且 `db448d8` 与发布提交之间有改动的 `.rs` 文件所报 warning 为 0 条；`tools/e3d/regression.ps1` 以 full 模式运行退出码为 0。
 3. THE Transaction SHALL 保持公开 API 只做加法：0.5.0 中每个公开类型、公开方法的签名与 Write_CLI 的每个既有选项保持不变，默认 Spatial_Policy 仍为「要求」，新增的只有 Catalogue_Source 相关 API 与 Write_CLI 的 `--catalogue PATH`（可重复）；0.5.0 已有的公开 struct 若新增字段，该 struct 须标 `#[non_exhaustive]`，否则在 `CHANGELOG.md` 写明迁移方法。以下例外须在 `CHANGELOG.md` 逐条写明并附迁移方法：`Transaction::set_aabb` 对 Branch_Owner 由返回 `SpatialError::NotGeometric` 改为成功（签名不变，需求 7 第 4 条）；`RuleId::ALL` 的类型由 `[RuleId; 30]` 改为 `[RuleId; N]`（N 为本期登记后的规则数）；本期新标 `#[non_exhaustive]` 的公开 enum（如 `MissingReason`、`RecomputeCause`）与新增字段的未标 `#[non_exhaustive]` 的公开 struct（如 `spatial::check::Checked`）。这些改动落地之前，须在 Downstream_Crates 中搜索受影响类型的穷尽 `match`、结构体字面量与对 `RuleId::ALL` 长度的依赖；搜到任一处即与第 7 条冲突，先停下取得用户确认再继续。
 4. THE Release_Docs SHALL 在 `CHANGELOG.md` 的 `Unreleased` 节各写一条：分支树 SPAMAP 维护（Member_Entry、Tube_Entry、Head_Entry）、Catalogue_Source API 与 `--catalogue`、Built_In_AABB 新增的情形（含 `MBXPOI` 点框情形），以及「写进 Branch_Tree 的批次在挂上 Catalogue_Source 后不再在默认 Spatial_Policy 下被整批拒写；未挂或目录不可达时仍按 Spatial_Policy 处理」这一行为变化。THE Release_Docs SHALL 在同一节另写三条与 0.5.0 的行为差异：未挂 Catalogue_Source、Spatial_Policy 为「跳过」且 Recompute_Set 含 Branch_Element 时，这些元素的旧条目被删去（需求 6 第 2 条）；Spatial_Policy 为「要求」下同类批次的拒写原因改为「未挂目录」；`Transaction::set_aabb` 对 Branch_Owner 改为成功（需求 7 第 4 条）。
