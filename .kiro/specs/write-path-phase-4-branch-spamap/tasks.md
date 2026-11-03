@@ -1,0 +1,644 @@
+# Implementation Plan: write-path-phase-4-branch-spamap
+
+## Overview
+
+第四期只让 BRAN 与四个 `HNGT` noun（HANG、LUG、SUPC、TRUNNI）的分支树由 e3d-io 按 Core3D.dll `mapboxlib/MPBXBR` @ `0x102FC293` 维护 SPAMAP 条目，并让 Codec_Check `entries_k`（Corpus 14 350、SPAMAP_Baseline 2 642）与 Property 7 `spamap.coverage`（Corpus 2 060）的 waiting 归零。顺序沿用第三期：先在 `db448d8` 上录基线与 Off 金样；再经 `tools/ida/ib.ps1` 读 Core3D_IDB 落 Phase_4_Evidence_Doc（E0）；再落不在 `src/write/` 下的 Rule_Registry 新槽（R0，全部 `Pending`）、CatalogueSource / DesignHost / Branch_Geometry_Reader（R1）、Branch_Codec / 成员框 / 覆盖（R2）与 Codec_Check `--catalogue`（R3）；规则逐条坐实、Corpus 归零并过门槛 G1（需求 11 第 7、8 条）后，才动 `src/write/`：`Transaction::mount_catalogue`（W1）、plan 与 Recompute_Set ⑧（W2）、`e3d-write --catalogue`（W3）；最后是 TTY_Gate Q16 组、回归、文档与下游检查（Q）。
+
+实现语言为 Rust（取证与门脚本为 PowerShell 5.1 与 IDAPython）。凡依赖 E3D_Core 行为的代码只经 `src/core_rules.rs` 取规则；未坐实时按第三期 D7 回退（Branch_Codec 返回 `NeedsUnconfirmed`，写侧视同没有可用 World_AABB）。任何任务都不得写入未坐实规则的取值。D1–D5 按推荐默认，唯一落点见 design「D# 对照表」。
+
+每条坐实的规则在**一次提交**内完成四件事：Phase_4_Evidence_Doc 中该规则名的节、`src/core_rules.rs` 实现类型的变体（及 `src/spatial/rules.rs` 中的实现函数）、`CONFIRMED` 填槽、`RULES` 改为 `Confirmed`。
+
+### 依赖
+
+- 第 1 组先于一切本期改动；1.2 的金样必须在第一个本期 `src/write/` 改动之前、在 `db448d8` 上录下。
+- 第 2 组（E0）只读 IDA、写证据文档，与代码无关；第 3 组（R0）在第 2 组之后落地，但 3.1 的下游搜索可与 2.1 并行。
+- 第 4 组依赖第 3 组；第 5 组依赖第 4 组；第 6 组依赖第 5 组。
+- 第 7 组依赖第 2、6 组：每条规则的坐实须先有该节的 IDA 结论与 6.7 的 Corpus 核对数。7.12 依赖 7.1–7.11。
+- 第 8 组（G1）依赖第 7 组；第 9–11 组（`src/write/` 与 `src/bin/e3d-write.rs`）依赖 8.1 的核查通过，组间顺序为 9 → 10 → 11。
+- 第 12 组依赖第 11 组；第 13 组最后做（13.1 的兼容条目随 3.1、6.1、9.1、10.1 的搜索结果定稿）。
+
+## Tasks
+
+- [ ] 1. 基线与 Off 金样（`db448d8`，先于任何本期改动）
+  - [x] 1.1 在 `db448d8` 跑 Build_Checks 与全量回归并记录基线
+    - 跑 `cargo test --no-fail-fast`、`cargo clippy --all-targets`、`cargo doc`，再跑 `tools/e3d/regression.ps1`（full 模式，含真 TTY）
+    - 核对需求所记基线：855 passed / 0 failed / 35 ignored、样本 skip 提示 9 条、clippy 63、`cargo doc` 26；TTY_Gate 39 问 PASS，`alternate_write_gate.ps1`（含 Q15）与 `format0_gate.ps1` PASS
+    - 把 HEAD、各计数、skip 清单、门耗时与回归证据目录记入 Spec_Ledger「基线数字」；数字与需求不符时先记实测值并报告用户，不改阈值
+    - _Requirements: 10.1, 10.2, 9.10_
+  - [-] 1.2 录 `tests/golden/off_compat_phase4.json`
+    - 用 `tools/golden/record.ps1` 在 `db448d8` 上录 `tests/write_stage*.rs` 的批次（固定 `SessionRequest.clock` 与预铸 refno），覆盖三种配置：Spatial_Policy「关闭」（含 Branch_Element 写入的批次）、未挂目录且 Recompute_Set 不含 Branch_Element、同一批次留作「已挂目录」对照
+    - 样本取 `D:\e3dio-fixtures\phase3` 的钉板快照；金样每条存源样本 SHA-256；两遍不同的键剔除并记入 Spec_Ledger「Golden 剔除键」
+    - 金样入库的提交不改任何 `src/`
+    - _Requirements: 6.2, 6.9, 7.7, 8.7, 10.8_
+  - [ ] 1.3 Checkpoint - 第 1 组：Ensure all tests pass
+    - Ensure all tests pass, ask the user if questions arise.
+
+- [ ] 2. E0 core 取证：`MPBXBR` 及其子例程（需求 1、需求 5 第 1–5 条）
+  - 取证一律经 `tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64`；每份文档按 `tools/ida/EVIDENCE_TEMPLATE.md` 写，节名即规则名，交稿前跑 `tools/ida/check_evidence.ps1 <doc>`
+  - 每一轮首条调用前、末条调用后各跑一次 `ib.ps1 env`，记录 Core_IDB 与 Core3D_IDB 的 SHA-256、IDA 版本、40 位 HEAD；首末哈希不同则该轮无效、整轮重读（1.11）
+  - 文中每个被引用的子例程地址都跑 `tools/ida/check_xrefs.ps1 <地址>`，结果写入「环境」节
+  - 读不到可下结论的程度，或与 Corpus 中 E3D 写的条目有 1 处或以上不符的项，标「未坐实」：写明假设、须用到它的输入类别、Corpus 反例个数与至少 1 个 refno（1.12、1.13）。Corpus 核对数在 6.7 用候选跑出后回填
+  - 本组只写文档；候选实现进 `src/spatial/candidates.rs` 在 5.3 做，坐实落地在第 7 组
+  - [ ] 2.1 建四份 Phase_4_Evidence_Doc 骨架并跑首轮环境核查
+    - `docs/evidence/YYYY-MM-DD-spamap-branch-walk.md`（节：`spamap.branch.walk`、`spamap.branch.atta_break`、`spamap.branch.hngt_variants`、`spamap.branch.tube_condition`）
+    - `docs/evidence/YYYY-MM-DD-spamap-branch-member.md`（节：`spamap.branch.member_box`、`spamap.branch.tube_spec`、`spamap.branch.flags`）
+    - `docs/evidence/YYYY-MM-DD-spamap-branch-tube.md`（节：`spamap.branch.tube_box`、`spamap.branch.connect`）
+    - `docs/evidence/YYYY-MM-DD-spamap-branch-recompute.md`（节：`spamap.branch.queue`、`spamap.branch.recompute`）
+    - 每份写「环境」节首轮 `ib.ps1 env` 输出；对 `0x102FC293`、`0x102FD2BC`、`0x102FD9D7`、`0x102FECE3`、`0x102FE6A2`、`0x1025B49F`、`0x102FE99B`、`0x10220F82`、`0x102208C7` 及 `SPKBRK` 跑 `check_xrefs.ps1`
+    - _Requirements: 1.10, 1.11_
+  - [ ] 2.2 取证 `spamap.branch.walk`
+    - 读 `MPBXBR` n = 68–82、92–96、242–317；按行号重述 branch-entries 文档的已知项（入口、尾属性 hash、成员 k = 0「有效 = −1」、BRAN 无 k = 0、头属性 hash）并重新核对 xref
+    - 写明只走直接成员还是下探后代（下探时的层数上限与入选条件）、处理顺序、「上一点」的初值、成员表为空时头管两端点取自哪两个属性及 Head_Entry 写入还是以「有效 = 0」删除
+    - _Requirements: 1.8, 1.14_
+  - [ ] 2.3 取证 `spamap.branch.atta_break`
+    - 读 `SPKBRK` 与 `MPBXBR` n = 85–91：ATTA 断点条件逐个比较量写属性名与 hash、阈值、运算符与且 / 或；非断点 ATTA 对「上一点」的影响（保持或更新为哪个 P_Point）
+    - _Requirements: 1.5_
+  - [ ] 2.4 取证 `spamap.branch.hngt_variants`
+    - 分别为 BRAN、HANG、LUG、SUPC、TRUNNI 写头属性、尾属性、成员管子规格属性（LSTU / LSRO）与头管规格属性（HSTU / HSRO）的属性名与 hash；与 BRAN 不同处写反编译行
+    - LUG、SUPC、TRUNNI 写明 Corpus 实例数为 0，注明只以 E3D_IDB 坐实，附 E3D_IDB 地址
+    - _Requirements: 1.7_
+  - [ ] 2.5 取证 `spamap.branch.tube_condition`
+    - 读 `MPBXBR` n = 144–215、242–317：写出段成立条件的完整合取（算管件、两端点取到、距离平方 ≥ 1 mm²、连通、规格取到）与头管条件，每项注明所在行与所依子例程节
+    - 写明「Branch_Owner 有条目 ⇔ Head_Entry 成立」是否成立，供 `spamap.coverage` 的分支部分
+    - _Requirements: 1.4, 1.5, 1.8, 3.2, 3.3, 3.7_
+  - [ ] 2.6 取证 `spamap.branch.member_box`
+    - 读 `sub_102FD2BC` @ `0x102FD2BC` 与 `MPBXBR` n = 116–136：成员框、两端点与 flags 的来源；每项读的属性名与 hash；目录链每一跳（如 `SPRE → SPCO.CATR → SCOM.PTRE`）的属性名与 hash；两端点取哪两个 P_Point、取位置 / 方向 / 通径中的哪几项；`MBXPOI` 点框条件所在行与条件表达式
+    - 写明哪些成员情形只用成员属性、P_Point 与管径即可闭式算出（D1 的 `BUILT_IN_MEMBER_CASES` 候选），哪些须用目录几何集（GMRE / GMSE 原语）
+    - 写明「框无效」时 Member_Entry 7 个值字的写法
+    - _Requirements: 1.1, 3.1, 3.6_
+  - [ ] 2.7 取证 `spamap.branch.tube_spec`
+    - 读 `sub_102FD9D7` @ `0x102FD9D7`：由 LSTU / LSRO / HSTU / HSRO 取类型、管径、flags 的方法；管径取外径还是通径、取自哪个元素的哪个属性或目录参数（属性名与 hash，或参数序号）、规格元素到该元素的目录链、类型值（如 TUBE = 631901）读自哪个属性
+    - _Requirements: 1.2_
+  - [ ] 2.8 取证 `spamap.branch.flags`
+    - 写明分支树条目 Spatial_Flags 每一位的来源（`sub_102FD2BC`、`sub_102FD9D7` 的 flags 出口，反编译行与所读属性或常数）
+    - 用 `cargo run --bin e3d-descriptor -- spamap-census …` 按 Corpus 各库最新会话中 Branch_Element 条目实际出现的每个 Spatial_Flags 值，分 k = 0 与 k = 1 给出条目个数，复现命令写入「复现命令」节
+    - _Requirements: 1.9, 3.4_
+  - [ ] 2.9 取证 `spamap.branch.tube_box`
+    - 读 `sub_102FECE3` @ `0x102FECE3`（TUBE 圆管框）与 `sub_102FE6A2` @ `0x102FE6A2`（非 TUBE 框）：每步算式与所在行、圆管框半径、端面方向的外扩方式、浮点宽度（单 / 双精度）、每个常数的十进制值与原始字面量
+    - _Requirements: 1.3_
+  - [ ] 2.10 取证 `spamap.branch.connect`
+    - 读 `sub_1025B49F` @ `0x1025B49F`：比较的每个量（端点距离、方向、通径或其他）、阈值（十进制值与单位）、运算符与且 / 或
+    - _Requirements: 1.4_
+  - [ ] 2.11 取证 `spamap.branch.queue`
+    - 读 `sub_102FE99B` @ `0x102FE99B` 与 `VDEMPR` n = 44–49：队列模式下哪些 Branch_Member 的 Member_Entry 与 Tube_Entry 重记、哪些不变，用「队列中的元素」与「它在成员链上的前后邻」表述
+    - _Requirements: 1.6, 5.1_
+  - [ ] 2.12 取证 `spamap.branch.recompute`：Branch_Recompute_Rows 源码部分
+    - 读 `maplist/MLSADD` @ `0x10220F82`、`maplist/VDEMPR` @ `0x102208C7` 与 `sub_102FE99B`：对需求 5 第 2 条所列每项改动，分 Member_Entry、Tube_Entry、Head_Entry 写「触发 / 不触发 / 未坐实」，范围限 `Itself`、`HeadwardNeighbour`、`OwnerHead`、`WholeTree` 的组合，每行注明函数地址与 `pseudocode.n` 行号范围
+    - 无出处、或依赖未读完子例程的行记「未坐实」并写明缺什么证据；读出四种范围之外的范围时停下，先改需求（需用户）
+    - _Requirements: 5.1, 5.2, 5.3_
+  - [ ] 2.13 E3D_Session 实测分支重算：`tools/e3d/spamap_probe.ps1` 分支模式
+    - 给 `spamap_probe.ps1` 加分支模式：副本每轮从原件重置，会话 USER 为 `e3dio`；在一个至少 3 个成员的 Branch_Tree 上 (a) 改中间成员 POS 并 `SAVEWORK`，(b) 删一个中间成员并 `SAVEWORK`
+    - 用 `e3d-descriptor spamap --refno` 逐条比较前后两会话该树全部 Branch_Entries（条数、k、键、值、Spatial_Flags），列出变化的元素与条目种类，记入 recompute 文档
+    - 实测与源码结论冲突的行改为「未坐实」，记实测会话号与差异
+    - _Requirements: 5.4, 5.5_
+  - [ ] 2.14 Checkpoint - 第 2 组：四份文档 `check_evidence.ps1` 通过，首末 `env` 哈希相同
+    - Ensure all tests pass, ask the user if questions arise.
+
+- [ ] 3. R0 Rule_Registry：11 条新规则，全部 `Pending`
+  - [ ] 3.1 （需用户）在 Downstream_Crates 中搜对 `RuleId::ALL` 长度的依赖
+    - 搜 `RuleId::ALL` 的用法（按数组长度 30 解构、`[RuleId; 30]` 类型标注、`.len() == 30` 之类）；结果记入 Spec_Ledger「下游检查」
+    - 搜到任一处即停下，把清单交用户确认后再做 3.3
+    - _Requirements: 10.3, 10.7_
+  - [ ] 3.2 建 `src/spatial/branch/mod.rs` 与读侧值类型
+    - 按 design Data Models 定义 `PPoint`、`MemberEnds`、`EntryKind`（`#[non_exhaustive]`）、`TubeSpec`、`TubeSegment`、`SegmentFailure`、`CatalogueUnreachable`、`CatalogueBreak`、`BranchGeometryError`，以及候选签名要用的 `WalkPlan`、`MemberInputs`、`MemberGeometry`、`SpecInputs`、`SegmentEnds`、`SegmentFacts`、`BranchAttrs`
+    - 在 `src/spatial/mod.rs` 注册子模块；不放在 `src/write/`、不引用 `src/write/`
+    - _Requirements: 2.1, 2.2, 2.5, 2.6, 2.7_
+  - [ ] 3.3 在 `src/core_rules.rs` 登记 11 条规则
+    - 新增 `RuleId` 变体 `SpamapBranchWalk` … `SpamapBranchRecompute`，`RuleId::ALL` 改为 `[RuleId; 41]`；`RULES` 新增 11 行，状态 `Unconfirmed`，`evidence` 指向 2.1 所建文档的对应节（`path#规则名`），附假设与输入类别
+    - 11 个实现类型为空枚举；`RuleSet` 新增 11 个槽，`CONFIRMED` 与 `NOTHING_CONFIRMED` 中均为 `Slot::Pending`；`#[doc(hidden)] candidate::Branch*` 函数类型按 design 签名
+    - 新增 `BranchChange`、`Scope`、`BranchRow`（均 `#[non_exhaustive]`）与 `branch_recompute_row`：两条重算规则都坐实前每行三种条目恒为 `(Trigger::Unconfirmed, [WholeTree])`
+    - 既有 `const` 断言（槽非 `Pending` ⇒ Confirmed）覆盖新槽；`RuleSet::confirmed()` 的既有行为不变
+    - _Requirements: 1.12, 1.14, 3.7, 5.6_
+  - [ ] 3.4 扩展 `tests/core_rules_registry.rs`
+    - 断言规则总数 41、名称唯一；Confirmed 规则的出处文件存在且「结论」节含规则名；Phase_4_Evidence_Doc 中每个标「未坐实」的节在 `RULES` 中有一条 `Unconfirmed` 规则、`evidence` 指向该文档；`src/write/` 下不出现 `candidates`
+    - 此测试不可跳过（见 Notes）
+    - _Requirements: 1.12, 1.14, 3.7_
+  - [ ] 3.5 写 `branch_recompute_row` 回退单测（`src/core_rules.rs` 模块内）
+    - 对每个 `BranchChange` 变体与五个 Branch_Owner noun 断言未坐实时返回 `(Unconfirmed, [WholeTree])` × 3
+    - _Requirements: 5.6_
+  - [ ] 3.6 Checkpoint - 第 3 组：Ensure all tests pass
+    - Ensure all tests pass, ask the user if questions arise.
+
+- [ ] 4. R1 CatalogueSource、DesignHost 与 Branch_Geometry_Reader（需求 2）
+  - [ ] 4.1 实现 `src/spatial/branch/catalogue.rs`
+    - `CatalogueSource::new(schema)`、`mount(path)`（规范化后同一路径返回已有项）、`mounts()`、`element(from, attr, target)`；以 `DbSet::add_db(DbFilePin { sesno: None, .. })` 只读挂载，开库时钉住最新会话；模板按 `db_element::template_file_for` 在 SchemaPack 中取 `*vir.dat`
+    - `CatalogueMountError::{NotFound, NotOpenable}`（`SameAsDesign` 留给 9.2）；先在临时槽上开库并检查，通过后才登记，失败时状态不变
+    - `element` 只解析一跳，失败给出 `CatalogueUnreachable { element, attr, value, cause }`（`NotMounted` / `NoSuchElement` / `BrokenLink`）
+    - _Requirements: 2.5, 2.10, 4.1, 6.1, 6.4, 6.6_
+  - [ ] 4.2 写 CatalogueSource 单测（`catalogue.rs` 模块内）
+    - 不存在的路径、非库文件、同一路径两种写法；挂载前后目录库文件 SHA-256、长度与目录清单不变；样本缺失经 `common::missing` 报 skip
+    - _Requirements: 2.10, 6.3, 6.6_
+  - [ ] 4.3 实现 DesignHost：`src/spatial/branch/design_host.rs` 与 `src/db_param_env.rs`
+    - crate 私有 trait `DesignHost`（`refno`、`noun_name`、`attribute`、`number`、`attribute_names`、`uda_by_key`、`reference`、`owner`），方法清单以 `rg "self\.design" src/db_param_env.rs` 的全部调用核对
+    - `DbElement` 实现一份；`StateDesignHost<'s>` 在 `&dyn SpatialState` 上实现，存表达式经 `catalogue_pml::evaluate_words` 求值，读不到返回 `NotEvaluable`；跨到目录库的引用交 `CatalogueSource`
+    - `DbElementParamEnv.design` 改为 `Option<Box<dyn DesignHost + '_>>`，新增 crate 私有 `with_design_host`；`new`、`design_only`、`catalogue_only` 等公开构造签名不变
+    - _Requirements: 2.4_
+  - [ ] 4.4 建测试夹具 `tests/common/catalogue.rs` 与 `tests/common/branch_state.rs`
+    - `catalogue.rs`：按 Phase_4_Evidence_Doc「复现命令」所列目录库（`D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000` 下 `ams5052_0001`、`ams7351_0001` 等）建 `CatalogueSource`，缺失经 `common::missing` 报 skip
+    - `branch_state.rs`：合成 `SpatialState`（Branch_Owner、0–12 个成员、owner 链随机平移旋转），成员 SPRE 指向真实目录件；在 `tests/common/mod.rs` 注册
+    - _Requirements: 2.1, 2.2_
+  - [ ] 4.5 实现 Branch_Geometry_Reader：`src/spatial/branch/geometry.rs`
+    - `p_point`（不依赖分支规则）：经 `CatalogueSource` 走到 PTSE、按 `NUMB` 选点、位置与通径用 `catalogue_pml::evaluate_words`（或 `catalogue_expr`）、方向用 `axis_spec::direction` / `direction_spec::direction`、乘以 `ChainComposer` 求出的成员 WorldFrame；PTSE 成员 noun 覆盖以 Corpus 实际引用到的为准，其余返回 `Unevaluable`
+    - `member_ends`、`segments` 与 crate 私有 `segments_partial`（逐段 `Result`，`segments` 是首错即返的包装）；所需槽为 `Pending` 时返回 `NeedsUnconfirmed(规则名)`，不返回部分结果
+    - 角色校验 `NotBranchMember` / `NotBranchOwner { refno, noun }`；Branch_Owner 判定用 `rules::records_its_members`；不缓存跨调用可变状态
+    - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.10_
+  - [ ] 4.6 `e3d-descriptor` 加只读子命令 `branch-geometry`（`src/bin/e3d-descriptor.rs`）
+    - `branch-geometry --db PATH --session N --refno W0/W1 --catalogue PATH… [--schema PACK] [--rules confirmed|candidates]`：成员输出全部 P_Point（WORL），Branch_Owner 输出 Tube_Segment 序列；JSON、确定输出
+    - _Requirements: 2.8, 2.9_
+  - [ ] 4.7 写读侧 proptest：`tests/spamap_branch_geometry_props.rs`
+    - 用 4.4 的合成状态与 Corpus 目录库（只读）；纯内存部分 `ProptestConfig::with_cases(256)`；坐实前用 `RuleSet::candidates()` 跑，另断言 `confirmed()` 下为 `NeedsUnconfirmed` 且规则名相同
+    - **Property 1: P_Point 方向为单位向量且结果确定**
+    - **Validates: Requirements 2.1**
+    - **Property 2: Tube_Segment 的处理顺序与段结构**
+    - **Validates: Requirements 2.2, 2.3**
+    - **Property 4: 读侧错误不返回部分结果**
+    - **Validates: Requirements 2.5, 2.6, 2.7**
+  - [ ] 4.8 写 DesignHost 等价测试：`tests/spamap_branch_geometry_real.rs`
+    - Corpus 各库最新会话全量遍历目录可达的 Branch_Member 与其 PTSE 每个点号
+    - **Property 3: DesignHost 适配器与 DbElement 等价**
+    - **Validates: Requirements 2.4**
+  - [ ] 4.9 写段成立与 k = 1 对应的 Corpus 测试（`tests/spamap_branch_geometry_real.rs`）
+    - 坐实前用 candidates 跑，结果只作取证数据并回填 walk 文档；坐实后（7.8）改由 `confirmed()` 断言；核对的树数、不一致清单与复现命令写入 Phase_4_Evidence_Doc
+    - **Property 5: 段成立与否与 Corpus 中的 k = 1 条目一一对应**
+    - **Validates: Requirements 2.9**
+  - [ ] 4.10 E3D_Session P 点位置核对
+    - 写 `tools/e3d/branch_ppoint_probe.ps1`：从 Corpus 选至少 20 个 E3D_Authored_Element 的 Branch_Member，覆盖每种出现的 Branch_Member noun，副本上用 E3D 的 P 点位置查询取答，与 `e3d-descriptor branch-geometry` 的 `p_point` 比较，各轴差 ≤ 0.1 mm
+    - 所用 E3D 命令、元素清单与逐元素差值写入 member 文档，作为第二独立来源
+    - _Requirements: 2.8_
+  - [ ] 4.11 Checkpoint - 第 4 组：Ensure all tests pass
+    - Ensure all tests pass, ask the user if questions arise.
+
+- [ ] 5. R2 Branch_Codec、成员框与覆盖（需求 3）
+  - [ ] 5.1 实现 `SpamapCodec::encode_box`（`src/spatial/codec.rs`）
+    - 给定 refno、k、毫米框与 flags，走 `spamap.rounding` → `word_sign` → `short_axis` → `zero_extent` → `bucket` → `key0`，不经 `entries_k` 与 `flags` 规则；越界返回 `OutOfRange`
+    - _Requirements: 3.5_
+  - [ ] 5.2 写 `encode_box` proptest（扩充 `tests/spamap_codec_props.rs`）
+    - 坐标含各轴边界附近与越界、最短轴并列、最短轴 extent 为 0；与第三期 `SpamapCodec::encode` 对同一框的条目逐字对照
+    - **Property 7: `encode_box` 与第三期编码一致**
+    - **Validates: Requirements 3.5**
+  - [ ] 5.3 写分支规则候选：`src/spatial/candidates.rs`
+    - 按第 2 组各节的假设为 walk、member_box、tube_spec、tube_box、tube_condition、connect、atta_break、flags、hngt_variants 写候选，每个候选注释写明所作假设与对应文档节；不覆盖的情形返回 `None`
+    - 只经 `RuleSet::candidates(&CandidatePick)` 接入（改 `src/core_rules.rs` 的 `candidates()`），`confirmed()` 不可达
+    - _Requirements: 3.8_
+  - [ ] 5.4 实现成员 k = 0 框：`src/spatial/branch/member_box.rs`
+    - `BUILT_IN_MEMBER_CASES: &[MemberCase] = &[]`（D1 唯一落点，坐实前为空）、`MemberBox` 五态、`member_box(rules, inputs, given)`
+    - 判定顺序：可用调用方给值 → `MBXPOI` 点框（`spamap.branch.member_box` 坐实后启用，世界原点由 `ChainComposer` 求）→ `BUILT_IN_MEMBER_CASES` → `NeedsCaller`；所需规则 `Pending` 时 `NeedsUnconfirmed`
+    - _Requirements: 3.1, 3.6, 7.3, 7.11, 7.12_
+  - [ ] 5.5 写 `member_box` 判定顺序单测（`member_box.rs` 模块内）
+    - 给值优先于自算；不可用给值落回自算或 `NeedsCaller`；Branch_Owner 上的给值不进入判定
+    - _Requirements: 3.1, 7.3, 7.11, 7.12_
+  - [ ] 5.6 实现 Branch_Codec：`src/spatial/branch/codec.rs`
+    - `BranchCodec::encode_tree(state, owner, given)` → `BranchEncoded { owner, order, elements }`；内部 `facts`（调 Branch_Geometry_Reader `segments_partial` 与 `member_box`，得 `ElementFacts`）与纯函数 `assemble`（定出每元素每 k 的 `KDisposition`，再调 `encode_box`）
+    - 每个成员恰一条 k = 0（框取到与否都写；「框无效」写法未坐实时 `NeedsUnconfirmed([spamap.branch.member_box])`）；成员 k = 1 段成立写、否则 `Remove`；Branch_Owner 只有 k = 1，成立写、否则 `Remove`，从不产生 k = 0；成员表为空时只判 Head_Entry
+    - 目录不可达：该元素与用到它 P_Point 的相邻元素为 `MissingInput(Catalogue(..))`，其余照常；`MemberBoxNeeded`；candidates 下给出 `relied_on`，confirmed 下 `NeedsUnconfirmed(规则名)`，从不给出只含部分 k 的结果
+    - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 3.8, 3.9, 3.11_
+  - [ ] 5.7 写 `assemble` 性质测试（`codec.rs` 模块内，不读库文件，256 例）
+    - **Property 6: Branch_Entries 的条数与 k**
+    - **Validates: Requirements 3.1, 3.2, 3.3, 3.11**
+    - **Property 8: Branch_Codec 结果三分**
+    - **Validates: Requirements 3.8**
+    - **Property 9: 单个目录断点只影响它与用到它 P 点的邻元素**
+    - **Validates: Requirements 3.9**
+  - [ ] 5.8 实现 `coverage_with_branches`（`src/spatial/rules.rs`）
+    - `coverage_by_imap` 签名不改；非 Branch_Owner 用其答案；Branch_Owner 在 `spamap.branch.tube_condition` 坐实后答「Head_Entry 成立」，未坐实时答 `None`
+    - _Requirements: 3.7, 4.5_
+  - [ ] 5.9 写 Branch_Codec Corpus 核对与固定样例：`tests/spamap_branch_codec_real.rs`
+    - Corpus 各库最新会话（`ams8000_0001` 646、`ams7999_0001` 200、`ams251142_0001` 10、`TES023` 109）与 SPAMAP_Baseline（会话 640）全量遍历 E3D_Authored_Element、目录可达的 Branch_Element；反例只按第三期需求 4 第 17 条剔除；坐实前用 candidates 跑、只作取证数据
+    - 固定样例：Phase_4_Evidence_Doc 选定的会话 640 `ams8000_0001` 有 Head_Entry 的 BRAN，期望条目写入文档；不符时报第一条不同条目的键与成员 refno
+    - **Property 10: Branch_Codec 与盘上逐字相同**
+    - **Validates: Requirements 3.4, 4.3, 4.4, 4.6, 4.7, 4.8**
+    - _Requirements: 3.10_
+  - [ ] 5.10 Checkpoint - 第 5 组：Ensure all tests pass
+    - Ensure all tests pass, ask the user if questions arise.
+
+- [ ] 6. R3 Codec_Check `--catalogue` 与覆盖扩展（需求 4）
+  - [ ] 6.1 （需用户）在 Downstream_Crates 中搜 `spatial::check::Checked` 的结构体字面量
+    - 结果记入 Spec_Ledger「下游检查」；搜到即停下，把清单交用户确认后再做 6.2
+    - _Requirements: 10.3, 10.7_
+  - [ ] 6.2 实现分支核对计数：`src/spatial/branch/check.rs`
+    - `BranchChecked`：`entries_k`、`tube`、`head`、`member_built_in`、`member_given` 五个 `Item`（`agree` / `total` / `waiting` / 前 100 个反例，附所依未坐实规则名），`catalogue_unreachable` 计数与按 refno 升序前 100 个（附所断属性名）；目录不可达元素不计入任何一项
+    - `member_given`：以盘上 k = 0 条目 6 个值字（经 `spamap.word_sign` 解码、除以 10 换毫米）为给值，核对 Key0 与 flags
+    - `spatial::check::Checked` 加 `branch` 字段（`Default` 可用）
+    - _Requirements: 4.6, 4.7, 4.8, 4.9_
+  - [ ] 6.3 `spamap-check` 加 `--catalogue PATH`（可重复，`src/bin/e3d-descriptor.rs`）
+    - 挂载在任何核对之前；任一路径挂不上即以非零退出码结束，只打印路径与原因（不存在 / 不可读 / 非目录库），不打印报告
+    - 不给 `--catalogue` 时分支项全记 `waiting`（原因「未挂目录」），其余输出与 0.5.0 相同；每库输出新增 `branch` 节（design JSON 形状）
+    - 输出只含排序集合、无时间与绝对临时路径，同一提交运行两次逐字节相同
+    - _Requirements: 4.1, 4.2, 4.9, 4.12_
+  - [ ] 6.4 写分支计数 proptest：`tests/spamap_branch_check_props.rs`
+    - 向单条 Branch_Element 条目注入单项失配（改 Tube_Entry / Head_Entry / 自算 Member_Entry 一个值字、改给框 Member_Entry 的 Key0 或 flags、删一条 k = 1 条目）
+    - **Property 12: 分支五项分开计数**
+    - **Validates: Requirements 4.9**
+  - [ ] 6.5 写 `spamap-check --catalogue` 示例测试：`tests/spamap_branch_check_cli.rs`
+    - 真跑 bin：4.1 运行前后各目录库文件长度与内容逐字节相同；4.2 三种坏路径（不存在 / 不可读 / 非目录库）非零退出且无报告；4.12 同一参数运行两次标准输出逐字节相同
+    - _Requirements: 4.1, 4.2, 4.12_
+  - [ ] 6.6 扩展覆盖对账：`tests/spamap_coverage_real.rs`
+    - Property 7（第三期）改用 `coverage_with_branches`，目录集合取 Phase_4_Evidence_Doc「复现命令」所列；样本缺失经 `common::missing` 报 skip；坐实前只作取证数据
+    - **Property 11: 覆盖对账含分支**
+    - **Validates: Requirements 4.5**
+  - [ ] 6.7 用候选在 Corpus 上核对并回填证据
+    - 跑 `cargo run --bin e3d-descriptor -- spamap-check --rules candidates --catalogue … --input …`（Corpus 各库最新会话与会话 640），把五项计数、反例与目录不可达清单写入各文档「Corpus 核对」与「反例」节
+    - 统计 Corpus 中按 D1 须由调用方给框的 Branch_Member 个数（按 noun 分列），记入 Spec_Ledger「成员框须调用方给出计数」
+    - （需用户）该数占 Branch_Member 的比例较大时，停下把计数交用户，决定是否改选 D1 备选 A；改选时只动 design「D# 对照表」所列落点
+    - _Requirements: 1.9, 1.13, 4.3, 4.4, 4.10_
+  - [ ] 6.8 Checkpoint - 第 6 组：Ensure all tests pass
+    - Ensure all tests pass, ask the user if questions arise.
+
+- [ ] 7. 规则坐实落地与 Corpus 归零
+  - 7.1–7.11 每条规则一次提交：该规则节「结论」写坐实（例程地址、行号、Corpus 一致数 / 总数与 0 反例）；`src/core_rules.rs` 实现类型加变体（文档注释指向实现函数）；实现函数写入 `src/spatial/rules.rs`（候选迁出 `candidates.rs`）；`CONFIRMED` 填槽；`RULES` 改 `Confirmed`、`evidence` 写文件名与节名；用到它的性质测试期望值改由 `confirmed()` 算
+  - 坐实不了的规则保持 `Unconfirmed`，文档写明假设、输入类别、反例数与 refno；该规则涉及的元素留在 D7 回退，记入 Spec_Ledger「规则坐实状态总表」
+  - 每次提交前跑 `tools/ida/check_evidence.ps1` 与 `cargo test --test core_rules_registry`
+  - [ ] 7.1 坐实 `spamap.branch.walk`
+    - _Requirements: 1.8, 1.14_
+  - [ ] 7.2 坐实 `spamap.branch.hngt_variants`
+    - _Requirements: 1.7, 1.14_
+  - [ ] 7.3 坐实 `spamap.branch.atta_break`
+    - _Requirements: 1.5, 1.14_
+  - [ ] 7.4 坐实 `spamap.branch.connect`
+    - _Requirements: 1.4, 1.14_
+  - [ ] 7.5 坐实 `spamap.branch.member_box` 并填 `BUILT_IN_MEMBER_CASES`
+    - 把闭式可算的成员情形（含 `MBXPOI` 点框）写进 `BUILT_IN_MEMBER_CASES`，每项附规则名与文档节；逐项记入 Spec_Ledger「Built_In_AABB 成员情形」（noun、规则名、Evidence_Doc 节）
+    - _Requirements: 1.1, 1.14, 3.1, 3.6, 7.12_
+  - [ ] 7.6 坐实 `spamap.branch.tube_spec`
+    - _Requirements: 1.2, 1.14_
+  - [ ] 7.7 坐实 `spamap.branch.tube_box`
+    - _Requirements: 1.3, 1.14_
+  - [ ] 7.8 坐实 `spamap.branch.tube_condition`，并把 `spamap.coverage` 的分支部分改为按头管条件判定
+    - 4.9 的 Property 5 与 6.6 的 Property 11 改由 `confirmed()` 断言
+    - _Requirements: 1.14, 2.9, 3.2, 3.3, 3.7_
+  - [ ] 7.9 坐实 `spamap.branch.flags`
+    - _Requirements: 1.9, 1.14, 3.4_
+  - [ ] 7.10 坐实 `spamap.branch.queue`
+    - _Requirements: 1.6, 1.14_
+  - [ ] 7.11 坐实 `spamap.branch.recompute`：Branch_Recompute_Rows 落进 `branch_recompute_row`
+    - 坐实的行写成 `(Trigger, Vec<Scope>)`；「未坐实」的行保持 `(Unconfirmed, [WholeTree])`；每行出处写在 recompute 文档
+    - _Requirements: 1.14, 5.1, 5.2, 5.3, 5.5_
+  - [ ] 7.12 以 `--rules confirmed` 在 Corpus 上核对 waiting 归零
+    - 跑 6.7 的命令改为 `--rules confirmed`：`entries_k` 在四库最新会话与会话 640 waiting 为 0，判定数 = 总数 − 目录不可达数，0 反例；Property 7 coverage waiting 为 0
+    - 5.9 的 Property 10 改由 `confirmed()` 断言并 0 失败、未跳过；完整 `cargo` 命令与输出写入各文档「复现命令」节，同一提交运行两次逐字节相同
+    - 有反例的规则退回 `Unconfirmed`（4.10），逐个列出反例
+    - _Requirements: 4.3, 4.4, 4.5, 4.10, 4.12_
+  - [ ] 7.13 （需用户）目录不可达元素确认
+    - 目录不可达数 > 0 时，逐个元素在 Spec_Ledger「目录不可达」记成因（库未挂 / 目标元素不存在 / 链中途断开），取得用户书面确认后才把 Corpus 核对记为完成
+    - _Requirements: 4.10, 4.11_
+  - [ ] 7.14 Checkpoint - 第 7 组：Ensure all tests pass
+    - Ensure all tests pass, ask the user if questions arise.
+
+- [ ] 8. G1 取证门槛核查（需求 11 第 7、8 条）
+  - [ ] 8.1 核查首个写侧提交的父提交
+    - 确认父提交中已有：通过 `check_evidence.ps1` 的四份 Phase_4_Evidence_Doc（坐实第 9–11 组所实现的每条规则），以及对应的读侧代码与测试（Branch_Geometry_Reader、Branch_Codec，及以 Corpus 为输入、0 失败且未跳过的 4.9、5.9、6.6）
+    - 结果填入 Spec_Ledger「取证门槛核查」与「规则坐实状态总表」；缺任一项时不并入 `write-path`，先补缺项
+    - 此后每个写侧提交合并前按同一表复核（期间改了读侧或证据就重跑表中测试）
+    - _Requirements: 11.7, 11.8_
+  - [ ] 8.2 Checkpoint - 第 8 组：门槛核查表填齐
+    - Ensure all tests pass, ask the user if questions arise.
+
+- [ ] 9. W1 `Transaction::mount_catalogue`（需求 6）
+  - [ ] 9.1 （需用户）在 Downstream_Crates 中搜受影响的写侧类型
+    - 搜 `SpatialError` / `TransactionError` 的穷尽 `match`、`SpatialReport` 的结构体字面量，以及对 BRAN / HNGT 上 `set_aabb` 返回 `NotGeometric` 的依赖；结果记入 Spec_Ledger「下游检查」
+    - 搜到即停下，把清单交用户确认后再做 9.2、9.3
+    - _Requirements: 10.3, 10.7_
+  - [ ] 9.2 实现目录挂载 API（`src/write/transaction.rs`、`src/write/spamap/mod.rs`、`src/spatial/mod.rs`）
+    - `Transaction::mount_catalogue(path, schema)`：检查路径存在、能作为 E3D 3.1 库打开、规范化后与 `self.path` 不同（`SameAsDesign`）；失败时 `CatalogueSource` 与 Transaction 其余状态不变；首次调用建 `CatalogueSource`
+    - `Transaction::catalogues()`；`SpatialStage.catalogue: Option<Rc<CatalogueSource>>`；`SpatialReport.catalogues`；`SpatialError::Catalogue(CatalogueMountError)`
+    - `stage_batch` 把 `CatalogueSource` 交给 `SpatialStage`；`commit_observed` 遇 `Moved` 重 stage 时沿用同一个、会话号不变；本提交不改写出字节
+    - _Requirements: 6.1, 6.3, 6.4, 6.5, 6.6_
+  - [ ] 9.3 放宽 `set_aabb` 并适配既有测试（`src/write/transaction.rs`）
+    - 对 Branch_Owner 不再返回 `NotGeometric`，照收；对 Branch_Member 不再看 IMAP；其余校验不变
+    - 断言 BRAN 上 `NotGeometric` 的既有测试改为断言 `unused_aabb`，逐条记入 Spec_Ledger「测试适配清单」
+    - _Requirements: 7.4, 10.3_
+  - [ ] 9.4 写目录挂载 API 测试：`tests/write_stage11_catalogue_api.rs`
+    - 库副本 proptest（默认 16 例，full 100 例）：路径写法取大小写、相对 / 绝对、`.\` 前缀，混入不存在路径、非库文件、设计库本身；用库副本另写一会话模拟外部改动目录库
+    - 示例 5.7（挂载后改目录库副本，Recompute_Set 与会话号不变）与 6.3（提交前后目录库 SHA-256 与目录清单不变）
+    - **Property 15: 目录挂载序列**
+    - **Validates: Requirements 6.1, 6.4, 6.5, 6.6**
+    - _Requirements: 5.7, 6.3_
+  - [ ] 9.5 写 Off / 无分支兼容测试：`tests/write_stage11_off_compat.rs`
+    - 对照 1.2 的 `tests/golden/off_compat_phase4.json` 逐字节比对：「关闭」（含 Branch_Element 写入）、未挂目录且 Recompute_Set 不含 Branch_Element、已挂目录且 Recompute_Set 不含 Branch_Element；「关闭」下新会话 SPAMAP 表与上一会话逐条相同
+    - 此测试不可跳过，第 10、11 组每个提交都须通过
+    - **Property 16: 「关闭」、未挂目录与无分支批次与 0.5.0 逐字节相同**
+    - **Validates: Requirements 6.2, 6.9, 7.7, 8.7, 10.8**
+  - [ ] 9.6 Checkpoint - 第 9 组：Ensure all tests pass
+    - Ensure all tests pass, ask the user if questions arise.
+
+- [ ] 10. W2 plan 接 Branch_Codec 与 Recompute_Set ⑧（需求 5 第 6–10 条、需求 7）
+  - [ ] 10.1 （需用户）在 Downstream_Crates 中搜 `MissingReason` 与 `RecomputeCause` 的穷尽 `match`
+    - 结果记入 Spec_Ledger「下游检查」；搜到即停下，把清单交用户确认后再做 10.2
+    - _Requirements: 10.3, 10.7_
+  - [ ] 10.2 扩展原因类型（`src/spatial/mod.rs`）
+    - `MissingReason` 加 `NoCatalogue`、`CatalogueUnreachable { attr, value, cause }`、`MemberBoxNeeded`；`RecomputeCause` 加 `Branch { change, at, kinds }`；两者本期起标 `#[non_exhaustive]`
+    - _Requirements: 5.10, 6.7, 6.8, 7.5_
+  - [ ] 10.3 实现 `branch_recompute`（`src/write/spamap/plan.rs`）
+    - 由 `end.drafts()` 与重排检测把本批改动归类为 `BranchChange`；插入与改动在 `EndState` 中找 Branch_Tree，删除与换出在上一会话中找
+    - 查 `branch_recompute_row` 展开 `Scope`（`HeadwardNeighbour` 按所用状态的成员表与 `spamap.branch.walk` 的方向），`Unconfirmed` 按触发；与 ①–⑦ 合并（①–⑦ 中的 Branch_Element 补齐全部条目种类），结果为 `BTreeMap<RefNo, BTreeSet<EntryKind>>`，同一 `(refno, kind)` 只出现一次
+    - 不读 Catalogue_Source（D4）
+    - _Requirements: 5.6, 5.7_
+  - [ ] 10.4 写 Recompute_Set ⑧ 模型测试（`plan.rs` 模块内，256 例）
+    - 合成 1–4 棵 Branch_Tree 与全部 `BranchChange` 种类，随机指定每行「触发 + 范围」/「不触发」/「未坐实」，对照按需求 5 第 6 条直译的参考实现
+    - **Property 13: Recompute_Set ⑧ 模型**
+    - **Validates: Requirements 5.6**
+  - [ ] 10.5 plan 的分支路径（`src/write/spamap/plan.rs`、`end_state.rs`、`mod.rs`）
+    - 在 `geometric(noun)` 之前判 Branch_Element（`rules::records_its_members`）；只有至少一个 Branch_Element 进集时才调用 Branch_Codec、读目录
+    - 未挂目录：树上进集元素记 `NoCatalogue`；已挂：`BranchCodec::encode_tree(end, owner, given)`（`RuleSet::confirmed()`），只取进集的 `(refno, kind)`：`Write` 进插入集，`Remove` 与该 k 的旧条目进删除集，`MissingInput` / `NeedsUnconfirmed` 转 `MissingAabb`
+    - 编辑集按 `(refno, k)` 删旧插新，未进集的 k 原样保留；「要求」下拒整批并按 refno 升序列出全部此类元素与原因；「跳过」下删去该元素全部旧条目、不登记、列入 `skipped`；「关闭」照旧立即返回、不读目录
+    - `given` 只对 Branch_Member 的 Member_Entry 生效；Branch_Owner 上的给值列入 `unused_aabb`（注明「Branch_Owner 没有 k = 0 条目」）；被删 Branch_Element 走第三期 `Deleted` 路径；`RecordItemPatch` 按 `(refno, k)` 写 Key0 槽、删除的 k 写 `0x8000_0001`；dry run 经 `stage` 得出同一份报告
+    - _Requirements: 5.8, 5.10, 6.2, 6.7, 6.8, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.9, 7.11, 7.12_
+  - [ ] 10.6 合并、重铸与 `Moved` 下的分支树（`src/write/spamap/plan.rs`、`end_state.rs`）
+    - Merge_Commit 以 Merge_Latest 的 SPAMAP 表为起点，按 Merged_State 求 Branch_Tree 与相邻关系；重铸映射按新号编键；`Moved` 重 stage 时 ⑧ 与 Branch_Codec 随整个 stage 重算、`CatalogueSource` 与会话号不变；SPAMAP 差异不算撞车
+    - _Requirements: 7.8_
+  - [ ] 10.7 写分支树提交模型测试：`tests/write_stage11_branch_model.rs`
+    - 库副本 proptest（`DbCopy::of`，默认 16 例、full 100 例），每批 1–20 个操作覆盖 insert / set / move_to / reorder / delete 与「要求」「跳过」；只用读侧读回新会话表；dry run 先断言设计库与目录库 SHA-256、长度不变，再提交比对
+    - **Property 17: 分支树的提交模型**
+    - **Validates: Requirements 5.8, 7.1, 7.2**
+    - **Property 18: 调用方给框**
+    - **Validates: Requirements 7.3, 7.4, 7.11, 7.12**
+    - **Property 21: dry run 与提交一致**
+    - **Validates: Requirements 7.9, 8.5**
+  - [ ] 10.8 写拒写与跳过测试：`tests/write_stage11_branch_refuse.rs`
+    - 库副本 proptest，注入未挂目录、目录不可达、成员框须调用方给出、未坐实规则的组合；拒写后设计库与目录库 SHA-256、长度不变
+    - **Property 19: 缺值拒写与跳过**
+    - **Validates: Requirements 5.10, 6.2, 6.7, 6.8, 7.5, 7.6, 8.7**
+  - [ ] 10.9 写合并测试：`tests/write_stage11_branch_merge.rs`
+    - 两个写者，其一经 `commit_observed` 在 stage 与 page 0 之间改动、增删同一或另一 Branch_Tree 的成员以触发 `Moved`；只用读侧读回
+    - **Property 20: 合并下的分支树**
+    - **Validates: Requirements 7.8**
+  - [ ] 10.10 写单行批次测试：`tests/write_stage11_branch_rows.rs`
+    - Corpus 库副本中至少 3 个成员的 Branch_Tree，对 Branch_Recompute_Rows 每行做单项改动，以「要求」或「跳过」提交，用 SPAMAP_Reader 比较前后两会话
+    - **Property 14: 单行批次的差异不超出触发范围**
+    - **Validates: Requirements 5.8, 5.9**
+  - [ ] 10.11 写原生 BRAN 复刻往返测试：`tests/write_stage11_branch_native.rs`
+    - `ams8000_0001`（3 个）与 `ams7999_0001`（219 个）中有 Head_Entry 的 E3D_Authored_Element BRAN 抽样遍历；须调用方给框的成员以原生 k = 0 条目的框给出；某库没有这样的 BRAN 时以样本 skip 提示跳过，不算通过
+    - **Property 22: 原生 BRAN 复刻往返**
+    - **Validates: Requirements 7.10**
+  - [ ] 10.12 Checkpoint - 第 10 组：Ensure all tests pass
+    - Ensure all tests pass, ask the user if questions arise.
+
+- [ ] 11. W3 `e3d-write apply --catalogue`（需求 8）
+  - [ ] 11.1 扩展 `src/bin/e3d-write.rs`
+    - `--catalogue PATH` 可重复，可与 `--dry-run`、`--spatial`、`--base`、`--on-clash` 任意组合，写进 `USAGE`；缺值走 `Failure::Usage`（退出码 2）
+    - 打开 `--db` 之后、应用第一条指令之前按命令行次序检查并挂载：不存在 / 打不开（经 `mount_catalogue`）、同一路径出现两次以上或与 `--db` 相同（规范化绝对路径比较），失败走 `Failure::Setup`（退出码 1），不写任何字节
+    - `aabb` 允许出现在 Branch_Owner 上；`--report` 新增 `branch_entries`（按 refno 升序、refno 内按键序，`{key, value, k, action}`）与 `catalogues`（`[{path, sesno}]`，命令行次序）；未给 `--catalogue` 时两节为空数组、其余字段与 0.5.0 相同
+    - 原因字符串新增「未挂目录」「目录不可达: <属性名> = <引用值>」「成员框须调用方给出」「未坐实规则: <规则名>」；因 Branch_Element 拒写时退出码 1、`error` 中逐个列出 refno 与原因
+    - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7_
+  - [ ] 11.2 写 CLI 解析 proptest（`src/bin/e3d-write.rs` 内 `#[cfg(test)]`）
+    - 用既有的 `parse_args_from`；`--catalogue` 缺值、重复（两种写法）、与 `--db` 同一文件，与其他选项任意组合
+    - **Property 23: CLI `--catalogue` 校验**
+    - **Validates: Requirements 8.2, 8.3**
+  - [ ] 11.3 写真跑 bin 测试：`tests/write_stage11_branch_cli.rs`
+    - 核对退出码、`--db` 与各目录库文件 SHA-256；`--report` 的 `branch_entries` 与读侧读回的差集逐条比对（11 字整体）；`--dry-run` 与真实提交报告相同；示例 8.1（USAGE 含 `--catalogue`、挂载次序）与 8.6（拒写退出码 1 与 refno 清单）
+    - **Property 23: CLI `--catalogue` 校验**（真跑部分）
+    - **Validates: Requirements 8.2, 8.3**
+    - **Property 24: CLI 分支报告等于读回差集**
+    - **Validates: Requirements 8.4**
+    - _Requirements: 8.1, 8.5, 8.6_
+  - [ ] 11.4 Checkpoint - 第 11 组：Ensure all tests pass
+    - Ensure all tests pass, ask the user if questions arise.
+
+- [ ] 12. TTY_Gate Q16 组（需求 9，D5）
+  - [ ] 12.1 写 Gate_Ops（`tools/e3d/write_gate_ops/`）
+    - `q16_control.json`（`--spatial off`，同形对照 BRAN）、`q16_branch.json`（`--spatial require`，Q16_Branch：至少 3 个成员，SPRE / HSTU / LSTU 引用门用项目已有目录件，至少一段 Tube_Segment ≥ 500 mm，有 Head_Entry；须调用方给框的成员带 `aabb`）、`q16_pos.json`、`q16_delete.json`、`q16_probes.json`
+    - 门用目录库路径写在 `tools/e3d/q16_gate.ps1` 顶部的一个常量里，选定的库记入 Spec_Ledger「Probe 预判与门耗时」
+    - _Requirements: 9.1, 9.2_
+  - [ ] 12.2 扩展 E3D 宏模板
+    - `tools/e3d/write_gate.mac.template` 加 Q16、Q16a–Q16d 段：只用 PML1 `VAR !r EVALUATE (REF) FOR ALL … WITHIN VOLUME …` 与 `Q VAR !r`，每问以 `$P [Q16x-BEGIN]` / `$P [Q16x-END]` 夹住
+    - `tools/e3d/write_gate_e3d_saves.mac.template` 加 Q16e 所需的「E3D 改成员 POS 并 `SAVEWORK`」
+    - _Requirements: 9.2, 9.3, 9.4, 9.5, 9.6, 9.7_
+  - [ ] 12.3 实现 `tools/e3d/q16_gate.ps1` 与 `tools/e3d/q16_checks.ps1`，由 `write_gate.ps1` 在 Q14 之后点源
+    - 写入全部经 `e3d-write apply --spatial <策略> --catalogue <门用目录库> --report`，所问 refno 取自 `--report`
+    - Probe 预判：用 `e3d-descriptor branch-geometry` 与 `spamap --refno` 取 Q16_Branch 全部条目的框，加余量判相交，打印 `PROBE <问号> …`；与该问要求不符时不做搜索、输出 `FAIL <问号>`
+    - 按标记切日志段判「列出 / 省略」；缺 `Q VAR` 输出或含 E3D 错误号即 FAIL；Q16 FAIL、写 Q16_Branch 的 `e3d-write` 非零退出或报告缺元素 / 缺条目时 Q16a–Q16e 一律 FAIL（后两种情形 Q16 也 FAIL），日志写明触发情形
+    - Q16e：E3D 写出新会话后，`e3d-descriptor spamap-check --refno <BRAN> --catalogue <同一目录库>` 比对，不符时输出 `FAIL Q16e` 并列出 refno、k 与双方 11 字；打印 `TIME` 行
+    - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 9.7, 9.8, 9.9, 9.11, 9.12_
+  - [ ] 12.4 写 `tools/e3d/q16_selfcheck.ps1` 离线自检
+    - 沿用 `q13_selfcheck.ps1` 的写法，用录好的日志段覆盖列出 / 省略、级联 FAIL、预判不符、缺 `Q VAR`、含错误号与 Q16e 比对不符
+    - _Requirements: 9.8, 9.9, 9.11, 9.12_
+  - [ ] 12.5 跑 E3D_Gate_Set 并记录
+    - TTY_Gate 共 45 行 `PASS` / `FAIL` 全 PASS（既有 39 问 + Q16、Q16a–Q16e）；`alternate_write_gate.ps1` 5 轮（含 Q15）与 `format0_gate.ps1`（只跑不改）全 PASS；源 AMS / TES 哈希与长度不变
+    - `PROBE` 预判、总耗时与 Q16 组耗时抄入 Spec_Ledger「Probe 预判与门耗时」；在「取证门槛核查」填各写侧能力的门问与记为完成的提交
+    - _Requirements: 9.9, 9.10, 9.11_
+  - [ ] 12.6 （需用户）不做项引起的门问或测试失败
+    - 若某门问或测试因 Spec_Ledger「本期不做与触发条件」中任一项失败：保持失败、不标 PASS、不改 ignored，停下取得用户对范围变化的书面确认；确认后在 requirements.md 补带验收标准的需求再实现，不确认则在该项下记失败名称、现象与用户决定，按决定处理
+    - 没有此类失败时，本任务只在 Spec_Ledger 记「无」
+    - _Requirements: 11.4, 11.5_
+  - [ ] 12.7 Checkpoint - 第 12 组：Ensure all tests pass
+    - Ensure all tests pass, ask the user if questions arise.
+
+- [ ] 13. 文档、回归与收尾（需求 10、11）
+  - [ ] 13.1 更新 `CHANGELOG.md` 的 `Unreleased`
+    - 四条功能：分支树 SPAMAP 维护（Member_Entry、Tube_Entry、Head_Entry）、Catalogue_Source API 与 `--catalogue`、Built_In_AABB 新增情形（含 `MBXPOI` 点框）、挂目录后分支批次不再在默认策略下被整批拒写
+    - 三条行为差异：「跳过」下未挂目录的分支批次删去旧条目、「要求」下拒写原因改为「未挂目录」、`set_aabb` 对 Branch_Owner 改为成功
+    - 兼容例外与迁移方法：`RuleId::ALL` 改为 `[RuleId; 41]`（按切片 `&RuleId::ALL[..]` 使用）、`MissingReason` / `RecomputeCause` 改为 `#[non_exhaustive]`（`match` 加通配分支）、`Checked.branch`（字面量改用 `..Default::default()`）、`set_aabb` 放宽；9.3 等处改名或改断言的基线测试逐条列原名与替代名
+    - _Requirements: 10.1, 10.3, 10.4_
+  - [ ] 13.2 更新 `MISSION.md`
+    - 改写 Out of scope 中「Built_In_AABB 之外的几何求解……」一行：Tube_Entry 与 Head_Entry 由 e3d-io 依目录 P_Point 与管径自算，须用目录几何集 GMRE / GMSE 原语的 Member_Entry 框由调用方给出；继续列出不做：目录几何集原语包围盒求解、目录库自动发现、目录库改动触发的 SPAMAP_Recompute、模型生成与渲染
+    - _Requirements: 10.5_
+  - [ ] 13.3 更新 `README.md`
+    - TTY_Gate 门问数写为发布提交上实际 PASS 的数，逐个列出 Q16 与 Q16a–Q16e；`e3d-write apply` 旗标清单加 `--catalogue PATH`；以仓内相对路径引用四份 Phase_4_Evidence_Doc，每个路径指向存在的文件
+    - _Requirements: 10.6_
+  - [ ] 13.4 跑 Build_Checks 与全量回归并与基线对照
+    - `cargo test --no-fail-fast`：0 失败，基线测试同名通过，ignored ≤ 35 + 本期新增且注明原因的条数，skip 提示 ≤ 9；`cargo clippy --all-targets` ≤ 63、`cargo doc` ≤ 26，且 `db448d8` 以来改过的 `.rs` 文件 0 条 warning
+    - `tools/e3d/regression.ps1` full 模式（`PROPTEST_CASES=100`）退出码 0；skip 清单记入 Spec_Ledger「skip 清单」；任一项不过即不把 `Unreleased` 改为版本号节
+    - _Requirements: 10.1, 10.2, 10.9_
+  - [ ] 13.5 下游 `cargo check`
+    - 用 path override 指向本工作树，对全部 Downstream_Crates 跑 `cargo check --offline`，不改下游源码；与 e3d-io 无关的既有错误只记录；结果记入 Spec_Ledger「下游检查」
+    - _Requirements: 10.7, 10.9_
+  - [ ] 13.6 Spec_Ledger 收尾
+    - 「本期不做与触发条件」按需求 11 第 1–3 条定稿（每项写触发条件、核实者、下一件事）；本期内出现触发条件而未致失败的项标「已触发」，写日期、出处与现象
+    - 规则坐实状态、门槛核查、目录不可达、成员框计数、实测数字定稿；写明 D1–D5 有无改选
+    - _Requirements: 11.1, 11.2, 11.3, 11.6_
+  - [ ] 13.7 Checkpoint - 最终：Ensure all tests pass
+    - Ensure all tests pass, ask the user if questions arise.
+
+## Notes
+
+- 标 `*` 的子任务是可选测试，可为更快的 MVP 跳过。以下测试不可跳过：规则注册表（3.4）；Corpus 核对（4.9 的 Property 5、5.9 的 Property 10 与 3.10 固定样例、6.6 的 Property 11）；逐字节对比（9.5 的 Property 16）；写侧读回（10.7 的 Property 17、10.8 的 Property 19、10.9 的 Property 20、10.10 的 Property 14、10.11 的 Property 22、11.3 的 Property 24）。
+- 每个性质测试以注释 `// Feature: write-path-phase-4-branch-spamap, Property N: <标题>` 标注；同一性质分层实现时每处带同一标注。本期性质从 1 起编号，引用第三期性质时写「第三期 Property N」。样本缺失经 `common::missing` 报 skip，skip 不计为通过。
+- 用例数：纯内存性质 `ProptestConfig::with_cases(256)`；库副本性质默认 16 例，`regression.ps1` full 模式 `PROPTEST_CASES=100`；Corpus 核对全量遍历不抽样。失败种子入 `proptest-regressions/`。
+- 规则坐实前，读侧与 Codec 性质另以 `RuleSet::candidates()` 跑同一组生成器，并断言 `confirmed()` 下得到 `NeedsUnconfirmed` 且规则名相同；Corpus 核对类性质在坐实前的结果只作取证数据，不作通过判据。被测 Transaction 只用 `RuleSet::confirmed()`。
+- 「（需用户）」标出须由人确认的步骤：3.1、6.1、9.1、10.1 的下游冲突确认（需求 10 第 3 条）；2.12 读出四种范围之外的重算范围时先改需求；6.7 的 D1 改选；7.13 的目录不可达确认（需求 4 第 11 条）；12.6 的不做项范围变化（需求 11 第 4 条）。改选任一 D# 都须用户决定，只动 design「D# 对照表」所列落点。
+- 每个 Checkpoint 做增量验收；Spec_Ledger 的记录写在下一节。
+
+## Spec_Ledger
+
+内容留空，执行时填写。
+
+### 基线数字（1.1）
+
+| 项 | 值 |
+|---|---|
+| HEAD | `db448d8cc4ac2491e2f4e12caf7a422a70ea8096`（`write-path`）；工作树只有 `?? .kiro/specs/write-path-phase-4-branch-spamap/`；测于 2026-11-01，`CARGO_TARGET_DIR=target-phase4`（本树专用） |
+| 测量环境 | 本机 `CARGO_TARGET_DIR=D:\Rust\target` 由 4 个 e3d-io worktree 共用（`e3d-io` main `b0405f0`、`e3d-io-679b1a9`、`e3d-io-rel`、本树），同名同版本的路径包产物互相覆盖。用共享目录跑的一轮（`20261101-174802-c3e6aba7`）lib 单测跑了 474 条，其中 5 条不在 `db448d8` 源码里（如 `record::catalogue_pml::tests::hang_rod_ptdi_programs_use_the_real_cast`），作废；以下数字都出自隔离目录 |
+| 测试二进制数 | 142 个 `Running`（lib 单测、bin 单测、`tests/*.rs`）+ Doc-tests 1 个，共 143 行 `test result` |
+| passed / failed / ignored | **861 / 1 / 35，与需求所记 855 / 0 / 35 不符**。唯一失败 `tests/session_diff_real.rs::a_moved_ftub_reads_as_a_500mm_change_in_pos`（第 674 行，「sessions 712 -> 713 move one FTUB」left 0 / right 1），属装机样本漂移：`ams8000_0001` 原件 mtime 2026-10-31 08:46（E3D 追加会话，最新会话 853），晚于 `db448d8`。对照：`db448d8` 自身在 2026-10-19 的全量回归 `20261019-115011-7231dce6` 为 862 / 0 / 35（= 今日 861 + 1）；需求的 855 / 0 / 35 出自第三期 `7f304676` 的 2026-10-17 回归 `20261017-233056-21bca7c8`，不是 `db448d8` 的数。差的 7 条应是 `7f304676..db448d8` 间新增的测试（未逐条核对）。阈值未改 |
+| 样本 skip 提示 | 9（与需求相符），清单见「skip 清单」 |
+| clippy warning 数 | 63（相符） |
+| `cargo doc` warning 数 | 26（相符） |
+| TTY_Gate / alternate / format0 | 真 TTY 能跑（E3D shadow runtime `E:\reverse\e3d\shadow_e3d31_gen_model_test`）。**TTY_Gate（`write_gate.ps1`）39 / 39 PASS**（Q0–Q14，含 Q13 / Q13a–h）。**`alternate_write_gate.ps1` 5 轮：T4a / T4b / T4c PASS，Q15 FAIL**：`e3d-write q15_delete` 退出码 101，在 `src/write/index_cow.rs:184:32` panic「index out of bounds: the len is 0 but the index is 0」（重写后的分片为空时取 `chunk[0]`），底库是漂移后的会话 853。**`format0_gate.ps1`：E1 / E2 PASS，F0–F5 无判决**：E3D 启动器退出码 5、未进命令循环，报「E3D AMS project is incomplete: missing …\format0\AvevaMarineSample\ams000\amscom」。外部工具自 10-19 已变：gen-model `scripts\e3d\run_ams_c_entrymacro.bat` SHA-256 `055656CB…` → `3C69D7F3…`；`l3_suite.exe` 由 `D:\Rust\target\release`（`755478CF…`）变为 `D:\Rust\target\debug`（`22491F67…`，`regression.ps1` 默认路径现已存在）。每轮 AMS / TES / golden 三个源目录前后不变。10-19 在 `db448d8` 上三门全 PASS（39 问、T4a–c + Q15、E1–F5） |
+| 门耗时 | 2026-11-01：tests 168.3 s、clippy 17.1 s、doc 11.1 s；TTY_Gate 271.5 s（Q13 组 210.3 s、Q14 11.5 s）；alternate 83.7 s（至 Q15 失败）；format0 7.7 s（中断）。10-19 对照：TTY_Gate 276.9 s（Q13 组 198.9 s、Q14 11.9 s）、alternate 106.9 s、format0 19.9 s |
+| 回归证据目录 | `D:\e3dio-regression\20261101-175328-645f140e`：原样 `tools/e3d/regression.ps1` full 模式，退出码 1，停在 tests 段（failed 1 超基线）。`D:\e3dio-regression\20261101-175755-0a5fa2e4`：同一脚本去掉 tests 段调用的副本（其余门槛与判决清单逐字不变；生成器 `D:\e3dio-regression\t11-make-driver.ps1`），clippy / doc / Q13–Q15 离线 / write PASS，停在 alternate（Q15 FAIL）。`D:\e3dio-regression\20261101-180541-21bff3f0`：再去掉 tests / write / alternate 的副本（`t11-make-driver2.ps1`），format0 FAIL。作废：`20261101-174802-c3e6aba7`（共享 target）。先前中断派发留下的 `task1.1-cargo-test.log` 与 `20261029-132354-69e668f8`（10-29，同样 861 / 1 / 35、停在 tests 段）、`20261029-021952-222cbc59`（AMS 库被占用，未起跑）不计入。对照全绿：`20261019-115011-7231dce6`（`db448d8`，`tty_verified=True`） |
+
+### 规则坐实状态总表（第 2、7 组）
+
+| 规则名 | 取证任务 | 坐实任务 | 状态 | Evidence_Doc 节 | 提交 | Corpus 一致数 / 总数 | 备注 |
+|---|---|---|---|---|---|---|---|
+| `spamap.branch.walk` | 2.2 | 7.1 | | | | | |
+| `spamap.branch.hngt_variants` | 2.4 | 7.2 | | | | | |
+| `spamap.branch.atta_break` | 2.3 | 7.3 | | | | | |
+| `spamap.branch.connect` | 2.10 | 7.4 | | | | | |
+| `spamap.branch.member_box` | 2.6 | 7.5 | | | | | |
+| `spamap.branch.tube_spec` | 2.7 | 7.6 | | | | | |
+| `spamap.branch.tube_box` | 2.9 | 7.7 | | | | | |
+| `spamap.branch.tube_condition` | 2.5 | 7.8 | | | | | |
+| `spamap.branch.flags` | 2.8 | 7.9 | | | | | |
+| `spamap.branch.queue` | 2.11 | 7.10 | | | | | |
+| `spamap.branch.recompute` | 2.12、2.13 | 7.11 | | | | | |
+
+### 取证门槛核查（8.1；另见 12.5）
+
+| 写侧能力 | 首个写侧提交 | 父提交 | Phase_4_Evidence_Doc | 读侧代码与 Corpus 测试 | 门问 | 记为完成的提交 |
+|---|---|---|---|---|---|---|
+
+### Built_In_AABB 成员情形（7.5，需求 3 第 6 条）
+
+| `MemberCase` | noun | 规则名 | Evidence_Doc 节 |
+|---|---|---|---|
+
+### 目录不可达（6.7、7.12、7.13）
+
+| 库 | refno | 所断属性 | 引用值 | 成因（库未挂 / 元素不存在 / 链中途断开） | 用户确认 |
+|---|---|---|---|---|---|
+
+### 成员框须调用方给出计数（6.7）
+
+| 库 | noun | 须调用方给框的 Branch_Member 数 | Branch_Member 总数 | D1 处理（维持 / 改选，需用户） |
+|---|---|---|---|---|
+
+### Probe 预判与门耗时（12.1、12.5）
+
+门用目录库：
+
+| 问号 | Probe_Element | 预判相交关系 | 余量 | 结果 |
+|---|---|---|---|---|
+
+| 提交 | TTY_Gate 总耗时 | Q16 组耗时 | alternate 5 轮 | format0 |
+|---|---|---|---|---|
+
+### 测试适配清单（9.3 等）
+
+| 测试或 Gate_Ops | 原因 | 改动 | 提交 |
+|---|---|---|---|
+
+### Golden 剔除键（1.2）
+
+录制（2026-11-01）：`src/` 为 `db448d8cc4ac2491e2f4e12caf7a422a70ea8096`，`CARGO_TARGET_DIR=target-phase4`，`powershell -NoProfile -ExecutionPolicy Bypass -File tools/golden/record.ps1 -Out tests/golden/off_compat_phase4.json -Test <tests/write_stage*.rs 全部 33 个>`（两遍，`PROPTEST_CASES` 未设）。日志 `D:\e3dio-regression\t12-golden\record2.log`，两遍全过、退出码 0：保留 117、剔除 165；再按下表末行事后剔除 1 条，入库 **116 条**。录制时工作树只多一个未跟踪文件 `tests/write_stage11_off_compat.rs`（本任务新增的批次，与金样同一提交入库），`src/` 无改动。
+
+- 样本：`D:\e3dio-fixtures\phase3` 钉板快照，录前逐个复算 SHA-256 与 `MANIFEST.tsv` 相同：`ams8000_0001` 34 177 024 B `CD926F697CC831633406463BD24C95D5A4D03397C4F114E101855A3C2C9F844A`；`ams5100_0001` 169 984 B `E333695C557F2DA4BD22B2545B38D116C1A5D7F27FC3BBC4EDB193F38078C508`；`ams251142_0001` 305 152 B `57F5076B9AB35E539C849504935867D3BB3F6D860428E9959259D907E15840E8`；`TES023` 288 768 B `CDB87F444680019E4054BC03A0AB514D5BCDA2805B719EB42D00A98B51CE3D6B`。每条金样带 `source_sha256`（116 条里 ams8000 107、ams5100 5、ams251142 2、TES023 2）。装机样本的漂移（会话 853）不影响：`DbCopy::of` 只从快照取。
+- 三种配置的专用批次（`tests/write_stage11_off_compat.rs`，各 1 条，均取 `ams8000_0001`）：「关闭」且写 Branch_Element：`off_batch_writing_a_branch_tree#0`（按 refno 取最小的、列有 ≥ 2 个无成员子元素的 BRAN：改 BRAN 的 DESC、删其一个成员、在其成员表末插一个 ATTA；断言 SPAMAP 表不变），SHA-256 `286567F5BCC411AC91F436E769103FEC53812EF433578F783DBE847289451383`；未挂目录、Recompute_Set 不含 Branch_Element（默认「要求」，新 ZONE 下插 BOX）：`unmounted_batch_without_branch_elements#0`；「已挂目录」对照（同一批次，9.5 加挂载调用后须仍等于此哈希）：`mounted_control_batch_without_branch_elements#0`。后两条 SHA-256 均为 `BEA126999B3ED35D5C2FF2096786543DB7F6417D4D20DE19DF3FA5A7FDF09A8D`，与 `write_stage8_spamap_examples::requirement_6_17_box_registers_its_exact_world_bounds#0` 相同。其余 113 条是既有 `tests/write_stage*.rs` 的批次（「关闭」、「要求」/「跳过」不含 Branch_Element、低层写原语）。既有测试里写 Branch_Element 的批次（`write_stage2_modify_delete` C、`write_stage3_merge` 的 `leaf_under(BRAN)`）都走低层原语且两遍不同（见下表），所以另加了上面这条确定的「关闭」批次。
+- 先前中断派发留下的未跟踪 `tests/golden/off_compat_phase4.json`（114 条、无 `write_stage11_*`，日志 `D:\e3dio-regression\task1.2-record.log`）未复用，已移到 `D:\e3dio-regression\t12-golden\prior-attempt-off_compat_phase4.json`。另：本次一个排队延迟的同命令录制（`D:\e3dio-regression\t12-golden\record.log`，119 条 / 剔 163）与上述录制并发跑完并先写了金样文件，随后被 `record2.log` 那次覆盖；三次录制的剔除集合只在 proptest 随机用例上不同（见末行）。
+- 核对：入库文件在不设 `E3DIO_GOLDEN_RECORD` 下对 33 个目标再跑一遍（日志 `D:\e3dio-regression\t12-golden\verify.log`）：33 个目标 125 个测试全过、0 失败、退出码 0（金样逐条比对生效：`tests/common/golden.rs` 在每个 `DbCopy` 落下时核对源样本哈希与结果哈希）。
+
+| 金样文件 | 录制提交 | 剔除的键 | 原因 | 重录 / 删去记录 |
+|---|---|---|---|---|
+| `tests/golden/off_compat_phase4.json` | `db448d8`（`src/`） | `write_stage10_bucket::property_27_holds_on_the_four_corpus_databases#0`–`#23`（record.ps1 剔 23 条，`#19` 见末行）；`write_stage10_bucket::the_counter_ends_above_every_issued_word1#0`–`#23`（24）；`write_stage8_spamap_api::the_last_valid_box_survives_a_rejected_replacement#0`–`#15`（16）；`write_stage8_spamap_cli::randomized_cli_reports_match_read_side_differences#0`–`#15`（16）；`write_stage8_spamap_merge::remint_preserves_the_latest_occupants_entries#1`–`#16`（16）；`write_stage8_spamap_model::final_geometry_matches_an_independent_box_model#1`–`#16`（16）；`write_stage8_spamap_record_item::ancestor_changes_patch_untouched_descendant_records#0`–`#15`（16）；`write_stage9_alloc::committed_index_matches_floor_model#0`–`#15`（16） | 两遍不同：proptest 每遍随机取输入（未固定种子），每例的库副本随输入而变。`remint_…#0` 与 `final_geometry_…#0` 保留：是 proptest 先重放的 `proptest-regressions/` 种子，三次录制都相同 | 首录（1.2） |
+| 同上 | 同上 | `write_stage2_modify_delete::deleting_two_leaves_removes_them_and_leaves_their_old_records_readable#0`；`write_stage3_merge::a_change_over_a_delete_is_refused_562#0`、`an_added_member_the_committed_side_deleted_is_left_out_when_merged#0`、`an_added_member_the_committed_side_re_parented_is_left_out_under_extract_flush#0`–`#1`、`re_parenting_an_element_takes_it_out_of_the_committed_owners_list#0`–`#2`（共 8） | 两遍不同：测试按 `HashMap` 迭代序选 BRAN 及其叶成员（`leaf_under` 等），每遍选到的树不同 | 首录（1.2） |
+| 同上 | 同上 | `write_stage6_cli::a_base_behind_the_newest_session_merges_and_reports_the_reminting#0`、`a_dry_run_makes_every_check_and_leaves_the_file_byte_identical#0`、`a_name_bound_earlier_in_the_file_resolves_before_the_commit#0`、`a_refused_instruction_names_itself_and_writes_nothing#0`、`an_instruction_file_is_applied_as_one_session_through_the_facade#0`、`spatial_cli_writes_given_aabb_and_reports_readable_spatial_diff#0`；`write_stage8_spamap_cli::ancestor_refusal_reports_the_instruction_that_forced_descendant_recompute#0`、`default_require_dry_run_and_commit_have_the_same_spatial_plan#0`、`deleted_ancestor_is_reported_after_merging_the_original_base#0`、`given_boxes_follow_set_move_and_last_value_without_implicitly_recomputing#0`、`missing_boxes_refuse_with_sources_and_skip_removes_old_entries#0`、`off_keeps_the_table_and_no_dictionary_keeps_compatibility#0`、`reminted_reports_use_final_refnos_and_keep_given_identity#0`；`write_stage6_spread::spread_inserts_read_back_across_many_owners#0`（共 14） | 两遍不同：会话时间未固定。`e3d-write` 提交用 `clock: None`（`src/bin/e3d-write.rs:1084`），`write_stage6_spread` 用 `SessionClock::now(0)` | 首录（1.2） |
+| 同上 | 同上 | `write_stage10_bucket::property_27_holds_on_the_four_corpus_databases#19` | record.ps1 保留了它（两遍偶然相同），录后手工删去：与其余 23 例同属随机输入的 proptest，下一遍会不同。另两次录制分别偶然保留了 `#2`（中断派发）与 `#10`、`#14`、`committed_index_matches_floor_model#13`（`record.log`），同理不可用 | 首录后删去（1.2）：同一测试已有键因「两遍不同」被剔时，删去该测试其余 `#n`（n > 0） |
+
+### 本期不做与触发条件（需求 11，13.6 定稿）
+
+| 条款 | 不做项 | 触发条件（谁 · 在哪里 · 看到什么） | 核实者 | 下一件事 | 状态 |
+|---|---|---|---|---|---|
+| 11.1 | `Transaction::delete` 删除整棵子树 | | | | |
+| 11.1 | 类型 17 逐槽三方合并与冲突 576 | | | | |
+| 11.1 | `AttrValue` 加 `TextList` | | | | |
+| 11.1 | 外部输入（含目录库，D4）改动后重算引用它的元素 | | | | |
+| 11.1 | 在 Branch_Tree 之外新增 Built_In_AABB noun | | | | |
+| 11.2 | 目录几何集（GMRE / GMSE 原语）的包围盒自算 | | | | |
+| 11.3 | 由 MDB / 系统库自动发现目录库 | | | | |
+
+### skip 清单（1.1、13.4）
+
+| 测试 | 所缺样本或环境 | 基线已有 / 本期新增 |
+|---|---|---|
+| `tests/element_version_census.rs`（1 条） | `evidence/20260826-tty-sampling/sample.tsv` | 基线已有（1.1） |
+| `tests/live_tree_sample_resolves.rs`（4 条） | `evidence/2026-08-30-tty-sampling/sample.tsv` ×3、`evidence/20260826-tty-sampling/sample.tsv` ×1 | 基线已有（1.1） |
+| `tests/refno_dbno_corpus.rs`（1 条） | `E3D_CORPUS_ROOTS` 未设 | 基线已有（1.1） |
+| `tests/sampled_elements_resolve.rs`（1 条） | `evidence/20260826-tty-sampling/sample.tsv` | 基线已有（1.1） |
+| `tests/spamap_codec_real.rs`（1 条） | `D:\e3dio-fixtures\phase3\spamap-4-20\ams8000_0001` | 基线已有（1.1） |
+| `tests/world_refno_corpus.rs`（1 条） | `E3D_CORPUS_ROOTS` 未设 | 基线已有（1.1） |
+
+### 下游检查（3.1、6.1、9.1、10.1、13.5）
+
+| 任务 | 检查内容 | Downstream_Crates | 结果 | 用户确认 |
+|---|---|---|---|---|
+
+## Task Dependency Graph
+
+```json
+{
+  "waves": [
+    { "id": 0, "tasks": ["1.1"] },
+    { "id": 1, "tasks": ["1.2"] },
+    { "id": 2, "tasks": ["2.1", "3.1"] },
+    { "id": 3, "tasks": ["2.2", "2.6", "2.9", "2.11"] },
+    { "id": 4, "tasks": ["2.3", "2.7", "2.10", "2.12"] },
+    { "id": 5, "tasks": ["2.4", "2.8", "2.13"] },
+    { "id": 6, "tasks": ["2.5"] },
+    { "id": 7, "tasks": ["3.2"] },
+    { "id": 8, "tasks": ["3.3"] },
+    { "id": 9, "tasks": ["3.4", "3.5"] },
+    { "id": 10, "tasks": ["4.1", "4.4"] },
+    { "id": 11, "tasks": ["4.2", "4.3"] },
+    { "id": 12, "tasks": ["4.5"] },
+    { "id": 13, "tasks": ["4.6", "4.7"] },
+    { "id": 14, "tasks": ["4.8", "4.10"] },
+    { "id": 15, "tasks": ["4.9"] },
+    { "id": 16, "tasks": ["5.1", "5.3"] },
+    { "id": 17, "tasks": ["5.2", "5.4"] },
+    { "id": 18, "tasks": ["5.5", "5.6"] },
+    { "id": 19, "tasks": ["5.7", "5.8"] },
+    { "id": 20, "tasks": ["5.9"] },
+    { "id": 21, "tasks": ["6.1"] },
+    { "id": 22, "tasks": ["6.2"] },
+    { "id": 23, "tasks": ["6.3", "6.6"] },
+    { "id": 24, "tasks": ["6.4", "6.5"] },
+    { "id": 25, "tasks": ["6.7"] },
+    { "id": 26, "tasks": ["7.1"] },
+    { "id": 27, "tasks": ["7.2"] },
+    { "id": 28, "tasks": ["7.3"] },
+    { "id": 29, "tasks": ["7.4"] },
+    { "id": 30, "tasks": ["7.5"] },
+    { "id": 31, "tasks": ["7.6"] },
+    { "id": 32, "tasks": ["7.7"] },
+    { "id": 33, "tasks": ["7.8"] },
+    { "id": 34, "tasks": ["7.9"] },
+    { "id": 35, "tasks": ["7.10"] },
+    { "id": 36, "tasks": ["7.11"] },
+    { "id": 37, "tasks": ["7.12"] },
+    { "id": 38, "tasks": ["7.13"] },
+    { "id": 39, "tasks": ["8.1"] },
+    { "id": 40, "tasks": ["9.1"] },
+    { "id": 41, "tasks": ["9.2"] },
+    { "id": 42, "tasks": ["9.3"] },
+    { "id": 43, "tasks": ["9.4", "9.5"] },
+    { "id": 44, "tasks": ["10.1"] },
+    { "id": 45, "tasks": ["10.2"] },
+    { "id": 46, "tasks": ["10.3"] },
+    { "id": 47, "tasks": ["10.4"] },
+    { "id": 48, "tasks": ["10.5"] },
+    { "id": 49, "tasks": ["10.6"] },
+    { "id": 50, "tasks": ["10.7", "10.8", "10.9", "10.10", "10.11"] },
+    { "id": 51, "tasks": ["11.1"] },
+    { "id": 52, "tasks": ["11.2", "11.3"] },
+    { "id": 53, "tasks": ["12.1", "12.2"] },
+    { "id": 54, "tasks": ["12.3"] },
+    { "id": 55, "tasks": ["12.4"] },
+    { "id": 56, "tasks": ["12.5"] },
+    { "id": 57, "tasks": ["12.6"] },
+    { "id": 58, "tasks": ["13.1", "13.2", "13.3"] },
+    { "id": 59, "tasks": ["13.4"] },
+    { "id": 60, "tasks": ["13.5"] },
+    { "id": 61, "tasks": ["13.6"] }
+  ]
+}
+```
