@@ -36,6 +36,27 @@ const DESVIR: &str = r"E:\reverse\e3d\shadow_e3d31_aps_all\desvir.dat";
 const ATTLIB: &str = r"E:\reverse\e3d\shadow_e3d31_aps_all\attlib.dat";
 const DESIGN_TEMPLATE_TYPE: u32 = 0x000B_0692;
 
+/// `path`'s file in the pinned snapshot
+/// ([`common::write_fixture::SNAPSHOT_DIR`], `E3DIO_WRITE_FIXTURES` when set),
+/// or `path` itself when the snapshot does not hold it.
+///
+/// A test that names a session by its comment needs the bytes that comment was
+/// written on. E3D keeps saving onto the installed samples, and the comment it
+/// wrote in October 2026 now sits on sessions a later save appended to; the
+/// snapshot is the file as the comment was written. A session named by number
+/// does not need this: a retained session's pages are never reused.
+fn pinned(path: &str) -> String {
+    let dir = std::env::var_os(common::write_fixture::SNAPSHOT_ENV)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(common::write_fixture::SNAPSHOT_DIR));
+    let candidate = dir.join(Path::new(path).file_name().expect("sample has a file name"));
+    if candidate.is_file() {
+        candidate.to_string_lossy().into_owned()
+    } else {
+        path.to_owned()
+    }
+}
+
 // ---------------------------------------------------------------- synthetic
 
 const INDEX_NOUN: u32 = 13_387_743;
@@ -614,10 +635,14 @@ fn the_largest_sample_range_streams_every_record_on_both_sides() {
 
 /// The value-level reading on a real edit: the CODEX sessions of
 /// `ams8000_0001` move one FTUB up 500 mm and back. Found by session comment
-/// rather than by number, because the file keeps growing.
+/// rather than by number, because the file keeps growing — which is also why
+/// it reads the pinned snapshot: a later save onto the installed sample
+/// appended sessions whose comments say "up 500mm" too, and those move no
+/// FTUB.
 #[test]
 fn a_moved_ftub_reads_as_a_500mm_change_in_pos() {
-    if common::missing(&[AMS8000, DESVIR, ATTLIB]) {
+    let db = pinned(AMS8000);
+    if common::missing(&[db.as_str(), DESVIR, ATTLIB]) {
         return;
     }
     let attlib = e3d_attlib::AttlibData::parse_file(ATTLIB).unwrap();
@@ -625,14 +650,14 @@ fn a_moved_ftub_reads_as_a_500mm_change_in_pos() {
         e3d_io::record::template::TemplateProvider::open(DESVIR, Some(DESIGN_TEMPLATE_TYPE))
             .unwrap();
 
-    let mut view = DbView::open_at_with_cache(AMS8000, SessionSelector::Latest, 16_384).unwrap();
+    let mut view = DbView::open_at_with_cache(&db, SessionSelector::Latest, 16_384).unwrap();
     let chain = view.walk_sessions().unwrap();
     let Some(up) = chain
         .iter()
         .find(|s| s.comment.contains("up 500mm"))
         .cloned()
     else {
-        println!("{AMS8000}: no 'up 500mm' session on the chain; nothing to check");
+        println!("{db}: no 'up 500mm' session on the chain; nothing to check");
         return;
     };
     let Some(before) = up
