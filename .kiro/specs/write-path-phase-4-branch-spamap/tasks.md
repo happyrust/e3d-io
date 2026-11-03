@@ -25,7 +25,7 @@
     - 核对需求所记基线：864 passed / 1 failed / 35 ignored（其中 861 passed 属纯 `db448d8` 源码）、样本 skip 提示 9 条、clippy 63、`cargo doc` 26；TTY_Gate 39 问 PASS，`alternate_write_gate.ps1` 的 T4a–T4c PASS 而 Q15 FAIL（`index_cow` 越界，排在 W1 之后修），`format0_gate.ps1` PASS
     - 把 HEAD、各计数、skip 清单、门耗时与回归证据目录记入 Spec_Ledger「基线数字」；数字与需求不符时先记实测值并报告用户，不改阈值
     - _Requirements: 10.1, 10.2, 9.10_
-  - [-] 1.2 录 `tests/golden/off_compat_phase4.json`
+  - [x] 1.2 录 `tests/golden/off_compat_phase4.json`
     - 用 `tools/golden/record.ps1` 在 `db448d8` 上录 `tests/write_stage*.rs` 的批次（固定 `SessionRequest.clock` 与预铸 refno），覆盖三种配置：Spatial_Policy「关闭」（含 Branch_Element 写入的批次）、未挂目录且 Recompute_Set 不含 Branch_Element、同一批次留作「已挂目录」对照
     - 样本取 `D:\e3dio-fixtures\phase3` 的钉板快照；金样每条存源样本 SHA-256；两遍不同的键剔除并记入 Spec_Ledger「Golden 剔除键」
     - 金样入库的提交不改任何 `src/`
@@ -493,6 +493,19 @@
 | 与快照的关系 | `phase3` 是钉住的快照目录，在其中新增一个样本（`snapshot.ps1` 钉新样本）属添加，不算漂移；`ams000` / `TES000` 是 live 根，清单外的文件一律算漂移 |
 | 门禁前置 | 任何回归或门禁运行前先跑一次（`services.yaml` 的 `check-samples`；`init.sh` 第 4 步已接）。有差异即停、记台账、交回 orchestrator，**不自行覆盖样本、不改清单** |
 | 交稿前复跑 | 本 feature 收尾时跑了两轮 `cargo test --no-fail-fast`（未设 `PROPTEST_CASES`），各 144 行 `test result`（143 个 `Running` + Doc-tests 1）。**隔离目录 `target-phase4`：864 / 1 / 35，退出码 101 —— 与台账完全一致。** 共享 `D:\Rust\target`：**868 / 1 / 35**，多 4 条 passed，正是台账「测量环境」记的串包（共享目录被同版本 worktree 覆盖产物）。结论：以隔离目录的 864 为准，共享目录不能用来数 passed。唯一失败两轮相同：`session_diff_real::a_moved_ftub_reads_as_a_500mm_change_in_pos`（`tests/session_diff_real.rs:674`，「sessions 712 -> 713 move one FTUB」left 0 / right 1），是基线已知失败，留给 `baseline-golden-and-test-fix`。clippy 63（按 `Get-RegressionWarnings` 的去重口径）、doc 26，均与阈值相同，阈值未改 |
+
+### 1.2 入库与失败测试修复（VAL-BASE-004、VAL-BASE-005）
+
+| 项 | 值 |
+|---|---|
+| 金样提交 | `8e30e0e`（`test(baseline): 1.2 Off 金样与三种配置的专用批次入库`）：只含 `tests/golden/off_compat_phase4.json`（116 条 / 37 047 B）与 `tests/write_stage11_off_compat.rs`（3 个测试）。`git show --name-only` 只有这两个路径，`src/` 零改动 |
+| 金样内容 | `recorded_on=db448d8cc4ac2491e2f4e12caf7a422a70ea8096`、`uncommitted_changes_under_src_or_tests=false`、`tests` 33 个目标、`entries` 116 条。`samples` 四个快照文件的 `len`/`sha256`：`ams8000_0001` 34 177 024 / `CD926F69…`、`ams5100_0001` 169 984 / `E333695C…`、`ams251142_0001` 305 152 / `57F5076B…`、`TES023` 288 768 / `CDB87F44…`。逐条核对：116 条的 `source` 都在 `samples` 里，且 `source_sha256` 与 `samples.<source>.sha256` **全部相等**（不一致 0 条） |
+| 三种配置 | `cargo test --test write_stage11_off_compat` 3 passed / 0 failed：`off_batch_writing_a_branch_tree`、`unmounted_batch_without_branch_elements`、`mounted_control_batch_without_branch_elements`。金样比对在 `DbCopy` 落下时生效（`tests/common/golden.rs`），三条都通过即源样本哈希与结果哈希都对上 |
+| 失败测试修复 | 提交 `f5febe0`（`test(baseline): 1.2 session_diff_real 改读 phase3 钉住快照`）：只改 `tests/session_diff_real.rs`。新增 `pinned()`，优先取 `D:\e3dio-fixtures\phase3\<文件名>`（`E3DIO_WRITE_FIXTURES` 覆盖），缺失才回落装机路径；`a_moved_ftub_reads_as_a_500mm_change_in_pos` 用它打开库。只此一个测试改，按会话号定位的测试不动——保留会话的页不会被重用 |
+| 修复原因 | 该测试按会话注释 `up 500mm` 定位。装机样本 `ams8000_0001` 在 2026-10-29 之后被 E3D 追加会话（最新 853），新会话注释同样命中，`find` 取到的是新会话对，那一对不动 FTUB（`sessions 712 -> 713 move one FTUB`，left 0 / right 1）。快照的最新会话是 650，`up 500mm` 唯一 |
+| 复跑 | `cargo test --test session_diff_real`：13 passed / 0 failed / 1 ignored（原 12 / 1 / 1）。`cargo test --no-fail-fast`（`target-phase4`）：**865 passed / 0 failed / 35 ignored / skip_messages 9**，144 行 `test result`。`failed` 归零，`ignored` 仍 35、`skip_messages` 仍 9，未恶化。skip 清单与 1.1 记的 9 条一致 |
+| 其它检查 | `cargo clippy --all-targets` 按 `Get-RegressionWarnings` 去重口径 **63**（与阈值相同）；`cargo fmt --check` 对 `tests/session_diff_real.rs` 无 diff（仓库既有大量未格式化文件，本 feature 未触碰） |
+| 样本 | 两次复跑前后 `tools/mission/check-samples.ps1` 均退出 0：574 文件哈希一致，无漂移 |
 
 ### 夹具清单核查（1.2 前置）
 
