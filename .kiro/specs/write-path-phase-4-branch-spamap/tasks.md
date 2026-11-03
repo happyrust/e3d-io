@@ -481,6 +481,33 @@
 | 门耗时 | tests 466.9 s（含 `PROPTEST_CASES=100` 的库副本性质）、clippy 0.6 s、doc 0.6 s、q13 / q14 / q15 离线各 0.6 s、TTY_Gate 263.3 s（`TIME q13_seconds=218.9`、`TIME Q14_seconds=11.3`）、alternate 83.8 s（至 Q15 失败）、format0 19.8 s |
 | 回归证据目录 | `D:\e3dio-tmp\regression\20261103-103710-1c245d02`：本轮九段实测（`results.json` / `summary.md` / 九段日志 / `evidence\` 下的门禁原始日志 / `ams|tes|golden-before|after.json`）。驱动是独立进程跑的一份**只改「失败后继续跑」的测量副本** `D:\e3dio-tmp\driver\regression-nine.ps1`：`$crate` 固定指向本树，判据与阈值逐字照抄，失败只记进 `results.json` 的 `errors` 而不中断后续段；仓库内 `tools/e3d/regression.ps1` 未改。同日另两轮：`20261103-101442-a564964e`（原样 `tools/e3d/regression.ps1` full，退出码 1，停在 tests 段，864 / 1 / 35）、`20261103-102056-5d12bd20`（九段驱动首轮，format0 因缺 `launch_detached.ps1` FAIL；补导出后单独重跑 format0 得 E1–F5 全 PASS，见 `D:\e3dio-tmp\f0check`）。作废：`20261101-174802-c3e6aba7`（共享 target）。对照全绿：`20261019-115011-7231dce6`（`db448d8`，`tty_verified=True`） |
 
+### 样本冻结与漂移守卫（1.1）
+
+| 项 | 值 |
+|---|---|
+| 清单 | `tools/mission/sample-freeze.json`（2026-11-03T09:53:36 录制，`count=574`、`errors=[]`）：`ams000` 452、`TES000` 117、`e3dio-fixtures\phase3` 5，合计 5.42 GB。逐条记 `path` / `size` / `sha256` / `last_write` |
+| 守卫 | `tools/mission/check-samples.ps1`。按清单逐文件比长度与 SHA-256，并走三棵根目录查清单外的文件。退出码：0 一致；1 有漂移（MISSING / SIZE / SHA256 / MTIME / EXTRA，逐条打印）；2 清单读不了或自相矛盾 |
+| 实测 | 全量 574 文件 **7.0 s**；`-Quick`（只比长度与最后写时间）**0.6 s**。2026-11-03 跑三次（开工、改 `snapshot.ps1` 前后）均退出 0 |
+| 漂移自检 | `tools/mission/check-samples.selfcheck.ps1` 26 条断言：同长度翻一个字节报 `SHA256`、截短报 `SIZE`、删文件报 `MISSING`、live 根下多文件报 `EXTRA`、钉住的快照目录多文件只报 `UNPINNED` 通知（退出 0）、`-RootMap` 指向副本时按副本判定且不误报原根、清单 `count` 与条目数不符退 2、清单缺字段退 2、清单不存在退 2、跑一遍后样本逐字节不变、真清单跑通。改在临时目录里的合成样本上做，不动真样本 |
+| `-RootMap` | 把某棵冻结根改指向别处的副本，用来在副本上验守卫会报错，而不必先改真样本 |
+| 与快照的关系 | `phase3` 是钉住的快照目录，在其中新增一个样本（`snapshot.ps1` 钉新样本）属添加，不算漂移；`ams000` / `TES000` 是 live 根，清单外的文件一律算漂移 |
+| 门禁前置 | 任何回归或门禁运行前先跑一次（`services.yaml` 的 `check-samples`；`init.sh` 第 4 步已接）。有差异即停、记台账、交回 orchestrator，**不自行覆盖样本、不改清单** |
+
+### 夹具清单核查（1.2 前置）
+
+| 项 | 实测 |
+|---|---|
+| `snapshot.ps1` 的样本清单 | 原 4 个（`ams8000_0001`、`ams5100_0001`、`ams251142_0001`、`TES023`），现 5 个：补入 `ams7999_0001`（219 个有 Head_Entry 的 BRAN、HANG 241）。清单即写侧测试可用的全部样本 |
+| 写侧测试的复制点 | 全部 33 个 `tests/write_stage*.rs` 只经 `DbCopy::of`（`tests/common/write_fixture.rs:83`）复制，源由 `copy_source` 决定：`D:\e3dio-fixtures\phase3\<文件名>` 在则用快照，否则回落 live。`DbCopy::of` 的实参只有 `AMS8000` / `AMS5100` / `AMS251142` / `TES023` 与 `write_stage10_bucket` 的 `CORPUS[db]`（同四个） |
+| `ams7999_0001` 的现状 | 目前只被读侧 `tests/common/corpus.rs` 的 `CORPUS` 与 `tests/element_name_real.rs` 引用，写侧 33 个目标尚无一个复制它。清单先补齐，写侧用到它时（W1 起的 HANG 241 个用例）才不会回落 live |
+| 审计工具 | `tools/mission/audit-fixtures.ps1`：每个写侧目标单独跑一次（`TMP`/`TEMP` 指向空目录，`PROPTEST_CASES=8`），用 `System.IO.FileSystemWatcher` 记录所有 Created / Changed / Deleted，按 `e3d-io-write-*` 临时目录分组，报每个目录里出现的「项目文件名」（与 `ams000` / `TES000` 下任一文件同名者）。一个目录出现两个项目文件、或测试跑完留下副本、或目标失败，都以退出码 1 结束 |
+| 实测：一次复制几个文件 | 33 个目标全部退出 0。**每个临时目录里的项目文件数最多 1**，无一个目录出现第二个 db 文件；也无 `amssys`、`amsdflts`、`_runs` 影子根等整棵项目树的成员。目录里另有测试自己写的 `.ops.json` / `.report.json`（`write_stage6_cli` 单目录最多 53 个文件，`write_stage8_spamap_cli` 最多 3 个），不是项目文件 |
+| 实测：跑完不留副本 | 33 个目标跑完后临时根下只剩日志，无残留副本（`TempDir` 的 `Drop` 生效） |
+| 实测：复制过的库 | 27 个复制目标里 `ams8000_0001` 出现在全部 27 个；`ams5100_0001` 见 `write_stage1_empty_session`、`write_stage10_bucket`；`ams251142_0001` 见 `write_stage2_tables`、`write_stage10_bucket`；`TES023` 见 `write_stage5_text`、`write_stage10_bucket`。`write_stage4_set_attribute`、`write_stage7_gate`、`write_stage8_spamap_pages`、`write_stage9_alloc_fast`、`write_stage9_alloc_real`、`write_stage10_s6b_gate` 不复制 |
+| 全项目树复制只在门禁脚本里 | `tools/e3d/write_gate.ps1:92`、`alternate_write_gate.ps1:105`、`format0_gate.ps1:121`、`gui_gate_prepare.ps1:64`、`spamap_probe.ps1:139`、`s6b_probe.ps1:145`、`allocation_probe.ps1:18` 的 `robocopy /E` 是既有设计，spec 规定「只跑、不改」，本次未动 |
+| 读侧 | `tests/spamap_census_real.rs:37` 只 `fs::copy` 单个库（`copy_source(AMS251142)`）进自己的临时输入目录；其余读侧测试直接读 live 样本，不复制 |
+| `ams7999_0001` 的钉板 | 只加进 `snapshot.ps1` 的清单，**本次未执行钉板**：钉它会给 `phase3` 增加第 6 个文件，与 574 文件的冻结清单不符。实际钉板随 1.2 重录金样时一并做（`snapshot.ps1` 不带 `-Refresh` 只补缺的那个，不会重钉 `ams8000_0001` 的 34 177 024 字节） |
+
 ### 规则坐实状态总表（第 2、7 组）
 
 | 规则名 | 取证任务 | 坐实任务 | 状态 | Evidence_Doc 节 | 提交 | Corpus 一致数 / 总数 | 备注 |

@@ -25,9 +25,15 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Every sample the write tests call DbCopy::of with.
+# Every sample the write tests call DbCopy::of with. The five the phase-4
+# fixture list names: ams8000_0001 (the main write fixture), ams7999_0001 (the
+# 219 BRAN with a Head_Entry, and HANG), ams5100_0001 (dictionary), the
+# type-17 cable-tray database ams251142_0001, and TES023 (FORMAT 0).
+# ams7999_0001 is the one the list used to lack: a test copying it fell back
+# to the live file, which E3D keeps saving onto.
 $samples = @(
     'D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001',
+    'D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7999_0001',
     'D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5100_0001',
     'D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams251142_0001',
     'D:\AVEVA\Projects\E3D3.1\TEST\TES000\TES023'
