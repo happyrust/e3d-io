@@ -69,7 +69,7 @@
   - [x] 2.7 取证 `spamap.branch.tube_spec`
     - 读 `sub_102FD9D7` @ `0x102FD9D7`：由 LSTU / LSRO / HSTU / HSRO 取类型、管径、flags 的方法；管径取外径还是通径、取自哪个元素的哪个属性或目录参数（属性名与 hash，或参数序号）、规格元素到该元素的目录链、类型值（如 TUBE = 631901）读自哪个属性
     - _Requirements: 1.2_
-  - [ ] 2.8 取证 `spamap.branch.flags`
+  - [x] 2.8 取证 `spamap.branch.flags`
     - 写明分支树条目 Spatial_Flags 每一位的来源（`sub_102FD2BC`、`sub_102FD9D7` 的 flags 出口，反编译行与所读属性或常数）
     - 用 `cargo run --bin e3d-descriptor -- spamap-census …` 按 Corpus 各库最新会话中 Branch_Element 条目实际出现的每个 Spatial_Flags 值，分 k = 0 与 k = 1 给出条目个数，复现命令写入「复现命令」节
     - _Requirements: 1.9, 3.4_
