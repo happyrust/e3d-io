@@ -7,7 +7,7 @@
 > 按 `.kiro/specs/write-path-phase-4-branch-spamap/requirements.md` 需求 1 第 3、4、10–14 条与 `tools/ida/EVIDENCE_TEMPLATE.md` 写；交稿前跑
 > `powershell -NoProfile -File tools/ida/check_evidence.ps1 docs/evidence/2026-11-04-spamap-branch-tube.md`。
 > 接 `docs/evidence/2026-10-03-spamap-branch-entries.md`（`sub_102FECE3`、`sub_102FE6A2`、`sub_1025B49F` 在那里标为未读）。
-> `spamap.branch.tube_box` 节已由 2.9 读完（源码一级，Corpus 核对待 6.7 回填）；`spamap.branch.connect` 节仍为骨架，待 2.10。
+> `spamap.branch.tube_box` 节已由 2.9 读完、`spamap.branch.connect` 节已由 2.10 读完（均源码一级，Corpus 核对待 6.7 回填）。
 
 ## 环境
 
@@ -69,9 +69,32 @@
 - Core_IDB：`0x55FB004`（MBXCIR）4；`0x55FACE8`（MBXBOX）1；`0x526D674`（ORIMAT）2；`0x526B824`（VDIFF）36；`0x5263998`（VCOPY）29；`0x526B724`（MVMULT）25；`0x526C67C`（CONCAT）11；`0x526C5B8`（MUNIT）17；`0x526BC90`（MMULT）6；`0x526C17C`（VNORM）43；`0x526D458`（VCROSS）37；`0x526AF24`（VUNIT）13；`0x526D390`（VLEN）22。
 - `sub_102FECE3`、`sub_102FE6A2` 的被调方核对已在本文 2.1 轮表中（各 2 条），本轮直接引用。
 
+### 本轮（2.10，`spamap.branch.connect`）
+
+2.10 为单独一轮：首条调用前、末条调用后对 Core_IDB 与 Core3D_IDB 各跑一次 `ib.ps1 env`（本轮复现命令第 1、2 条与末 2 条），输出抄入下表。两个 IDB 首末 SHA-256 相同，本轮有效（需求 1 第 11 条），且与本文 2.1 轮、2.9 轮及第三期 `2026-10-03-spamap-branch-entries.md` 所记相同（只经 IB_Wrapper 的一轮只读取证不改 E3D_IDB）。本机执行策略禁止运行脚本，本轮各命令在进程级 `PSExecutionPolicyPreference = Bypass` 下执行，命令本身与「复现命令」一致。沿用 bridge 上已打开这两个 IDB 的实例，未另起实例，未改名、加注释、改类型或保存 IDB。
+
+| 项 | 值 |
+|---|---|
+| Core_IDB | `D:\ida_scratch\plant3\core.dll.i64` |
+| Core_IDB SHA-256（首条调用前） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+| Core3D_IDB | `D:\ida_scratch\plant3\Core3D.dll.i64` |
+| Core3D_IDB SHA-256（首条调用前） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| IDA 版本 | 9.2（两个实例相同） |
+| HEAD（本轮开始） | `838f9dc6a84885d4a0b14eb637e3e164d42ee35b` |
+| Core3D_IDB SHA-256（末条调用后） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| Core_IDB SHA-256（末条调用后） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+
+本轮首条 env：Core 于 19:53:55、Core3D 于 19:53:56（均 exit 0）；全部读在其后，末条 env：Core3D 于 20:09:43、Core 于 20:09:44（均 exit 0）。两个 IDB 的首末哈希逐字相同，与 2.1、2.9 轮一致。本轮开始时 HEAD = `838f9dc6a84885d4a0b14eb637e3e164d42ee35b`（本文档 2.9 节所在提交 `7e8b401` 的后继）；交稿时若因并发子代理前移，不影响本轮有效性（只有 IDB 哈希变化才使本轮失效）。本轮无 `ib.ps1` 超时。
+
+本轮新引用地址的交叉引用核对（`check_xrefs.ps1`，本轮复现命令相应条），全部 PASS（`helper = sql`，complete）：
+
+- Core3D_IDB 子例程：`sub_108C7410`（量一 HDSHAP 比较）11；`sub_108C5EE0`（量一端形状比较）2；`sub_10026DF2`（`DUCOK`，量六）3；`TOLS`（`0x1024F05E`）1；`sub_1024F8C3`（`TOLINI`，`0x1024F8C3`）2。
+- Core3D_IDB `__imp_` 跳板：`CNOMBO`（`0x108E998A`）72；`VDIFF`（`0x108E9702`）230；`VCOPY`（`0x108E9744`）650；`VNORM`（`0x108E9714`）179；`VCROSS`（`0x108E973E`）136；`VLEN`（`0x108E989A`）135；`VDOT`（`0x108E9750`）159；`DGETI`（`0x108E96E4`）2858；`DGETF`（`0x108E96EA`）2712。
+- `sub_1025B49F` @ `0x1025B49F` 的调用方核对（7 = 7）已在本文 2.1 轮表中，本轮直接引用。
+
 ## 结论
 
-`spamap.branch.tube_box` 已由 2.9 读完（下）；`spamap.branch.connect` 仍为骨架，待 2.10。每节取证后按模板填 Corpus 核对（6.7 用候选跑出后回填）。
+`spamap.branch.tube_box` 已由 2.9 读完、`spamap.branch.connect` 已由 2.10 读完（下，均源码一级）。每节取证后按模板填 Corpus 核对（6.7 用候选跑出后回填）。
 
 ### `spamap.branch.tube_box`
 
@@ -139,11 +162,52 @@
 
 ### `spamap.branch.connect`
 
-- 状态：待取证（任务 2.10）
-- 例程：`sub_1025B49F` @ `0x1025B49F`（Core3D_IDB；7 处调用方）
-- 须写出（需求 1 第 4 条）：比较的每个量（端点距离、方向、通径或其他）；每个量的阈值（十进制值与单位 mm / mm² / 无量纲）、运算符；各比较之间是且还是或
-- Corpus 核对：待 6.7 回填
-- 未坐实时另写：所作假设；须用到它的输入类别；反例见「反例」
+- 状态：源码已读完——`sub_1025B49F`（`build/LIMPOK`）连通判定的每个比较量、阈值、运算符与「且 / 或」关系全部读出、可下结论；最终坐实 / 未坐实待 6.7 Corpus 核对回填（需求 1 第 13 条）。本节只坐实 LIMPOK 如何用两端点的位置 / 方向 / 通径与规格判连通；两端点、通径、规格、POSF / ORIF 标志本身的取法见 2.6（`spamap.branch.member_box`，`sub_102FD2BC` 与 `POFLG`）、2.7（`spamap.branch.tube_spec`）。
+- 例程：`sub_1025B49F`（`build/LIMPOK`）@ `0x1025B49F`（Core3D_IDB；7 处调用方，xref 见「环境」节 2.1 轮）；行为所在：LIMPOK n = 42–99（全函数）。连通判定的全部算术与比较都在本函数内；向量运算 `VDIFF` / `VCOPY` / `VNORM` / `VCROSS` / `VLEN` / `VDOT`、名义通径换算 `CNOMBO`、属性读取 `DGETI` / `DGETF` 经 Core3D 同名 `__imp_` 跳板转调 core.dll（跳板地址见「环境」节）。谓词 `sub_108C7410` @ `0x108C7410`、`sub_108C5EE0` @ `0x108C5EE0`（端形状 / 规格一致）与 `sub_10026DF2`（`desgetattlib/DUCOK`）@ `0x10026DF2`（管件规格有效）均在 Core3D_IDB。两个方向阈值 `0x10F84BA0`、`0x10F84BA8` 为 Core3D 运行期全局，默认由 `sub_1024F8C3`（`build/TOLINI`）@ `0x1024F8C3` 写入，可由 `TOLS`（`build/TOLS`）@ `0x1024F05E` 运行期改写。
+
+**MPBXBR 两处调用点与实参**：`sub_1025B49F` 的 11 个入参（反汇编 `ebx+8` … `ebx+30h`）依次为 `a2` = 当前点世界位置、`a3` = 当前点世界方向、`a4` = 当前点通径、`a5` = 当前点位置有效标志、`a6` = 当前点方向有效标志、`a7` = 「上一点」世界位置、`a8` = 上一点方向、`a9` = 上一点通径、`a10` = 上一点位置标志、`a11` = 上一点方向标志、`a12` = 连通输出（写回 `*a12`）。
+
+- 成员段：MPBXBR n = 165 `sub_1025B49F(&v57, &v54, &v37, &v21, &v22, v50, v49, &v36, &v12, &v13, &v27)`，调用指令 @ `0x102FC9D2`。`v57` / `v54` / `v37` = 当前成员 LEAV 端世界位置 / 方向 / 通径（`sub_102FD2BC`，2.6）；`v21` / `v22` = 当前点 POSF（722860）/ ORIF（774699）（`POFLG`，2.6 n = 113）；`v50` / `v49` / `v36` = 「上一点」世界位置 / 方向 / 通径；`v12` / `v13` = 上一点 POSF / ORIF（成员迭代末 n = 215–216 把 `v12 = v21`、`v13 = v22` 顺延）。输出写 `v27`；`(返回值 & 1) == 0` 时 MPBXBR 置 `v27 = 0`（n = 166–167）。
+- 头管段：MPBXBR n = 244 `sub_1025B49F(&v59, &v54, &v37, &v21, &v22, v50, v49, &v36, &v12, &v13, &v27)`，调用指令 @ `0x102FCF23`。`v59` = 头点世界位置（n = 240 `TRAVEC`，HPOS 916793）、`v54` = 头向（n = 237 `MVMULT`，HDIR 892412）、`v37` = 头通径（n = 238 `DGETR`，HBOR 896732）；此处位置 / 方向标志取 `v21` = `v22` = LHEA（554997，n = 241–242 `DGETL`）；上一点量同成员段。
+- 另 5 处调用方（本轮 `funcs` 查得）：`sub_101EA4DB` @ `0x101EA4DB`、`sub_103D15BA` @ `0x103D15BA`、`sub_103D1B8E` @ `0x103D1B8E`、`PDMS_TubiElement::isOrthogonal` @ `0x10665960`、`PDMS_HVACTubiElement::isOrthogonal` @ `0x10681A80`，都把 LIMPOK 当「两 P 点可否相接」判据，语义同此，不展开。
+
+**前置（三标志之「且」，LIMPOK n = 46–47，指令 @ `0x1025B4FD`–`0x1025B52F`）**：`v14 = *a5 & *a10`（当前与上一点的位置标志按位且）；进入判定要求 `(v14 & 1) ≠ 0`、`(*a6 & 1) ≠ 0`、`(*a11 & 1) ≠ 0`——即两端点的位置标志、方向标志四个逻辑全为真；任一假则 `*a12 = 0`。函数返回值即 `v14`。
+
+**量一　名义通径 / 规格一致（内部为「或」，LIMPOK n = 49–60）**：
+
+- `CNOMBO(a4, &c1, &k)`、`CNOMBO(a9, &c2, &k)` 把两端通径换算为名义通径 `c1`、`c2`（`k` = `0x10B260CC` 处常数 531805，CNOMBO 的换算选择子）。比较 `fabs(c1 − c2) < 0.005`：运算符 `<`，阈值 0.005（`0x10B260A8` = `0x3F747AE147AE147B`；`andpd` fabs 掩码 `0x10B25F60` 低 qword = `0x7FFFFFFFFFFFFFFF`），单位为名义通径（mm）。
+- 或 `v13`：`v13 = (sub_108C7410 & 1) ∧ (sub_108C5EE0 & 1)`（n = 49–57）。先 `DGETI(TYPE 642215)`（`0x10B260C4`）、`DGETF(REF 535968)`（`0x10B260C8`）取当前库游标元素引用，`sub_108C7410` 比较 `ATT_HDSHAP` 头形状串、`sub_108C5EE0` 比较端形状串与端尺寸（`ATT_LEASHA` / `ATT_ARRSHA` / `ATT_TDSHAP` 及 `ATT_LEAWID` / `ATT_LEAHEI` 等）；两谓词皆真即两端规格 / 形状 / 尺寸相同。
+- 本量即「名义通径差 < 0.005 mm **或** 两端规格相同」；二者居一才继续，否则 `*a12 = 0`。
+
+**量二　段方向可归一（LIMPOK n = 62–65）**：`VDIFF(&seg, a7, a2)` 得段向量 `seg = pos_prev − pos_cur`，`VCOPY` + `VNORM` 归一为单位向量 `u`；`VNORM` 退化状态须为 0（`if (!v18)`，指令 @ `0x1025B684`）才继续——两端点不重合、段非零长。无数值阈值。
+
+**量三　方向夹角（两比较之「且」，LIMPOK n = 67–73）**：`s1 = |u × a3|`、`s2 = |u × a8|`（`VCROSS` + `VLEN`；`a3`、`a8` 为单位方向向量——P 点方向经纯旋转 `MVMULT` 变换、保持单位长——故 `s1`、`s2` = 段向量与该端方向夹角的正弦）。比较 `s1 < T_ang` **且** `s2 < T_ang`：运算符均 `<`，阈值 `T_ang` = `0x10F84BA0`（无量纲，正弦值）。`T_ang` 默认 0.001（`0x3F50624DD2F1A9FC`，`TOLINI` 写入，约合夹角 0.057°）；`TOLS` case 4 改为 `sin(角度 · π/180)`、case 5 改为 `sin(atan(梯度))`，运行期可配。
+
+**量四　垂距（两比较之「且」，LIMPOK n = 75–78）**：`segLen = |seg|`（`VLEN`），`d1 = s1 · segLen`、`d2 = s2 · segLen`（上一点相对当前点方向线的垂直偏移）。比较 `d1 < T_dist` **且** `d2 < T_dist`：运算符均 `<`，阈值 `T_dist` = `0x10F84BA8`（距离，mm），默认 1.0 mm（`0x3FF0000000000000`，`TOLINI` 写入）；`TOLS` case 3 运行期可改（经 `USDISP` 单位换算）。（两端点本身的间距不在 LIMPOK 内设阈——「距离平方 ≥ 1 mm²」由 MPBXBR 调用前 n = 152 以 `0x10B2FDD8` = 1.0 判，见 walk / 2.5。）
+
+**量五　方向指向（两比较之「且」，LIMPOK n = 80–82）**：`p1 = u · a3`、`p2 = u · a8`（`VDOT`）。比较 `p1 ≥ 0.0` **且** `p2 ≤ 0.0`：运算符 `≥` / `≤`，阈值 0.0（无量纲，`pxor` 立即 0）——段向量指向「上一点」，要求当前端方向与之同向、上一点端方向与之反向，即两 P 点首尾相接。
+
+**量六　规格有效（两比较之「且」，LIMPOK n = 84–89）**：`sub_10026DF2`（`DUCOK`）连调两次，两次都须 `& 1` 为真才 `*a12 = −1`（连通）。`DUCOK` 读当前库游标元素的管件 / 风管规格（`DGETF` / `DGETI` + `GATREQ` / `LREQ`，见 `0x10026DF2` 反编译）校验通径档一致。
+
+**总式**：`*a12 = −1`（连通）⟺ 前置（两位置标志 ∧ 两方向标志）∧ 量一（通径差 < 0.005 ∨ 规格相同）∧ 量二（段可归一）∧ 量三（两正弦 < `T_ang`）∧ 量四（两垂距 < `T_dist`）∧ 量五（`p1 ≥ 0 ∧ p2 ≤ 0`）∧ 量六（两次 `DUCOK` 真）。各量之间皆「且」，仅量一内部为「或」。
+
+**浮点宽度**：双精度。本函数浮点指令只有标量双（`movsd` / `subsd` / `mulsd` / `comisd`）与作用于符号位掩码的 `andpd`（fabs）；`VLEN` 结果经 x87 `fstp`（64 位 real）落回 double。无单精度（无 `movss` / `addss`）。
+
+**常数**（十进制 / 原始字面量 / 出处）：
+
+| 常数 | 十进制 | 字面量 | 出处 |
+|---|---|---|---|
+| 名义通径差阈值 | 0.005 | `qword_10B260A8`（`0x3F747AE147AE147B`）| LIMPOK n = 60 |
+| fabs 掩码 | — | `xmmword_10B25F60` 低 qword `0x7FFFFFFFFFFFFFFF` | LIMPOK n = 60 |
+| 方向正弦阈值 `T_ang`（默认）| 0.001 | `qword_10F84BA0` = `0x3F50624DD2F1A9FC` | LIMPOK n = 73；`TOLINI` @ `0x1024F8C3` |
+| 垂距阈值 `T_dist`（默认）| 1.0 | `qword_10F84BA8` = `0x3FF0000000000000` | LIMPOK n = 78；`TOLINI` @ `0x1024F8C3` |
+| 方向点积阈值 | 0.0 | `pxor`（立即 0）| LIMPOK n = 82 |
+| 角度→弧度（`TOLS` case 4）| π/180 | `0.0174532925199433` | `TOLS` @ `0x1024F05E` |
+| CNOMBO 选择子 | 531805 | `0x10B260CC` | LIMPOK n = 58–59 |
+
+- Corpus 核对：待 6.7 回填（本任务不跑 Corpus）。
+- 依赖与范围：输入——两端点世界位置 / 方向 / 通径与位置 / 方向标志来自 `sub_102FD2BC`（2.6）与 `POFLG`；头端来自 MPBXBR n = 235–242 的 HPOS / HDIR / HBOR / LHEA；量一的规格一致与量六的 `DUCOK` 读当前库游标元素（目录件 / 管件规格）。`T_ang` / `T_dist` 为运行期全局：本轮读到的是 `TOLINI` 默认（0.001 无量纲 / 1.0 mm），E3D 会话若跑过 `TOLERANCE`（`TOLS`）命令则为改后值——属会话输入，6.7 Corpus 核对须用会话实际容差。本节结论与 Corpus 中 E3D 写的 Branch_Element 条目是否逐字相符待 6.7 回填；不符则按需求 1 第 13 条改记未坐实，并列不符个数与至少 1 个 refno。
+- 未坐实子项（不影响 1.4 的比较量 / 阈值 / 运算符 / 且或结论）：① `DUCOK`（`sub_10026DF2`）在两次调用间无 DB 导航却连调两次，是否各校验不同元素本轮未单独坐实（合取「两次都须真」不受影响）；② `CNOMBO` 内部换算与选择子 531805 的符号名本轮未展开（名义通径单位按 mm 计，与各处通径一致），其换算细节不影响「通径差 < 0.005 或规格相同」。
 
 ## 复现命令
 
@@ -221,6 +285,45 @@ powershell -NoProfile -File tools/ida/ib.ps1 env
 ```
 
 读 `0x10B2FDD0`、`0x5DB4E80` 的 `(lo, hi)` = `(0, 0x3FE00000)`，拼成 double 0.5；`0x5DB4EA0` = `(0, 0x3FF00000)` = 1.0；`0x5DB4E70` 低 qword = 0x7FFFFFFFFFFFFFFF（fabs 掩码）。浮点普查两条只返回标量双与作用于掩码的 `andpd` / `xorpd`，无单精度。
+
+### 本轮（2.10，`spamap.branch.connect`）命令
+
+在仓库根执行。第 1、2 条为本轮首条调用前的 `env`，末 2 条为末条调用后的 `env`；中间为连通判定函数 `sub_1025B49F` 及其两处调用点（`MPBXBR` 成员段 / 头管段）、谓词与容差写入例程的反编译、反汇编、常数读取与新引用地址的交叉引用核对。
+
+```powershell
+powershell -NoProfile -File tools/ida/ib.ps1 env
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT name, printf('0x%X', start_ea) AS ea, printf('0x%X', end_ea) AS end_ea FROM funcs WHERE start_ea IN (0x1025B49F, 0x102FC293, 0x108C7410, 0x108C5EE0, 0x10026DF2, 0x1024F05E, 0x1024F8C3) ORDER BY start_ea"
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x1025B49F
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', address) AS ea, disasm FROM instructions WHERE func_ea = 0x1025B49F ORDER BY address"
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x102FC293 79 226
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x102FC293 227 296
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x108C7410
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x108C5EE0
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x10026DF2
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x1024F05E
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x1024F8C3
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', address) AS ea, disasm FROM instructions WHERE func_ea IN (0x1024F05E, 0x1024F8C3) AND (disasm LIKE '%10F84BA0%' OR disasm LIKE '%10F84BA8%') ORDER BY address"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', a) AS ea, read_i32(a) AS lo, read_i32(a + 4) AS hi FROM (SELECT 0x10B260A8 AS a UNION ALL SELECT 0x10B25F60 UNION ALL SELECT 0x10F84BA0 UNION ALL SELECT 0x10F84BA8 UNION ALL SELECT 0x10B260C4 UNION ALL SELECT 0x10B260C8 UNION ALL SELECT 0x10B260CC)"
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108C7410 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108C5EE0 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x10026DF2 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x1024F05E --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x1024F8C3 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108E998A --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108E9702 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108E9744 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108E9714 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108E973E --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108E989A --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108E9750 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108E96E4 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108E96EA --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/ib.ps1 env
+```
+
+读 `0x10B260A8` 的 `(lo, hi)` 拼成 double 0.005（`0x3F747AE147AE147B`）；`0x10B25F60` 低 qword = `0x7FFFFFFFFFFFFFFF`（fabs 掩码）；`0x10F84BA0` / `0x10F84BA8` 静态为全 1（`0xFFFFFFFFFFFFFFFF`，运行期占位），默认值取自 `TOLINI` 存入的 .rdata 立即数 `0x3F50624DD2F1A9FC`（0.001）/ `0x3FF0000000000000`（1.0）；`0x10B260C4` = 642215（TYPE）、`0x10B260C8` = 535968（REF）、`0x10B260CC` = 531805（CNOMBO 选择子）。`pseudo.ps1` 的 `0x1025B49F`、`0x108C7410` 等行号即结论所引 LIMPOK n。
 
 ## 反例
 
