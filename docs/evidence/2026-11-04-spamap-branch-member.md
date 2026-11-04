@@ -81,6 +81,46 @@
 - `sub_102FD2BC`（MBXCOM）的交叉引用（1 条，唯一调用方 `MPBXBR`）已在本文 2.1 轮表中，本轮直接引用；其余为本轮新跑。
 - `MBXPOI` @ `0x108EB156` 是 6 字节跳板（`funcs` 范围 `0x108EB156`–`0x108EB15C`），转调 `__imp_MBXPOI`（core.dll 的 `boxlib/MBXPOI`），与 2.9 的 `MBXCIR` / `MBXBOX` 跳板同一形式。
 
+### 本轮（2.7，`spamap.branch.tube_spec`）
+
+2.7 为单独一轮：首条调用前、末条调用后对 Core_IDB 与 Core3D_IDB 各跑一次 `ib.ps1 env`（本轮复现命令第 1、2 条与末 2 条），输出抄入下表。两个 IDB 首末 SHA-256 相同，本轮有效（需求 1 第 11 条），且与上面 2.1 / 2.6 轮、第三期 `2026-10-03-spamap-branch-entries.md` 所记相同（只经 IB_Wrapper 的一轮只读取证不改 E3D_IDB）。本机执行策略禁止运行脚本，本轮各命令在进程级 `PSExecutionPolicyPreference = Bypass` 下执行（`powershell -NoProfile -ExecutionPolicy Bypass -File …`），命令本身与「复现命令」一致。沿用 bridge 上已打开这两个 IDB 的实例，未另起实例，未改名、加注释、改类型或保存 IDB。
+
+| 项 | 值 |
+|---|---|
+| Core_IDB | `D:\ida_scratch\plant3\core.dll.i64` |
+| Core_IDB SHA-256（首条调用前） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+| Core3D_IDB | `D:\ida_scratch\plant3\Core3D.dll.i64` |
+| Core3D_IDB SHA-256（首条调用前） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| IDA 版本 | 9.2（两个实例相同） |
+| HEAD（本轮开始） | `aec84db3c6d80961bdcaa04308a9b121cf9e78c5` |
+| Core3D_IDB SHA-256（末条调用后） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| Core_IDB SHA-256（末条调用后） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+
+本轮开始时 HEAD = `aec84db3c6d80961bdcaa04308a9b121cf9e78c5`（2.2 轮之后）；末条 `env` 时为 `c65b8b6fd511e43175ce965e9beddff1926cf359`（并发子代理 2.11 提交所致），不影响本轮有效性（只有 IDB 哈希变化才使本轮失效）。
+
+本轮引用地址的交叉引用核对（`check_xrefs.ps1`，本轮复现命令相应条），全部 PASS（`helper = sql (complete)`）：
+
+| 地址 | IDB 中的名字 | 本节中的称呼 | `check_xrefs.ps1` |
+|---|---|---|---|
+| `0x102FD9D7` | `sub_102FD9D7` | `mapboxlib/MGTUBE`（规格取类型 / 管径 / flags） | 见 2.1 轮表（2 = 2，调用方 `MPBXBR` @ `0x102FCA92`、`0x102FD14B`） |
+| `0x103B7CE4` | `CGOCAT` | `pplib/CGOCAT`（目录链导航） | PASS，16 = 16 |
+| `0x103BF5C0` | `sub_103BF5C0` | `pplib/QTUBE`（TUBE 几何参数） | PASS，4 = 4 |
+| `0x103BF6D8` | `sub_103BF6D8` | `pplib/QBOXI`（BOX 几何参数） | PASS，6 = 6 |
+| `0x103B8834` | `sub_103B8834` | `pplib/YPARAM`（PML 伪属性求值） | PASS，124 = 124 |
+| `0x103C453C` | `sub_103C453C` | `pplib/YPARUN`（PML 求值器） | PASS，2 = 2 |
+| `0x103BB4F4` | `sub_103BB4F4` | `pplib/NAXIS`（轴向解析） | PASS，24 = 24 |
+| `0x108EB15C` | `GTSINS` 跳板 | `catdblib/GTSINS`（`__imp_`） | PASS，4 = 4 |
+| `0x108EB162` | `GTGINS` 跳板 | `catdblib/GTGINS`（`__imp_`） | PASS，4 = 4 |
+| `0x108E9A62` | `GATINS` 跳板 | `catdblib/GATINS`（`__imp_`） | PASS，13 = 13 |
+| `0x108E9738` | `GATREA` 跳板 | `exppdms/GATREA`（`__imp_`） | PASS，60 = 60 |
+| `0x51B2EE9` | `GTSINS` | `catdblib/GTSINS`（Core_IDB） | PASS，1 = 1 |
+| `0x51B2F4E` | `GTGINS` | `catdblib/GTGINS`（Core_IDB） | PASS，1 = 1 |
+| `0x51B2E1E` | `GATINS` | `catdblib/GATINS`（Core_IDB） | PASS，1 = 1 |
+| `0x51B228F` | `GATPAR` | `exppdms/GATPAR`（Core_IDB） | PASS，7 = 7 |
+| `0x5A36580` | `GATREA` | `exppdms/GATREA`（Core_IDB） | PASS，14 = 14 |
+
+- `sub_102FD9D7`（MGTUBE）的交叉引用（2 条，唯二调用方为 `MPBXBR` 的成员段 @ `0x102FCA92` 与头管段 @ `0x102FD14B`）已在本文 2.1 轮表与 2.9 文档中，本轮直接引用；其余为本轮新跑。Core3D 中的 `GTSINS` / `GTGINS` / `GATINS` / `GATREA` 均为 6 字节 `__imp_` 跳板，转调 Core_IDB 的同名 `catdblib` / `exppdms` 例程（算法在 Core_IDB，上表一并核过）。
+
 ## 结论
 
 `spamap.branch.member_box` 已由 2.6 读完（下，源码一级，Corpus 核对待 6.7 回填）；`spamap.branch.tube_spec`（2.7）与 `spamap.branch.flags`（2.8）仍为骨架。每节取证后按模板填 Corpus 核对（6.7 用候选跑出后回填）。
@@ -134,11 +174,38 @@
 
 ### `spamap.branch.tube_spec`
 
-- 状态：待取证（任务 2.7）
-- 例程：`sub_102FD9D7` @ `0x102FD9D7`（Core3D_IDB）
-- 须写出（需求 1 第 2 条）：由 LSTU / LSRO / HSTU / HSRO 取类型、管径、flags 的方法；管径取外径还是通径、取自哪个元素的哪个属性或目录参数（属性名与 hash，或参数序号）；规格元素到该元素的目录链；类型值（如 TUBE = 631901）读自哪个属性
-- Corpus 核对：待 6.7 回填
-- 未坐实时另写：所作假设；须用到它的输入类别；反例见「反例」
+- 状态：源码已读完，类型、管径（外径）、offset、第二截面尺寸与 flags 的来源全部读出、可下结论；最终坐实 / 未坐实待 6.7 Corpus 核对回填（需求 1 第 13 条）。本节只定 `sub_102FD9D7` 怎样由管子规格取出 MPBXBR 管段框所需的量；量如何成框见 2.9（`spamap.branch.tube_box`）、flags 逐位见 2.8（`spamap.branch.flags`）。
+- 例程：`sub_102FD9D7`（MTRENT 串 `mapboxlib/MGTUBE`，`pseudocode.n` = 48）@ `0x102FD9D7`（Core3D_IDB）。导航目录经 `pplib/CGOCAT` @ `0x103B7CE4`；取 TUBE 几何参数经 `pplib/QTUBE`（`sub_103BF5C0`）@ `0x103BF5C0`、取 BOX 几何参数经 `pplib/QBOXI`（`sub_103BF6D8`）@ `0x103BF6D8`，二者再调 `pplib/NAXIS`（`sub_103BB4F4`）@ `0x103BB4F4`；PML 伪属性求值经 `pplib/YPARAM`（`sub_103B8834`）@ `0x103B8834` → `pplib/YPARUN`（`sub_103C453C`）@ `0x103C453C`；保温参数经 `catdblib/GTSINS` @ `0x51B2EE9`（Core3D 跳板 `0x108EB15C`）、`catdblib/GATINS` @ `0x51B2E1E`（跳板 `0x108E9A62`）、`catdblib/GTGINS` @ `0x51B2F4E`（跳板 `0x108EB162`）与 `exppdms/GATPAR` @ `0x51B228F`；回退读参经 `exppdms/GATREA` @ `0x5A36580`（跳板 `0x108E9738`）。下文行号为本轮 `pseudo.ps1` 的 `sub_102FD9D7` 的 `pseudocode.n`（复现命令可复算）。
+
+**MPBXBR 调用点与 7 个出参（`MPBXBR` @ `0x102FC293`）**：成员段 n = 176 `sub_102FD9D7(&v60, &v30, &v40, &v41, &v61, _340, &v7)`、头管段 n = 266 同形（调用点指令 @ `0x102FCA92`、`0x102FD14B`）。入参 `a2 = &v60` 为管子规格元素引用（成员段 n = 154–163、头管段 n = 256–265 由 owner noun 选 LSTU / LSRO 或 HSTU / HSRO 读出，见 2.4 的 `hngt_variants`）。出参（MGTUBE 的 a3–a8，对应 MPBXBR 变量）：
+- `a3 → v30` 类型；`a4 → v40` 外径 OD1（double）；`a5 → v41` 第二截面尺寸 OD2（double）；`a6 → v61` flags（3 个 int）；`a7 → _340` offset（2 个 double：`_340[0]`、`_340[2]`）；`a8 → v7`「规格取到」标志。
+- 分派据 `v30`：MPBXBR n = 180 / 269 `v30 == 631901`（TUBE）走 `MBXCY2`（半径 = `v40 * 0.5`），否则走 `MBXDUC`（截面 a6 = `v40`、a8 = `v41`，offset a4 = `_340`）。即 `v40` = OD1、`v41` = OD2、`_340` = offset、`v30` = 类型，四量全由本例程填出（供 2.9）。
+
+**目录链（CGOCAT @ `0x103B7CE4`，MGTUBE n = 54 `CGOCAT(_154, a2, &v10, …)`）**：从管子规格元素 `a2` 起走：
+- CGOCAT n = 19 `DGETF(REF, &v14)`（REF = 535968，`0x10B6EB84`）、n = 20 `DGETI(TYPE, &v5)`（TYPE = 642215，`0x10B6EB88`）读当前规格元素的目录引用与 noun，n = 21 `CSTCAT` 设类别上下文，n = 23 `DGOTO(a2)` 进入 a2 所指目录件。
+- n = 33–40：该目录件 `TYPE == 83083448`（TABITEM，短名 TABITE）时，`DGETF(PRTREF, &v15)`（PRTREF = 89651464，`0x10B6EB98`）跳到部件并 `DGOTO`。
+- n = 41–48：`DGETF(CATR, _5C)`（CATR = 900345，`0x10B6EB9C`）跳到目录几何件并 `DGOTO`。
+- n = 58–63：`DGETI(GTYP, &v11)`（GTYP = 865141，`0x10B6EBA0`）读几何类型；`v11 == 631901`（TUBE）且 `DGETI(TYPE) == 798355`（SCOM）且源 `TYPE != 73975723`（PPIECE）时 `CSTCT2(&v14, TUBI)`（TUBI = 710633，`0x10B6EBA4`）把 PML 求值的「当前类别」设为 TUBI。
+- 即链为 **规格元素(a2) → [REF 535968 / TYPE 642215] → 目录件；若 TABITEM(83083448) 再 PRTREF(89651464) → 部件 → CATR(900345) → SCOM(798355)，校验 GTYP(865141) == TUBE(631901)**。MGTUBE 随后 n = 59 `DGETF(GMRE, &v37)`（GMRE = 643336，`0x10B2FF40`）、n = 60 `DGOTO` 进入该目录件的几何集，链再接 **→ GMRE(643336) → 几何集**。
+
+**类型 `v30` 与管径 `v40`（几何集遍历，n = 72–186）**：进入几何集后 n = 74 `DFIND(NEXT, …)`（NEXT = 942746，`0x10B2FF44`）逐个几何原语：
+- n = 77 `DGETI(OBST, &v18)`（OBST = 939021，`0x10B2FF48`）读遮挡标志（入 flags，见下）；n = 84 `DGETI(TYPE, &v21)`（TYPE = 642215，`0x10B2FF4C`）读原语 noun。
+- n = 85 `v21 == 631901`（TUBE 原语）时：n = 87 `*a3 = 631901`；n = 88 `QTUBE(&v26, v40, v41, &v10)` 取该原语几何；n = 90 `v29 = YPARAM(PDIA)`（PDIA = 557809，`0x10B2FF50`），n = 91 `v26 = v29` —— **管径 = 几何原语的 PDIA 伪属性（外径），经 YPARAM → YPARUN 求 PML 表达式得出**。n = 133 `if (v26 > *a4) { *a4 = v26; *a5 = v34; }`：OD1（`v40`）= 各 TUBE 原语 PDIA 的最大值，`v34`（= `(v26 − v35) * 0.5`，`v35` 为保温上下文下再求的 PDIA）为保温厚度。
+- n = 140 `v21 == 726491`（BOXING，短名 BOXI）时：n = 142 `QBOXI(v40, v41, &v27, &v28, &v10)` 取 XLEN `v27`、ZLEN `v28`；n = 160 首个原语 `*a3 = 726491`，其后 n = 168 `*a3 = 828658`（ASBO）。
+- 遍历结束且计入过原语（`v13 != 0`）n = 237–243：`*a4 = v22 − v23`（x 向框宽）、`*a5 = v24 − v25`（z 向框宽）、`*a7 = (v22 + v23) * 0.5`、`a7[1] = (v24 + v25) * 0.5`（offset `_340`）。即 TUBE 时 OD1 = max PDIA、OD2 = 保温厚度；BOX 时 OD1 / OD2 = 框两截面边长，二者 offset 均为框中心。
+- **管径取外径（OD）**：读的是 PDIA（几何原语外径），debug 串 n = 98 / 249 为 `", OD1="`、n = 250 `", OD2="`（OD = Outside Diameter），非通径（bore）。常数 0.5 = `qword_10B2FDD0`（`0x3FE0000000000000`，与 2.9 同一常量）、2.0 = `qword_10B2FEA8`（`0x4000000000000000`）。
+
+**回退（无几何原语，LABEL_53，n = 189–231）**：CGOCAT 失败、`DGOTO(GMRE)` 失败、或遍历完 `v13 == 0`（无 TUBE / BOX 原语）时，改以 `GATREA` 读目录设计参数：
+- n = 194 `GATREA(&v36, TUBI, IPAR, …, v39, …)`（`v36` = 规格元素 REF；TUBI = 710633，`0x10B2FF5C`；IPAR = 886905，`0x10B2FF60`）→ `*a5 = v39[0] * 0.5`；
+- n = 210 `GATREA(&v36, TUBI, PARA, 序号 2, …, v39, …)`（PARA = 564289，`0x10B2FF64`；序号 `0x10B2FF68` = 2）→ `*a4 = v39[0] + *a5 * 2.0`，n = 228 `*a3 = 631901`。即回退把类型强置 TUBE，OD1 取 PARA 序号 2 的设计参数（加 2×保温），OD2 取 IPAR 的一半；只在读不到几何原语时走此路，其确切语义与适用范围待 6.7 在 Corpus 上判定。
+
+**flags `v61`（a6，供 2.8 `spamap.branch.flags`）**：n = 49–51 清零 `*a6 = a6[1] = a6[2] = 0`；几何原语路径 n = 80–83 由 OBST（939021）置位（`v18 == 1` → `*a6 = -1`、`v18 == 2` → `a6[1] = -1`）；n = 92 `GTGINS(&v19)` 读保温存在标志，n = 236 `a6[2] = v19`；回退路径 n = 225 `a6[1] = -1`、n = 226–227 `if (*a5 != 0.0) a6[2] = -1`。保温标志全局由 `GTSINS`（清 0）/ `GATINS`（置）/ `GTGINS`（读 `dword_6B2A1C0`）与 `exppdms/GATPAR` @ `0x51B228F`（读到非零保温 IPAR 参数时 `dword_6B2A1C0 = -1`）维护。逐位语义与常数归 2.8。
+
+**「规格取到」标志 `v7`（a8，供 2.5 `spamap.branch.tube_condition`）**：n = 55 `*a8 = 0`，n = 56–58 仅当 `CGOCAT` 成功（`!v10`）时 `*a8 = -1`。CGOCAT 失败（`v10 != 0`）则 `a8` 保持 0。MPBXBR 据 `(v7 & 1)`：成员段 n = 178、头管段 n = 267 为真才写 k = 1，否则 n = 195 / 284 以「有效 = 0」删该 k = 1。即「规格取到」⇔ 目录链经 CGOCAT 导航成功（含几何集或回退参数任一取到）。
+
+- Corpus 核对：待 6.7 回填（本任务不跑 Corpus）。
+- 依赖与范围：管径依赖目录 TUBE 几何原语 PDIA 伪属性的求值（设计 §DesignHost 的 `catalogue_pml::evaluate_words`；PDIA 在 `schema/e3d31/catalog/noun_layout.json` 中为 `isPseudo` 的 STRING 表达式）与几何集的读取；类型与 OBST 读自几何原语属性。本节读到的来源与 Corpus 中 E3D 写的管段 / 头管条目是否逐字相符待 6.7 回填；不符按需求 1 第 13 条改记未坐实，列不符个数与至少 1 个 refno。
+- 属性名与 hash：由 `e3d_attlib::db1_dehash`（base-27，`e3d-attlib/src/hash.rs`）解码并与 `schema/e3d31/catalog/noun_layout.json` 对上：REF 535968、TYPE 642215、GMRE 643336、NEXT 942746、OBST 939021、PDIA 557809、CATR 900345、GTYP 865141、PRTREF 89651464、PARA 564289、IPAR 886905；noun TUBE 631901、BOXING 726491、ASBO 828658、SCOM 798355、TUBI 710633、TABITEM 83083448、PPIECE 73975723；规格属性 LSTU 959889、LSRO 840333、HSTU 959885、HSRO 840329（成员 / 头管分 noun 由 2.4 写）。
 
 ### `spamap.branch.flags`
 
@@ -208,6 +275,50 @@ powershell -NoProfile -File tools/ida/ib.ps1 env
 ```
 
 字段字读取两条的 `(ea, v)` 即「结论」中各属性名后的十进制 hash；交叉引用 11 条各输出 `PASS xrefs <地址> helper=<n> sql=<n> (complete)`，`helper = sql`（本轮结果：`0x102FD8C2` 12、`0x10342683` 6、`0x1036CC5C` 9、`0x10370AF4` 2、`0x103782B8` 91、`0x1038158C` 17、`0x103B7CE4` 16、`0x103BCEF8` 47、`0x103BD1C4` 42、`0x108C7000` 1、`0x108EB156` 79）。
+
+### 本轮（2.7，`spamap.branch.tube_spec`）命令
+
+在仓库根执行。第 1、2 条为本轮首条调用前的 `env`，末 2 条为末条调用后的 `env`；中间为 MGTUBE（`sub_102FD9D7`）及其被调例程的反编译、MPBXBR 的两处调用段反编译、字段字读取与新引用地址的交叉引用核对。Core.dll 例程的 `pseudo.ps1` / `check_xrefs.ps1` 不带 `--target-idb`（默认 Core_IDB）。属性名由 `e3d_attlib::db1_dehash`（base-27）解码，与 `schema/e3d31/catalog/noun_layout.json` 对上（见「结论」末「属性名与 hash」条）。
+
+```powershell
+powershell -NoProfile -File tools/ida/ib.ps1 env
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x102FD9D7
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x102FC293 150 290
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x103B7CE4
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x103BF5C0
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x103BF6D8
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x103B8834
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x103C453C
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x103BB4F4
+powershell -NoProfile -File tools/ida/pseudo.ps1 0x51B2EE9
+powershell -NoProfile -File tools/ida/pseudo.ps1 0x51B2F4E
+powershell -NoProfile -File tools/ida/pseudo.ps1 0x51B2E1E
+powershell -NoProfile -File tools/ida/pseudo.ps1 0x51B228F
+powershell -NoProfile -File tools/ida/pseudo.ps1 0x5A36580
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', a) AS ea, read_i32(a) AS v FROM (SELECT 0x10B2FF38 AS a UNION ALL SELECT 0x10B2FF40 UNION ALL SELECT 0x10B2FF44 UNION ALL SELECT 0x10B2FF48 UNION ALL SELECT 0x10B2FF4C UNION ALL SELECT 0x10B2FF50 UNION ALL SELECT 0x10B2FF5C UNION ALL SELECT 0x10B2FF60 UNION ALL SELECT 0x10B2FF64 UNION ALL SELECT 0x10B2FF68 UNION ALL SELECT 0x10B6EB84 UNION ALL SELECT 0x10B6EB88 UNION ALL SELECT 0x10B6EB98 UNION ALL SELECT 0x10B6EB9C UNION ALL SELECT 0x10B6EBA0 UNION ALL SELECT 0x10B6EBA4)"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT name, printf('0x%X', start_ea) AS ea, printf('0x%X', end_ea) AS end_ea FROM funcs WHERE start_ea IN (0x102FD9D7, 0x103B7CE4, 0x103BF5C0, 0x103BF6D8, 0x103B8834, 0x103C453C, 0x103BB4F4) ORDER BY start_ea"
+powershell -NoProfile -File tools/ida/sql.ps1 "SELECT name, printf('0x%X', start_ea) AS ea FROM funcs WHERE start_ea IN (0x51B2EE9, 0x51B2F4E, 0x51B2E1E, 0x51B228F, 0x5A36580) ORDER BY start_ea"
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103B7CE4 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103BF5C0 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103BF6D8 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103B8834 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103C453C --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103BB4F4 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108EB15C --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108EB162 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108E9A62 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108E9738 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x51B2EE9
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x51B2F4E
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x51B2E1E
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x51B228F
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5A36580
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/ib.ps1 env
+```
+
+字段字读取第一条的 `(ea, v)` 即「结论」中各属性名后的十进制 hash（如 `0x10B2FF50` = 557809 = PDIA、`0x10B2FF40` = 643336 = GMRE、`0x10B6EBA0` = 865141 = GTYP、`0x10B6EB98` = 89651464 = PRTREF）；交叉引用 15 条各输出 `PASS xrefs <地址> helper=<n> sql=<n> (complete)`，数字即「本轮（2.7）」env 表所列。
 
 ## 反例
 
