@@ -39,18 +39,18 @@
   - 文中每个被引用的子例程地址都跑 `tools/ida/check_xrefs.ps1 <地址>`，结果写入「环境」节
   - 读不到可下结论的程度，或与 Corpus 中 E3D 写的条目有 1 处或以上不符的项，标「未坐实」：写明假设、须用到它的输入类别、Corpus 反例个数与至少 1 个 refno（1.12、1.13）。Corpus 核对数在 6.7 用候选跑出后回填
   - 本组只写文档；候选实现进 `src/spatial/candidates.rs` 在 5.3 做，坐实落地在第 7 组
-  - [ ] 2.1 建四份 Phase_4_Evidence_Doc 骨架并跑首轮环境核查
+  - [x] 2.1 建四份 Phase_4_Evidence_Doc 骨架并跑首轮环境核查
     - `docs/evidence/YYYY-MM-DD-spamap-branch-walk.md`（节：`spamap.branch.walk`、`spamap.branch.atta_break`、`spamap.branch.hngt_variants`、`spamap.branch.tube_condition`）
     - `docs/evidence/YYYY-MM-DD-spamap-branch-member.md`（节：`spamap.branch.member_box`、`spamap.branch.tube_spec`、`spamap.branch.flags`）
     - `docs/evidence/YYYY-MM-DD-spamap-branch-tube.md`（节：`spamap.branch.tube_box`、`spamap.branch.connect`）
     - `docs/evidence/YYYY-MM-DD-spamap-branch-recompute.md`（节：`spamap.branch.queue`、`spamap.branch.recompute`）
     - 每份写「环境」节首轮 `ib.ps1 env` 输出；对 `0x102FC293`、`0x102FD2BC`、`0x102FD9D7`、`0x102FECE3`、`0x102FE6A2`、`0x1025B49F`、`0x102FE99B`、`0x10220F82`、`0x102208C7` 及 `SPKBRK` 跑 `check_xrefs.ps1`
     - _Requirements: 1.10, 1.11_
-  - [ ] 2.2 取证 `spamap.branch.walk`
+  - [x] 2.2 取证 `spamap.branch.walk`
     - 读 `MPBXBR` n = 68–82、92–96、242–317；按行号重述 branch-entries 文档的已知项（入口、尾属性 hash、成员 k = 0「有效 = −1」、BRAN 无 k = 0、头属性 hash）并重新核对 xref
     - 写明只走直接成员还是下探后代（下探时的层数上限与入选条件）、处理顺序、「上一点」的初值、成员表为空时头管两端点取自哪两个属性及 Head_Entry 写入还是以「有效 = 0」删除
     - _Requirements: 1.8, 1.14_
-  - [ ] 2.3 取证 `spamap.branch.atta_break`
+  - [x] 2.3 取证 `spamap.branch.atta_break`
     - 读 `SPKBRK` 与 `MPBXBR` n = 85–91：ATTA 断点条件逐个比较量写属性名与 hash、阈值、运算符与且 / 或；非断点 ATTA 对「上一点」的影响（保持或更新为哪个 P_Point）
     - _Requirements: 1.5_
   - [ ] 2.4 取证 `spamap.branch.hngt_variants`
@@ -61,25 +61,25 @@
     - 读 `MPBXBR` n = 144–215、242–317：写出段成立条件的完整合取（算管件、两端点取到、距离平方 ≥ 1 mm²、连通、规格取到）与头管条件，每项注明所在行与所依子例程节
     - 写明「Branch_Owner 有条目 ⇔ Head_Entry 成立」是否成立，供 `spamap.coverage` 的分支部分
     - _Requirements: 1.4, 1.5, 1.8, 3.2, 3.3, 3.7_
-  - [ ] 2.6 取证 `spamap.branch.member_box`
+  - [x] 2.6 取证 `spamap.branch.member_box`
     - 读 `sub_102FD2BC` @ `0x102FD2BC` 与 `MPBXBR` n = 116–136：成员框、两端点与 flags 的来源；每项读的属性名与 hash；目录链每一跳（如 `SPRE → SPCO.CATR → SCOM.PTRE`）的属性名与 hash；两端点取哪两个 P_Point、取位置 / 方向 / 通径中的哪几项；`MBXPOI` 点框条件所在行与条件表达式
     - 写明哪些成员情形只用成员属性、P_Point 与管径即可闭式算出（D1 的 `BUILT_IN_MEMBER_CASES` 候选），哪些须用目录几何集（GMRE / GMSE 原语）
     - 写明「框无效」时 Member_Entry 7 个值字的写法
     - _Requirements: 1.1, 3.1, 3.6_
-  - [ ] 2.7 取证 `spamap.branch.tube_spec`
+  - [x] 2.7 取证 `spamap.branch.tube_spec`
     - 读 `sub_102FD9D7` @ `0x102FD9D7`：由 LSTU / LSRO / HSTU / HSRO 取类型、管径、flags 的方法；管径取外径还是通径、取自哪个元素的哪个属性或目录参数（属性名与 hash，或参数序号）、规格元素到该元素的目录链、类型值（如 TUBE = 631901）读自哪个属性
     - _Requirements: 1.2_
   - [ ] 2.8 取证 `spamap.branch.flags`
     - 写明分支树条目 Spatial_Flags 每一位的来源（`sub_102FD2BC`、`sub_102FD9D7` 的 flags 出口，反编译行与所读属性或常数）
     - 用 `cargo run --bin e3d-descriptor -- spamap-census …` 按 Corpus 各库最新会话中 Branch_Element 条目实际出现的每个 Spatial_Flags 值，分 k = 0 与 k = 1 给出条目个数，复现命令写入「复现命令」节
     - _Requirements: 1.9, 3.4_
-  - [ ] 2.9 取证 `spamap.branch.tube_box`
+  - [x] 2.9 取证 `spamap.branch.tube_box`
     - 读 `sub_102FECE3` @ `0x102FECE3`（TUBE 圆管框）与 `sub_102FE6A2` @ `0x102FE6A2`（非 TUBE 框）：每步算式与所在行、圆管框半径、端面方向的外扩方式、浮点宽度（单 / 双精度）、每个常数的十进制值与原始字面量
     - _Requirements: 1.3_
-  - [ ] 2.10 取证 `spamap.branch.connect`
+  - [x] 2.10 取证 `spamap.branch.connect`
     - 读 `sub_1025B49F` @ `0x1025B49F`：比较的每个量（端点距离、方向、通径或其他）、阈值（十进制值与单位）、运算符与且 / 或
     - _Requirements: 1.4_
-  - [ ] 2.11 取证 `spamap.branch.queue`
+  - [x] 2.11 取证 `spamap.branch.queue`
     - 读 `sub_102FE99B` @ `0x102FE99B` 与 `VDEMPR` n = 44–49：队列模式下哪些 Branch_Member 的 Member_Entry 与 Tube_Entry 重记、哪些不变，用「队列中的元素」与「它在成员链上的前后邻」表述
     - _Requirements: 1.6, 5.1_
   - [ ] 2.12 取证 `spamap.branch.recompute`：Branch_Recompute_Rows 源码部分
