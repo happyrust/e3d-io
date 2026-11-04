@@ -474,6 +474,21 @@
 | 未执行的步骤 | (2)–(7) 全部未做：未重写 `sample-freeze.json`、未跑 `check-samples.selfcheck.ps1`、未跑隔离目录 `cargo test`、未跑 `regression-nine.ps1`、未重跑 Corpus 计数、未复制 `results.json` 到 `validation\baseline\regression-2026-11-05\`。工作树除本节与下方交回记录外无其它改动；`tasks.md` 里另一会话遗留的 2.x/3.1 勾选、`docs/evidence/2026-11-04-spamap-branch-member.md`、`ib_tmp.txt` 均未触碰 |
 | 下一步建议 | 需要先确认当前是否还有活跃的取证/门禁会话在跑（本次观测到的 `des.exe` 循环很可能就是另一 worker 的 `write_gate.ps1`/`alternate_write_gate.ps1`/`format0_gate.ps1` 或 `regression.ps1` 在跑），等它结束且样本稳定后，由用户确认这第三次漂移（`ams8000_0001` 52,666,368 B、`amssys` 59,029,504 B）是否也要纳入新基准，再重新派发本 feature |
 
+### 2026-11-05 样本重冻第二轮（baseline-sample-refreeze-2026-11-04，**(1)-(3) 完成，(4) 起因写穿源复现而停**）
+
+续写上一节（0fa3e49 停点）。重新派发后，第 (1) 步稳定性核对本轮通过。
+
+| 项 | 值 |
+|---|---|
+| (1) 稳定性核对 | 05:47:10 与 05:49:30 两次 `check-samples.ps1 -Quick` 输出逐字节相同（`Compare-Object` 无差异）；两次检查前后 `Get-Process des,l3_suite,aios-database` 均为空。时间点晚于 feature 描述的「05:45 起无写入进程」。全量 SHA-256 核对（`-Quick` 关）在重录前对旧清单（11-03 录制）报 30 处差异，但数值与 feature 描述的 05:45 参考值逐项相等：`ams8000_0001` 实测 52,789,248 B（feature 记 52,789,248 B）、`amssys` 实测 59,963,392 B（feature 记 59,963,392 B）；其余 28 处 mtime 全部为 `2026-11-05T05:10:29`–`05:10:45`，与「05:10 仍有一批写入、05:45 起无写入进程」一致。判定：满足「开工时的稳定现状」，继续 (2) |
+| (2) 重扫三棵根 | 方法同 `baseline-sample-freeze-guard`（`Get-ChildItem -Recurse -File` 三棵根逐文件 `Get-FileHash -Algorithm SHA256`，记 `path`/`size`/`sha256`/`last_write`，`recorded_at` 取扫描时刻）。新清单：`recorded_at=2026-11-05T05:51:06+08:00`，`count=574`（`ams000` 452、`TES000` 117、`phase3` 5），`errors=[]`。写入 `tools/mission/sample-freeze.json` 与 mission 目录副本 `sample-freeze.json` |
+| (3) 校验新清单 | `check-samples.ps1`（全量 SHA-256）对新清单退出 0：「every listed file is present with its recorded SHA-256, and no unlisted file sits under the live roots」，耗时 8.0 s。`-Quick` 对新清单退出 0，0.6 s。`check-samples.selfcheck.ps1` 26 条断言全过（含第 25、26 条「与真清单核对」「574 = 452+117+5」），退出 0 |
+| (4) 隔离目录全量 cargo test | 后台任务方式跑通（见下「并发事故」）：`D:\Rust\.rustup\toolchains\nightly-x86_64-pc-windows-msvc\bin\cargo.exe test --no-fail-fast -- --nocapture`，`CARGO_TARGET_DIR=D:\Rust\target-phase4`。退出码 0，144 行 `test result`：**865 passed / 0 failed / 35 ignored / skip_messages 9**（`(?im)^\s*(?:SKIP\|skipped):` 精确计数），与 1.2 节记录的交稿数字完全一致，无新增失败、无 Corpus 测试结果变化。日志 `D:\e3dio-tmp\cargotest\fg-run.log` |
+| 并发事故（记录，非本 feature 造成） | 前两次用 `Start-Process` 在一次 Execute 调用内起后台 cargo（PID 14404、67276）均在该 Execute 调用返回后数十秒到几分钟内静默消失，日志停在「Running unittests …」或 Corpus 测试中途，无 panic、无事件日志记录、无内存压力（30 GB 空闲）。根因：worker 运行环境每次 Execute 调用是独立 shell 进程，`Start-Process` 起的子进程未被纳入该调用的常驻生命周期，调用返回后被回收。改用 `fireAndForget=true` 的 Execute after 第三次尝试成功跑完整个 `cargo test`。供后续 worker 参考：隔离目录的长任务必须用 `fireAndForget`，不要用 `Start-Process` 起后立即返回 |
+| 停点：写穿源复现 | 05:58:00 观测到 `aios-database.exe`（PID 25532，`D:\work\plant-code\old\gen-model\target\debug\aios-database.exe serve --watch-dbnum 7997,7998,8000`）重新在跑——与 feature 描述「已查明的写穿源」完全一致。此时跑一次全量 `check-samples.ps1` 仍退出 0（574 文件哈希与新清单一致，尚未写穿）。按 `AGENTS.md`「不碰的进程：… `aios-database.exe` … 只按 PID 结束自己启动的进程」与 feature 正文「worker 若再看到它或 des.exe 在跑，停下交回，不自行结束（只有用户能授权）」，在此停下，未执行 (5)-(7)：未重跑 Corpus 计数对比、未跑 `regression-nine.ps1` 九段、未跑 `write_gate.ps1`/`alternate_write_gate.ps1`/`format0_gate.ps1`、未产出 `results.json`、未复制到 mission 目录 `validation\baseline\regression-2026-11-05\` |
+| 已完成且已提交的部分 | `tools/mission/sample-freeze.json` 与 mission 目录 `sample-freeze.json` 已重录（574/574、errors=[]），`check-samples.ps1` 全量与 `-Quick`、`check-samples.selfcheck.ps1` 均验证通过；隔离目录全量 `cargo test` 865/0/35/9 已跑出且无新失败，可供下一轮直接引用，不必重跑（除非 `aios-database` 停掉后样本又变） |
+| 下一步建议 | 等用户确认 `aios-database.exe`（PID 25532，gen-model 的 `serve --watch-dbnum 7997,7998,8000`）已第二次结束且稳定一段时间后，重新派发本 feature 续做 (5)-(7)：Corpus 计数对比写台账、`regression-nine.ps1` 九段、`results.json` 归档。续做前先跑一次 `check-samples.ps1` 全量确认本轮新录的清单（05:51:06）仍未被破坏；若样本又变，按本节同样流程重新走 (1)-(3)，不复用本轮 (4) 的 cargo test 数字 |
+
 ### 基线数字（1.1）
 
 | 项 | 值 |
