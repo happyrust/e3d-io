@@ -67,6 +67,42 @@
 - Core_IDB：`DAFTER` @ `0x5AAF8F0` 13；`DFIND` @ `0x5AAFF40` 336；`DRETUR` @ `0x5AB1A10` 507；`sub_5AB9D50`（DAFTER 成员表 worker）@ `0x5AB9D50` 1；`sub_5AB6CB0`（DFIND 成员表 worker）@ `0x5AB6CB0` 16；`sub_5AEB6B0`（成员装载）@ `0x5AEB6B0` 165；`DGTERR` @ `0x53AAAFC` 267；`HTCOMP` @ `0x53A8D58` 24。
 - `sub_102FC293`（MPBXBR）2、`sub_102FD2BC`（MBXCOM）1、`sub_102208C7`（VDEMPR）2 的核对已在本文 2.1 轮表中，本轮直接引用。
 
+### 本轮（2.3，`spamap.branch.atta_break`）
+
+2.3 为单独一轮：首条调用前、末条调用后对 Core_IDB 与 Core3D_IDB 各跑一次 `ib.ps1 env`（本轮复现命令第 1、2 条与末 2 条），输出抄入下表。两个 IDB 首末 SHA-256 相同，本轮有效（需求 1 第 11 条），且与上面 2.1、2.2 两轮所记相同。本任务上一次派发读了一部分后中断，没有跑末条 `env`，那一轮未闭合，其输出不作出处；本轮从首条 `env` 起把文中引用的读取全部重跑。本机执行策略禁止运行脚本，本轮各命令在进程级 `PSExecutionPolicyPreference = Bypass` 下执行，命令本身与「复现命令」一致。本轮与 2.8、2.10 两轮并发，经同一 bridge 只读同一对 IDB；沿用已打开这两个 IDB 的实例，未另起实例，未改名、加注释、改类型或保存 IDB。
+
+| 项 | 值 |
+|---|---|
+| Core_IDB | `D:\ida_scratch\plant3\core.dll.i64` |
+| Core_IDB SHA-256（首条调用前） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+| Core3D_IDB | `D:\ida_scratch\plant3\Core3D.dll.i64` |
+| Core3D_IDB SHA-256（首条调用前） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| IDA 版本 | 9.2（两个实例相同） |
+| HEAD（本轮开始） | `838f9dc6a84885d4a0b14eb637e3e164d42ee35b` |
+| Core3D_IDB SHA-256（末条调用后） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| Core_IDB SHA-256（末条调用后） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+
+本轮开始时与末条调用时 HEAD 都是 `838f9dc6a84885d4a0b14eb637e3e164d42ee35b`。
+
+本轮新引用地址的交叉引用核对（`check_xrefs.ps1`，本轮复现命令第 57–75 条），全部 PASS（`helper = sql (complete)`）：
+
+- Core3D_IDB：`PARRIV` @ `0x103BD1C4` 42；`PLEAVE` @ `0x103BCEF8` 47；`sub_1038158C`（`desdblib/POFLG`）@ `0x1038158C` 17；`IQGSPB` 跳板 @ `0x108E997E` 6；`IGSPBK` 跳板 @ `0x108E9B4C` 6；`ATTABK`（`descat/ATTABK`）@ `0x101F0DEE` 1；`QATTAB`（`querydes/QATTAB`）@ `0x102C17DB` 1；`sub_10049072`（`isogetattlib/GATWPO`）@ `0x10049072` 1；`sub_106F3030`（转调 `IGSPBK`）@ `0x106F3030` 16。
+- Core_IDB：`SPKBRK`（`dbgenlib/SPKBRK`）@ `0x53A0DB8` 2；`IQGSPB` @ `0x55BD7E4` 3；`IGSPBK` @ `0x55F5C5C` 2；模式全局 `dword_6BCA6A0` @ `0x6BCA6A0` 2（读 1、写 1）；`DGETL` @ `0x5AB0390` 65；`sub_5AC8B60`（DGETL 的属性读取）@ `0x5AC8B60` 3；`DCLERR` @ `0x5AAF9B0` 1929；`sub_5ABC1D0` @ `0x5ABC1D0` 2；`sub_5AEDE80`（清 DB 错误码）@ `0x5AEDE80` 117；`sub_55F4290`（`ATTOPE`）@ `0x55F4290` 1。
+- `SPKBRK` 跳板 `0x108E98FA` 15、`sub_102FC293`（MPBXBR）2、`sub_102FD2BC`（MBXCOM）1、`sub_102FE99B`（MBXPAR）2、`sub_10220F82`（MLSADD）11 的核对已在本文 2.1 轮表中，`sub_102FD8C2`（MBXGO）12 在 2.2 轮，本轮直接引用。
+
+2.3 补充轮：写稿时发现「结论」引用了 3 个 spooler 例程的地址，而上一轮没有核它们的 xref，故另开一轮，只跑首末 `env` 与这 3 条 `check_xrefs`（「复现命令」节「本轮（2.3）命令」后的补充轮第 1–7 条）。两个 IDB 首末 SHA-256 与上表相同，补充轮有效；HEAD 首末都是 `838f9dc6a84885d4a0b14eb637e3e164d42ee35b`。
+
+| 项 | 值 |
+|---|---|
+| Core_IDB SHA-256（补充轮首条调用前） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+| Core3D_IDB SHA-256（补充轮首条调用前） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| IDA 版本 | 9.2（两个实例相同） |
+| HEAD（补充轮） | `838f9dc6a84885d4a0b14eb637e3e164d42ee35b` |
+| Core3D_IDB SHA-256（补充轮末条调用后） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| Core_IDB SHA-256（补充轮末条调用后） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+
+- Core3D_IDB：`sub_106F5950` @ `0x106F5950` 1；`sub_106FFF00` @ `0x106FFF00` 2；`sub_10702750` @ `0x10702750` 2。全部 PASS（complete）。
+
 ## 结论
 
 骨架：四节均为「待取证」。每节列出须读的例程与须写出的项；取证后按模板改为「坐实」或「未坐实」，并填 Corpus 核对（6.7 用候选跑出后回填）。
@@ -110,11 +146,94 @@
 
 ### `spamap.branch.atta_break`
 
-- 状态：待取证（任务 2.3）
-- 例程：`SPKBRK` @ `0x108E98FA`（Core3D_IDB；6 字节，算法所在待查）；`sub_102FC293` 待读 `pseudocode.n` = 85–91
-- 须写出（需求 1 第 5 条）：ATTA 判为断点的条件，逐个比较量写属性名与 hash、阈值、运算符与且 / 或；非断点 ATTA 对「上一点」的影响（保持，或更新为哪个 P_Point）
-- Corpus 核对：待 6.7 回填
-- 未坐实时另写：所作假设；须用到它的输入类别；反例见「反例」
+- 状态：源码已读完。ATTA 断点判定的每个比较量（名称与 hash、运算符、阈值、且 / 或）与非断点 ATTA 对「上一点」的影响都可下结论；最终坐实 / 未坐实待 6.7 Corpus 核对回填（需求 1 第 13 条）。判定含一项不存于库内的会话级模式（ATTABREAK），Corpus 只能间接核对，所作假设见本节末。
+- 例程：Core3D_IDB 的 `SPKBRK` @ `0x108E98FA` 是 6 字节导入跳板（`jmp ds:__imp_SPKBRK`，导入槽 `0x10AE77FC`，模块 core）；实现为 Core_IDB 导出的 `SPKBRK`（MTRENT 串 `dbgenlib/SPKBRK`，导出序号 0x4B10）@ `0x53A0DB8`，范围 `0x53A0DB8`–`0x53A0E73`。它调 `IQGSPB` @ `0x55BD7E4` 读模式全局 `dword_6BCA6A0` @ `0x6BCA6A0`，调 `DGETL` @ `0x5AB0390`（内部经 `sub_5AC8B60` @ `0x5AC8B60`）读属性，调 `DCLERR` @ `0x5AAF9B0`（经 `sub_5ABC1D0` @ `0x5ABC1D0` 调 `sub_5AEDE80` @ `0x5AEDE80`）清 DB 错误码。模式全局的唯一写者是 Core_IDB 导出的 `IGSPBK` @ `0x55F5C5C`。SPAMAP 中的调用点有两处：`MPBXBR`（`sub_102FC293`）n = 89（指令 @ `0x102FC47D`）与队列模式的 `MBXPAR`（`sub_102FE99B`）n = 71（指令 @ `0x102FEBAF`）。Core3D 的 `SPKBRK` 跳板共 15 处调用，其余 13 处在 MPBXBR、MBXPAR 以外的例程里（本轮复现命令第 10 条列出），本节不展开。
+- 行号对应：任务所列 MPBXBR n = 85–91 出自第三期文档，本轮 `pseudo.ps1` 对应 n = 84–90（整体前移 1 行）。下文 MPBXBR、MBXCOM、MBXPAR、PARRIV、PLEAVE、POFLG、ATTABK、QATTAB、GATWPO 的行号为本轮 Core3D_IDB 的 `pseudocode.n`，`SPKBRK`、`IQGSPB`、`DGETL`、`DCLERR`、`IGSPBK`、`ATTOPE` 等为 Core_IDB 各函数的 `pseudocode.n`。
+
+**判定所在的行**
+
+MPBXBR n = 84–90（指令见复现命令）：
+
+```
+84    DGETI(&unk_10B2FE34, &v16);     // 0x10B2FE34 = 642215 = TYPE：当前成员的 noun；调用 @ 0x102FC44A
+85    v17 = -1;                       // 缺省：链上成员；@ 0x102FC452
+86    if ( v16 == 566245 )            // 566245 = ATTA；@ 0x102FC462 cmp eax, 8A3E5h
+88      v17 = 0;                      // ATTA 先置「非断点」；@ 0x102FC469
+89      SPKBRK(&v17);                 // @ 0x102FC47D
+```
+
+`SPKBRK`（Core_IDB）n = 8–21：
+
+```
+ 8  v2 = ((int (*)(void))IQGSPB)();   // 读 ATTABREAK 模式；@ 0x53A0DF2
+ 9  if ( v2 == 1 )                     // @ 0x53A0DFD cmp eax, 1
+11    *a1 = -1;                        // @ 0x53A0E05
+13  else if ( IQGSPB(v2) == 2 )        // @ 0x53A0E0D 再调一次（不传参），@ 0x53A0E18 cmp eax, 2
+15    *a1 = 0;                         // @ 0x53A0E20
+19    *a1 = 0;                         // 其余情形；@ 0x53A0E2B
+20    DGETL(&unk_5D612FC, a1);         // 0x5D612FC = 167983192 = SPKBRK 属性；@ 0x53A0E42
+21    DCLERR();                        // @ 0x53A0E4A
+```
+
+- `IQGSPB` n = 7 `v1 = dword_6BCA6A0` 原样返回该全局，无副作用；`SPKBRK` n = 8 与 n = 13 两次调用读的是同一值（反编译在 n = 13 显示的实参 `v2` 不存在，指令 @ `0x53A0E0D` 直接 `call IQGSPB`）。
+- `DGETL` n = 8 `sub_5AC8B60(85, *a1, &v4)` 读属性，n = 9–11 `if ( !dword_6453B98 ) *a2 = -(v4 != 0)`：DB 错误码 `dword_6453B98` 为 0 时才写出（值非 0 写 −1，为 0 写 0）；读出错时不写，`*a1` 保持 `SPKBRK` n = 19 置的 0。`sub_5AC8B60` n = 43–44 在读后检查同一个 `dword_6453B98`。`DCLERR` n = 3 调 `sub_5ABC1D0`，后者 n = 6 调 `sub_5AEDE80`，其首条指令 `mov dword_6453B98, 0`（@ `0x5AEDE80`）清错误码。
+
+**逐个比较量**
+
+| 记号 | 比较量 | 名称与 hash / 来源 | 运算符 | 阈值（十进制，单位） | 所在 |
+|---|---|---|---|---|---|
+| C1 | 成员 noun | 属性 `TYPE`（642215，常数槽 `0x10B2FE34`） | `=` | 566245（ATTA），无量纲 | MPBXBR n = 86，指令 @ `0x102FC462` |
+| C2 | ATTABREAK 模式 | Core_IDB 全局 `dword_6BCA6A0`（经 `IQGSPB` 读；不是元素属性） | `=` | 1（ON），无量纲 | `SPKBRK` n = 9，指令 @ `0x53A0DFD` |
+| C3 | ATTABREAK 模式 | 同上 | `=` | 2（OFF），无量纲 | `SPKBRK` n = 13，指令 @ `0x53A0E18` |
+| C4 | 属性读取无错 | Core_IDB 全局 DB 错误码 `dword_6453B98` | `=` | 0，无量纲 | `DGETL` n = 9 |
+| C5 | ATTA 的 SPKBRK 值 | 属性 `SPKBRK`（167983192，常数 `0x5D612FC`；BOOL） | `≠` | 0（假），无量纲 | `DGETL` n = 11 |
+
+判定中没有长度、距离、角度或通径阈值，mm 与 mm² 量都不出现。
+
+**且 / 或与定义**（供 2.11 queue 节与 2.5 引用）
+
+- 断点 ATTA（`v17 = −1`）⇔ C1 且（C2，或（非 C2 且 非 C3 且 C4 且 C5））。
+- 非断点 ATTA（`v17 = 0`）⇔ C1 且（C3，或（非 C2 且 非 C3 且（非 C4 或 非 C5）））。
+- 链上成员（`v17 = −1`）⇔ 非 C1，或断点 ATTA。即非 ATTA 的成员恒为链上成员（n = 85 的缺省值），ATTA 只在判为断点时才是链上成员。2.11 queue 节所用的「非 ATTA，或 `SPKBRK` 判为断点的 ATTA」与此一致。
+
+**模式全局的取值与写者**
+
+- 初值 −1：`0x6BCA6A0` 在 `.data`（`0x6151AF8`–`0x72A4000`），静态值为 −1，既不等于 1 也不等于 2，所以缺省按各 ATTA 自身的 SPKBRK 属性判定（C4 且 C5）。
+- 唯一写者 `IGSPBK` n = 7 `dword_6BCA6A0 = *a1`（指令 @ `0x55F5C98`）。`0x6BCA6A0` 的引用共 2 条：读 `0x55BD81C`（`IQGSPB`），写 `0x55F5C98`（`IGSPBK`）。
+- 三态的名称由 Core3D `querydes/QATTAB` @ `0x102C17DB` 给出：n = 13 输出 `ATTABREAK`（n = 10–11 `QUXMOD` 取得 1 时），n = 16–27 模式为 1 输出 `ON`、为 2 输出 `OFF`、其他值输出 `SPKBRK`。即 ATTABREAK ON 时所有 ATTA 都是断点，OFF 时都不是，SPKBRK（含初值 −1 与 0）时按各 ATTA 的 SPKBRK 属性。
+- 调用 `IGSPBK` 的地方（Core_IDB 内 1 处调用，另 1 条为 `0x5E14028` 处的数据引用；Core3D 跳板 `0x108E9B4C` 被调 6 处）：
+  - Core3D `descat/ATTABK` @ `0x101F0DEE`（唯一引用是命令表 `0x10C35708` 处的数据引用，与 `QATTAB` 回报的 `ATTABREAK` 对应）：n = 26 `switch (*a2)`，缺省分支 n = 101 `IGSPBK(1)`（`0x10B1FE40` = 1），case 2 n = 29 `IGSPBK(2)`（`0x10B1FE44` = 2），case 3 n = 32 `IGSPBK(0)`（`0x10B1FE48` = 0）。case 4、5（n = 34–92）不改模式，见本节末「交给 2.12」。
+  - Core3D `isogetattlib/GATWPO`（`sub_10049072`）@ `0x10049072`：n = 32 `v7 = IQGSPB()` 存下原值，n = 33 `IGSPBK(2)`（`0x10AF4EC8` = 2），n = 111（LABEL_25）`IGSPBK(&v7)` 写回。
+  - Core3D `sub_106F3030` @ `0x106F3030`（n = 3 `IGSPBK(&a1)`）：16 处调用都在 `0x106F5950`–`0x10702D5E` 一段，同段的 `sub_106F5950` 抛 `AVSPOOL_AlreadyInSPLDRG` / `AVSPOOL_NoPath`（n = 28、34），即 spooler 模块。调用 @ `0x106FFF2F`（`sub_106FFF00`）与 @ `0x1070278D`（`sub_10702750`）之前为 `push 2`（置 OFF），其余 14 处之前为 `push 0`（置 0，按 SPKBRK 处理）。从调用位置看，spooler 进入时置 OFF，退出或出错时置 0。
+  - Core_IDB `ATTOPE`（`sub_55F4290`，MTRENT 串在 n = 53）@ `0x55F4290`：n = 145 `IGSPBK(0)`（`0x5DB4608` = 0）。同一函数 n = 156 有出错串 "Unable to open the Attribute Data File - "，可见它是打开 Attribute Data File 的例程；n = 145 所在分支的进入条件（n = 136、140 两个全局标志）本轮未追。
+- 小结：能把模式置 1（ON）的只有 `ATTABK`；置 2（OFF）的有 `ATTABK`、`GATWPO`（运行期间，结束写回原值）与 spooler（进入时）；置 0（SPKBRK）的有 `ATTABK`、`ATTOPE` 与 spooler（退出或出错时）。模式不进库。
+
+**`v17` 在 MPBXBR 中的作用：非断点 ATTA 对「上一点」的影响**
+
+全量模式下（`*a3 == 0`，n = 91–94 置 `v18 = −1`），非断点 ATTA（`v17 = 0`）照常进 LABEL_19（n = 109），逐行如下：
+
+1. n = 112–113 `if ((v17 & 1) != 0) sub_1038158C(&v21, &v22)`：`desdblib/POFLG` @ `0x1038158C`（n = 10、17 两处 `DGETL`，读 POSF / ORIF，见 2.6）不调，`v21` / `v22` 不更新。
+2. n = 115–130 调 MBXCOM（`sub_102FD2BC`），第三参 `a3 = &v17`。MBXCOM n = 51–52 先置 `*a13 = *a14 = 0`（即 MPBXBR 的 `v24`、`v25`）；n = 56 `if ((*a3 & 1) != 0)` 为假，n = 58–67 的 `PARRIV`（`pplib/PARRIV` @ `0x103BD1C4`）与 `PLEAVE`（`pplib/PLEAVE` @ `0x103BCEF8`）都不调。非断点 ATTA 因此不取两端点：ARRI 有效 `v24` = LEAV 有效 `v25` = 0，`v56` / `v58` / `v38` 与 `v57` / `v54` / `v37` 不写。
+3. n = 136–137 写 Member_Entry（k = 0）只看 `v18`，与 `v17` 无关，所以非断点 ATTA 照样有 k = 0 条目（MBXCOM n = 69 的取框分支由第四参 `a4 = &v18` 控制，框的取法见 2.6）。
+4. n = 143–144 `(v25 & 1) == 0` 转 LABEL_29，n = 200–201 `sub_102FD8C2(&v51, &v52, &unk_10B2FE3C, &unk_10B2FE38, a5)`，即 MBXGO tube = −1（k = 1）、有效 = 0（`0x10B2FE38` = 0）：非断点 ATTA 自身的 k = 1 条目以「有效 = 0」删除。即使 `v25` 为真，n = 152 的 `(v17 & 1) != 0` 也不成立，同样落到 LABEL_29。供 2.5：`v17` 是成员段成立合取里「算管件」一项，所在行 n = 152。
+5. n = 203 `if ((v17 & 1) != 0)` 为假，n = 204–218 整块不执行。「上一点」的位置 `v50`、方向 `v49`、通径 `v36`，随行的连接标志 `v12` / `v13`（上一个链上成员的 POSF / ORIF，初值为尾的 LTAI，见本文 walk 节第 2 条），以及 `v9`、`v10`（上一点有效）全部保持。
+
+结论：非断点 ATTA 不改变「上一点」，不会把它更新为自己的任何 P_Point。它朝头方向的下一个链上成员，k = 1 段从该成员的 LEAV 点连到这个 ATTA 尾侧最近一个链上成员的 ARRI 点；尾侧没有链上成员时连到尾点 TPOS。该段的连通判定（n = 165，2.10）用的也是那个尾侧链上成员的 POSF / ORIF。若 Branch_Owner 的成员全是非断点 ATTA，循环结束时 `v50` 仍为 TPOS、`v10` 仍为 n = 73 的 −1，头管两端点与成员表为空时相同（本文 walk 节第 9 条：HPOS 与 TPOS）。
+
+断点 ATTA（`v17 = −1`）与非 ATTA 成员走同一条路：调 POFLG；MBXCOM 取 ARRI / LEAV；k = 1 段从它的 LEAV 连到「上一点」，按 2.5 的合取写或删；n = 205–213 在 ARRI 有效（`v24`）时把「上一点」推进为它的 ARRI 点（`v50 = v56` 位置、`v49 = v58` 方向、`v36 = v38` 通径）；n = 215–218 不论 `v24` 都置 `v12 = v21`、`v13 = v22`、`v9 = −1`、`v10 = v24`。
+
+**P_Point 名称的依据**：MPBXBR n = 115–130 的实参依次对应 MBXCOM 的 `a2`–`a16`。`PARRIV`（MBXCOM n = 58；PARRIV n = 19 的 MTRENT 串为 `pplib/PARRIV`）的输出写到 `a5 = v56`（n = 60 `TRAVEC`）、`a7 = v58`（n = 62 `MVMULT`）、`a9 = v38`（通径）与 `a13 = v24`（有效）；`PLEAVE`（n = 63；MTRENT 串 `pplib/PLEAVE`）的输出写到 `a6 = v57`、`a8 = v54`、`a10 = v37` 与 `a14 = v25`。所以 n = 203–219 复制进「上一点」的是 ARRI 点，LEAV 点 `v57` 是本成员 k = 1 段靠本成员的一端（n = 147–151、165）。这与从尾向头的走法（本文 walk 节第 7 条）相符：尾点连末成员的 LEAV，末成员的 ARRI 连前一成员的 LEAV，依此类推，首成员的 ARRI 连头。n = 140–141 的跟踪串（`" leave OK="` 对 `v25`，`" arrive ok="` 对 `v10`）也与此相符。本文 walk 节第 8 条与 2.11 queue 节情况 1 把 n = 203–219 推进到的点称为「leave 点」：变量无误，按上述对应其名称应为 ARRI 点（2.6 member 节「位姿组合与 PARRIV 两处取值」与 2.11 queue 节第七条用的就是 ARRI）。本节不改那两节，差异已在交回报告中列出。
+
+**队列模式（交叉引用 2.11）**
+
+- MPBXBR n = 99–102：入队成员是非断点 ATTA 时置 `v11 = −1`（头方向待重算）；n = 105 只有链上成员（`v17` 真）接手 `v11`；n = 222–223 只有链上成员会置 `v9 = 0`。
+- `MBXPAR` n = 56–73 找尾侧邻居时用同一判定：n = 66 `DFIND(&unk_10B2FFAC, &unk_10B2FFA4)`（NEXT = 942746，1），n = 67 `DGETI(&unk_10B2FFB0, &v17)`（TYPE = 642215），n = 68–69 `if (v17 != 566245) break`，n = 70–71 `v18 = 0; SPKBRK(&v18)`，n = 73 `while ((v18 & 1) == 0)`。循环停在第一个非 ATTA 或断点 ATTA 上，跳过非断点 ATTA；n = 76 `PARRIV` 取该成员的 ARRI 点作「上一点」。所以队列模式下非断点 ATTA 同样不影响「上一点」，2.11 的「链上成员」与本节定义相同。
+
+- Corpus 核对：待 6.7 回填（本任务不跑 Corpus）。可核对的推论（模式为 SPKBRK 时）：(a) SPKBRK 为假的 ATTA 有 k = 0 条目而没有 k = 1 条目；(b) SPKBRK 为真的 ATTA 在段成立（2.5）时与其他成员一样有 k = 1 条目；(c) 非断点 ATTA 两侧链上成员之间的 k = 1 段跨过该 ATTA。
+- 所作假设（6.7 不符时按需求 1 第 12、13 条改记未坐实）：E3D 写出 Corpus 各会话的分支条目时，模式为 −1 或 0（未执行 ATTABREAK ON / OFF，且不在 spooler / ISODRAFT 运行期间），断点只由 ATTA 自身的 SPKBRK 属性决定。须用到它的输入类别：成员中有 ATTA 的 Branch_Owner（BRAN 及 HNGT 为真的 noun）。另外，判定比较的是 `TYPE` 字；以 ATTA 为基的 UDET 的 `TYPE` 是否仍为 566245 本轮未读，Corpus 中有无此类实例待 6.7 统计。
+- 属性名与 hash：`TYPE` 642215、`SPKBRK` 167983192、noun `ATTA` 566245、`BRAN` 808220、`REF` 535968、`NEXT` 942746、`FIRST` 11547609 由 `e3d_attlib::db1_dehash`（base-27）解码。`schema/e3d31/catalog/noun_layout.json` 中 `SPKBRK` 是 ATTACHMENT（ATTA，566245）的非伪属性，类型 BOOL；它也出现在 ANCI、TRANCI、LUANCI 下，但 MPBXBR 只在 `TYPE` = ATTA 时读它。`schema/e3d31/catalog/noun_attr_fields.json` 中它的 RPTX 为 "Specification break"，DESTEX 为 "ATTA flag to treat as a real element"，与「SPKBRK 为真的 ATTA 当管路节点」一致。
+- 交给 2.12：`ATTABK` case 4、5（n = 34–92）不改模式。case 4 对 n = 40–61 循环中逐个取出（n = 46）并 `DGOTO`（n = 47）的元素、case 5 对命令给定的一个 BRAN（n = 70 校验 noun = 808220），逐个 ATTA 成员（n = 48、80 `DFINDI(FIRST, TYPE, ATTA, ATTA)`，n = 55、87 `DFINDI(NEXT, TYPE, ATTA, ATTA)`）取 `REF`（n = 52、84），以 `MLSADD`（`sub_10220F82`）入 SPAMAP 队列（n = 53、85）。它是否对应需求 5 第 2 条的某个改动项由 2.12 判定。
+- 依赖与范围：本节只定 ATTA 是否为断点，以及它对「上一点」和 k = 1 写删的影响。段成立的其余合取项在 2.5，连通判定在 2.10，成员框在 2.6。
 
 ### `spamap.branch.hngt_variants`
 
@@ -199,6 +318,104 @@ powershell -NoProfile -File tools/ida/ib.ps1 env
 ```
 
 常数读取（第 9 条）给出尾 / 头属性与走法常数：`0x10B2FE1C` = 892424（TDIR）、`0x10B2FE20` = 916805（TPOS）、`0x10B2FE24` = 896744（TBOR）、`0x10B2FE28` = 709869（LTAI）、`0x10B2FE2C` = 968614（PREV）、`0x10B2FE30` = 1、`0x10B2FE34` = 642215、`0x10B2FE38` = 0、`0x10B2FE3C` = −1、`0x10B2FE40` = 959889（LSTU）、`0x10B2FE44` = 840333（LSRO）、`0x10B2FE48` = 892412（HDIR）、`0x10B2FE4C` = 896732（HBOR）、`0x10B2FE50` = 916793（HPOS）、`0x10B2FE54` = 554997（LHEA）、`0x10B2FE58` = 959885（HSTU）、`0x10B2FE5C` = 840329（HSRO）、`0x10B2FD80` = 0、`0x10B22B24` = −1、`0x10B2FE10` = 0。第 10 条距离阈值 `0x10B2FDD8` = `0x3FF0000000000000` = 1.0；第 21 条 `0x5D677E8` = 930590（HNGT）。第 26–35 条各输出一行 `PASS xrefs <地址> helper=<n> sql=<n> (complete)`，数字即本轮「环境」节所列。
+
+### 本轮（2.3，`spamap.branch.atta_break`）命令
+
+在仓库根执行。第 1、2 条为本轮首条调用前的 `env`，末 2 条为末条调用后的 `env`。中间依次为：Core3D 侧 `MPBXBR` 的反编译、行号与指令、常数，`SPKBRK` 跳板、导入与调用方，MBXCOM、PARRIV、PLEAVE、POFLG 与 MBXPAR 的相应行（第 3–18 条）；Core 侧 `SPKBRK` 实现、导出表、`IQGSPB` / `DGETL` / `DCLERR` 链、模式全局的初值 / 所在段 / 引用、写者 `IGSPBK` 与 `ATTOPE`（第 19–40 条）；Core3D 侧模式的读写者：导入、跳板、`QATTAB`、`ATTABK`、`GATWPO` 与 spooler 调用点（第 41–56 条）；新引用地址的交叉引用核对（第 57–75 条）。Core.dll 例程的 `pseudo.ps1` / `sql.ps1` / `check_xrefs.ps1` 不带 `--target-idb`（默认 Core_IDB）。
+
+```powershell
+powershell -NoProfile -File tools/ida/ib.ps1 env
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x102FC293
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT n, printf('0x%X', ea) AS ea, line FROM pseudocode WHERE func_ea = 0x102FC293 AND n >= 79 AND n <= 113 ORDER BY n"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', address) AS ea, disasm FROM instructions WHERE address >= 0x102FC430 AND address <= 0x102FC48C ORDER BY address"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', a) AS ea, read_i32(a) AS v FROM (SELECT 0x10B2FE34 AS a UNION ALL SELECT 0x10B2FE38 UNION ALL SELECT 0x10B2FE3C)"
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x108E98FA
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', address) AS ea, disasm FROM instructions WHERE address >= 0x108E98FA AND address < 0x108E9900 ORDER BY address"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', address) AS address, module, name, ordinal FROM imports WHERE name LIKE '%SPKBRK%'"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', x.from_ea) AS from_ea, x.type_name, f.name, printf('0x%X', f.start_ea) AS func FROM xrefs x LEFT JOIN funcs f ON x.from_ea >= f.start_ea AND x.from_ea < f.end_ea WHERE x.to_ea = 0x108E98FA ORDER BY x.from_ea"
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x102FD2BC 1 70
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x103BD1C4 1 45
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x103BCEF8 1 45
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT n, line FROM pseudocode WHERE func_ea = 0x1038158C AND (line LIKE '%MTRENT%' OR line LIKE '%DGETL%') ORDER BY n"
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x102FE99B 50 90
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT n, printf('0x%X', ea) AS ea, line FROM pseudocode WHERE func_ea = 0x102FE99B AND n >= 56 AND n <= 76 ORDER BY n"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', a) AS ea, read_i32(a) AS v FROM (SELECT 0x10B2FFA4 AS a UNION ALL SELECT 0x10B2FFAC UNION ALL SELECT 0x10B2FFB0)"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT name, printf('0x%X', start_ea) AS ea, printf('0x%X', end_ea) AS end_ea FROM funcs WHERE start_ea IN (0x103BD1C4, 0x103BCEF8, 0x1038158C, 0x108E98FA, 0x108E997E, 0x108E9B4C, 0x102FE99B) ORDER BY start_ea"
+powershell -NoProfile -File tools/ida/pseudo.ps1 0x53A0DB8
+powershell -NoProfile -File tools/ida/sql.ps1 "SELECT printf('0x%X', address) AS ea, disasm FROM instructions WHERE address >= 0x53A0DB8 AND address < 0x53A0E73 ORDER BY address"
+powershell -NoProfile -File tools/ida/sql.ps1 "SELECT name, printf('0x%X', start_ea) AS ea, printf('0x%X', end_ea) AS end_ea FROM funcs WHERE start_ea IN (0x53A0DB8, 0x55BD7E4, 0x5AB0390, 0x5AAF9B0, 0x5AC8B60, 0x5ABC1D0, 0x53AAAFC) OR name LIKE '%GSPB%' OR name = 'SPKBRK' ORDER BY start_ea"
+powershell -NoProfile -File tools/ida/sql.ps1 "SELECT * FROM entries WHERE name LIKE '%SPKBRK%' OR name LIKE '%GSPB%'"
+powershell -NoProfile -File tools/ida/pseudo.ps1 0x55BD7E4
+powershell -NoProfile -File tools/ida/pseudo.ps1 0x5AB0390
+powershell -NoProfile -File tools/ida/pseudo.ps1 0x5AC8B60
+powershell -NoProfile -File tools/ida/pseudo.ps1 0x5AAF9B0
+powershell -NoProfile -File tools/ida/pseudo.ps1 0x5ABC1D0
+powershell -NoProfile -File tools/ida/sql.ps1 "SELECT name, printf('0x%X', start_ea) AS ea, printf('0x%X', end_ea) AS end_ea FROM funcs WHERE start_ea = 0x5AEDE80"
+powershell -NoProfile -File tools/ida/sql.ps1 "SELECT printf('0x%X', address) AS ea, disasm FROM instructions WHERE address >= 0x5AEDE80 AND address < 0x5AEDE92 ORDER BY address"
+powershell -NoProfile -File tools/ida/sql.ps1 "SELECT printf('0x%X', a) AS ea, read_i32(a) AS v FROM (SELECT 0x5D612F8 AS a UNION ALL SELECT 0x5D612FC UNION ALL SELECT 0x6BCA6A0)"
+powershell -NoProfile -File tools/ida/sql.ps1 "SELECT name, printf('0x%X', start_ea) AS start_ea, printf('0x%X', end_ea) AS end_ea FROM segments WHERE start_ea <= 0x6BCA6A0 AND end_ea > 0x6BCA6A0"
+powershell -NoProfile -File tools/ida/sql.ps1 "SELECT printf('0x%X', x.from_ea) AS from_ea, x.type_name, f.name, printf('0x%X', f.start_ea) AS func FROM xrefs x LEFT JOIN funcs f ON x.from_ea >= f.start_ea AND x.from_ea < f.end_ea WHERE x.to_ea = 0x6BCA6A0 ORDER BY x.from_ea"
+powershell -NoProfile -File tools/ida/pseudo.ps1 0x55F5C5C
+powershell -NoProfile -File tools/ida/sql.ps1 "SELECT printf('0x%X', address) AS ea, disasm FROM instructions WHERE address >= 0x55F5C5C AND address < 0x55F5CC1 ORDER BY address"
+powershell -NoProfile -File tools/ida/sql.ps1 "SELECT printf('0x%X', x.from_ea) AS from_ea, x.type_name, f.name, printf('0x%X', f.start_ea) AS func FROM xrefs x LEFT JOIN funcs f ON x.from_ea >= f.start_ea AND x.from_ea < f.end_ea WHERE x.to_ea = 0x55F5C5C ORDER BY x.from_ea"
+powershell -NoProfile -File tools/ida/sql.ps1 "SELECT printf('0x%X', x.from_ea) AS from_ea, x.type_name, f.name, printf('0x%X', f.start_ea) AS func FROM xrefs x LEFT JOIN funcs f ON x.from_ea >= f.start_ea AND x.from_ea < f.end_ea WHERE x.to_ea = 0x55BD7E4 ORDER BY x.from_ea"
+powershell -NoProfile -File tools/ida/sql.ps1 "SELECT name, printf('0x%X', start_ea) AS ea, printf('0x%X', end_ea) AS end_ea FROM funcs WHERE start_ea = 0x55F4290"
+powershell -NoProfile -File tools/ida/pseudo.ps1 0x55F4290 1 60
+powershell -NoProfile -File tools/ida/sql.ps1 "SELECT n, printf('0x%X', ea) AS ea, line FROM pseudocode WHERE func_ea = 0x55F4290 AND ea >= 0x55F4800 AND ea <= 0x55F4980 ORDER BY n"
+powershell -NoProfile -File tools/ida/sql.ps1 "SELECT printf('0x%X', a) AS ea, read_i32(a) AS v FROM (SELECT 0x5DB4608 AS a)"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', address) AS address, module, name, ordinal FROM imports WHERE name LIKE '%GSPB%' OR name LIKE '%SPBK%'"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT name, printf('0x%X', start_ea) AS ea, printf('0x%X', end_ea) AS end_ea FROM funcs WHERE name LIKE '%GSPB%' OR name LIKE '%SPBK%'"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', x.from_ea) AS from_ea, t.name AS target, x.type_name, f.name, printf('0x%X', f.start_ea) AS func FROM funcs t JOIN xrefs x ON x.to_ea = t.start_ea LEFT JOIN funcs f ON x.from_ea >= f.start_ea AND x.from_ea < f.end_ea WHERE t.name LIKE '%GSPB%' OR t.name LIKE '%SPBK%' ORDER BY x.from_ea"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT name, printf('0x%X', start_ea) AS ea, printf('0x%X', end_ea) AS end_ea FROM funcs WHERE start_ea IN (0x101F0DEE, 0x102C17DB, 0x10049072, 0x106F3030, 0x10025565, 0x10025985, 0x10025FA7) ORDER BY start_ea"
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x102C17DB
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x101F0DEE
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', a) AS ea, read_i32(a) AS v FROM (SELECT 0x10B1FE40 AS a UNION ALL SELECT 0x10B1FE44 UNION ALL SELECT 0x10B1FE48 UNION ALL SELECT 0x10AF4EC8)"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', a) AS ea, read_i32(a) AS v FROM (SELECT 0x10B1FE4C AS a UNION ALL SELECT 0x10B1FE50 UNION ALL SELECT 0x10B1FE54 UNION ALL SELECT 0x10B1FE58 UNION ALL SELECT 0x10B1FE5C UNION ALL SELECT 0x10B1FE60 UNION ALL SELECT 0x10B1FE64)"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', x.from_ea) AS from_ea, x.type_name, f.name, printf('0x%X', f.start_ea) AS func FROM xrefs x LEFT JOIN funcs f ON x.from_ea >= f.start_ea AND x.from_ea < f.end_ea WHERE x.to_ea = 0x101F0DEE ORDER BY x.from_ea"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT n, printf('0x%X', ea) AS ea, line FROM pseudocode WHERE func_ea = 0x10049072 AND (line LIKE '%MTRENT%' OR line LIKE '%IGSPBK%' OR line LIKE '%IQGSPB%') ORDER BY n"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT n, printf('0x%X', ea) AS ea, line FROM pseudocode WHERE func_ea = 0x10049072 AND n >= 28 AND n <= 36 ORDER BY n"
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x10049072 100 125
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x106F3030
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', x.from_ea) AS from_ea, x.type_name, f.name, printf('0x%X', f.start_ea) AS func FROM xrefs x LEFT JOIN funcs f ON x.from_ea >= f.start_ea AND x.from_ea < f.end_ea WHERE x.to_ea = 0x106F3030 ORDER BY x.from_ea"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', address) AS ea, disasm FROM instructions WHERE (address >= 0x106F5A43 AND address <= 0x106F5A4F) OR (address >= 0x106F5BA3 AND address <= 0x106F5BAF) OR (address >= 0x106F5CF3 AND address <= 0x106F5CFF) OR (address >= 0x106F5ED4 AND address <= 0x106F5EE0) OR (address >= 0x106F60CB AND address <= 0x106F60D7) OR (address >= 0x106F6263 AND address <= 0x106F626F) OR (address >= 0x106F6389 AND address <= 0x106F6395) OR (address >= 0x106F64C3 AND address <= 0x106F64CF) OR (address >= 0x106F663F AND address <= 0x106F664B) OR (address >= 0x106FFF23 AND address <= 0x106FFF2F) OR (address >= 0x1070004D AND address <= 0x10700059) OR (address >= 0x10700101 AND address <= 0x1070010D) OR (address >= 0x1070013F AND address <= 0x1070014B) OR (address >= 0x10700172 AND address <= 0x1070017E) OR (address >= 0x10702781 AND address <= 0x1070278D) OR (address >= 0x10702D52 AND address <= 0x10702D5E) ORDER BY address"
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x106F5950
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103BD1C4 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103BCEF8 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x1038158C --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108E997E --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108E9B4C --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x101F0DEE --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102C17DB --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x10049072 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x106F3030 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x53A0DB8
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x55BD7E4
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x55F5C5C
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x6BCA6A0
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5AB0390
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5AC8B60
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5AAF9B0
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5ABC1D0
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5AEDE80
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x55F4290
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/ib.ps1 env
+```
+
+常数读取：第 6 条 `0x10B2FE34` = 642215（TYPE）、`0x10B2FE38` = 0、`0x10B2FE3C` = −1；第 17 条 `0x10B2FFA4` = 1、`0x10B2FFAC` = 942746（NEXT）、`0x10B2FFB0` = 642215（TYPE）；第 30 条 `0x5D612F8` = 4（MTRENT 的参数）、`0x5D612FC` = 167983192（SPKBRK）、`0x6BCA6A0` = −1（模式初值）；第 31 条 `0x6BCA6A0` 所在段 `.data`（`0x6151AF8`–`0x72A4000`）；第 40 条 `0x5DB4608` = 0；第 47 条 `0x10B1FE40` = 1、`0x10B1FE44` = 2、`0x10B1FE48` = 0、`0x10AF4EC8` = 2；第 48 条 `0x10B1FE4C` = 11547609（FIRST）、`0x10B1FE50` = 642215（TYPE）、`0x10B1FE54` = 566245（ATTA）、`0x10B1FE58` = 535968（REF）、`0x10B1FE5C` = 942746（NEXT）、`0x10B1FE60` = 4、`0x10B1FE64` = 177。第 22 条给出 Core_IDB 导出 `SPKBRK`（序号 0x4B10）@ `0x53A0DB8`、`IQGSPB`（0x4907）@ `0x55BD7E4`、`IGSPBK`（0x48D9）@ `0x55F5C5C`；第 9、41 条给出 Core3D 自 core 导入的 `SPKBRK`（导入槽 `0x10AE77FC`）、`IQGSPB`（`0x10AE7854`）、`IGSPBK`（`0x10AE7988`）。第 57–75 条各输出一行 `PASS xrefs <地址> helper=<n> sql=<n> (complete)`，数字即本轮「环境」节所列。
+
+2.3 补充轮（第 1、2 条为首条调用前的 `env`，第 6、7 条为末条调用后的 `env`）：
+
+```powershell
+powershell -NoProfile -File tools/ida/ib.ps1 env
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x106F5950 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x106FFF00 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x10702750 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/ib.ps1 env
+```
 
 ## 反例
 
