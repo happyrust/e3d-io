@@ -53,7 +53,7 @@
   - [x] 2.3 取证 `spamap.branch.atta_break`
     - 读 `SPKBRK` 与 `MPBXBR` n = 85–91：ATTA 断点条件逐个比较量写属性名与 hash、阈值、运算符与且 / 或；非断点 ATTA 对「上一点」的影响（保持或更新为哪个 P_Point）
     - _Requirements: 1.5_
-  - [ ] 2.4 取证 `spamap.branch.hngt_variants`
+  - [x] 2.4 取证 `spamap.branch.hngt_variants`
     - 分别为 BRAN、HANG、LUG、SUPC、TRUNNI 写头属性、尾属性、成员管子规格属性（LSTU / LSRO）与头管规格属性（HSTU / HSRO）的属性名与 hash；与 BRAN 不同处写反编译行
     - LUG、SUPC、TRUNNI 写明 Corpus 实例数为 0，注明只以 E3D_IDB 坐实，附 E3D_IDB 地址
     - _Requirements: 1.7_

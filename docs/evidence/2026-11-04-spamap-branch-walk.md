@@ -103,6 +103,23 @@
 
 - Core3D_IDB：`sub_106F5950` @ `0x106F5950` 1；`sub_106FFF00` @ `0x106FFF00` 2；`sub_10702750` @ `0x10702750` 2。全部 PASS（complete）。
 
+### 本轮（2.4，`spamap.branch.hngt_variants`）
+
+2.4 为单独一轮：首条调用前、末条调用后对 Core_IDB 与 Core3D_IDB 各跑一次 `ib.ps1 env`（本轮复现命令第 1、2 条与末 2 条），输出抄入下表。两个 IDB 首末 SHA-256 相同，本轮有效（需求 1 第 11 条），且与上面各轮所记相同。本机执行策略禁止运行脚本，本轮命令在进程级 `PSExecutionPolicyPreference = Bypass` 下执行，命令本身与「复现命令」一致。沿用 bridge 上已打开这两个 IDB 的实例，未另起实例，未改名、加注释、改类型或保存 IDB。
+
+| 项 | 值 |
+|---|---|
+| Core_IDB | `D:\ida_scratch\plant3\core.dll.i64` |
+| Core_IDB SHA-256（首条调用前） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+| Core3D_IDB | `D:\ida_scratch\plant3\Core3D.dll.i64` |
+| Core3D_IDB SHA-256（首条调用前） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| IDA 版本 | 9.2（两个实例相同） |
+| HEAD（本轮开始） | `32e524f00366b558b3bd7ac2d567ceb27bc3fc17` |
+| Core3D_IDB SHA-256（末条调用后） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| Core_IDB SHA-256（末条调用后） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+
+本轮开始时与末条调用时 HEAD 都是 `32e524f00366b558b3bd7ac2d567ceb27bc3fc17`。本轮只读 `MPBXBR`（`pseudocode.n` = 152–177、254–266）两段已被 2.1 / 2.2 轮核过 xref 的既有地址，未引用新地址，不新增 `check_xrefs.ps1` 条目。
+
 ## 结论
 
 骨架：四节均为「待取证」。每节列出须读的例程与须写出的项；取证后按模板改为「坐实」或「未坐实」，并填 Corpus 核对（6.7 用候选跑出后回填）。
@@ -237,11 +254,57 @@ MPBXBR n = 84–90（指令见复现命令）：
 
 ### `spamap.branch.hngt_variants`
 
-- 状态：待取证（任务 2.4）
-- 例程：`sub_102FC293` 中按 noun 分支的行（行号待读）
-- 须写出（需求 1 第 7 条）：BRAN、HANG、LUG、SUPC、TRUNNI 各自的头属性、尾属性、成员管子规格属性（LSTU / LSRO）与头管规格属性（HSTU / HSRO）的属性名与 hash；与 BRAN 不同处写反编译行；LUG、SUPC、TRUNNI 写明 Corpus 实例数为 0、只以 E3D_IDB 坐实，并附 E3D_IDB 地址
-- Corpus 核对：待 6.7 回填
-- 未坐实时另写：所作假设；须用到它的输入类别；反例见「反例」
+- 状态：源码已读完。五个 HNGT noun（BRAN、HANG、LUG、SUPC、TRUNNI）的头 / 尾属性 hash 全部相同（不分 noun）；唯一按 noun 分支之处是成员管子规格（LSTU / LSRO）与头管规格（HSTU / HSRO）的属性名选择；最终坐实 / 未坐实待 6.7 Corpus 核对回填（需求 1 第 13 条）。LUG、SUPC、TRUNNI 在四库普查样本（第三期 `2026-10-03-spamap-census.md`）中无 BRAN 之外的分支 owner 记录，Corpus 实例数待 6.7 统计，本节先以 E3D_IDB 坐实。
+- 例程：`sub_102FC293`（`mapboxlib/MPBXBR`）@ `0x102FC293`；`nounlib/HTCOMP`（`sub_53A8D58`）@ `0x53A8D58`（已在本文 2.2 轮核对，24 = 24）。行号为本轮 `pseudo.ps1` 的 `pseudocode.n`；无新增引用地址（`MPBXBR`、`HTCOMP` 均已在 2.1 / 2.2 轮核过 xref），本节只新读 `pseudocode.n` = 152–177、254–266 两处按 noun 分支的行与 schema 对照，不新增 `check_xrefs.ps1` 条目。
+
+**五 noun 的入口判定与头 / 尾属性相同**：walk 节第 1 条已证 `MPBXBR` 只对 `noun == BRAN`（808220）或 `HTCOMP(noun)` 为真时才被调用；`HTCOMP` @ `0x53A8D58` n = 10 `ATNLOG(a1, &unk_5D677E8, …)` 读的是 noun 定义里的 HNGT（930590）布尔字，与具体是 HANG / LUG / SUPC / TRUNNI 哪一个无关——只要该 noun 的 HNGT 为真就通过同一入口。尾属性（TDIR 892424、TPOS 916805、TBOR 896744、LTAI 709869，walk 节第 2 条）与头属性（HDIR 892412、HBOR 896732、HPOS 916793、LHEA 554997，walk 节第 5 条）在 n = 67–77、235–242 读取，**没有按 `*a4`（owner noun）分支**——同一组 hash 对全部五个 noun 一致读取。
+
+**唯一的 noun 分支：成员管子规格（LSTU / LSRO）**（`pseudocode.n` = 152–163，成员段）：
+
+```
+152        if ( v39 >= 1.0 && (v17 & 1) != 0 )
+153        {
+154          if ( *a4 == 808220 || *a4 == 137403155 || *a4 == 537123 )
+155          {
+156            DGETF(&unk_10B2FE40, &v60);      // LSTU 959889
+157          }
+158          else
+159          {
+160            v33 = HTCOMP(a4);
+161            if ( (v33 & 1) != 0 )
+162              DGETF(&unk_10B2FE44, &v60);    // LSRO 840333
+163          }
+```
+
+808220 = BRAN、137403155 = TRUNNI、537123 = LUG（`e3d_attlib::db1_dehash` base-27 解码，与 `schema/e3d31/catalog/noun_layout.json` 中 `BRANCH`（hash 808220）、`TRUNNION`（137403155）、`LUG`（537123）三条对上）。`DGETF` 只带属性 hash 与输出两个实参（无元素引用、无 `DGOTO`），是对**当前 DB 游标**的读取；此处游标正停在本轮 walk 节第 1、6 条所证的「当前成员」上（`DAFTER`/`DFIND` 已进入该成员，`DRETUR` 在 n = 225 才退回 owner）。故 `*a4 == BRAN/TRUNNI/LUG` 时读的是**当前成员**的 LSTU（959889，`schema/e3d31/catalog/noun_attr_fields.json` RPTX "Leav.Tube SPEC."）；否则（owner 为 HANG 或 SUPC，由 `HTCOMP(a4)` 确认是 HNGT noun——在此分支里恒真，因为能走到本函数的非 BRAN/TRUNNI/LUG owner 只有 HANG、SUPC 两种，均 HNGT 为真）读当前成员的 LSRO（840333，RPTX "LEAV.ROD.SPEC"）。`v60` 在函数内无其它赋值来源（只在 n = 156/162/258/264 四处 `DGETF` 写入），两分支恰好互斥地填它。
+
+**头管规格（HSTU / HSRO）同构**（`pseudocode.n` = 254–266，头管段，`a4` 不变仍是 owner noun）：
+
+```
+254      if ( v39 >= 1.0 )
+255      {
+256        if ( *a4 == 808220 || *a4 == 137403155 || *a4 == 537123 )
+257        {
+258          DGETF(&unk_10B2FE58, &v60);        // HSTU 959885
+259        }
+260        else
+261        {
+262          v31 = HTCOMP(a4);
+263          if ( (v31 & 1) != 0 )
+264            DGETF(&unk_10B2FE5C, &v60);      // HSRO 840329
+265        }
+266        sub_102FD9D7(&v60, &v30, &v40, &v41, &v61, _340, &v7);
+```
+
+此处 `DGETF` 读的是 **owner 自身**（DB 游标此时已 `DRETUR` 回 owner，循环体外）的 HSTU（959885，RPTX "Head tube SPEC."）或 HSRO（840329，RPTX "HEAD.ROD.SPEC"）。`schema/e3d31/catalog/noun_layout.json` 对 `BRANCH`、`TRUNNION`、`LUG` 三个 noun 的 `attrs` 列表核对：三者都声明 `HSTU`（不声明 `HSRO`）；对 `HANGER`、`SUPCOMP` 核对：两者都声明 `HSRO`（不声明 `HSTU`）。即判定分支与 schema 的属性声明逐一对应，没有第三种头管规格属性。
+
+**与 BRAN 的差异点**：五个 noun 在 `MPBXBR` 内只有这一处分支（成员 LSTU/LSRO 与头管 HSTU/HSRO 各一次），其余所有逻辑（走法、ATTA 断点、端点、框、连通、flags、队列范围）都不分 noun。HANG、SUPC 与 BRAN、TRUNNI、LUG 的差异完全由分支条件 `*a4 == 808220 || *a4 == 137403155 || *a4 == 537123` 的假分支体现，没有另外的 if/switch。
+
+**成员 noun 侧的对应关系（E3D_IDB 坐实，供 Corpus 统计参考）**：`schema/e3d31/catalog/noun_layout.json` 中声明 `LSTU` 的成员 noun 含 `ATTACHMENT`（566245，即 ATTA）、`BEND`、`TEE`、`WELD`、`FLANGE`、`VALVE` 等管件类；声明 `LSRO` 的含 `PCLAMP`、`SCLAMP`、`TRNB`、`SNUB`、`SPACER`、`HROD`、`EYRD`、`HANGER` 自身（作子件时）等杆 / 夹类。即 BRAN/TRUNNI/LUG 分支树的直接成员预期取 LSTU（管件规格），HANG/SUPC 分支树的直接成员预期取 LSRO（杆件规格）——与域名含义（Branch 挂管件、Hanger/Support 挂吊杆）相符；若某成员 noun 未声明对应属性，`DGETF` 读空（`v60` 保持未写，下游 `sub_102FD9D7` 的行为见 2.7，取决于其对未初始化 `a2` 的处理，本节未展开，归 2.5 的「规格取到」合取）。
+
+- Corpus 核对：待 6.7 回填。四库普查（第三期 `spamap-census`）只见 BRAN 分支树（`entries_k.by_noun.BRAN` 非零），HANG / LUG / SUPC / TRUNNI 的 Branch_Owner 实例数待 6.7 用候选集统计；若为 0，按需求 1 第 7 条以 E3D_IDB 坐实即可，不要求 Corpus 反例。
+- 依赖与范围：本节只定按 owner noun 选属性名这一处分支；该属性值如何决定管件规格、几何框由 2.6 / 2.7 / 2.9 读取，与本节的 noun 判定不重叠。
+- 属性名与 hash：LSTU 959889（`0x10B2FE40`）、LSRO 840333（`0x10B2FE44`）、HSTU 959885（`0x10B2FE58`）、HSRO 840329（`0x10B2FE5C`）四个常数值已在 2.2 轮的常数读取表中核对（第 9 条）；noun BRAN 808220、TRUNNI 137403155、LUG 537123 由 `e3d_attlib::db1_dehash`（base-27）解码并与 `schema/e3d31/catalog/noun_layout.json` 的 `BRANCH`/`TRUNNION`/`LUG` 条目的 `hash` 字段对上；HANG（`HANGER`，679463）、SUPC（`SUPCOMP`，602740）两 noun hash 取自同一 schema 文件，本节未在反编译中直接引用其立即数（`MPBXBR` 对它们只走 `else` 分支，不比较具体值）。
 
 ### `spamap.branch.tube_condition`
 
@@ -417,7 +480,22 @@ powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\
 powershell -NoProfile -File tools/ida/ib.ps1 env
 ```
 
+### 本轮（2.4，`spamap.branch.hngt_variants`）命令
+
+在仓库根执行。第 1、2 条为本轮首条调用前的 `env`，末 2 条为末条调用后的 `env`；中间读 `MPBXBR` 按 owner noun 分支的两处行（成员段、头管段）。本节未引用新地址（`MPBXBR` @ `0x102FC293`、`HTCOMP` @ `0x53A8D58` 均已在 2.1 / 2.2 轮 `check_xrefs.ps1` 核过），不新增交叉引用条目；`0x10B2FE40`（LSTU）、`0x10B2FE44`（LSRO）、`0x10B2FE58`（HSTU）、`0x10B2FE5C`（HSRO）四个常数值已在 2.2 轮命令第 9 条的字段字读取表中给出。noun hash 的 db1_dehash 解码与 schema 对照见 `tools/probe_noun_defaults.py` 的 `db1_dehash`（base-27，与 `e3d_attlib::db1_dehash` 同一方案）。
+
+```powershell
+powershell -NoProfile -File tools/ida/ib.ps1 env
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT n, printf('0x%X', ea) AS ea, line FROM pseudocode WHERE func_ea = 0x102FC293 AND n >= 152 AND n <= 177 ORDER BY n"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT n, printf('0x%X', ea) AS ea, line FROM pseudocode WHERE func_ea = 0x102FC293 AND n >= 254 AND n <= 266 ORDER BY n"
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/ib.ps1 env
+```
+
 ## 反例
 
-待取证；各节的 Corpus 反例在 6.7 用候选跑出后回填。
+`spamap.branch.walk`、`spamap.branch.atta_break`、`spamap.branch.hngt_variants` 三节的 Corpus 反例在 6.7 用候选跑出后回填（本任务不跑 Corpus）。`spamap.branch.hngt_variants`：源码判定不依赖样本，不受本轮样本漂移影响；LUG / SUPC / TRUNNI 的 Branch_Owner 在 Corpus 中的实例数（是否为 0）待 6.7 统计，为 0 时按需求 1 第 7 条以 E3D_IDB 坐实即可。
+
+`spamap.branch.tube_condition` 待取证（任务 2.5）。
 
