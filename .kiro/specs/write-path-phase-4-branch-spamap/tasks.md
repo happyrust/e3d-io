@@ -57,7 +57,7 @@
     - 分别为 BRAN、HANG、LUG、SUPC、TRUNNI 写头属性、尾属性、成员管子规格属性（LSTU / LSRO）与头管规格属性（HSTU / HSRO）的属性名与 hash；与 BRAN 不同处写反编译行
     - LUG、SUPC、TRUNNI 写明 Corpus 实例数为 0，注明只以 E3D_IDB 坐实，附 E3D_IDB 地址
     - _Requirements: 1.7_
-  - [ ] 2.5 取证 `spamap.branch.tube_condition`
+  - [x] 2.5 取证 `spamap.branch.tube_condition`
     - 读 `MPBXBR` n = 144–215、242–317：写出段成立条件的完整合取（算管件、两端点取到、距离平方 ≥ 1 mm²、连通、规格取到）与头管条件，每项注明所在行与所依子例程节
     - 写明「Branch_Owner 有条目 ⇔ Head_Entry 成立」是否成立，供 `spamap.coverage` 的分支部分
     - _Requirements: 1.4, 1.5, 1.8, 3.2, 3.3, 3.7_

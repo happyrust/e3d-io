@@ -120,6 +120,20 @@
 
 本轮开始时与末条调用时 HEAD 都是 `32e524f00366b558b3bd7ac2d567ceb27bc3fc17`。本轮只读 `MPBXBR`（`pseudocode.n` = 152–177、254–266）两段已被 2.1 / 2.2 轮核过 xref 的既有地址，未引用新地址，不新增 `check_xrefs.ps1` 条目。
 
+### 本轮（2.5，`spamap.branch.tube_condition`）
+
+2.5 为单独一轮：首条调用前、末条调用后对 Core3D_IDB 各跑一次 `ib.ps1 env`（本轮复现命令第 1、末 1 条），输出抄入下表。首末 SHA-256 相同，本轮有效（需求 1 第 11 条）。本机执行策略禁止运行脚本，本轮命令在进程级 `PSExecutionPolicyPreference = Bypass` 下执行，命令本身与「复现命令」一致。沿用 bridge 上已打开的 Core3D_IDB 实例，未另起实例，未改名、加注释、改类型或保存 IDB。
+
+| 项 | 值 |
+|---|---|
+| Core3D_IDB | `D:\ida_scratch\plant3\Core3D.dll.i64` |
+| Core3D_IDB SHA-256（首条调用前） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| IDA 版本 | 9.2 |
+| HEAD（本轮开始） | `896c4910111a950b372b074b6a2dafb54394fa66` |
+| Core3D_IDB SHA-256（末条调用后） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+
+本轮开始时与末条调用时 HEAD 都是 `896c4910111a950b372b074b6a2dafb54394fa66`。本轮只读 `MPBXBR`（`pseudocode.n` = 105–202、227–292）两段已被 2.1 / 2.2 / 2.6 / 2.7 / 2.10 轮核过 xref 的既有地址，未引用新地址，不新增 `check_xrefs.ps1` 条目。
+
 ## 结论
 
 骨架：四节均为「待取证」。每节列出须读的例程与须写出的项；取证后按模板改为「坐实」或「未坐实」，并填 Corpus 核对（6.7 用候选跑出后回填）。
@@ -308,11 +322,78 @@ MPBXBR n = 84–90（指令见复现命令）：
 
 ### `spamap.branch.tube_condition`
 
-- 状态：待取证（任务 2.5）
-- 例程：`sub_102FC293` 待读 `pseudocode.n` = 144–215、242–317；所依子例程 `sub_1025B49F` @ `0x1025B49F`（连通）、`sub_102FD9D7` @ `0x102FD9D7`（规格）
-- 须写出（需求 1 第 4、5、8 条，需求 3 第 2、3、7 条）：段成立条件的完整合取（算管件、两端点取到、距离平方 ≥ 1 mm²、连通、规格取到）与头管条件，每项注明所在行与所依子例程节；「Branch_Owner 有条目 ⇔ Head_Entry 成立」是否成立
-- Corpus 核对：待 6.7 回填
-- 未坐实时另写：所作假设；须用到它的输入类别；反例见「反例」
+- 状态：源码已读完。成员段（Tube_Entry，k = 1）与头管段（Head_Entry）各自的写 / 删完整合取都可下结论；最终坐实 / 未坐实待 6.7 Corpus 核对回填（需求 1 第 13 条）。两段合取同构（连通、距离、规格三项相同形状），差一个「算管件」前置项（只在成员段出现）。
+- 例程：`sub_102FC293`（`mapboxlib/MPBXBR`）@ `0x102FC293`，`pseudocode.n` = 105–202（成员段）、227–292（头管段）；所依 `sub_1025B49F`（连通，`pseudocode.n` 整段，Core3D_IDB）@ `0x1025B49F`（2.10 `spamap.branch.connect`）、`sub_102FD9D7`（规格，MGTUBE）@ `0x102FD9D7`（2.7 `spamap.branch.tube_spec`）、`sub_102FD2BC`（MBXCOM，两端点与算管件标志的消费方）@ `0x102FD2BC`（2.6 `spamap.branch.member_box`）。全部地址已在 2.1/2.2/2.6/2.7/2.10 轮核过 xref，本节不新增 `check_xrefs.ps1` 条目。行号为本轮 `MPBXBR` 的 `pseudocode.n`。
+
+**成员段（Tube_Entry，k = 1）写 / 删完整合取**（`pseudocode.n` = 105–202）：
+
+```
+105      if ( (v11 & 1) != 0 && (v17 & 1) != 0 )     // 仅队列模式的接手判定，全量模式恒由 n=91-94 的 v18=-1 进入
+106      {
+107        v18 = 0;
+108        v11 = 0;
+109  LABEL_19:
+110        GETRAM(&v53);
+111        CONCAT(&v55, a2, &v53);
+112        if ( (v17 & 1) != 0 )
+113          sub_1038158C(&v21, &v22);             // POFLG：算管件时才读 POSF/ORIF
+114-130    sub_102FD2BC(...);                       // MBXCOM：取两端点 v56/v57/v58/v54/v38/v37，有效 v24/v25
+131-135    if (!(v23 & 1)) MBXPOI(...);             // 框无效回退点框，与本段条件无关（2.6）
+136-137    if (v18 & 1) MBXGO(... k=0, 有效=-1 ...); // Member_Entry 恒写（本节范围外，见 walk 节第 3 条）
+143        if ( (v25 & 1) == 0 ) goto LABEL_29;      // 合取①：本成员 LEAV 有效
+145        if ( (v10 & 1) == 0 ) goto LABEL_29;      // 合取②：「上一点」有效
+147-151    v39 = Σ(v57ᵢ - v50ᵢ)²;                    // 距离平方：本成员 LEAV 与「上一点」
+152        if ( v39 >= 1.0 && (v17 & 1) != 0 )        // 合取③：距离 ≥ 1 mm² 且 合取④：算管件（v17）
+153-163      DGETF(LSTU 或 LSRO, &v60);               // 按 owner noun 选规格属性（2.4）
+164-167    v27 = sub_1025B49F(..., &v27);  v27 = 0 if (v32 & 1)==0;  // 合取⑤：连通（2.10）
+168        if ( (v27 & 1) != 0 ) {
+170-175      if (!(v18 & 1)) CGOCAT(&v60, ...);      // 队列模式下已导航过则跳过重复 CGOCAT
+176          sub_102FD9D7(&v60, &v30, &v40, &v41, &v61, _340, &v7);  // 合取⑥：规格取到（v7，2.7）
+178        if ( (v27 & 1) != 0 && (v7 & 1) != 0 ) {   // 连通 且 规格取到 → 写
+180-190      取框（TUBE 走 MBXCIR 半径=OD1/2，否则 MBXDUC，2.9）
+191          MBXGO(..., 有效=-1);                     // 写 Tube_Entry
+193-196    } else {
+195          MBXGO(..., 有效=0);                      // 连通或规格任一失败 → 删
+197      } else {
+200-201      MBXGO(..., 有效=0);                      // LABEL_29：合取①②③④任一失败 → 删
+202      }
+```
+
+即成员段 Tube_Entry 写入的完整合取为：**本成员 LEAV 有效（①）∧「上一点」有效（②）∧ 距离平方 ≥ 1 mm²（③）∧ 算管件 `v17`（④）∧ 连通判定 `v27` 为真（⑤，2.10 六量合取）∧ 规格取到 `v7` 为真（⑥，2.7「CGOCAT 导航成功」）**。六项中任一为假都以「有效 = 0」删除（①②③④任一假落 LABEL_29，⑤⑥任一假落 n = 193–196 的 else），没有「部分写入」的中间态。
+
+**头管段（Head_Entry）写 / 删完整合取**（`pseudocode.n` = 229–292）：
+
+```
+229-231    if ( (v11 & 1) || !*a3 || (MBXPAR(...) & 1) )  // 本段是否重算：全量模式（!*a3 为真）恒成立（2.11）
+232      {
+233        if ( (v10 & 1) == 0 ) goto LABEL_72;       // 合取①：「上一点」有效（成员表为空时即 walk 节第 9 条的尾点）
+235-242    读 HPOS/HDIR/HBOR/LHEA（头属性，walk 节第 5 条）
+244-246    v28 = sub_1025B49F(..., &v27);  v27 = 0 if (v28 & 1)==0;  // 合取②：连通（2.10）
+247        if ( (v27 & 1) == 0 ) goto LABEL_72;
+250-253    v39 = Σ(v59ᵢ - v50ᵢ)²;                    // 距离平方：HPOS 与「上一点」
+254        if ( v39 >= 1.0 ) {                         // 合取③：距离 ≥ 1 mm²（头管段没有「算管件」前置项）
+256-265      DGETF(HSTU 或 HSRO, &v60);               // 按 owner noun 选规格属性（2.4）
+266          sub_102FD9D7(&v60, &v30, &v40, &v41, &v61, _340, &v7);  // 合取④：规格取到（v7）
+267        if ( (v7 & 1) != 0 ) {                      // 规格取到 → 写
+269-279      取框
+280          MBXGO(..., 有效=-1);                      // 写 Head_Entry
+282-285    } else {
+284          MBXGO(..., 有效=0);                       // 规格未取到 → 删
+286      } else {
+289-290  LABEL_72:
+          MBXGO(..., 有效=0);                         // ①②③任一失败 → 删
+292      }
+```
+
+头管段 Head_Entry 写入的完整合取为：**「上一点」有效（①）∧ 连通判定为真（②，2.10）∧ 距离平方 ≥ 1 mm²（③）∧ 规格取到为真（④，2.7）**。与成员段相比：(a) 没有「算管件」这一前置项——Branch_Owner 自身恒参与头管判定，不存在「owner 不算管件」的情形；(b) 连通判定（②）与距离判定（③）的顺序互换（成员段先判距离再判连通，头管段先判连通再判距离），但同为合取、顺序不影响最终真值；(c) 规格选择按 2.4 读 HSTU / HSRO 而非 LSTU / LSRO，四项合取结构与成员段的②③⑤⑥一一对应，只是少了「算管件」这一项。
+
+**「Branch_Owner 有条目 ⇔ Head_Entry 成立」**：不成立，是单向推出，且不是恒等关系。Branch_Owner（即 BRAN 及 HNGT 为真的 owner）在 SPAMAP 中的条目只有头管这一条 k = 1（walk 节第 4 条：owner 没有 k = 0）；头管段恰好决定这条 k = 1 的写或删（n = 280 写、n = 284/290 删）。但「有条目」与「Head_Entry 成立」在本函数内其实是**同一件事**的两种说法——n = 280 与「成立」是同一条件（合取①②③④全真），n = 284/290 与「不成立」也是同一条件，两者没有额外的独立判据。换句话说，Head_Entry 成立 ⇔ Branch_Owner 在 SPAMAP 里恰好有这一条 k = 1 条目；不存在「Head_Entry 不成立但 owner 仍有条目」或反过来的情形，因为**owner 的唯一条目就是 Head_Entry 本身**（它不像成员那样还有独立的 k = 0 条目）。故该等价在本函数内恒成立，不需要 Corpus 另外验证两个独立量是否相符；6.7 要核对的是「本节读出的合取」与「Corpus 里 E3D 实际写 / 删这条 k = 1」是否逐字相符。
+
+**与 2.3（ATTA 断点）、2.11（队列范围）的交叉**：`v17`（算管件）在非断点 ATTA 时为 0，使合取④恒假，该 ATTA 自身永远落 LABEL_29 删除其 k = 1（即使 ATTA 有框、有 k = 0 条目）——与 2.3 结论「非断点 ATTA 自身的 k = 1 条目以有效 = 0 删除」一致。「上一点」`v50`/`v49`/`v36` 的推进只在合取④为真（链上成员）时发生（n = 203），所以合取①②里的「上一点」始终是**最近一个链上成员的 LEAV 点**（或尾点），与 2.3「k = 1 段从该成员的 LEAV 连到尾侧最近一个链上成员的 ARRI 点」的描述要对齐一处命名差异：2.3 原文称「上一点」为「ARRI 点」，但 n = 207–213 推进时写入的是 `v56`/`v58`/`v36`，对应 MBXCOM 输出的 `a5`/`a7`/`a9`，即 2.6 节标注的 **ARRI** 点（MBXCOM n = 58 的 `PARRIV` 输出）——两节一致，均为 ARRI，本节沿用。队列模式下本段的重算范围（哪些成员的 Tube_Entry、Head_Entry 是否重算）由 2.11 决定，本节只定「给定要重算的那一段，写或删的判据是什么」。
+
+- Corpus 核对：待 6.7 回填（本任务不跑 Corpus）。
+- 依赖与范围：本节的六/四项合取各自依赖 2.6（两端点）、2.7（规格取到）、2.10（连通）、2.3（算管件标志）、2.4（规格属性名选择）的取值；本节只定这些量如何合取成写 / 删判据，不重复它们各自的取法。本节结论与 Corpus 中 E3D 写 / 删的 Tube_Entry、Head_Entry 条目是否逐字相符待 6.7 回填；不符按需求 1 第 13 条改记未坐实，列不符个数与至少 1 个 refno。
+- 属性名与 hash：距离阈值 `qword_10B2FDD8` = 1.0（mm²，已在 2.2 轮常数读取第 10 条核对）；noun TUBE 631901（判 TUBE 圆管框走 MBXCIR，2.9）；其余属性 hash 见 2.4（LSTU/LSRO/HSTU/HSRO）、2.6（两端点）、2.7（规格）、2.10（连通）各节。
 
 ## 复现命令
 
@@ -493,9 +574,20 @@ powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\
 powershell -NoProfile -File tools/ida/ib.ps1 env
 ```
 
+### 本轮（2.5，`spamap.branch.tube_condition`）命令
+
+在仓库根执行。第 1 条为本轮首条调用前的 `env`（Core3D_IDB），末 1 条为末条调用后的 `env`；中间读 `MPBXBR` 成员段与头管段的写 / 删合取两处行区间。本节未引用新地址（`MPBXBR` @ `0x102FC293`、`sub_1025B49F` @ `0x1025B49F`、`sub_102FD9D7` @ `0x102FD9D7`、`sub_102FD2BC` @ `0x102FD2BC` 均已在 2.1 / 2.6 / 2.7 / 2.10 轮 `check_xrefs.ps1` 核过），不新增交叉引用条目；距离阈值 `qword_10B2FDD8` = 1.0 已在 2.2 轮命令第 10 条的常数读取里给出。
+
+```powershell
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT n, printf('0x%X', ea) AS ea, line FROM pseudocode WHERE func_ea = 0x102FC293 AND n >= 105 AND n <= 202 ORDER BY n"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT n, printf('0x%X', ea) AS ea, line FROM pseudocode WHERE func_ea = 0x102FC293 AND n >= 227 AND n <= 292 ORDER BY n"
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+```
+
 ## 反例
 
 `spamap.branch.walk`、`spamap.branch.atta_break`、`spamap.branch.hngt_variants` 三节的 Corpus 反例在 6.7 用候选跑出后回填（本任务不跑 Corpus）。`spamap.branch.hngt_variants`：源码判定不依赖样本，不受本轮样本漂移影响；LUG / SUPC / TRUNNI 的 Branch_Owner 在 Corpus 中的实例数（是否为 0）待 6.7 统计，为 0 时按需求 1 第 7 条以 E3D_IDB 坐实即可。
 
-`spamap.branch.tube_condition` 待取证（任务 2.5）。
+`spamap.branch.tube_condition` 的 Corpus 反例同样在 6.7 用候选跑出后回填（本任务不跑 Corpus）。六 / 四项合取各自依赖的 2.6 / 2.7 / 2.10 子判据的反例见各自节；本节特有的反例候选是「合取全真但 Corpus 未写」或「合取有一项假但 Corpus 仍有条目」这两类，6.7 不符时按需求 1 第 13 条改记未坐实并列出至少 1 个 refno。
 
