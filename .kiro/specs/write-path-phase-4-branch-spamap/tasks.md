@@ -489,6 +489,29 @@
 | 已完成且已提交的部分 | `tools/mission/sample-freeze.json` 与 mission 目录 `sample-freeze.json` 已重录（574/574、errors=[]），`check-samples.ps1` 全量与 `-Quick`、`check-samples.selfcheck.ps1` 均验证通过；隔离目录全量 `cargo test` 865/0/35/9 已跑出且无新失败，可供下一轮直接引用，不必重跑（除非 `aios-database` 停掉后样本又变） |
 | 下一步建议 | 等用户确认 `aios-database.exe`（PID 25532，gen-model 的 `serve --watch-dbnum 7997,7998,8000`）已第二次结束且稳定一段时间后，重新派发本 feature 续做 (5)-(7)：Corpus 计数对比写台账、`regression-nine.ps1` 九段、`results.json` 归档。续做前先跑一次 `check-samples.ps1` 全量确认本轮新录的清单（05:51:06）仍未被破坏；若样本又变，按本节同样流程重新走 (1)-(3)，不复用本轮 (4) 的 cargo test 数字 |
 
+### 2026-11-05 样本重冻（baseline-sample-refreeze-2026-11-04，第 (5) 步：Corpus 计数对比，**代码部分完成**）
+
+续写上一节（第二轮 (1)-(4) 已完成）。按用户 2026-11-05「先完成代码部分」的裁决，本节只做 (5) 的读侧 Corpus 计数对比；九段回归与真 E3D 门禁移交 `gate-closeout` 的 `baseline-regression-rerun-db448d8` 与 `full-regression-green`，本节不跑。
+
+| 项 | 值 |
+|---|---|
+| 开工 `check-samples.ps1`（全量） | 退出 0：「every listed file is present with its recorded SHA-256, and no unlisted file sits under the live roots」，574 文件，12.1 s。所用清单 `tools/mission/sample-freeze.json`，`recorded_at=2026-11-05T05:51:06`（6a61cfe 入库值，未变） |
+| 构建核对 | `cargo metadata --no-deps` 核对 `target_directory=D:\Rust\target-phase4`；直接调 `D:\Rust\.rustup\toolchains\nightly-x86_64-pc-windows-msvc\bin\cargo.exe build --bin e3d-descriptor`（`CARGO_TARGET_DIR=D:\Rust\target-phase4`）：`Finished … in 0.19s`，二进制已是 HEAD（`6a61cfe`）的产物，未重新编译 |
+| 取最新会话号 | `e3d-descriptor sessions --db <file>` 的 `newest` 字段：`ams8000_0001` **1131**（原 853，live 持续被 E3D/`aios-database` 追加会话，符合 AGENTS.md 已查明的写穿源）、`ams7999_0001` **223**（原 213）、`ams251142_0001` **10**（不变）、`TES023` **109**（不变） |
+| 命令（四库最新会话，聚合） | `e3d-descriptor.exe spamap-check --input <ams8000_0001> --input <ams7999_0001> --input <ams251142_0001> --input <TES023> --session <ams8000_0001>=1131 --session <ams7999_0001>=223 --session <ams251142_0001>=10 --session <TES023>=109 --schema schema/e3d31 --rules confirmed` |
+| 命令（会话 640，单库） | `e3d-descriptor.exe spamap-check --input <ams8000_0001> --session <ams8000_0001>=640 --schema schema/e3d31 --rules confirmed` |
+| **逐项对比：entries_k（四库最新会话，聚合）** | 旧值 11 168 / 25 518（waiting 14 350） → **新值 11 168 / 25 518（waiting 14 350）**。**无变化**。逐库：`ams251142_0001`（640→10，不变）327/327/0；`ams7999_0001`（213→223）9 549/21 257/11 708；`ams8000_0001`（853→1131）987/3 629/2 642；`TES023`（109→109，不变）305/305/0。四项逐库数字与 6a61cfe 前（1.1 台账 506 行）逐项相同 |
+| **逐项对比：entries_k（会话 640，`ams8000_0001`）** | 旧值 986 / 3 628（waiting 2 642） → **新值 986 / 3 628（waiting 2 642）**。**无变化**（会话 640 是历史快照点，不受 853→1131 的会话追加影响，符合预期） |
+| **逐项对比：coverage（四库最新会话，聚合）** | 旧值 40 560 / 42 620（waiting 2 060） → **新值 40 560 / 42 620（waiting 2 060）**。**无变化**。逐库：`ams251142_0001` 948/948/0；`ams7999_0001` 33 212/34 709/1 497；`ams8000_0001` 6 080/6 643/563；`TES023` 320/320/0 |
+| **逐项对比：coverage（会话 640，`ams8000_0001`）** | 旧值 6 076 / 6 639（waiting 563） → **新值 6 076 / 6 639（waiting 563）**。**无变化** |
+| **逐项对比：BRAN 有条目数** | `entries_k.by_noun.BRAN`：`ams8000_0001` 最新会话（1131）与会话 640 均 `(agree=0, total=3)`，与旧值「8000 3/563」的 3 一致；`ams7999_0001` 最新会话（223）`(0, 219)`，与旧值「7999 219/1256」的 219 一致。`coverage.by_noun.BRAN`：`ams8000_0001` 最新/640 均 `(0, 563)`，与旧值 563 一致；`ams7999_0001` 最新 `(0, 1256)`，与旧值 1256 一致。**四个数字全部无变化** |
+| waiting 变化来源 | **本轮 waiting 在四项、两个会话点上均为 0 变化，不存在需点名来源会话的差异。** `ams8000_0001` 最新会话从 853 追加到 1131（+278 会话）、`ams7999_0001` 从 213 追加到 223（+10 会话），但新增会话未产生新的 Branch_Element / BRAN / HANG 写入（规则仍全部 `Pending`，read 侧未变、write 侧未动），故 entries_k 与 coverage 的 agree/total/waiting 在聚合与分库两个口径下都与 6a61cfe 前逐位相同。会话 640 作为历史快照点本身不受影响 |
+| 读侧代码与规则状态 | 本节未改 `src/`；`RuleSet::confirmed()` 仍是 30 条既有规则（11 条 `spamap.branch.*` 尚未注册，M3/M4 未开始），故本次 Corpus 计数衡量的是**既有 30 条规则**下的 agree/total/waiting，与 1.1 台账记录的口径一致，可直接逐项对比 |
+| 结论 | 新清单（`sample-freeze.json`，`recorded_at=2026-11-05T05:51:06`，count=574）下的读侧 Corpus 计数与旧清单（2026-11-03 录制、853/213 会话点）下的计数**逐项相等**。样本重冻（live 会话继续追加）未改变任何 Branch_Element/BRAN/HANG 的编码结果，符合「新样本只是追加会话，会话 640 逐字段不变」的既有结论（见 architecture.md 第八节） |
+| 收尾 `check-samples.ps1`（全量） | 退出 0，574 文件哈希与 (5) 步开工时一致，7.8 s。本节全程未修改任何 db 文件、未起 E3D 会话、未结束 `aios-database.exe`（PID 31440，仍在跑，`StartTime=2026-11-05 06:24:26`，本节未碰它） |
+| 本节不做 | 九段回归（`regression.ps1`/`regression-nine.ps1`）与真 E3D 门禁（`write_gate.ps1`/`alternate_write_gate.ps1`/`format0_gate.ps1`）。按用户 2026-11-05「先完成代码部分」的第二次裁决，移交 `gate-closeout` 的 `baseline-regression-rerun-db448d8`（回归重跑）与 `full-regression-green`（完整回归全绿） |
+| 暂存方式 | 本节改动用 `git apply --cached` 暂存到 `.kiro/specs/write-path-phase-4-branch-spamap/tasks.md`，不触碰另一会话遗留的 2.x/3.1 勾选与 `docs/evidence/2026-11-04-spamap-branch-member.md`、`ib_tmp.txt` 的工作区改动 |
+
 ### 基线数字（1.1）
 
 | 项 | 值 |
