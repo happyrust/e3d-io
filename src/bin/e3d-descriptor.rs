@@ -1578,19 +1578,24 @@ const CENSUS_KEY0_READING: &str = "key0 = N * 10^8 + min, min the signed 0.1 mm 
 /// How many entries of the first kind a census lists in full.
 const CENSUS_LISTED: usize = 100;
 
-/// `spamap-census --input FILE_OR_DIR [--input …] [--session FILE=N …]`
-/// (requirement 3.7–3.12): per database, the SPAMAP table's size and, per noun
-/// of the session's refno index, how many entries its elements have and what
-/// those entries say.
+/// `spamap-census --input FILE_OR_DIR [--input …] [--session FILE=N …]
+/// [--branch-flags on|off]` (requirement 3.7–3.12, and 1.9 / 3.4 for the
+/// branch part): per database, the SPAMAP table's size and, per noun of the
+/// session's refno index, how many entries its elements have and what those
+/// entries say; with `--branch-flags on`, also the Branch_Element entries
+/// counted by `k` and by each Spatial_Flags value.
 ///
 /// Read only. The same inputs at the same sessions print the same bytes:
 /// inputs sorted, every tally a `BTreeMap`, no clock. A file in an input
 /// directory whose first page is no database descriptor is listed as not a
 /// database; a database that cannot be read is listed with its error, the
-/// census goes on, and the exit code is then 1.
+/// census goes on, and the exit code is then 1. The branch counts are an
+/// addition: without the flag the output is what it was before the flag
+/// existed, byte for byte.
 fn spamap_census_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut inputs: Vec<PathBuf> = Vec::new();
     let mut sessions: BTreeMap<PathBuf, u32> = BTreeMap::new();
+    let mut branch_flags = false;
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(|| format!("missing value for {flag}"))?;
         match flag.as_str() {
@@ -1601,7 +1606,14 @@ fn spamap_census_command(mut args: impl Iterator<Item = String>) -> Result<(), S
                 let sesno = sesno.parse().map_err(|e| format!("--session {value}: {e}"))?;
                 sessions.insert(PathBuf::from(file), sesno);
             }
-            other => return Err(format!("spamap-census takes --input and --session, got {other}")),
+            "--branch-flags" => {
+                branch_flags = match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => return Err(format!("--branch-flags takes on or off, got {other}")),
+                };
+            }
+            other => return Err(format!("spamap-census takes --input, --session and --branch-flags, got {other}")),
         }
     }
     if inputs.is_empty() {
@@ -1650,7 +1662,7 @@ fn spamap_census_command(mut args: impl Iterator<Item = String>) -> Result<(), S
 
     let mut reports = Vec::new();
     for path in &databases {
-        match census_database(path, sessions.get(path).copied()) {
+        match census_database(path, sessions.get(path).copied(), branch_flags) {
             Ok(report) => reports.push(report),
             Err(error) => errors.push((display_path(path), error)),
         }
@@ -1679,17 +1691,20 @@ fn starts_with_a_database_descriptor(path: &Path) -> Result<bool, String> {
     Ok(e3d_io::DbDescriptor::parse(&head).is_ok())
 }
 
-/// One database's census, at `session` or the newest.
-fn census_database(path: &Path, session: Option<u32>) -> Result<Value, String> {
+/// One database's census, at `session` or the newest; `branch_flags` adds the
+/// Branch_Element entries counted by `k` and flags.
+fn census_database(path: &Path, session: Option<u32>, branch_flags: bool) -> Result<Value, String> {
     let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
     let mut view = DbView::open_at(path, at).map_err(|e| format!("open: {e}"))?;
     let sesno = view.selected_session();
     let spamap = read_spamap(&mut view).map_err(|e| format!("read the SPAMAP: {e}"))?;
     let mut engine = ReadOnlyEngine::open_at(path, sesno).map_err(|e| format!("open the engine: {e}"))?;
     let mut nouns: HashMap<RefNo, u32> = HashMap::new();
+    let mut owners: HashMap<RefNo, RefNo> = HashMap::new();
     for element in engine.scan_elements(ScanTier::Header).map_err(|e| format!("walk the refno index: {e}"))? {
         let element = element.map_err(|e| format!("read an element record: {e}"))?;
         nouns.insert(element.refno, element.noun_hash);
+        owners.insert(element.refno, element.owner);
     }
 
     let (table, entries): (Value, &[SpamapEntry]) = match &spamap {
@@ -1778,7 +1793,7 @@ fn census_database(path: &Path, session: Option<u32>) -> Result<Value, String> {
             (noun.clone(), report)
         })
         .collect();
-    Ok(json!({
+    let mut report = json!({
         "path": display_path(path),
         "sesno": sesno,
         "spamap": table,
@@ -1797,7 +1812,90 @@ fn census_database(path: &Path, session: Option<u32>) -> Result<Value, String> {
             "k": counted(&totals_k),
         },
         "nouns": nouns_json,
-    }))
+    });
+    if branch_flags {
+        report["branch_flags_by_k"] = branch_flags_by_k(&nouns, &owners, entries);
+    }
+    Ok(report)
+}
+
+/// The Branch_Element entries of one table, counted by `k` and by each
+/// Spatial_Flags value (requirement 1.9, 3.4): what `tasks.md` 2.8 asks the
+/// census to say, which the per-noun histograms cannot — they hold a noun's
+/// flags and its `k` apart, and a member's k = 0 entry is not told from an
+/// element's own MPBOX2 one.
+///
+/// A Branch_Owner is an element whose noun `spatial::rules::records_its_members`
+/// names (BRAN, or a noun whose `HNGT` is set); a Branch_Member is an element
+/// whose owner is one. Both are Branch_Elements, and every entry naming one is
+/// counted — its k = 0 Member_Entry, its k = 1 Tube_Entry or Head_Entry, and
+/// any other `k` apart under `other_k` rather than silently folded in.
+fn branch_flags_by_k(
+    nouns: &HashMap<RefNo, u32>,
+    owners: &HashMap<RefNo, RefNo>,
+    entries: &[SpamapEntry],
+) -> Value {
+    let is_owner = |refno: RefNo| nouns.get(&refno).is_some_and(|&noun| e3d_io::spatial::rules::records_its_members(noun));
+    let is_member = |refno: RefNo| owners.get(&refno).is_some_and(|&owner| is_owner(owner));
+
+    let mut owners_count = 0u64;
+    let mut members_count = 0u64;
+    for &refno in nouns.keys() {
+        if is_owner(refno) {
+            owners_count += 1;
+        } else if is_member(refno) {
+            members_count += 1;
+        }
+    }
+
+    // k = 0 and k = 1 apart, each a value → count map; a `k` no rule gives
+    // is counted, not dropped. Owners and members apart as well, because a
+    // k = 1 entry means a head tube on one and a tube leaving on the other.
+    let mut by_k: [BTreeMap<u32, u64>; 2] = Default::default();
+    let mut by_role: BTreeMap<&str, [BTreeMap<u32, u64>; 2]> = BTreeMap::new();
+    let mut other_k = 0u64;
+    let mut counted = 0u64;
+    for entry in entries {
+        let refno = entry.refno();
+        if !nouns.contains_key(&refno) {
+            continue;
+        }
+        let owner = is_owner(refno);
+        if !owner && !is_member(refno) {
+            continue;
+        }
+        counted += 1;
+        let k = entry.k();
+        let flags = entry.flags();
+        let slot = match k {
+            0 => 0,
+            1 => 1,
+            _ => {
+                other_k += 1;
+                continue;
+            }
+        };
+        *by_k[slot].entry(flags).or_default() += 1;
+        let role = if owner { "owner" } else { "member" };
+        *by_role.entry(role).or_default()[slot].entry(flags).or_default() += 1;
+    }
+    let counted_maps = |maps: &[BTreeMap<u32, u64>; 2]| -> BTreeMap<String, BTreeMap<String, u64>> {
+        [("0".to_owned(), &maps[0]), ("1".to_owned(), &maps[1])]
+            .into_iter()
+            .map(|(k, map)| (k, map.iter().map(|(flags, count)| (flags.to_string(), *count)).collect()))
+            .collect()
+    };
+    json!({
+        "branch_owners": owners_count,
+        "branch_members": members_count,
+        "entries": counted,
+        "k": counted_maps(&by_k),
+        "by_role": by_role
+            .iter()
+            .map(|(role, maps)| ((*role).to_owned(), counted_maps(maps)))
+            .collect::<BTreeMap<_, _>>(),
+        "other_k": other_k,
+    })
 }
 
 /// `spamap-check --input FILE_OR_DIR … [--session FILE=N …] (--schema PACK |
@@ -2978,7 +3076,7 @@ fn layout_name(layout: StorageLayout) -> &'static str {
 }
 
 fn usage() -> String {
-    "usage:\n  any command below takes [--schema PACK_DIR | --schema-root DIR --e3d-version ID]\n  in place of --desvir/--attlib/--dicvir/--catalog-layout/--catalog-fields; automatic\n  schema selection is disabled until a durable database release field is proven.\n  An explicit file flag still wins. See schema/README.md.\n\n  e3d-descriptor sessions --db PATH\n  e3d-descriptor next-word1 --db PATH --extent WORD0 [--session N]\n  e3d-descriptor spamap --db PATH [--session N] [--refno WORD0/WORD1]\n  e3d-descriptor spamap-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...]\n  e3d-descriptor spamap-check --input FILE_OR_DIR [--input ...] [--session FILE=N ...] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates] [--exclude FILE] [--refno WORD0/WORD1]\n  e3d-descriptor world-frame --db PATH --refno WORD0/WORD1 [--session N] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates]\n  e3d-descriptor project-dab-tags --project-root PATH\n  e3d-descriptor diff --db PATH --from N [--to N] [--at-or-before on] [--steps on] [--content on] [--limit N] [--desvir PATH --attlib PATH [--template-type TYPE]]\n  e3d-descriptor describe --desvir PATH --attlib PATH --noun NOUN [--template-type TYPE] [--catalog-layout PATH --catalog-fields PATH]\n  e3d-descriptor extract --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor extract-complete --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 --tty-log PATH [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--reference-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor list-uda --db PATH [--desvir DICVIR --attlib PATH] --template-type DICT [--noun NOUN]\n  e3d-descriptor compile-metadata --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH\n  e3d-descriptor emit-attr-info --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH [--legacy-attr-info PATH] [--flat-winner DESI] [--compat-output PATH]\n  e3d-descriptor emit-uda-table --attlib PATH --dicvir PATH --output PATH (--dictionary-db PATH | --dictionary-db-list PATH1;PATH2)"
+    "usage:\n  any command below takes [--schema PACK_DIR | --schema-root DIR --e3d-version ID]\n  in place of --desvir/--attlib/--dicvir/--catalog-layout/--catalog-fields; automatic\n  schema selection is disabled until a durable database release field is proven.\n  An explicit file flag still wins. See schema/README.md.\n\n  e3d-descriptor sessions --db PATH\n  e3d-descriptor next-word1 --db PATH --extent WORD0 [--session N]\n  e3d-descriptor spamap --db PATH [--session N] [--refno WORD0/WORD1]\n  e3d-descriptor spamap-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--branch-flags on|off]\n  e3d-descriptor spamap-check --input FILE_OR_DIR [--input ...] [--session FILE=N ...] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates] [--exclude FILE] [--refno WORD0/WORD1]\n  e3d-descriptor world-frame --db PATH --refno WORD0/WORD1 [--session N] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates]\n  e3d-descriptor project-dab-tags --project-root PATH\n  e3d-descriptor diff --db PATH --from N [--to N] [--at-or-before on] [--steps on] [--content on] [--limit N] [--desvir PATH --attlib PATH [--template-type TYPE]]\n  e3d-descriptor describe --desvir PATH --attlib PATH --noun NOUN [--template-type TYPE] [--catalog-layout PATH --catalog-fields PATH]\n  e3d-descriptor extract --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor extract-complete --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 --tty-log PATH [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--reference-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor list-uda --db PATH [--desvir DICVIR --attlib PATH] --template-type DICT [--noun NOUN]\n  e3d-descriptor compile-metadata --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH\n  e3d-descriptor emit-attr-info --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH [--legacy-attr-info PATH] [--flat-winner DESI] [--compat-output PATH]\n  e3d-descriptor emit-uda-table --attlib PATH --dicvir PATH --output PATH (--dictionary-db PATH | --dictionary-db-list PATH1;PATH2)"
         .into()
 }
 
