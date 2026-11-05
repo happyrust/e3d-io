@@ -214,6 +214,12 @@ impl SpatialState for Snapshot<'_> {
         self.values.borrow_mut().insert((r, hash), value.clone());
         value
     }
+
+    fn expression_words(&self, r: RefNo, hash: u32) -> Option<Vec<i32>> {
+        let record = self.shared_record(r).ok().flatten()?;
+        let (_, words) = record.explicit_words(hash.wrapping_neg())?;
+        Some(words.into_iter().map(|word| word as i32).collect())
+    }
 }
 
 /// Committed records overlaid with the final, possibly merged batch.
@@ -378,6 +384,16 @@ impl SpatialState for EndState<'_, '_> {
         };
         self.values.borrow_mut().insert((r, hash), value.clone());
         value
+    }
+
+    fn expression_words(&self, r: RefNo, hash: u32) -> Option<Vec<i32>> {
+        let key = hash.wrapping_neg();
+        let Some(draft) = self.drafts.get(&r) else {
+            return self.previous.expression_words(r, hash);
+        };
+        let draft = draft.as_ref()?;
+        let (_, words) = draft.explicit_words(key)?;
+        Some(words.into_iter().map(|word| word as i32).collect())
     }
 }
 

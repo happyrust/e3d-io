@@ -43,6 +43,8 @@ use std::cell::Cell;
 use crate::db_element::{DbElement, DbElementError};
 use crate::record::catalogue_eval::{AttribRef, AttributeNumber, ParamArray, ParamEnv};
 use crate::record::descriptor::DescriptorValue;
+use crate::refno::RefNo;
+use crate::spatial::branch::design_host::DesignHost;
 
 /// 属性求值的递归深度上限。
 ///
@@ -146,8 +148,11 @@ mod purpose {
 /// 两个都可以缺：只有目录件时能答 `PARAM n` 与 `ATTRIB PARA[i]`，只有设计构件
 /// 时能答 `ATTRIB ANGL` 这类。答不上就是答不上，**不会拿另一边的同名属性顶替**
 /// ——顶上去求出来的是另一个零件的尺寸，而几何照样出得来、报告照样是绿的。
-pub struct DbElementParamEnv {
-    design: Option<DbElement>,
+pub struct DbElementParamEnv<'d> {
+    /// The design side. A `DbElement` (the committed session) for every public
+    /// constructor, or a state adapter for the write side's end state
+    /// ([`Self::with_design_host`]); both answer through `DesignHost`.
+    design: Option<Box<dyn DesignHost<'d> + 'd>>,
     catalogue: Option<DbElement>,
     insulation: bool,
     /// 调用方现算好交进来的伪属性（[`Self::with_derived`]）。
@@ -155,18 +160,34 @@ pub struct DbElementParamEnv {
     depth: Cell<u32>,
 }
 
-impl std::fmt::Debug for DbElementParamEnv {
+impl std::fmt::Debug for DbElementParamEnv<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DbElementParamEnv")
-            .field("design", &self.design.as_ref().map(DbElement::refno))
+            .field("design", &self.design.as_ref().map(|design| design.refno()))
             .field("catalogue", &self.catalogue.as_ref().map(DbElement::refno))
             .finish()
     }
 }
 
-impl DbElementParamEnv {
+impl<'d> DbElementParamEnv<'d> {
     /// 设计构件 + 目录件。
     pub fn new(design: Option<DbElement>, catalogue: Option<DbElement>) -> Self {
+        Self::with_design_host(
+            design.map(|element| Box::new(element) as Box<dyn DesignHost<'d> + 'd>),
+            catalogue,
+        )
+    }
+
+    /// 设计侧换成任意 [`DesignHost`]：写侧的本批结束状态与读侧的会话都从这条进来。
+    ///
+    /// 公开但 `#[doc(hidden)]`：`new`/`design_only`/`catalogue_only` 三个公开构造
+    /// 签名不变，这条只给 [`crate::spatial::branch::design_host::StateDesignHost`]
+    /// 与钉 Property 3 的集成测试用。
+    #[doc(hidden)]
+    pub fn with_design_host(
+        design: Option<Box<dyn DesignHost<'d> + 'd>>,
+        catalogue: Option<DbElement>,
+    ) -> Self {
         Self {
             design,
             catalogue,
@@ -218,8 +239,12 @@ impl DbElementParamEnv {
     /// 都没被用到**——它是为将来某个两边都有的名字准备的。定成设计侧优先的理由：
     /// E3D 问的是实例本身，目录件是实例**指向**的东西，实例自己的值应当压过它。
     /// 这条没有实测背书，真碰上重名要重新取证。
-    fn hosts(&self) -> impl Iterator<Item = &DbElement> {
-        self.design.iter().chain(self.catalogue.iter())
+    fn hosts(&self) -> impl Iterator<Item = &(dyn DesignHost<'d> + 'd)> {
+        self.design.as_deref().into_iter().chain(
+            self.catalogue
+                .as_ref()
+                .map(|element| element as &(dyn DesignHost<'d> + 'd)),
+        )
     }
 
     /// 在深度预算内跑一段求值，超预算就当答不上。
@@ -237,7 +262,7 @@ impl DbElementParamEnv {
     fn number(&self, name: &str) -> Option<f64> {
         self.nested(|| {
             for host in self.hosts() {
-                match host.get_number(name, self) {
+                match host.number(name, self) {
                     Ok(AttributeNumber::Stored(value)) => return Some(value),
                     Ok(AttributeNumber::Evaluated { value, .. }) => return Some(value),
                     // 模板里没这个名字 / 逻辑 unset / 求不出：换下一个宿主。
@@ -343,17 +368,22 @@ impl DbElementParamEnv {
     /// `SPEC -> SELE* -> SPCO -> CATR -> SCOM`.
     fn selected_insulation_component(
         &self,
-        spec: &DbElement,
-    ) -> Result<Option<DbElement>, DbElementError> {
+        spec: &(dyn DesignHost<'d> + 'd),
+    ) -> Result<Option<Box<dyn DesignHost<'d> + 'd>>, DbElementError> {
         let Some(mut cursor) = self.insulation_type_branch(spec)? else {
             return Ok(None);
         };
 
         for _ in 0..MAX_SELECTION_DEPTH {
-            match cursor.element_type()?.as_str() {
-                "SPCO" => return cursor.get_element("CATR"),
+            match cursor.noun_name().unwrap_or_default().as_str() {
+                "SPCO" => {
+                    let Some(target) = cursor.reference("CATR")? else {
+                        return Ok(None);
+                    };
+                    return Ok(cursor.host_for(target));
+                }
                 "SELE" => {
-                    let Some(next) = self.select_range_child(&cursor)? else {
+                    let Some(next) = self.select_range_child(cursor.as_ref())? else {
                         return Ok(None);
                     };
                     cursor = next;
@@ -369,25 +399,28 @@ impl DbElementParamEnv {
     /// Core-compatible fallback for older specs without that label.
     fn insulation_type_branch(
         &self,
-        spec: &DbElement,
-    ) -> Result<Option<DbElement>, DbElementError> {
+        spec: &(dyn DesignHost<'d> + 'd),
+    ) -> Result<Option<Box<dyn DesignHost<'d> + 'd>>, DbElementError> {
         let mut candidates = Vec::new();
         for child in spec.members()? {
-            if child.element_type()? == "TEXT" {
+            let Some(host) = spec.host_for(child) else {
+                continue;
+            };
+            if host.noun_name().as_deref() == Some("TEXT") {
                 continue;
             }
-            if word_or_text(&child, "TANS").as_deref() == Some("INSU") {
-                return Ok(Some(child));
+            if word_or_text(host.as_ref(), "TANS").as_deref() == Some("INSU") {
+                return Ok(Some(host));
             }
-            candidates.push(child);
+            candidates.push(host);
         }
         Ok((candidates.len() == 1).then(|| candidates.remove(0)))
     }
 
     fn select_range_child(
         &self,
-        selection: &DbElement,
-    ) -> Result<Option<DbElement>, DbElementError> {
+        selection: &(dyn DesignHost<'d> + 'd),
+    ) -> Result<Option<Box<dyn DesignHost<'d> + 'd>>, DbElementError> {
         let Some(question) = word_or_text(selection, "QUES") else {
             return Ok(None);
         };
@@ -397,21 +430,24 @@ impl DbElementParamEnv {
         }
 
         for child in selection.members()? {
-            if child.element_type()? == "TEXT" {
-                continue;
-            }
-            if word_or_text(&child, "TANS").as_deref() == Some("ANY") {
-                return Ok(Some(child));
-            }
-            let Some(minimum) = stored_real(&child, "ANSW")? else {
+            let Some(host) = selection.host_for(child) else {
                 continue;
             };
-            let maximum = stored_real(&child, "MAXA")?.unwrap_or(minimum);
+            if host.noun_name().as_deref() == Some("TEXT") {
+                continue;
+            }
+            if word_or_text(host.as_ref(), "TANS").as_deref() == Some("ANY") {
+                return Ok(Some(host));
+            }
+            let Some(minimum) = stored_real(host.as_ref(), "ANSW")? else {
+                continue;
+            };
+            let maximum = stored_real(host.as_ref(), "MAXA")?.unwrap_or(minimum);
             if answers
                 .iter()
                 .any(|answer| selection_range_contains(minimum, maximum, *answer))
             {
-                return Ok(Some(child));
+                return Ok(Some(host));
             }
         }
         Ok(None)
@@ -422,7 +458,10 @@ impl DbElementParamEnv {
     /// route containers expose those as HBOR/TBOR, so retain both candidates
     /// rather than guessing which end the catalogue author meant.
     fn selection_answers(&self, question: &str) -> Result<Vec<f64>, DbElementError> {
-        let Some(mut cursor) = self.design.clone() else {
+        let Some(root) = self.design.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let Some(mut cursor) = root.host_for(root.refno()) else {
             return Ok(Vec::new());
         };
         let names: &[&str] = if question == "PBOR" {
@@ -436,7 +475,7 @@ impl DbElementParamEnv {
                 if !cursor.has_attribute(name)? {
                     continue;
                 }
-                if let Some(value) = cursor.get_number(name, self)?.value() {
+                if let Some(value) = cursor.number(name, self)?.value() {
                     if value.is_finite()
                         && !answers
                             .iter()
@@ -449,7 +488,10 @@ impl DbElementParamEnv {
             let Some(owner) = cursor.owner()? else {
                 break;
             };
-            cursor = owner;
+            let Some(next) = cursor.host_for(owner) else {
+                break;
+            };
+            cursor = next;
         }
         Ok(answers)
     }
@@ -465,7 +507,7 @@ impl DbElementParamEnv {
         self.nested(|| {
             let catalogue = self.catalogue.as_ref()?;
             let row = design_table_row(catalogue, key)?;
-            self.design_property_row(&row, key)
+            self.design_property_row(row.as_ref(), key)
         })
     }
 
@@ -478,7 +520,7 @@ impl DbElementParamEnv {
         let Some(row) = design_table_row(catalogue, key) else {
             return false;
         };
-        word_text(&row, "PTYP").as_deref() == Some("DIST")
+        word_text(row.as_ref(), "PTYP").as_deref() == Some("DIST")
     }
 
     /// 设计表里命中的那一行怎么读成数。
@@ -491,7 +533,7 @@ impl DbElementParamEnv {
     /// 目录自己写了公式，就用它的，别用我从三行样本里归纳出来的映射。
     /// `PURP` 那条路留给 `PPRO` 是空的那些行（`HEIG` 行就是 `PURP=ATTR` 而
     /// `PPRO` 空着）。声明的源都答不上时才轮到 `DPRO`，见 [`Self::row_default`]。
-    fn design_property_row(&self, row: &DbElement, key: &str) -> Option<f64> {
+    fn design_property_row(&self, row: &(dyn DesignHost<'_> + '_), key: &str) -> Option<f64> {
         // `PPRO=(ATTRIB DESP[n])` is the interactive value expression for a
         // DATA row.  If the instance does not actually store that slot, Core
         // selects DPRO.  Do not let the generic expression rule (a declared
@@ -514,15 +556,15 @@ impl DbElementParamEnv {
     }
 
     /// `PURP` 指定的取值源。
-    fn design_property_source(&self, row: &DbElement, key: &str) -> Option<f64> {
+    fn design_property_source(&self, row: &(dyn DesignHost<'_> + '_), key: &str) -> Option<f64> {
         match word_text(row, "PURP")?.as_str() {
             purpose::CATALOGUE_PARAM => self.param(whole_number(row, "NUMB")?),
             purpose::DESIGN_PARAM => self.design_parameter(whole_number(row, "NUMB")?),
             // `NUMB` 在这一类行上也有值（`HEIG` 行是 1），但它不是下标——`HEIG`
             // 在 `FTUB` 的属性表里排第 17 位。当排序用，取值只认名字。
             purpose::DESIGN_ATTRIBUTE => {
-                let design = self.design.as_ref()?;
-                self.nested(|| match design.get_number(key, self) {
+                let design = self.design.as_deref()?;
+                self.nested(|| match design.number(key, self) {
                     Ok(number) => number.value(),
                     Err(_) => None,
                 })
@@ -538,8 +580,8 @@ impl DbElementParamEnv {
     }
 
     /// 行上的一个公式属性（`PPRO` / `DPRO`），在**外层**环境里求。
-    fn row_formula(&self, row: &DbElement, name: &str) -> Option<f64> {
-        self.nested(|| match row.get_number(name, self) {
+    fn row_formula(&self, row: &(dyn DesignHost<'_> + '_), name: &str) -> Option<f64> {
+        self.nested(|| match row.number(name, self) {
             Ok(number) => number.value(),
             Err(_) => None,
         })
@@ -562,7 +604,7 @@ impl DbElementParamEnv {
     /// `/1RCV071VP` 未存的 `DESP[1]/[2]` 在 PTRE 中按 0 求值，而不是取同行的
     /// 230/184；而 AMS 8000 桥架的 OUTA/OUTB 在 RPRO 选择中必须回落到 DPRO=1。
     /// 两条路径由 `stored_design_parameter` 与 `design_parameter` 明确分开。
-    fn row_default(&self, row: &DbElement) -> Option<f64> {
+    fn row_default(&self, row: &(dyn DesignHost<'_> + '_)) -> Option<f64> {
         self.row_formula(row, "DPRO")
     }
 
@@ -591,10 +633,10 @@ impl DbElementParamEnv {
             return None;
         }
         let design = self.design.as_ref()?;
-        if design.element_type().ok()?.as_str() != "FTUB" {
+        if design.noun_name().as_deref() != Some("FTUB") {
             return None;
         }
-        self.nested(|| match design.get_number("HEIG", self) {
+        self.nested(|| match design.number("HEIG", self) {
             Ok(number) => number.value(),
             Err(_) => None,
         })
@@ -607,11 +649,14 @@ impl DbElementParamEnv {
     fn through_reference(&self, reference: &str, name: &str) -> Option<f64> {
         self.nested(|| {
             for host in self.hosts() {
-                let Ok(Some(target)) = host.get_element(reference) else {
+                let Ok(Some(target)) = host.reference(reference) else {
                     continue;
                 };
-                let env = DbElementParamEnv::new(Some(target.clone()), self.catalogue.clone());
-                match target.get_number(name, &env) {
+                let Some(next) = host.host_for(target) else {
+                    continue;
+                };
+                let env = DbElementParamEnv::with_design_host(Some(next), self.catalogue.clone());
+                match env.design.as_deref()?.number(name, &env) {
                     Ok(AttributeNumber::Stored(value)) => return Some(value),
                     Ok(AttributeNumber::Evaluated { value, .. }) => return Some(value),
                     _ => continue,
@@ -635,13 +680,14 @@ impl DbElementParamEnv {
     /// `PXLE = ( ATTRIB OPAR[2 ] )`、`PZLE = ( ATTRIB OPAR[1 ] )`，FIXING 挂在柱 GENSEC 的
     /// JLDATU → PLDATU 下；柱是 `/BS-UC305x305x137`，E3D TTY RVM 里那块 30 mm 刀正好切掉
     /// 柱底 309.2 × 320.5（型材 PARA[2] × PARA[1]）的整个截面。
-    fn related_element(&self, array: ParamArray) -> Option<DbElement> {
-        let design = self.design.as_ref()?;
-        match array {
-            ParamArray::APar | ParamArray::ADes => design.get_element("CREF").ok().flatten(),
+    fn related_element(&self, array: ParamArray) -> Option<Box<dyn DesignHost<'d> + 'd>> {
+        let design = self.design.as_deref()?;
+        let target = match array {
+            ParamArray::APar | ParamArray::ADes => design.reference("CREF").ok().flatten(),
             ParamArray::OPar | ParamArray::ODes => owning_section(design),
             ParamArray::Para | ParamArray::Desp | ParamArray::IPar => None,
-        }
+        }?;
+        design.host_for(target)
     }
 
     /// [`Self::related_element`] 那个元素的参数数组：`*PAR` 取 `PARA`，`*DES` 取 `DESP`。
@@ -650,28 +696,28 @@ impl DbElementParamEnv {
     /// 没有，就是它目录件的 `PARA`（`GATGOC` 那条 `SPRE → [SPCO → CATR]*`）。
     fn related_parameters(&self, array: ParamArray) -> Option<Vec<f64>> {
         let target = self.related_element(array)?;
+        let target: &(dyn DesignHost<'d> + 'd) = &*target;
         match array {
             ParamArray::APar | ParamArray::OPar => {
-                if let Some(items) = real_array(&target, CATALOGUE_PARAM_ARRAY) {
+                if let Some(items) = real_array(target, CATALOGUE_PARAM_ARRAY) {
                     return Some(items);
                 }
-                real_array(&component_of(&target)?, CATALOGUE_PARAM_ARRAY)
+                real_array(&*component_of(target)?, CATALOGUE_PARAM_ARRAY)
             }
-            ParamArray::ADes | ParamArray::ODes => {
-                real_array(&target, ParamArray::Desp.attribute())
-            }
+            ParamArray::ADes | ParamArray::ODes => real_array(target, ParamArray::Desp.attribute()),
             ParamArray::Para | ParamArray::Desp | ParamArray::IPar => None,
         }
     }
 }
 
 /// `OPAR` 的属主截面（见 [`DbElementParamEnv::related_element`]）。
-fn owning_section(design: &DbElement) -> Option<DbElement> {
-    let noun = design.element_type().ok()?;
+fn owning_section<'d>(design: &(dyn DesignHost<'d> + 'd)) -> Option<RefNo> {
+    let noun = design.noun_name()?;
     if noun == "FIXING" {
         let owner = design.owner().ok()??;
-        if owner.element_type().ok()? == "ENDATU" {
-            return owner.get_element("OWNREF").ok().flatten();
+        let owner = design.host_for(owner)?;
+        if owner.noun_name()?.as_str() == "ENDATU" {
+            return owner.reference("OWNREF").ok().flatten();
         }
     }
     let target = match noun.as_str() {
@@ -680,34 +726,47 @@ fn owning_section(design: &DbElement) -> Option<DbElement> {
         "SUBJ" => return design.owner().ok().flatten(),
         _ => return None,
     };
-    let mut cursor = design.owner().ok()?;
+    let mut cursor = design
+        .owner()
+        .ok()
+        .flatten()
+        .and_then(|refno| design.host_for(refno));
     for _ in 0..MAX_OWNER_CLIMB {
         let current = cursor?;
-        if current.element_type().ok()? == target {
-            return Some(current);
+        if current.noun_name()?.as_str() == target {
+            return Some(current.refno());
         }
-        cursor = current.owner().ok()?;
+        cursor = current
+            .owner()
+            .ok()
+            .flatten()
+            .and_then(|refno| current.host_for(refno));
     }
     None
 }
 
 /// 设计件的目录件：`catdblib/GATGOC@0x1035CFB0` 从 `SPRE` 起跳，落在 `SPCO` / `GPART` /
 /// `PRTELE` 上跟 `CATR`，落在 `TABITEM` 上跟 `PRTREF`，落在别的 noun 上就是它。
-fn component_of(design: &DbElement) -> Option<DbElement> {
-    let mut cursor = design.get_element("SPRE").ok()??;
+fn component_of<'d>(design: &(dyn DesignHost<'d> + 'd)) -> Option<Box<dyn DesignHost<'d> + 'd>> {
+    let mut cursor = design
+        .reference("SPRE")
+        .ok()
+        .flatten()
+        .and_then(|refno| design.host_for(refno))?;
     for _ in 0..MAX_COMPONENT_HOPS {
-        let via = match cursor.element_type().ok()?.as_str() {
+        let via = match cursor.noun_name()?.as_str() {
             "SPCO" | "GPART" | "PRTELE" => "CATR",
             "TABITEM" => "PRTREF",
             _ => return Some(cursor),
         };
-        cursor = cursor.get_element(via).ok()??;
+        let next = cursor.reference(via).ok().flatten()?;
+        cursor = cursor.host_for(next)?;
     }
     None
 }
 
 /// 一个实数数组属性（整数数组按值转）。
-fn real_array(element: &DbElement, name: &str) -> Option<Vec<f64>> {
+fn real_array(element: &(dyn DesignHost<'_> + '_), name: &str) -> Option<Vec<f64>> {
     match element.attribute(name) {
         Ok(Some(DescriptorValue::RealArray(items))) => Some(items),
         Ok(Some(DescriptorValue::IntArray(items))) => {
@@ -750,7 +809,10 @@ impl DbElement {
 
 /// 零件设计表优先于共用设计表。Core 的 `getPropertyRefFromCatalog` 沿
 /// `PTDTRE` / `DTRE` 找 `DKEY`；同键时零件表覆盖共用表。
-fn design_table_row(catalogue: &DbElement, key: &str) -> Option<DbElement> {
+fn design_table_row<'a>(
+    catalogue: &'a DbElement,
+    key: &str,
+) -> Option<Box<dyn DesignHost<'a> + 'a>> {
     for name in ["PTDTRE", "DTRE"] {
         let Some(table) = catalogue.get_element(name).ok().flatten() else {
             continue;
@@ -760,7 +822,7 @@ fn design_table_row(catalogue: &DbElement, key: &str) -> Option<DbElement> {
         };
         for row in rows {
             if word_text(&row, "DKEY").as_deref() == Some(key) {
-                return Some(row);
+                return Some(Box::new(row));
             }
         }
     }
@@ -768,7 +830,7 @@ fn design_table_row(catalogue: &DbElement, key: &str) -> Option<DbElement> {
 }
 
 /// 一个 word 属性的文本形态（`DKEY` / `PURP` 存的都是 `db1_hash` 词）。
-fn word_text(element: &DbElement, name: &str) -> Option<String> {
+fn word_text(element: &(dyn DesignHost<'_> + '_), name: &str) -> Option<String> {
     match element.attribute(name) {
         Ok(Some(DescriptorValue::Word { text, .. })) => text,
         Ok(Some(DescriptorValue::Text(text))) => Some(text),
@@ -779,7 +841,7 @@ fn word_text(element: &DbElement, name: &str) -> Option<String> {
 /// Selection metadata mixes WORD questions (`QUES=TEMP`) with textual answers
 /// (`TANS=INSU`).  Read either representation without applying expression
 /// evaluation to catalogue control records.
-fn word_or_text(element: &DbElement, name: &str) -> Option<String> {
+fn word_or_text(element: &(dyn DesignHost<'_> + '_), name: &str) -> Option<String> {
     match element.attribute(name) {
         Ok(Some(DescriptorValue::Word {
             text: Some(value), ..
@@ -789,7 +851,10 @@ fn word_or_text(element: &DbElement, name: &str) -> Option<String> {
     }
 }
 
-fn stored_real(element: &DbElement, name: &str) -> Result<Option<f64>, DbElementError> {
+fn stored_real(
+    element: &(dyn DesignHost<'_> + '_),
+    name: &str,
+) -> Result<Option<f64>, DbElementError> {
     Ok(match element.attribute(name)? {
         Some(DescriptorValue::Real(value)) => Some(value),
         Some(DescriptorValue::Int(value)) => Some(f64::from(value)),
@@ -802,7 +867,7 @@ fn selection_range_contains(minimum: f64, maximum: f64, answer: f64) -> bool {
 }
 
 /// 一个整数属性，不管它存成 word 还是 int。
-fn whole_number(element: &DbElement, name: &str) -> Option<i32> {
+fn whole_number(element: &(dyn DesignHost<'_> + '_), name: &str) -> Option<i32> {
     match element.attribute(name) {
         Ok(Some(DescriptorValue::Int(value))) => Some(value),
         Ok(Some(DescriptorValue::Word { raw, .. })) => i32::try_from(raw).ok(),
@@ -810,7 +875,7 @@ fn whole_number(element: &DbElement, name: &str) -> Option<i32> {
     }
 }
 
-impl ParamEnv for DbElementParamEnv {
+impl ParamEnv for DbElementParamEnv<'_> {
     /// `PARAM n` —— 目录件的 `PARA[n]`，1 起。见模块头的取证。
     ///
     /// **下标越过 `PARA` 的长度是 0，不是「答不上」。** Core3D `pplib/DECARG`
@@ -880,7 +945,7 @@ impl ParamEnv for DbElementParamEnv {
         if !self.insulation {
             return Some(0.0);
         }
-        let design = self.design.as_ref()?;
+        let design = self.design.as_deref()?;
         let has_ispe = design
             .attribute_names()
             .ok()?
@@ -889,12 +954,12 @@ impl ParamEnv for DbElementParamEnv {
         if !has_ispe {
             return Some(0.0);
         }
-        let spec = match design.get_element("ISPE") {
+        let spec = match design.reference("ISPE") {
             Ok(None) => return Some(0.0),
-            Ok(Some(spec)) => spec,
+            Ok(Some(spec)) => design.host_for(spec)?,
             Err(_) => return None,
         };
-        let component = match self.selected_insulation_component(&spec) {
+        let component = match self.selected_insulation_component(spec.as_ref()) {
             Ok(Some(component)) => component,
             Ok(None) => return Some(0.0),
             Err(_) => return None,
@@ -1026,10 +1091,10 @@ impl ParamEnv for DbElementParamEnv {
         if name != "ODES" && name != "OPAR" {
             return true;
         }
-        let Some(design) = self.design.as_ref() else {
+        let Some(design) = self.design.as_deref() else {
             return true;
         };
-        if design.element_type().ok().as_deref() != Some("FITT") {
+        if design.noun_name().as_deref() != Some("FITT") {
             return true;
         }
         match related_array(name) {
@@ -1048,8 +1113,8 @@ impl ParamEnv for DbElementParamEnv {
         // stays in the wall. Reading 90 as degrees swings it out.
         let fitting = self
             .design
-            .as_ref()
-            .and_then(|design| design.element_type().ok())
+            .as_deref()
+            .and_then(|design| design.noun_name())
             .is_some_and(|noun| noun == "FITT");
         if fitting {
             if let Some(key) = sole_design_property(program) {
@@ -1079,7 +1144,11 @@ fn sole_design_property(program: &[i32]) -> Option<String> {
 }
 
 /// 目录键指到的定义在这个宿主上是 unset。按名字再找同名定义，取第一条能读成数的。
-fn same_name_uda_number(host: &DbElement, key: u32, subscript: Option<f64>) -> Option<f64> {
+fn same_name_uda_number(
+    host: &(dyn DesignHost<'_> + '_),
+    key: u32,
+    subscript: Option<f64>,
+) -> Option<f64> {
     let catalog = host.uda_catalog()?;
     let name = catalog.by_key(key)?.name.clone();
     if name.is_empty() {

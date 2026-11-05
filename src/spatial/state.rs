@@ -165,4 +165,26 @@ impl SpatialState for ReadState {
         });
         index.as_ref().map(|index| index.get(&refno).cloned().unwrap_or_default())
     }
+
+    fn expression_words(&self, refno: RefNo, hash: u32) -> Option<Vec<i32>> {
+        let key = hash.wrapping_neg();
+        let mut engine = self.engine.borrow_mut();
+        let view = engine.find_element(refno).ok().flatten()?;
+        let mut parsed = crate::record::element::ParsedElement::parse_as(
+            &view.raw_bytes,
+            engine.text_format(),
+        )
+        .ok()?;
+        // A formula can live in a hunk like any other value; the descriptor
+        // path resolves those before it looks, so this must too.
+        engine.resolve_hunks(&mut parsed).ok()?;
+        parsed
+            .explicit_attributes
+            .iter()
+            .find(|attribute| attribute.hash == key)
+            .and_then(|attribute| match &attribute.value {
+                crate::record::explicit::ExplicitValue::IntArray(words) => Some(words.clone()),
+                _ => None,
+            })
+    }
 }

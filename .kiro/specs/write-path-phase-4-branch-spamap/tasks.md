@@ -121,15 +121,15 @@
     - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 4. R1 CatalogueSource、DesignHost 与 Branch_Geometry_Reader（需求 2）
-  - [ ] 4.1 实现 `src/spatial/branch/catalogue.rs`
+  - [x] 4.1 实现 `src/spatial/branch/catalogue.rs`
     - `CatalogueSource::new(schema)`、`mount(path)`（规范化后同一路径返回已有项）、`mounts()`、`element(from, attr, target)`；以 `DbSet::add_db(DbFilePin { sesno: None, .. })` 只读挂载，开库时钉住最新会话；模板按 `db_element::template_file_for` 在 SchemaPack 中取 `*vir.dat`
     - `CatalogueMountError::{NotFound, NotOpenable}`（`SameAsDesign` 留给 9.2）；先在临时槽上开库并检查，通过后才登记，失败时状态不变
     - `element` 只解析一跳，失败给出 `CatalogueUnreachable { element, attr, value, cause }`（`NotMounted` / `NoSuchElement` / `BrokenLink`）
     - _Requirements: 2.5, 2.10, 4.1, 6.1, 6.4, 6.6_
-  - [ ] 4.2 写 CatalogueSource 单测（`catalogue.rs` 模块内）
+  - [x] 4.2 写 CatalogueSource 单测（`catalogue.rs` 模块内）
     - 不存在的路径、非库文件、同一路径两种写法；挂载前后目录库文件 SHA-256、长度与目录清单不变；样本缺失经 `common::missing` 报 skip
     - _Requirements: 2.10, 6.3, 6.6_
-  - [ ] 4.3 实现 DesignHost：`src/spatial/branch/design_host.rs` 与 `src/db_param_env.rs`
+  - [x] 4.3 实现 DesignHost：`src/spatial/branch/design_host.rs` 与 `src/db_param_env.rs`
     - crate 私有 trait `DesignHost`（`refno`、`noun_name`、`attribute`、`number`、`attribute_names`、`uda_by_key`、`reference`、`owner`），方法清单以 `rg "self\.design" src/db_param_env.rs` 的全部调用核对
     - `DbElement` 实现一份；`StateDesignHost<'s>` 在 `&dyn SpatialState` 上实现，存表达式经 `catalogue_pml::evaluate_words` 求值，读不到返回 `NotEvaluable`；跨到目录库的引用交 `CatalogueSource`
     - `DbElementParamEnv.design` 改为 `Option<Box<dyn DesignHost + '_>>`，新增 crate 私有 `with_design_host`；`new`、`design_only`、`catalogue_only` 等公开构造签名不变

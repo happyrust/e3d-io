@@ -1,0 +1,542 @@
+//! The design element a catalogue expression is evaluated against
+//! (`.kiro/specs/write-path-phase-4-branch-spamap`, requirement 2.4, Property 3).
+//!
+//! [`crate::db_param_env::DbElementParamEnv`] used to name its design side as a
+//! `DbElement`, which reads the committed session. The write side needs the
+//! batch's end state instead, and the corpus checks need the same arithmetic
+//! over a [`SpatialState`]. Both are the same handful of questions, so the
+//! design side is a crate-private trait with two implementations:
+//!
+//! * [`DbElement`] itself — the committed session, semantics unchanged;
+//! * [`StateDesignHost`] over a `&dyn SpatialState` — one session or a batch
+//!   end state.
+//!
+//! The two must answer identically for the same element and session
+//! (Property 3). Everything the environment needs is on the trait, and
+//! `rg "self\.design" src/db_param_env.rs` is the check that it is complete:
+//! a call the trait does not cover does not compile.
+//!
+//! The trait and the adapter are `#[doc(hidden)]` rather than crate-private
+//! because the equivalence test that pins Property 3 is an integration test:
+//! it has to build a [`StateDesignHost`] over a real session and hand it to the
+//! environment. Nothing else is expected to name them.
+//!
+//! `host_for` hands back an owned host rather than a borrow of the receiver,
+//! because the environment walks chains (`SPRE → SPCO → CATR`, the owner climb
+//! for `OPAR`, the insulation `SPEC → SELE → SPCO → CATR`) and each step's
+//! host has to outlive the step before it.
+
+use std::cell::RefCell;
+
+use crate::db_element::{DbElement, DbElementError};
+use crate::record::catalogue_eval::{AttributeNumber, ExpressionForm, ParamEnv};
+use crate::record::descriptor::DescriptorValue;
+use crate::record::template::TemplateProvider;
+use crate::record::{catalogue_expr, catalogue_pml};
+use crate::refno::RefNo;
+use crate::spatial::SpatialState;
+use crate::uda_catalog::UdaCatalog;
+
+/// The design-side element, as the catalogue evaluator asks about it.
+///
+/// One method per call site in `src/db_param_env.rs`; `owner`, `reference` and
+/// `host_for` are the three that let the environment walk to another element.
+#[doc(hidden)]
+pub trait DesignHost<'d> {
+    fn refno(&self) -> RefNo;
+    /// `element_type`: the noun name, or `None` when the record cannot say.
+    fn noun_name(&self) -> Option<String>;
+    fn attribute(&self, name: &str) -> Result<Option<DescriptorValue>, DbElementError>;
+    /// `get_number`: a stored number, or the number the stored expression
+    /// works out to under `env`.
+    fn number(&self, name: &str, env: &dyn ParamEnv) -> Result<AttributeNumber, DbElementError>;
+    fn attribute_names(&self) -> Result<Vec<String>, DbElementError>;
+    /// `IsAttributeValid`'s key test: does this noun's template declare `name`.
+    fn has_attribute(&self, name: &str) -> Result<bool, DbElementError>;
+    fn uda_by_key(&self, key: u32) -> Result<Option<DescriptorValue>, DbElementError>;
+    /// `get_element`: the refno a reference attribute holds, `None` for Nulref.
+    fn reference(&self, name: &str) -> Result<Option<RefNo>, DbElementError>;
+    fn owner(&self) -> Result<Option<RefNo>, DbElementError>;
+    /// The element's members, in file order.
+    fn members(&self) -> Result<Vec<RefNo>, DbElementError>;
+    /// The same host moved to another element. `None` when the element is not
+    /// in the database this host reads.
+    fn host_for(&self, refno: RefNo) -> Option<Box<dyn DesignHost<'d> + 'd>>;
+    /// The UDA dictionary this host resolves keys through, when it has one.
+    fn uda_catalog(&self) -> Option<&UdaCatalog>;
+}
+
+impl<'d> DesignHost<'d> for DbElement {
+    fn refno(&self) -> RefNo {
+        DbElement::refno(self)
+    }
+
+    fn noun_name(&self) -> Option<String> {
+        self.element_type().ok()
+    }
+
+    fn attribute(&self, name: &str) -> Result<Option<DescriptorValue>, DbElementError> {
+        DbElement::attribute(self, name)
+    }
+
+    fn number(&self, name: &str, env: &dyn ParamEnv) -> Result<AttributeNumber, DbElementError> {
+        self.get_number(name, env)
+    }
+
+    fn attribute_names(&self) -> Result<Vec<String>, DbElementError> {
+        DbElement::attribute_names(self)
+    }
+
+    fn has_attribute(&self, name: &str) -> Result<bool, DbElementError> {
+        DbElement::has_attribute(self, name)
+    }
+
+    fn uda_by_key(&self, key: u32) -> Result<Option<DescriptorValue>, DbElementError> {
+        DbElement::uda_by_key(self, key)
+    }
+
+    fn reference(&self, name: &str) -> Result<Option<RefNo>, DbElementError> {
+        self.get_ref(name)
+    }
+
+    fn owner(&self) -> Result<Option<RefNo>, DbElementError> {
+        Ok(DbElement::owner(self)?.map(|owner| owner.refno()))
+    }
+
+    fn members(&self) -> Result<Vec<RefNo>, DbElementError> {
+        self.member_refnos()
+    }
+
+    fn host_for(&self, refno: RefNo) -> Option<Box<dyn DesignHost<'d> + 'd>> {
+        Some(Box::new(self.db_set().element(refno)))
+    }
+
+    fn uda_catalog(&self) -> Option<&UdaCatalog> {
+        DbElement::uda_catalog(self)
+    }
+}
+
+/// One element of a [`SpatialState`] as the design side.
+///
+/// The state answers attributes by hash and nothing else, so the two things a
+/// `DbElement` gets from its template are reconstructed here: the attribute
+/// name list comes from the same `*vir.dat` the session was read with, and a
+/// stored expression is evaluated out of the explicit stream's negated-hash
+/// entry, which is where `DbElement::get_number` finds it too.
+#[doc(hidden)]
+pub struct StateDesignHost<'s> {
+    state: &'s dyn SpatialState,
+    refno: RefNo,
+    templates: Option<&'s RefCell<TemplateProvider>>,
+    uda: Option<&'s UdaCatalog>,
+}
+
+impl<'s> StateDesignHost<'s> {
+    /// `templates` is the provider the state's own records were decoded with:
+    /// it is what turns "does this noun declare `ISPE`" into an answer, and
+    /// without it [`DesignHost::attribute_names`] is an error rather than an
+    /// empty list.
+    pub fn new(
+        state: &'s dyn SpatialState,
+        refno: RefNo,
+        templates: Option<&'s RefCell<TemplateProvider>>,
+        uda: Option<&'s UdaCatalog>,
+    ) -> Self {
+        Self {
+            state,
+            refno,
+            templates,
+            uda,
+        }
+    }
+
+    /// The attribute names this element's noun declares, from the template.
+    fn template_names(&self) -> Result<Vec<String>, DbElementError> {
+        let templates = self.templates.ok_or_else(|| DbElementError::Parse {
+            refno: self.refno,
+            detail: "no template provider: the noun's attribute names are unknown".into(),
+        })?;
+        let noun = self
+            .state
+            .noun(self.refno)
+            .ok_or_else(|| DbElementError::Parse {
+                refno: self.refno,
+                detail: "no such element in this state".into(),
+            })?;
+        let mut provider = templates.borrow_mut();
+        let template = provider
+            .template_for(noun)
+            .map_err(|error| DbElementError::Parse {
+                refno: self.refno,
+                detail: format!("load the noun template: {error}"),
+            })?
+            .ok_or_else(|| DbElementError::Parse {
+                refno: self.refno,
+                detail: format!("no template for noun 0x{noun:08X}"),
+            })?;
+        Ok(template
+            .attrs
+            .iter()
+            .map(|attr| attribute_name(attr.hash))
+            .collect())
+    }
+
+    fn hash_of(&self, name: &str) -> u32 {
+        e3d_attlib::db1_hash(&name.to_ascii_uppercase())
+    }
+
+    fn undecodable(&self, name: &str, hash: u32) -> DbElementError {
+        DbElementError::Parse {
+            refno: self.refno,
+            detail: format!("attribute {name} ({hash}) could not be decoded"),
+        }
+    }
+
+    /// The words of an expression stored under the negated attribute hash, the
+    /// way `stored_expression_words` reads them off a parsed record.
+    fn expression_words(&self, hash: u32) -> Option<Vec<i32>> {
+        self.state.expression_words(self.refno, hash)
+    }
+}
+
+impl<'d, 's: 'd> DesignHost<'d> for StateDesignHost<'s> {
+    fn refno(&self) -> RefNo {
+        self.refno
+    }
+
+    fn noun_name(&self) -> Option<String> {
+        self.state.noun(self.refno).map(noun_name)
+    }
+
+    fn attribute(&self, name: &str) -> Result<Option<DescriptorValue>, DbElementError> {
+        let hash = self.hash_of(name);
+        // A stored formula outranks the slot in the descriptor path too: it
+        // comes back as the rendered text, so `ATTRIB DDES`-style readers see
+        // the same shape whichever design side they were given.
+        if let Some(words) = self.expression_words(hash) {
+            if let Some(text) = catalogue_pml::render(&words) {
+                return Ok(Some(DescriptorValue::Text(text)));
+            }
+        }
+        self.state
+            .attr(self.refno, hash)
+            .map_err(|_| self.undecodable(name, hash))
+    }
+
+    fn number(&self, name: &str, env: &dyn ParamEnv) -> Result<AttributeNumber, DbElementError> {
+        let hash = self.hash_of(name);
+        // The explicit body outranks the slot, exactly as `DbElement::get_number`
+        // orders it.
+        if let Some(words) = self.expression_words(hash) {
+            if catalogue_pml::is_program(&words) {
+                return Ok(match catalogue_pml::evaluate_words(&words, env) {
+                    Some(value) => AttributeNumber::Evaluated {
+                        value,
+                        form: ExpressionForm::Pml,
+                    },
+                    None => AttributeNumber::Unresolved {
+                        form: ExpressionForm::Pml,
+                        text: catalogue_pml::render(&words),
+                    },
+                });
+            }
+            let tuple: Vec<u32> = words.iter().map(|word| *word as u32).collect();
+            if catalogue_expr::decode(&tuple).is_some() {
+                return Ok(match catalogue_expr::evaluate_words(&tuple, env) {
+                    Some(value) => AttributeNumber::Evaluated {
+                        value,
+                        form: ExpressionForm::Tuple,
+                    },
+                    None => AttributeNumber::Unresolved {
+                        form: ExpressionForm::Tuple,
+                        text: catalogue_expr::render(&tuple),
+                    },
+                });
+            }
+        }
+        let value = self
+            .state
+            .attr(self.refno, hash)
+            .map_err(|_| self.undecodable(name, hash))?;
+        Ok(match value {
+            None | Some(DescriptorValue::Unset) => AttributeNumber::Unset,
+            Some(DescriptorValue::Real(real)) => AttributeNumber::Stored(real),
+            Some(DescriptorValue::Int(int)) => AttributeNumber::Stored(f64::from(int)),
+            // An empty word group is this slot's zero, not a miss: the same
+            // reading `DbElement::get_number` gives it.
+            Some(DescriptorValue::RawWords(words)) if words.is_empty() => {
+                AttributeNumber::Stored(0.0)
+            }
+            Some(DescriptorValue::RawWords(words)) => {
+                match catalogue_expr::evaluate_words(&words, env) {
+                    Some(value) => AttributeNumber::Evaluated {
+                        value,
+                        form: ExpressionForm::Tuple,
+                    },
+                    None => match catalogue_expr::render(&words) {
+                        Some(text) => AttributeNumber::Unresolved {
+                            form: ExpressionForm::Tuple,
+                            text: Some(text),
+                        },
+                        None => AttributeNumber::NotNumeric,
+                    },
+                }
+            }
+            Some(_) => AttributeNumber::NotNumeric,
+        })
+    }
+
+    fn attribute_names(&self) -> Result<Vec<String>, DbElementError> {
+        self.template_names()
+    }
+
+    fn has_attribute(&self, name: &str) -> Result<bool, DbElementError> {
+        Ok(self
+            .template_names()?
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(name)))
+    }
+
+    fn uda_by_key(&self, key: u32) -> Result<Option<DescriptorValue>, DbElementError> {
+        let uda_error = |detail: String| DbElementError::Uda {
+            refno: self.refno,
+            noun: self.noun_name().unwrap_or_else(|| "?".to_string()),
+            key,
+            detail,
+        };
+        let Some(catalog) = self.uda else {
+            return Err(uda_error("this state has no UDA dictionary".into()));
+        };
+        let Some(definition) = catalog.by_key(key) else {
+            return Err(uda_error("the dictionary does not declare this key".into()));
+        };
+        let Some(noun) = self.state.noun(self.refno) else {
+            return Err(uda_error("no such element in this state".into()));
+        };
+        if !definition.applies_to(noun) {
+            return Err(uda_error(format!(
+                "the definition :{} is not valid for {}",
+                definition.name,
+                noun_name(noun)
+            )));
+        }
+        // The value sits in the explicit stream under the current key, and
+        // under the old key on elements written before the dictionary moved
+        // it; both are plain attribute hashes here.
+        for key in [definition.key, definition.old_key.unwrap_or(definition.key)] {
+            let value = self
+                .state
+                .attr(self.refno, key)
+                .map_err(|_| uda_error(format!("attribute {key:#x} could not be decoded")))?;
+            match value {
+                Some(DescriptorValue::Unset) | None => continue,
+                Some(value) => return Ok(Some(value)),
+            }
+        }
+        Ok(None)
+    }
+
+    fn reference(&self, name: &str) -> Result<Option<RefNo>, DbElementError> {
+        let hash = self.hash_of(name);
+        let value = self
+            .state
+            .attr(self.refno, hash)
+            .map_err(|_| self.undecodable(name, hash))?;
+        Ok(match value {
+            Some(DescriptorValue::RefNo(refno)) if refno.is_valid() => Some(refno),
+            Some(DescriptorValue::RefNoArray(items)) => items.into_iter().find(RefNo::is_valid),
+            _ => None,
+        })
+    }
+
+    fn owner(&self) -> Result<Option<RefNo>, DbElementError> {
+        Ok(self.state.owner(self.refno))
+    }
+
+    fn members(&self) -> Result<Vec<RefNo>, DbElementError> {
+        Ok(self.state.members(self.refno).unwrap_or_default())
+    }
+
+    fn host_for(&self, refno: RefNo) -> Option<Box<dyn DesignHost<'d> + 'd>> {
+        self.state.noun(refno)?;
+        Some(Box::new(StateDesignHost {
+            state: self.state,
+            refno,
+            templates: self.templates,
+            uda: self.uda,
+        }))
+    }
+
+    fn uda_catalog(&self) -> Option<&UdaCatalog> {
+        self.uda
+    }
+}
+
+/// The noun's short name, or its hex hash when it does not reverse — the same
+/// rule `element_type` follows.
+pub(crate) fn noun_name(noun_hash: u32) -> String {
+    e3d_attlib::db1_dehash(noun_hash).unwrap_or_else(|| format!("0x{noun_hash:08X}"))
+}
+
+/// An attribute's name from its hash, the way the descriptor path names rows.
+fn attribute_name(hash: u32) -> String {
+    e3d_attlib::lookup_system_name(hash)
+        .map(String::from)
+        .or_else(|| e3d_attlib::db1_dehash(hash))
+        .unwrap_or_else(|| format!("0x{hash:08X}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spatial::UndecodableAttr;
+    use std::collections::HashMap;
+
+    /// One element, entirely in memory: the shape the adapter has to read is
+    /// the state's, and a state is four methods wide.
+    struct One {
+        noun: u32,
+        owner: Option<RefNo>,
+        members: Vec<RefNo>,
+        attrs: HashMap<u32, DescriptorValue>,
+    }
+
+    impl SpatialState for One {
+        fn noun(&self, _refno: RefNo) -> Option<u32> {
+            Some(self.noun)
+        }
+        fn owner(&self, _refno: RefNo) -> Option<RefNo> {
+            self.owner
+        }
+        fn attr(
+            &self,
+            _refno: RefNo,
+            hash: u32,
+        ) -> Result<Option<DescriptorValue>, UndecodableAttr> {
+            Ok(self.attrs.get(&hash).cloned())
+        }
+        fn members(&self, _refno: RefNo) -> Option<Vec<RefNo>> {
+            Some(self.members.clone())
+        }
+        fn expression_words(&self, _refno: RefNo, hash: u32) -> Option<Vec<i32>> {
+            match self.attrs.get(&hash.wrapping_neg())? {
+                DescriptorValue::IntArray(words) => Some(words.clone()),
+                _ => None,
+            }
+        }
+    }
+
+    fn hash(name: &str) -> u32 {
+        e3d_attlib::db1_hash(name)
+    }
+
+    /// A number literal as `catalogue_pml` writes it: `101 6 <three words> 0 6`,
+    /// where the value is `(first + second/32768) * 2^(third - 15)`.
+    fn number(value: i32) -> [i32; 7] {
+        [101, 6, value, 0, 15, 0, 6]
+    }
+
+    /// `( 10 + 20 )` as a program: length, the program marker, two numbers,
+    /// then `OP_ADD`.
+    fn ten_plus_twenty() -> Vec<i32> {
+        let mut program = vec![0, 1];
+        program.extend_from_slice(&number(10));
+        program.extend_from_slice(&number(20));
+        program.push(802);
+        program[0] = program.len() as i32;
+        program
+    }
+
+    /// A stored expression is evaluated through the same evaluator the
+    /// `DbElement` path uses, not read out of the slot.
+    #[test]
+    fn a_stored_program_is_evaluated_not_read_as_the_slot() {
+        let refno = RefNo::new(1, 2);
+        let state = One {
+            noun: hash("FTUB"),
+            owner: None,
+            members: Vec::new(),
+            attrs: HashMap::from([(
+                hash("PXLE").wrapping_neg(),
+                DescriptorValue::IntArray(ten_plus_twenty()),
+            )]),
+        };
+        let host = StateDesignHost::new(&state, refno, None, None);
+        let env = crate::record::catalogue_eval::MapParamEnv::new();
+        match host.number("PXLE", &env).expect("PXLE is declared") {
+            AttributeNumber::Evaluated { value, form } => {
+                assert_eq!(form, ExpressionForm::Pml);
+                assert_eq!(value, 30.0, "10 + 20");
+            }
+            other => panic!("expected an evaluated program, got {other:?}"),
+        }
+        // The value channel sees the rendered formula, as the descriptor path
+        // does, rather than the (absent) slot.
+        assert!(matches!(
+            host.attribute("PXLE"),
+            Ok(Some(DescriptorValue::Text(_)))
+        ));
+    }
+
+    /// A slot that holds a real number stays `Stored`; the adapter must not
+    /// route every value through the expression reader.
+    #[test]
+    fn a_stored_number_is_reported_as_stored() {
+        let refno = RefNo::new(1, 3);
+        let state = One {
+            noun: hash("FTUB"),
+            owner: Some(RefNo::new(1, 1)),
+            members: vec![RefNo::new(1, 4)],
+            attrs: HashMap::from([(hash("HEIG"), DescriptorValue::Real(1500.0))]),
+        };
+        let host = StateDesignHost::new(&state, refno, None, None);
+        assert_eq!(
+            host.number("HEIG", &crate::record::catalogue_eval::MapParamEnv::new())
+                .expect("HEIG is declared"),
+            AttributeNumber::Stored(1500.0)
+        );
+        assert_eq!(
+            host.owner().expect("the owner reads"),
+            Some(RefNo::new(1, 1))
+        );
+        assert_eq!(
+            host.members().expect("the members read"),
+            vec![RefNo::new(1, 4)]
+        );
+        assert_eq!(host.noun_name().as_deref(), Some("FTUB"));
+    }
+
+    /// A reference attribute reads as its target; a Nulref reads as none.
+    #[test]
+    fn a_reference_reads_its_target_and_a_nulref_reads_as_none() {
+        let target = RefNo::new(2, 7);
+        let refno = RefNo::new(1, 5);
+        let state = One {
+            noun: hash("FTUB"),
+            owner: None,
+            members: Vec::new(),
+            attrs: HashMap::from([
+                (hash("SPRE"), DescriptorValue::RefNo(target)),
+                (hash("CREF"), DescriptorValue::RefNo(RefNo::new(0, 0))),
+            ]),
+        };
+        let host = StateDesignHost::new(&state, refno, None, None);
+        assert_eq!(host.reference("SPRE").expect("SPRE reads"), Some(target));
+        assert_eq!(host.reference("CREF").expect("CREF reads"), None);
+    }
+
+    /// Without a template provider the adapter says so instead of reporting an
+    /// empty attribute list, which `iparam` would read as "no `ISPE`".
+    #[test]
+    fn attribute_names_without_a_template_provider_is_an_error() {
+        let state = One {
+            noun: hash("FTUB"),
+            owner: None,
+            members: Vec::new(),
+            attrs: HashMap::new(),
+        };
+        let host = StateDesignHost::new(&state, RefNo::new(1, 6), None, None);
+        assert!(host.attribute_names().is_err());
+        assert!(host.has_attribute("ISPE").is_err());
+    }
+}
