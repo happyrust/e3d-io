@@ -82,7 +82,7 @@
   - [x] 2.11 取证 `spamap.branch.queue`
     - 读 `sub_102FE99B` @ `0x102FE99B` 与 `VDEMPR` n = 44–49：队列模式下哪些 Branch_Member 的 Member_Entry 与 Tube_Entry 重记、哪些不变，用「队列中的元素」与「它在成员链上的前后邻」表述
     - _Requirements: 1.6, 5.1_
-  - [ ] 2.12 取证 `spamap.branch.recompute`：Branch_Recompute_Rows 源码部分
+  - [x] 2.12 取证 `spamap.branch.recompute`：Branch_Recompute_Rows 源码部分
     - 读 `maplist/MLSADD` @ `0x10220F82`、`maplist/VDEMPR` @ `0x102208C7` 与 `sub_102FE99B`：对需求 5 第 2 条所列每项改动，分 Member_Entry、Tube_Entry、Head_Entry 写「触发 / 不触发 / 未坐实」，范围限 `Itself`、`HeadwardNeighbour`、`OwnerHead`、`WholeTree` 的组合，每行注明函数地址与 `pseudocode.n` 行号范围
     - 无出处、或依赖未读完子例程的行记「未坐实」并写明缺什么证据；读出四种范围之外的范围时停下，先改需求（需用户）
     - _Requirements: 5.1, 5.2, 5.3_

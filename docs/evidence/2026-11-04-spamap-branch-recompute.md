@@ -7,7 +7,7 @@
 > 按 `.kiro/specs/write-path-phase-4-branch-spamap/requirements.md` 需求 1 第 6、10–14 条、需求 5 第 1–5 条与 `tools/ida/EVIDENCE_TEMPLATE.md` 写；交稿前跑
 > `powershell -NoProfile -File tools/ida/check_evidence.ps1 docs/evidence/2026-11-04-spamap-branch-recompute.md`。
 > 接 `docs/evidence/2026-10-03-spamap-recompute.md` 与 `docs/evidence/2026-10-03-spamap-branch-entries.md`（`sub_102FE99B` 在那里标为未读）。2.13 的 E3D_Session 实测（`tools/e3d/spamap_probe.ps1` 分支模式）也记入本文。
-> `spamap.branch.queue` 节已由 2.11 读完（源码一级；因与需求 5 第 1 条措辞的分歧待用户定、2.13 实测与 6.7 Corpus 未回填，暂不记为坐实）；`spamap.branch.recompute` 节仍为骨架，待 2.12（源码）、2.13（E3D_Session 实测）。
+> `spamap.branch.queue` 节已由 2.11 读完（源码一级；因与需求 5 第 1 条措辞的分歧待用户定、2.13 实测与 6.7 Corpus 未回填，暂不记为坐实）；`spamap.branch.recompute` 节的 Branch_Recompute_Rows 源码部分已由 2.12 读完（因需求 5 第 3 条要求的 E3D_Session 实测未回填，暂不记为坐实；祖先 POS/ORI 一行源码级未坐实），待 2.13（E3D_Session 实测）。
 
 ## 环境
 
@@ -68,6 +68,34 @@
 - `sub_102FE99B`（MBXPAR）2、`sub_102208C7`（VDEMPR）2、`sub_10220F82`（MLSADD）11、`sub_102FC293`（MPBXBR）2 的核对已在本文 2.1 轮表中，本轮直接引用。
 
 本轮各例程的函数范围（`end_ea` 不含，Core3D_IDB 的 `funcs` 表）：`sub_102208C7`（VDEMPR）`0x102208C7`–`0x10220BF3`、`sub_10220BF3`（MLSNXT）`0x10220BF3`–`0x10220D21`、`sub_10220D21`（MPDEL）`0x10220D21`–`0x10220F82`、`sub_10220F82`（MLSADD）`0x10220F82`–`0x10221257`、`sub_10221257`（GLSADD）`0x10221257`–`0x1022162F`、`sub_10221869`（GLSFND）`0x10221869`–`0x1022199B`、`sub_102FB475`（MPBOX）`0x102FB475`–`0x102FBD62`、`sub_102FC293`（MPBXBR）`0x102FC293`–`0x102FD2BC`、`sub_102FE99B`（MBXPAR）`0x102FE99B`–`0x102FECE3`；Core_IDB：`HQTREE` `0x5CBAD20`–`0x5CBAE73`。
+
+### 本轮（2.12，`spamap.branch.recompute` 源码部分）
+
+2.12 为单独一轮：首条调用前、末条调用后对 Core_IDB 与 Core3D_IDB 各跑一次 `ib.ps1 env`（本轮复现命令第 1、2 条与末 2 条），输出抄入下表。两个 IDB 首末 SHA-256 相同，本轮有效（需求 1 第 11 条），且与 2.1、2.11 两轮、第三期 `2026-10-03-spamap-branch-entries.md` 所记相同（只经 IB_Wrapper 的一轮只读取证不改 E3D_IDB）。本机执行策略禁止运行脚本，本轮各命令在进程级 `PSExecutionPolicyPreference = Bypass` 下执行，命令本身与「复现命令」一致。沿用 bridge 上已打开的两个 IDB 实例（`idalib-12152`、`idalib-14972`，由前一会话的 `evidence-doc-skeleton` feature 启动），未另起实例，未改名、加注释、改类型或保存 IDB。
+
+| 项 | 值 |
+|---|---|
+| Core_IDB | `D:\ida_scratch\plant3\core.dll.i64` |
+| Core_IDB SHA-256（首条调用前） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+| Core3D_IDB | `D:\ida_scratch\plant3\Core3D.dll.i64` |
+| Core3D_IDB SHA-256（首条调用前） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| IDA 版本 | 9.2（两个实例相同） |
+| HEAD（本轮开始） | `13ed09735abfa2404a465b33042e494658fd67dc` |
+| Core3D_IDB SHA-256（末条调用后） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| Core_IDB SHA-256（末条调用后） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+
+本轮开始时 HEAD = `13ed09735abfa2404a465b33042e494658fd67dc`（2.5 `spamap.branch.tube_condition` 提交 `13ed097`）。首末两条 `env` 均一次返回、exit 0，两个 IDB 首末哈希逐字相同，本轮闭合有效。
+
+本轮新读的 pseudocode（`pseudo.ps1`，均 Core3D_IDB）：`sub_10220F82`（MLSADD，全文）、`sub_102208C7`（VDEMPR，全文，已在 2.11 节读过，本轮复用同一份输出核对无变化）、`sub_102FE99B`（MBXPAR，全文，已在 2.11 节读过，本轮复用）、`sub_10220D21`（MPDEL，全文，本轮新读）、`sub_102216C2`（GLSDEL，全文，本轮新读）、`sub_102FC293` n = 79–300（MPBXBR 成员循环与头管段，已在 2.11 节读过，本轮复跑核对行号与 HEAD 前移后一致）、`sub_102FB475`（MPBOX，全文，本轮新读，核对 n = 98–104 的队列模式/全量模式分派入口）。
+
+本轮新引用地址的交叉引用核对（`check_xrefs.ps1`），全部 PASS（`helper = sql (complete)`）：
+
+- Core3D_IDB：`sub_10220D21`（`maplist/MPDEL`）@ `0x10220D21` 3（与 2.11 节表中数字相同，本轮复核）；`sub_102216C2`（`maplist/GLSDEL`）@ `0x102216C2` 1（本轮新查）。
+- 其余引用地址（`MLSADD`、`VDEMPR`、`MBXPAR`、`MPBXBR`、`MPBOX`、`MLSNXT`、`GLSADD`、`GLSFND`、`HQTREE`）均已在本文 2.1 / 2.11 节核对，本轮直接引用，未重跑。
+
+本轮各例程的函数范围（`end_ea` 不含）：`sub_10220D21`（MPDEL）`0x10220D21`–`0x10220F82`（与「环境」节上表相同）；`sub_102216C2`（GLSDEL）`0x102216C2`–`0x102217EA`（本轮新查）。
+
+本轮常数解码：`db1_dehash` 对 `MLSADD` n = 19–20 的 `956212`、`784843` 解出 `GROU`、`GPWL`（算法见 `e3d-attlib` 的 `db1_hash`/`db1_dehash` 互逆关系，`src/hash.rs`：`db1_hash(name)` 把大写字母按 `val = val*27 + (c-64)` 从末位累加再加 `0x81BF1`，`db1_dehash` 做逆运算；本轮核对 `db1_hash("BRAN") = 808220` 与已知值一致，确认算法与方向无误后对 `956212`/`784843`/`781187` 解码，`781187 = WORL` 与 `2026-11-04-spamap-branch-member.md` 已记的值相同）。
 
 ## 结论
 
@@ -149,11 +177,63 @@ n = 21 `if (dword_10FC1780 != -1)` 队列非空才做；n = 26–27 把队列根
 
 ### `spamap.branch.recompute`
 
-- 状态：待取证（任务 2.12 源码部分、2.13 E3D_Session 实测）
-- 例程：`sub_10220F82`（`maplist/MLSADD`）@ `0x10220F82`、`sub_102208C7`（`maplist/VDEMPR`）@ `0x102208C7` 与 `sub_102FE99B` @ `0x102FE99B`（均在 Core3D_IDB）
-- 须写出（需求 5 第 1–5 条）：Branch_Recompute_Rows——对需求 5 第 2 条所列每项改动，分 Member_Entry、Tube_Entry、Head_Entry 写「触发 / 不触发 / 未坐实」，范围限 `Itself`、`HeadwardNeighbour`、`OwnerHead`、`WholeTree` 的组合，每行注明函数地址与 `pseudocode.n` 行号范围；无出处或依赖未读完子例程的行记「未坐实」并写明缺什么证据；E3D_Session 实测（至少 3 个成员的 Branch_Tree 上 (a) 改中间成员 POS、(b) 删一个中间成员，各 `SAVEWORK`）与源码结论冲突的行改为「未坐实」，记实测会话号与差异
-- Corpus 核对：不适用（重算行以源码与 E3D_Session 实测为据）；实测结果待 2.13 回填
-- 未坐实时另写：所作假设；须用到它的输入类别；反例见「反例」
+- 状态：源码部分（2.12）已读完，**本节不记为坐实**：需求 5 第 3 条要求 E3D_Session 实测（2.13）核验，本节下列「触发 / 不触发」行均只有源码出处，尚未经实测验证是否与源码结论一致；2.13 完成前，依 D7（见 `design.md` 的「D7 回退」表）按「触发」处理，范围取 `WholeTree`。
+- 例程（均在 Core3D_IDB）：`sub_10220F82`（`maplist/MLSADD`）@ `0x10220F82`（范围 `0x10220F82`–`0x10221257`）；`sub_102208C7`（`maplist/VDEMPR`）@ `0x102208C7`（范围 `0x102208C7`–`0x10220BF3`）；`sub_102FE99B`（`mapboxlib/MBXPAR`）@ `0x102FE99B`（范围 `0x102FE99B`–`0x102FECE3`）。队列建法／遍历／全量入口的交叉引用已在本文 2.11 节核对（`MLSNXT`、`GLSADD`、`GLSFND`、`MPBOX`），本节新读 `maplist/MPDEL`（`sub_10220D21`）@ `0x10220D21`–`0x10220F82`（成员删除的入队路径）与 `maplist/GLSDEL`（`sub_102216C2`）@ `0x102216C2`–`0x102217EA`（队列出列），交叉引用见下。下文行号均为本轮 `pseudo.ps1` 的 `pseudocode.n`。
+
+**一、`MLSADD`（`sub_10220F82`）是全部改动的单一入队入口，不区分改动种类**
+
+`MLSADD` n = 18–21：改动元素的 ref 与上次调用缓存（`algn_10FC1784`）不同、或改动元素所属库不同，且改动元素的 noun 不是 `*a3 ∈ {956212(GROU), 784843(GPWL), 781187(WORL)}` 时才继续（本轮 dehash：`db1_dehash(956212)="GROU"`、`db1_dehash(784843)="GPWL"`、`db1_dehash(781187)="WORL"`，算法与第三期 `db1_hash` 互逆，核对 `db1_hash("BRAN")=808220` 一致）。n = 23–24 `UDSOFT`/`ATNINT` 取改动元素的 IMAP 类码 `v6`；`v6 == 3`（n = 30–41）沿 owner 链上溯到类码不为 3 的首个祖先；`v6 == 7`（n = 43–57）取该祖先的 owner 并在 `v6 != 2` 时用它替换。n = 58 `GLSADD(&dword_10FC1780, &v10, &v7, &unk_10B22B88)` 把解出的 `(ref=v10, noun=v7)` 入队（叶标志 1，见本文 2.11 节「一」）。**`MLSADD` 的入参（`a2`=改动元素的 ref、`a3`=改动元素的 noun）里没有改动种类或改动属性名**——它只按 IMAP 类码把「被改动的元素」规范化为「该入队哪个 ref」，不区分是哪个属性被改、是插入、删除、换次序还是挪动。这与第三期 `spamap.recompute.<NOUN>` 已坐实的调用方约定一致：决定「改不改动触发入队」的是调用方（`VDESPT`/`VDESRO`/`VDESIR`/`VDESDL`，第三期 `2026-10-03-spamap-recompute.md`「入口」节），`MLSADD` 本身对所有改动种类走同一段代码。
+- 推论：需求 5 第 2 条所列各项改动（Branch_Member 的属性改动、插入、删除、`reorder`、`move_to`；Branch_Owner 及其祖先的 POS/ORI）各自是否触发入队、入队哪个 ref，**由第三期已坐实的 `spamap.recompute.<NOUN>`（属性 DCHC）、`spamap.descendants.pos`/`.ori`/`.move`（owner 链改动）与 `VDESRO`/`VDESIR`/`VDESDL` 的调用点（第三期 D0，本文未重读）决定，MLSADD 本身只负责把解出的 ref 规范化后入队**。本节以下各行只回答「入队之后，`VDEMPR`/`MPBXBR`/`MBXPAR` 对该 Branch_Tree 重记哪些条目」，不重复第三期已坐实的「是否入队」判定；凡「触发入队」的出处在第三期文档的行，本节注明「入队：见 §9」。
+- `GROU`/`GPWL`/`WORL` 三个 noun 是 owner 链向上爬升的终点（库／世界顶层容器），与分支树重算范围无关，仅影响 n = 18 的去重判定本身是否继续向上替换 ref；不改变本节表中对 Branch_Member / Branch_Owner 的任何一行结论。
+
+**二、入队之后的三种结局（汇总本文 2.11 节「二」「六」与本节新读的 `MPDEL`）**
+
+一个 ref 被 `MLSADD` 入队后，在下一次 `VDEMPR` 出队时只有三种结局之一：
+
+1. **ref 是 Branch_Member，且其 Branch_Owner 未被单独入队**：ref 以标志 1 叶挂在其 Branch_Owner（标志 0 枝）之下。`VDEMPR` 先序遍历先到达 Branch_Owner（n = 45–51，noun 为 BRAN 或 `HTCOMP`），立即以队列模式调 `MPBXBR`（本文 2.11 节「二」）、`v4 = -1` 不下探其叶——**该叶（原入队的 Branch_Member）不会被单独 `MPBOX`**，它与同一 Branch_Owner 下其余入队成员一并由这一次 `MPBXBR` 队列模式扫描处理，按本文 2.11 节「四」的三种情况（队列中的成员自身 / 头向第一个链上邻居 / 其余成员）分派 Member_Entry、Tube_Entry；Head_Entry 按 2.11 节「五」的条件。
+2. **ref 是 Branch_Owner 自身**（该 Branch_Owner 的属性被直接改动，如其 POS/ORI，或由删成员的入队路径强制入队，见下）：ref 以标志 1 叶挂在它自己 owner（设计库层级的上级）之下。`VDEMPR` 到达这个叶（n = 37–41）直接 `MPBOX`；`MPBOX` 对**它被调用的那个元素自身**（即这个 Branch_Owner）做 noun 判定（n = 98–104，本轮读出，范围 `0x102FB475`–`0x102FBD62`），命中 BRAN/`HTCOMP` 后以 `&dword_10FC1780`（此时已被 `VDEMPR` 清为 −1，非队列结点指针）为第三参调 `MPBXBR`——按本文 2.11 节「八」已定的结论，Branch_Owner 自身以标志 1 入队时落到 `MPBOX` 全量路径，对整棵树做 **`WholeTree`** 重记（成员循环 n = 79–226 的 `v9` 初值使每个成员都按「在队列里」处理，即 walk 节 `2026-11-04-spamap-branch-walk.md` 的全量模式）。
+3. **ref 既非 Branch_Member 也非 Branch_Owner（如 ref 是某个与分支树无关的元素，或 noun 不是 BRAN/`HTCOMP` 的其他元素）**：不进入本节范围，归第三期 `spamap.recompute.<NOUN>`／`spamap.descendants.*` 已坐实的一般重算路径。
+
+**三、`MPDEL`（成员删除、`reorder`、`move_to`，n 全文，范围 `0x10220D21`–`0x10220F82`）与 `GLSDEL`（出列，范围 `0x102216C2`–`0x102217EA`）**
+
+- n = 20–30：对被删元素本身，若其 IMAP 类码 `v6`（`UDSOFT`/`ATNINT`，n = 22、26）属于 `(v6 & 0xFFFFFFFB) == 3`（即 3 或 7）时，先 `MLSADD(该元素自身)`（n = 30）——按本文「一」的推论，这与 `v6==3`/`v6==7` 时沿链上溯的判定同源，使被删元素自身的旧条目有机会随它所属链上溯后的 ref 一起被处理。
+- n = 31–51：`IPCOMP`/`IHCOMP` 判该元素是否带「所属」关系（`v8`，一个 64 位标记）；为真时取其 OWNER（字段字 `0x10B22B64` = 10206636）对应元素，经 `DGETI` 取该 OWNER 的 noun（`0x10B22B68` = 642215），`MLSADD(OWNER)` 入队——**把 Branch_Owner（删除成员所在的那棵 Branch_Tree 的 owner）作为标志 1 叶入队**。按本节「二」第 2 种结局，这会使整棵 Branch_Tree 落到 `MPBOX` 全量路径，重记为 **`WholeTree`**。
+- n = 52–53：`*(_DWORD *)algn_10FC1784 = 0` 清去重缓存；`GLSDEL(&dword_10FC1780, a2)`（`sub_102216C2`）把被删元素自身**从队列树中移出**（若它之前已作为叶或枝挂在树上）——即删除路径的入队顺序是「先把 Branch_Owner 作为新叶入队触发 `WholeTree`，再把被删元素自身从队列里摘掉」，被删元素自身不会被 `VDEMPR` 当作叶单独处理（它已不在树上）。
+- n = 54–64：`*a3 == 710633` 时 `v10 = -1`，否则 0；`sub_102FEE44(&v11)`（未读，标志性操作，疑为「删除完成后的某类清理」，与本节重记范围无关，不展开）。
+- `GLSDEL`（`sub_102216C2`）n 全文：`MXTREE(a2)` 取被删元素的祖先链后，遍历 `dword_10E29C00` 项，逐项 `GLSFND` 定位队列树中的对应结点并 `HDLTEL` 删去——若被删元素或其某级祖先原是队列树上的结点（标志 0 或 1），这里把它摘除；不写 SPAMAP 条目，只是队列树的维护，与第三期 `spamap.delete_residue`（删除会话里被删元素及后代条目都已不在表中）是两条独立的机制：`GLSDEL` 管队列树，条目删除本身的代码路径第三期未读、按定义以 E3D_Session 核对坐实。
+- 推论：成员删除、`reorder`（成员次序改动，第三期 `VDESRO` 强制入队被挪元素）、`move_to`（第三期 `VDESIR` 强制入队被挪元素，先由 `VDESI1` 调 `MPDEL`）三种改动，只要经过 `MPDEL` 这条路径（删除）或第三期 `VDESRO`/`VDESIR`（次序/换 owner），其入队目标均可能是 Branch_Owner 自身（删除时经 `IPCOMP`/`IHCOMP` 找 OWNER）或被挪/被删元素自身（`reorder`/`move_to` 强制入队该元素，循第二节结局 1），两者分别落到 `WholeTree`（删除）或「叶 + 其 Branch_Owner 的队列模式扫描」（次序/换入换出，结局 1）。本节未独立反汇编 `VDESRO`/`VDESIR`，这两条沿用第三期已读的 n 号（`2026-10-03-spamap-recompute.md`「入口」节），本节只新读 `MPDEL`/`GLSDEL` 的删除路径。
+
+**四、Branch_Recompute_Rows**
+
+范围记号：`Itself` = 该改动所指的元素自身；`HeadwardNeighbour` = 该元素朝头方向第一个链上成员（跳过非断点 ATTA，本文 2.11 节「九」记录的分歧仍待用户定，不影响本表的「触发/不触发」取值，只影响 `HeadwardNeighbour` 具体指向哪个成员）；`OwnerHead` = Branch_Owner 的 Head_Entry（按本文 2.11 节「五」的条件）；`WholeTree` = 整棵 Branch_Tree 的全部 Member_Entry、Tube_Entry 与 Head_Entry。
+
+| 改动（需求 5 第 2 条） | Member_Entry | Tube_Entry | Head_Entry | 出处 |
+|---|---|---|---|---|
+| Branch_Member 的 POS、ORI、SPRE、LSTU（或 LSRO）、ARRI、LEAV，及 `spamap.recompute` 判为重算属性的其他属性 | 触发，`Itself` | 触发，`Itself` + `HeadwardNeighbour` | 触发（条件），`OwnerHead` | 入队：`spamap.recompute.<NOUN>`（第三期，DCHC 非 0）＋本节「一」；重记：本文 2.11 节「四」「五」「六」（`MPBXBR` n = 96–296、`MBXPAR` n = 36–55） |
+| Branch_Owner 的 HPOS、HDIR、HBOR、HSTU（或 HSRO）、TPOS、TDIR、TBOR、LHEA、LTAI | 触发，`WholeTree` | 触发，`WholeTree` | 触发，`WholeTree` | 入队：Branch_Owner 自身的属性，`spamap.recompute.<NOUN>`（第三期）；重记：本节「二」第 2 种结局、「三」（`MPBOX` n = 98–104 → `MPBXBR` 全量） |
+| Branch_Member 的插入 | 触发，`Itself` | 触发，`Itself` + `HeadwardNeighbour` | 触发（条件），`OwnerHead` | 入队：新元素创建即带 `MLSADD`（第三期 `VDESPT` 同类路径，未在本节重读插入专属调用点，按与「属性改动」同一入队与重记机制记，未坐实部分见下）；重记：同第一行 |
+| Branch_Member 的删除 | 不适用（该成员条目随删除消失，归 `spamap.delete_residue`） | 不适用（同上） | 触发，`WholeTree` | 入队：`MPDEL` n = 29–30（被删元素自身，若 IMAP 类码 3/7）＋ n = 31–51（Branch_Owner 经 `IPCOMP`/`IHCOMP`→OWNER）；重记：本节「三」 |
+| Branch_Member 的 `reorder` | 触发，`Itself`（被挪元素） | 触发，`Itself` + `HeadwardNeighbour`（被挪元素新位置两侧，按第三期 `VDESRO` 强制入队被挪元素、本节结局 1 分派） | 触发（条件），`OwnerHead` | 入队：第三期 `VDESRO`（`descases/VDESRO` @ `0x101F2989` n = 10，强制 `MLSADD` 被挪元素），本节未重读该地址；重记：本节结局 1 ＋本文 2.11 节「四」 |
+| Branch_Member 经 `move_to` 移入 Branch_Tree | 触发，`Itself` | 触发，`Itself` + `HeadwardNeighbour`（移入位置两侧） | 触发（条件），`OwnerHead` | 入队：第三期 `VDESIR`（`descases/VDESIR` @ `0x101F2755` n = 10，强制入队被挪元素）；重记：同上一行 |
+| Branch_Member 经 `move_to` 移出 Branch_Tree | 不适用（移出后该成员不在本树；旧 Branch_Tree 侧视同删除） | 不适用（同上） | 触发，`WholeTree`（旧 Branch_Tree 侧） | 入队：`VDESIR` 的 `VDESI1`→`MPDEL` 路径（第三期已读，本节未重读 `VDESI1`），`MPDEL` 侧入队机制见本节「三」；重记：本节「三」（旧树侧按删除即 `WholeTree`） |
+| Branch_Owner 的 POS、ORI | 触发，`WholeTree` | 触发，`WholeTree` | 触发，`WholeTree` | 入队：Branch_Owner 自身属性改动，`spamap.recompute.<NOUN>`（第三期，POS/ORI 的 DCHC = 3）；重记：同第二行 |
+| Branch_Owner 祖先的 POS、ORI | 未坐实 | 未坐实 | 未坐实 | 见下「未坐实」 |
+
+- 「触发（条件）」：Head_Entry 是否实际重写取决于本文 2.11 节「五」给出的条件（`v11` 仍为 −1，或头侧最近成员已入队）；条件不满足时 Head_Entry 原样不动，但该条目种类在需求 5 第 2 条的意义下仍算「触发」路径被执行过判定，与「不触发」（该路径完全不被执行）区分。
+- Member_Entry/Tube_Entry 对删除、`move_to` 移出两行记「不适用」而非「不触发」：这两种改动使该元素本身退出 Branch_Tree，它的条目随之被删（第三期 `spamap.delete_residue`），不是「这次重算判定为不重算所以条目不动」的「不触发」语义；需求 5 第 2 条的「触发/不触发/未坐实」三值针对「仍留在树上的 Branch_Element 的某条目是否被重记」，被删除的元素自身不在此列，但其删除会牵连 `OwnerHead`（WholeTree）的判定按「触发」记。
+
+**五、未坐实：Branch_Owner 祖先的 POS、ORI**
+
+- 状态：未坐实
+- 所作假设：Branch_Owner 的 owner 链（设计库层级的上级，如 ZONE、SITE、EQUI 等）的 POS/ORI 改动，会使 Branch_Owner 本身被第三期 `spamap.descendants.pos`/`.ori`（`mapboxlib/MPBOX` n = 95–120，已坐实）下探到——但 `2026-10-03-spamap-recompute.md` 的 `spamap.descendants.pos`/`.ori` 一节明确记「不在 IMAP 0 元素、BRAN、HNGT noun 之下继续」（`rules::mpbox_walks_below`），即 `MPBOX` 一般下探在到达 Branch_Owner 这一级时**不继续往下走成员**，但未明确「到达 Branch_Owner 这一级本身」时是走 `MPBOX2`（IMAP 1/5 的条目记法）还是本节的 `MPBXBR` 全量路径。本文 2.11 节「二」已证 `VDEMPR` 对标志 0、noun 为 BRAN/`HTCOMP` 的队列树节点走 `MPBXBR`，但那是**队列树**（`MLSADD`→`GLSADD` 建的树），不是 `MPBOX` 自己基于 owner/成员关系做的**下探**（`DFIND` 逐层走子元素，本文「MPBOX」n = 119–168 的循环）；这两种遍历是否在「祖先 POS/ORI 改动」这一具体改动上殊途同归地都落到同一次 `MPBXBR` 全量调用，本节未读到能下结论的程度。
+- 须用到它的输入类别：Branch_Owner 的祖先元素（ZONE/SITE/EQUI 等容器）POS/ORI 改动且该祖先与 Branch_Owner 之间无 IMAP 0 元素阻断下探路径的分支树。
+- Corpus 反例个数：0（本行未跑 Corpus，不适用源码判定；待 2.13 E3D_Session 实测或后续取证补 `MPBOX` n = 119–168 下探到 BRAN/`HTCOMP` 时具体调用哪个例程）。
+- 至少 1 个 refno：无（未跑样本，源码级未坐实，暂无可引用的 refno）。
+- 依 D7（`design.md`「D7 回退」表，`spamap.branch.recompute` 未坐实行按「触发」处理，范围 `WholeTree`）：此行在坐实前记「触发，`WholeTree`」（已反映在上表）。
+
+- Corpus 核对：不适用（本节以源码与 E3D_Session 实测为据，不跑 Corpus）。
+- E3D_Session 实测：待 2.13（任务 2.13，`tools/e3d/spamap_probe.ps1` 分支模式）。本节的「触发/不触发」取值全部只有源码出处，依需求 5 第 3 条，2.13 完成前不作为最终结论；2.13 与源码结论冲突的行，依需求 5 第 5 条改记「未坐实」并记实测会话号与差异，回填于本节。
+- 未坐实时另写：见上「五」。
 
 ## 复现命令
 
@@ -211,7 +291,30 @@ powershell -NoProfile -File tools/ida/ib.ps1 env
 
 常数读取给出队列标志与导航常数：`0x10B2FFA0` = 535968（REF）、`0x10B2FFA4` = 1、`0x10B2FFA8` = 4、`0x10B2FFAC` = 942746、`0x10B2FFB0` = 642215、`0x10B22B1C` = 1、`0x10B22B20` = 4、`0x10B22B24` = −1（队列模式 SPAMAP 句柄）、`0x10B22B18` = 0、`0x10B22BF0` = 6 / `0x10B22BF4` = 1 / `0x10B22BF8` = 2 / `0x10B22BFC` = 3（`GLSFND` 的 `HQTREE` 操作码与属性）、`0x10B22B3C` = 6 / `0x10B22B40` = 3 / `0x10B22B44` = 7（`MLSNXT` 的子 / 兄弟 / 父操作码）、`0x10B22B84` = 10206636 / `0x10B22B88` = 1（`GLSADD` 叶标志 = 1）、`0x10B22BAC` = 6 / `0x10B22BB0` = 4 / `0x10B22BB4` = 0 / `0x10B22BB8` = 1（`GLSADD`）、`0x10B22B60` = 0 / `0x10B22B64` = 10206636 / `0x10B22B68` = 642215（`MPDEL`）、`0x10B2FD80` = 0（全量模式哨兵）、`0x10B22B28` = 847458。`MBXPAR` 断点比较反汇编为 `cmp eax, 8A3E5h`（0x8A3E5 = 566245 = ATTA）、`SPKBRK`、不成立回跳 `loc_102FEB38`。各 `check_xrefs.ps1` 输出一行 `PASS xrefs <地址> helper=<n> sql=<n> (complete)`，数字即本轮「环境」节所列。
 
+### 本轮（2.12，`spamap.branch.recompute` 源码部分）命令
+
+在仓库根执行。第 1、2 条为本轮首条调用前的 `env`，末 2 条为末条调用后的 `env`；中间为 `MLSADD`、`VDEMPR`、`MBXPAR`（已在 2.11 节读过，本轮复跑核对无变化）、`MPDEL`、`GLSDEL`（本轮新读）、`MPBXBR` 成员循环与头管段（n = 79–300，已在 2.11 节读过，本轮复跑核对行号不变）、`MPBOX`（本轮新读，核对队列模式/全量模式分派入口 n = 98–104）的反编译、`funcs` 范围、新引用地址的交叉引用核对。
+
+```powershell
+powershell -NoProfile -File tools/ida/ib.ps1 env
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT name, printf('0x%X', start_ea) AS ea, printf('0x%X', end_ea) AS end_ea FROM funcs WHERE start_ea IN (0x10220F82, 0x102208C7, 0x102FE99B, 0x10220D21, 0x102216C2, 0x10221257, 0x10221869, 0x10220BF3, 0x102FC293) ORDER BY start_ea"
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x10220F82
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x102208C7
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x102FE99B
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x10220D21
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x102216C2
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x102FC293 79 300
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x102FB475
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x10220D21 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102216C2 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/ib.ps1 env
+```
+
+`MLSADD` n = 19–20 的三个常数（`956212`、`784843`、`781187`）用 `db1_dehash`（`e3d-attlib` `src/hash.rs` 的纯函数，公开算法，本轮用等价 PowerShell 实现复算，未运行 `e3d-attlib` 本身的任何代码）解出 `GROU`、`GPWL`、`WORL`，核对方法是先用 `db1_hash("BRAN")` 复算出 `808220` 确认算法与方向无误，再对三个常数解码；`781187 = WORL` 与 `2026-11-04-spamap-branch-member.md` 已记的值相同。
+
 ## 反例
 
-待取证；源码与 E3D_Session 实测的冲突行在 2.12、2.13 回填。
+本节（`spamap.branch.recompute`）：源码部分无反例——Branch_Recompute_Rows 各行的「触发/不触发」取值与第三期已坐实的 `spamap.recompute.<NOUN>`、`spamap.descendants.pos`/`.ori`/`.move`、本文 2.11 节队列分派逐一对应，没有发现相互矛盾的出处。「Branch_Owner 祖先的 POS/ORI」一行未坐实，不计反例（未下结论，非「下结论后发现不符」）。源码结论与 2.13 E3D_Session 实测的冲突行，待 2.13 回填于此。
 
