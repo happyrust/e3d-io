@@ -134,11 +134,11 @@
     - `DbElement` 实现一份；`StateDesignHost<'s>` 在 `&dyn SpatialState` 上实现，存表达式经 `catalogue_pml::evaluate_words` 求值，读不到返回 `NotEvaluable`；跨到目录库的引用交 `CatalogueSource`
     - `DbElementParamEnv.design` 改为 `Option<Box<dyn DesignHost + '_>>`，新增 crate 私有 `with_design_host`；`new`、`design_only`、`catalogue_only` 等公开构造签名不变
     - _Requirements: 2.4_
-  - [ ] 4.4 建测试夹具 `tests/common/catalogue.rs` 与 `tests/common/branch_state.rs`
+  - [x] 4.4 建测试夹具 `tests/common/catalogue.rs` 与 `tests/common/branch_state.rs`
     - `catalogue.rs`：按 Phase_4_Evidence_Doc「复现命令」所列目录库（`D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000` 下 `ams5052_0001`、`ams7351_0001` 等）建 `CatalogueSource`，缺失经 `common::missing` 报 skip
     - `branch_state.rs`：合成 `SpatialState`（Branch_Owner、0–12 个成员、owner 链随机平移旋转），成员 SPRE 指向真实目录件；在 `tests/common/mod.rs` 注册
     - _Requirements: 2.1, 2.2_
-  - [ ] 4.5 实现 Branch_Geometry_Reader：`src/spatial/branch/geometry.rs`
+  - [x] 4.5 实现 Branch_Geometry_Reader：`src/spatial/branch/geometry.rs`
     - `p_point`（不依赖分支规则）：经 `CatalogueSource` 走到 PTSE、按 `NUMB` 选点、位置与通径用 `catalogue_pml::evaluate_words`（或 `catalogue_expr`）、方向用 `axis_spec::direction` / `direction_spec::direction`、乘以 `ChainComposer` 求出的成员 WorldFrame；PTSE 成员 noun 覆盖以 Corpus 实际引用到的为准，其余返回 `Unevaluable`
     - `member_ends`、`segments` 与 crate 私有 `segments_partial`（逐段 `Result`，`segments` 是首错即返的包装）；所需槽为 `Pending` 时返回 `NeedsUnconfirmed(规则名)`，不返回部分结果
     - 角色校验 `NotBranchMember` / `NotBranchOwner { refno, noun }`；Branch_Owner 判定用 `rules::records_its_members`；不缓存跨调用可变状态
@@ -146,7 +146,7 @@
   - [ ] 4.6 `e3d-descriptor` 加只读子命令 `branch-geometry`（`src/bin/e3d-descriptor.rs`）
     - `branch-geometry --db PATH --session N --refno W0/W1 --catalogue PATH… [--schema PACK] [--rules confirmed|candidates]`：成员输出全部 P_Point（WORL），Branch_Owner 输出 Tube_Segment 序列；JSON、确定输出
     - _Requirements: 2.8, 2.9_
-  - [ ] 4.7 写读侧 proptest：`tests/spamap_branch_geometry_props.rs`
+  - [x] 4.7 写读侧 proptest：`tests/spamap_branch_geometry_props.rs`
     - 用 4.4 的合成状态与 Corpus 目录库（只读）；纯内存部分 `ProptestConfig::with_cases(256)`；坐实前用 `RuleSet::candidates()` 跑，另断言 `confirmed()` 下为 `NeedsUnconfirmed` 且规则名相同
     - **Property 1: P_Point 方向为单位向量且结果确定**
     - **Validates: Requirements 2.1**
@@ -154,7 +154,8 @@
     - **Validates: Requirements 2.2, 2.3**
     - **Property 4: 读侧错误不返回部分结果**
     - **Validates: Requirements 2.5, 2.6, 2.7**
-  - [ ] 4.8 写 DesignHost 等价测试：`tests/spamap_branch_geometry_real.rs`
+  - [x] 4.8 写 DesignHost 等价测试：`tests/spamap_branch_geometry_real.rs`
+    - DesignHost 等价部分（Property 3）落在 `tests/spamap_branch_design_host_real.rs`（提交 9dbaa87）；`spamap_branch_geometry_real.rs` 承担本组其余几何读取的 Corpus 测试
     - Corpus 各库最新会话全量遍历目录可达的 Branch_Member 与其 PTSE 每个点号
     - **Property 3: DesignHost 适配器与 DbElement 等价**
     - **Validates: Requirements 2.4**

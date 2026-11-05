@@ -11,6 +11,8 @@
 
 #![allow(dead_code)]
 
+pub mod branch_state;
+pub mod catalogue;
 pub mod corpus;
 pub mod golden;
 pub mod spamap_pages;
