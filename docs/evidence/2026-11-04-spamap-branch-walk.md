@@ -237,9 +237,9 @@
 
 ### `spamap.branch.atta_break`
 
-- 状态：源码已读完。ATTA 断点判定的每个比较量（名称与 hash、运算符、阈值、且 / 或）与非断点 ATTA 对「上一点」的影响都可下结论；最终坐实 / 未坐实待 6.7 Corpus 核对回填（需求 1 第 13 条）。判定含一项不存于库内的会话级模式（ATTABREAK），Corpus 只能间接核对，所作假设见本节末。
+- 状态：源码已读完。ATTA 断点判定的每个比较量（名称与 hash、运算符、阈值、且 / 或）与非断点 ATTA 对「上一点」的影响都可下结论；最终坐实 / 未坐实待 6.7 Corpus 核对回填（需求 1 第 13 条）。判定含一项不存于库内的会话级模式（Core_IDB 全局 `dword_6BCA6A0`），Corpus 只能间接核对，所作假设见本节末。
 - 例程：Core3D_IDB 的 `SPKBRK` @ `0x108E98FA` 是 6 字节导入跳板（`jmp ds:__imp_SPKBRK`，导入槽 `0x10AE77FC`，模块 core）；实现为 Core_IDB 导出的 `SPKBRK`（MTRENT 串 `dbgenlib/SPKBRK`，导出序号 0x4B10）@ `0x53A0DB8`，范围 `0x53A0DB8`–`0x53A0E73`。它调 `IQGSPB` @ `0x55BD7E4` 读模式全局 `dword_6BCA6A0` @ `0x6BCA6A0`，调 `DGETL` @ `0x5AB0390`（内部经 `sub_5AC8B60` @ `0x5AC8B60`）读属性，调 `DCLERR` @ `0x5AAF9B0`（经 `sub_5ABC1D0` @ `0x5ABC1D0` 调 `sub_5AEDE80` @ `0x5AEDE80`）清 DB 错误码。模式全局的唯一写者是 Core_IDB 导出的 `IGSPBK` @ `0x55F5C5C`。SPAMAP 中的调用点有两处：`MPBXBR`（`sub_102FC293`）n = 89（指令 @ `0x102FC47D`）与队列模式的 `MBXPAR`（`sub_102FE99B`）n = 71（指令 @ `0x102FEBAF`）。Core3D 的 `SPKBRK` 跳板共 15 处调用，其余 13 处在 MPBXBR、MBXPAR 以外的例程里（本轮复现命令第 10 条列出），本节不展开。
-- 行号对应：任务所列 MPBXBR n = 85–91 出自第三期文档，本轮 `pseudo.ps1` 对应 n = 84–90（整体前移 1 行）。下文 MPBXBR、MBXCOM、MBXPAR、PARRIV、PLEAVE、POFLG、ATTABK、QATTAB、GATWPO 的行号为本轮 Core3D_IDB 的 `pseudocode.n`，`SPKBRK`、`IQGSPB`、`DGETL`、`DCLERR`、`IGSPBK`、`ATTOPE` 等为 Core_IDB 各函数的 `pseudocode.n`。
+- 行号对应：任务所列 MPBXBR n = 85–91 出自第三期文档，本轮 `pseudo.ps1` 对应 n = 84–90（整体前移 1 行）。下文 MPBXBR、MBXCOM、MBXPAR、PARRIV、PLEAVE、POFLG、ATTABK、GATWPO 的行号为本轮 Core3D_IDB 的 `pseudocode.n`，`SPKBRK`、`IQGSPB`、`DGETL`、`DCLERR`、`IGSPBK`、`ATTOPE` 等为 Core_IDB 各函数的 `pseudocode.n`。
 
 **判定所在的行**
 
@@ -256,7 +256,7 @@ MPBXBR n = 84–90（指令见复现命令）：
 `SPKBRK`（Core_IDB）n = 8–21：
 
 ```
- 8  v2 = ((int (*)(void))IQGSPB)();   // 读 ATTABREAK 模式；@ 0x53A0DF2
+ 8  v2 = ((int (*)(void))IQGSPB)();   // 读模式全局 dword_6BCA6A0；@ 0x53A0DF2
  9  if ( v2 == 1 )                     // @ 0x53A0DFD cmp eax, 1
 11    *a1 = -1;                        // @ 0x53A0E05
 13  else if ( IQGSPB(v2) == 2 )        // @ 0x53A0E0D 再调一次（不传参），@ 0x53A0E18 cmp eax, 2
@@ -274,8 +274,8 @@ MPBXBR n = 84–90（指令见复现命令）：
 | 记号 | 比较量 | 名称与 hash / 来源 | 运算符 | 阈值（十进制，单位） | 所在 |
 |---|---|---|---|---|---|
 | C1 | 成员 noun | 属性 `TYPE`（642215，常数槽 `0x10B2FE34`） | `=` | 566245（ATTA），无量纲 | MPBXBR n = 86，指令 @ `0x102FC462` |
-| C2 | ATTABREAK 模式 | Core_IDB 全局 `dword_6BCA6A0`（经 `IQGSPB` 读；不是元素属性） | `=` | 1，无量纲 | `SPKBRK` n = 9，指令 @ `0x53A0DFD` |
-| C3 | ATTABREAK 模式 | 同上 | `=` | 2，无量纲 | `SPKBRK` n = 13，指令 @ `0x53A0E18` |
+| C2 | 模式全局取值 | Core_IDB 全局 `dword_6BCA6A0`（经 `IQGSPB` 读；不是元素属性） | `=` | 1，无量纲 | `SPKBRK` n = 9，指令 @ `0x53A0DFD` |
+| C3 | 模式全局取值 | 同上 | `=` | 2，无量纲 | `SPKBRK` n = 13，指令 @ `0x53A0E18` |
 | C4 | 属性读取无错 | Core_IDB 全局 DB 错误码 `dword_6453B98` | `=` | 0，无量纲 | `DGETL` n = 9 |
 | C5 | ATTA 的 SPKBRK 值 | 属性 `SPKBRK`（167983192，常数 `0x5D612FC`；BOOL） | `≠` | 0（假），无量纲 | `DGETL` n = 11 |
 
@@ -293,13 +293,12 @@ MPBXBR n = 84–90（指令见复现命令）：
 - 唯一写者 `IGSPBK` n = 7 `dword_6BCA6A0 = *a1`（指令 @ `0x55F5C98`）。`0x6BCA6A0` 的引用共 2 条：读 `0x55BD81C`（`IQGSPB`），写 `0x55F5C98`（`IGSPBK`）。
 - 三态以写入该全局的取值为出处。写入的常数只有 1、2、0 三个：`ATTABK` 缺省分支 n = 101 压 `0x10B1FE40` = 1、case 2 n = 29 压 `0x10B1FE44` = 2、case 3 n = 32 压 `0x10B1FE48` = 0；`GATWPO` n = 33 压 `0x10AF4EC8` = 2，n = 111 写回原值；spooler 的 16 处调用里 2 处压 2、14 处压 0；`ATTOPE` n = 145 压 `0x5DB4608` = 0。`SPKBRK` 按这三个取值分岔：n = 9 比较 1（指令 @ `0x53A0DFD`）、n = 13 比较 2（指令 @ `0x53A0E18`），其余值走 n = 19–21 读各 ATTA 的 `SPKBRK` 属性。即取值为 1 时所有 ATTA 都是断点，为 2 时都不是，为 0 或初值 −1 时按各 ATTA 的 SPKBRK 属性。模式值 1 / 2 / 0 在命令界面上的名称不属本节结论，本节只以写入值与 `SPKBRK` 的比较逻辑为出处。
 - 调用 `IGSPBK` 的地方（Core_IDB 内 1 处调用，另 1 条为 `0x5E14028` 处的数据引用；Core3D 跳板 `0x108E9B4C` 被调 6 处）：
-  - Core3D `descat/ATTABK` @ `0x101F0DEE`（唯一引用是命令表 `0x10C35708` 处的数据引用，即本节末旁注所述命令界面 `ATTABREAK` 设置的入口）：n = 26 `switch (*a2)`，缺省分支 n = 101 `IGSPBK(1)`（`0x10B1FE40` = 1），case 2 n = 29 `IGSPBK(2)`（`0x10B1FE44` = 2），case 3 n = 32 `IGSPBK(0)`（`0x10B1FE48` = 0）。case 4、5（n = 34–92）不改模式，见本节末「交给 2.12」。
+  - Core3D `descat/ATTABK` @ `0x101F0DEE`（唯一引用是命令表 `0x10C35708` 处的数据引用，即命令界面上设置该模式的入口）：n = 26 `switch (*a2)`，缺省分支 n = 101 `IGSPBK(1)`（`0x10B1FE40` = 1），case 2 n = 29 `IGSPBK(2)`（`0x10B1FE44` = 2），case 3 n = 32 `IGSPBK(0)`（`0x10B1FE48` = 0）。case 4、5（n = 34–92）不改模式，见本节末「交给 2.12」。
   - Core3D `isogetattlib/GATWPO`（`sub_10049072`）@ `0x10049072`：n = 32 `v7 = IQGSPB()` 存下原值，n = 33 `IGSPBK(2)`（`0x10AF4EC8` = 2），n = 111（LABEL_25）`IGSPBK(&v7)` 写回。
   - Core3D `sub_106F3030` @ `0x106F3030`（n = 3 `IGSPBK(&a1)`）：16 处调用都在 `0x106F5950`–`0x10702D5E` 一段，同段的 `sub_106F5950` 抛 `AVSPOOL_AlreadyInSPLDRG` / `AVSPOOL_NoPath`（n = 28、34），即 spooler 模块。调用 @ `0x106FFF2F`（`sub_106FFF00`）与 @ `0x1070278D`（`sub_10702750`）之前为 `push 2`（写 2），其余 14 处之前为 `push 0`（写 0，按 SPKBRK 处理）。从调用位置看，spooler 进入时写 2，退出或出错时写 0。
   - Core_IDB `ATTOPE`（`sub_55F4290`，MTRENT 串在 n = 53）@ `0x55F4290`：n = 145 `IGSPBK(0)`（`0x5DB4608` = 0）。同一函数 n = 156 有出错串 "Unable to open the Attribute Data File - "，可见它是打开 Attribute Data File 的例程；n = 145 所在分支的进入条件（n = 136、140 两个全局标志）本轮未追。
-- 小结：能把模式写成 1 的只有 `ATTABK`；写成 2 的有 `ATTABK`、`GATWPO`（运行期间，结束写回原值）与 spooler（进入时）；写成 0 的有 `ATTABK`、`ATTOPE` 与 spooler（退出或出错时）。模式不进库。括号里的 `ON` / `OFF` / `SPKBRK` 是命令界面显示的名称，见下一行旁注，不作本节出处。
+- 小结：能把模式写成 1 的只有 `ATTABK`；写成 2 的有 `ATTABK`、`GATWPO`（运行期间，结束写回原值）与 spooler（进入时）；写成 0 的有 `ATTABK`、`ATTOPE` 与 spooler（退出或出错时）。模式不进库。三态只看这三个写入值在 `SPKBRK` n = 9 / n = 13 的比较结果，不看命令界面上的名称。
 - `ATTABK`、`GATWPO`、spooler（`sub_106F3030` 及其调用方 `sub_106F5950`/`sub_106FFF00`/`sub_10702750`）、`ATTOPE` 都不是本节结论的独立出处：它们是 ATTA 断点模式全局 `dword_6BCA6A0` 的写者（经唯一写入点 `IGSPBK`），该全局由允许例程 `SPKBRK`（经 `IQGSPB`）读取；这里列出它们只是为了说明模式全局的取值从哪里写入、写入时机为何（需求 1 第 14 条 / VAL-EVID-004 允许的写者引用），本节「C4 且 C5」判据的结论仍以 `SPKBRK` 本身的比较逻辑为出处。
-- 旁注（仅供对照命令名，不作结论出处）：命令界面把模式值 1 / 2 / 0 显示为 `ON` / `OFF` / `SPKBRK`，这段对照出自 Core3D `querydes/QATTAB` @ `0x102C17DB`（n = 13 输出 `ATTABREAK`，n = 16–27 按值输出三个名称）。`QATTAB` 只读 `dword_6BCA6A0` 并输出名称，不写该全局，不是它的初始化方或写入方，也不是任何允许例程的调用方或被调方；本节的三态结论以写入值（1 / 2 / 0）与 `SPKBRK` 的比较逻辑为出处，不以 `QATTAB` 为出处。
 
 **`v17` 在 MPBXBR 中的作用：非断点 ATTA 对「上一点」的影响**
 
@@ -322,8 +321,8 @@ MPBXBR n = 84–90（指令见复现命令）：
 - MPBXBR n = 99–102：入队成员是非断点 ATTA 时置 `v11 = −1`（头方向待重算）；n = 105 只有链上成员（`v17` 真）接手 `v11`；n = 222–223 只有链上成员会置 `v9 = 0`。
 - `MBXPAR` n = 56–73 找尾侧邻居时用同一判定：n = 66 `DFIND(&unk_10B2FFAC, &unk_10B2FFA4)`（NEXT = 942746，1），n = 67 `DGETI(&unk_10B2FFB0, &v17)`（TYPE = 642215），n = 68–69 `if (v17 != 566245) break`，n = 70–71 `v18 = 0; SPKBRK(&v18)`，n = 73 `while ((v18 & 1) == 0)`。循环停在第一个非 ATTA 或断点 ATTA 上，跳过非断点 ATTA；n = 76 `PARRIV` 取该成员的 ARRI 点作「上一点」。所以队列模式下非断点 ATTA 同样不影响「上一点」，2.11 的「链上成员」与本节定义相同。
 
-- Corpus 核对：待 6.7 回填（本任务不跑 Corpus）。可核对的推论（模式为 SPKBRK 时）：(a) SPKBRK 为假的 ATTA 有 k = 0 条目而没有 k = 1 条目；(b) SPKBRK 为真的 ATTA 在段成立（2.5）时与其他成员一样有 k = 1 条目；(c) 非断点 ATTA 两侧链上成员之间的 k = 1 段跨过该 ATTA。
-- 所作假设（6.7 不符时按需求 1 第 12、13 条改记未坐实）：E3D 写出 Corpus 各会话的分支条目时，模式为 −1 或 0（未执行 ATTABREAK ON / OFF，且不在 spooler / ISODRAFT 运行期间），断点只由 ATTA 自身的 SPKBRK 属性决定。须用到它的输入类别：成员中有 ATTA 的 Branch_Owner（BRAN 及 HNGT 为真的 noun）。另外，判定比较的是 `TYPE` 字；以 ATTA 为基的 UDET 的 `TYPE` 是否仍为 566245 本轮未读，Corpus 中有无此类实例待 6.7 统计。
+- Corpus 核对：待 6.7 回填（本任务不跑 Corpus）。可核对的推论（模式全局取值为 −1 或 0、即按各 ATTA 自身的 SPKBRK 属性判定时）：(a) SPKBRK 为假的 ATTA 有 k = 0 条目而没有 k = 1 条目；(b) SPKBRK 为真的 ATTA 在段成立（2.5）时与其他成员一样有 k = 1 条目；(c) 非断点 ATTA 两侧链上成员之间的 k = 1 段跨过该 ATTA。
+- 所作假设（6.7 不符时按需求 1 第 12、13 条改记未坐实）：E3D 写出 Corpus 各会话的分支条目时，模式全局 `dword_6BCA6A0` 的取值为 −1 或 0（即没有被写成 1 或 2，且不在 spooler / ISODRAFT 运行期间），断点只由 ATTA 自身的 SPKBRK 属性决定。须用到它的输入类别：成员中有 ATTA 的 Branch_Owner（BRAN 及 HNGT 为真的 noun）。另外，判定比较的是 `TYPE` 字；以 ATTA 为基的 UDET 的 `TYPE` 是否仍为 566245 本轮未读，Corpus 中有无此类实例待 6.7 统计。
 - 属性名与 hash：`TYPE` 642215、`SPKBRK` 167983192、noun `ATTA` 566245、`BRAN` 808220、`REF` 535968、`NEXT` 942746、`FIRST` 11547609 由 `e3d_attlib::db1_dehash`（base-27）解码。`schema/e3d31/catalog/noun_layout.json` 中 `SPKBRK` 是 ATTACHMENT（ATTA，566245）的非伪属性，类型 BOOL；它也出现在 ANCI、TRANCI、LUANCI 下，但 MPBXBR 只在 `TYPE` = ATTA 时读它。`schema/e3d31/catalog/noun_attr_fields.json` 中它的 RPTX 为 "Specification break"，DESTEX 为 "ATTA flag to treat as a real element"，与「SPKBRK 为真的 ATTA 当管路节点」一致。
 - 交给 2.12：`ATTABK` case 4、5（n = 34–92）不改模式。case 4 对 n = 40–61 循环中逐个取出（n = 46）并 `DGOTO`（n = 47）的元素、case 5 对命令给定的一个 BRAN（n = 70 校验 noun = 808220），逐个 ATTA 成员（n = 48、80 `DFINDI(FIRST, TYPE, ATTA, ATTA)`，n = 55、87 `DFINDI(NEXT, TYPE, ATTA, ATTA)`）取 `REF`（n = 52、84），以 `MLSADD`（`sub_10220F82`）入 SPAMAP 队列（n = 53、85）。它是否对应需求 5 第 2 条的某个改动项由 2.12 判定。
 - 依赖与范围：本节只定 ATTA 是否为断点，以及它对「上一点」和 k = 1 写删的影响。段成立的其余合取项在 2.5，连通判定在 2.10，成员框在 2.6。
@@ -750,6 +749,8 @@ powershell -NoProfile -File tools/mission/compare-doc-xrefs.ps1
 不带参数时依次核对本文与另外三份 Phase_4_Evidence_Doc，也可传文档路径。每份输出一行 `body=` / `environment=` / `missing=` 计数；差集非空时逐条列出 `MISSING 0x...` 并退出 1，差集为空退出 0。
 
 本轮对四份文档运行的结果（差集均为空）：`walk.md` 全文地址 39 / 环境地址 57 / 缺记录 0；`member.md` 全文地址 27 / 环境地址 44 / 缺记录 0；`tube.md` 全文地址 32 / 环境地址 52 / 缺记录 0；`recompute.md` 全文地址 17 / 环境地址 29 / 缺记录 0。计数与上一轮（38 / 26 / 30 / 17）的差别来自本轮 `atta_break` 节改写时新增的常数地址与环境节既有的 `sub_` 写法被一并归一，差集仍为空。
+
+`evidence-user-testing-fixes-round3` 再跑一次：`walk.md` 全文地址 38 / 环境地址 57 / 缺记录 0；`member.md` 27 / 44 / 0；`tube.md` 32 / 52 / 0；`recompute.md` 17 / 29 / 0，退出 0。`walk.md` 由 39 降为 38，是「结论」`spamap.branch.atta_break` 节删去那条仅供对照命令名的查询例程引用后，全文不再出现该地址；环境节与复现命令节的历史查询记录按合同「检查对象」一行不计入，未改动。
 
 ## 反例
 
