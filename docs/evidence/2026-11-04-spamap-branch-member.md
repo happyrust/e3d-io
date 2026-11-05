@@ -215,7 +215,16 @@
 
 **位姿组合与 PARRIV 两处取值**：位姿组合为 `CONCAT(分支世界 a2, 成员 GETRAM 位姿)`（MPBXBR n = 110–111），P_Point 局部坐标在成员局部标架，经 `v55` 以 `TRAVEC` / `MVMULT` 转世界——与第三期 `ChainComposer` 同。MBXCOM 的 ARRI 点由 n = 58 的 `PARRIV` 取；全量模式下 MPBXBR n = 203–219 把 MBXCOM 的 ARRI 世界输出（`v56` 位置、`v58` 方向、`v38` 通径）原样复制为下一段的「上一点」（`v50` / `v49` / `v36`），所以全量模式「上一点」与 MBXCOM 的 ARRI 点**逐值相同**（同一次 `PARRIV` 输出的复制）。队列模式的「上一点」由 `sub_102FE99B` 重取（2.11 的 `spamap.branch.queue`），据 2.11 线索其亦调 `PARRIV`；两处既是同一 `pplib/PARRIV`，给同一元素与同一变换时取值相同，队列侧的变换 / 标架与最终一致性由 2.11 合并确认。
 
-**SUBCOM 子件（caveat）**：MBXCOM n = 90–120 在目录件有 SUBCOM 子件（`sub_108C7000` 数得 `v25 > 0`）时，对每个子件 `GETRAM` + `CONCAT`（n = 113–114）求世界变换、`MBXCAT`（n = 116）求框，并以 `MBXGO(&v39, a16, 0, -1, a17)`（n = 118）写入——用第十七参 `a17` 作目标表。但 MBXCOM 唯一调用方 MPBXBR（交叉引用 1 条）在 n = 115–130 只传 15 个实参（a2–a16），未传 a17；故该 SUBCOM 子写路径在 MPBXBR 语境下 `a17` 未绑定，是否对 Branch_Member 真写出额外 k = 0 条目**未坐实**（或目录 SCOM 无 SUBCOM 子件故不入此路径，或为反编译参数计数误差）。成员的主 k = 0 框（`a11`，由 n = 89 的 MBXCAT 求得、经 MPBXBR n = 137 写出）不受影响。此点与下探后代一并待 2.2（`spamap.branch.walk`）与 6.7 Corpus 确认。
+**SUBCOM 子件（caveat）**：MBXCOM n = 90–120 在目录件有 SUBCOM 子件（`sub_108C7000` 数得 `v25 > 0`）时，对每个子件 `GETRAM` + `CONCAT`（n = 113–114）求世界变换、`MBXCAT`（n = 116）求框，并以 `MBXGO(&v39, a16, 0, -1, a17)`（n = 118）写入——用第十七参 `a17` 作目标表。但 MBXCOM 唯一调用方 MPBXBR（交叉引用 1 条）在 n = 115–130 只传 15 个实参（a2–a16），未传 a17；故该 SUBCOM 子写路径在 MPBXBR 语境下 `a17` 未绑定，是否对 Branch_Member 真写出额外 k = 0 条目未坐实（或目录 SCOM 无 SUBCOM 子件故不入此路径，或为反编译参数计数误差）。成员的主 k = 0 框（`a11`，由 n = 89 的 MBXCAT 求得、经 MPBXBR n = 137 写出）不受影响。此点与下探后代一并待 2.2（`spamap.branch.walk`）与 6.7 Corpus 确认。
+
+**未坐实：SUBCOM 子件经 `a17` 的额外 k = 0 写出**
+
+状态: 未坐实
+
+- 假设：`MBXCOM` n = 118 的 `MBXGO(&v39, a16, 0, -1, a17)` 若在某条调用路径上收到非空 `a17`，会把 SUBCOM 子件的框按 `a17` 指向的目标表另写一条 k = 0 条目（与主 k = 0 框 `a11` 分开记）；但 MPBXBR 是 MBXCOM 唯一调用方且只传 15 个实参，未传 a17，故在本取证范围（VAL-EVID-004：`MPBXBR` 及其列明子例程）内这条路径的 `a17` 始终未绑定，该写出是否真的发生无法由本节读到的调用链判定。
+- 须用到它的输入类别：目录件在其几何集中含 SUBCOM 子件（`sub_108C7000` 计数 `v25 > 0`）的 Branch_Member。
+- Corpus 反例个数：未统计（原因：本行未跑 Corpus；源码侧 `a17` 是否在 MPBXBR 之外的其它调用路径被绑定尚未读到可下结论的程度，不具备可比对的源码判定）。
+- 至少 1 个 refno：待 6.7 回填（本节未跑 Corpus 候选）。
 
 - Corpus 核对：待 6.7 回填（本任务不跑 Corpus）。
 - 依赖与范围：成员 k = 0 框依赖目录几何集的读取与 `spamap.branch.tube_spec`（2.7，管径 / 类型，影响 MBXGML 的 TUBI 分支）；两端点依赖目录 P_Point 求值（设计需求 2 的 `catalogue_pml` / `axis_spec`）。本节读到的来源与 Corpus 中 E3D 写的成员 k = 0 条目是否逐字相符待 6.7 回填；不符则按需求 1 第 13 条改记未坐实，并列不符个数与至少 1 个 refno。
@@ -277,7 +286,7 @@
 - 位 2：`MBXCAT` n = 57 `GTGINS(&v14)`，n = 58–59 `if ((v14 & 1) != 0 && ((*((_BYTE *)a4 + 4) | *(_BYTE *)a4) & 1) != 0) a4[2] = -1`（**位 2 ← 保温存在 且（位 0 或 位 1）已置**）。
 - BEND（成员 noun == 620516、几何集进不去）走 `MBXGML` 后，`MBXCOM` n = 85 直接 `a16[1] = -1`（**位 1**）；`MBXGML`（n = 18、44）只填框限标志 `*a6`（非 `a16`），不碰 flags。
 - 框无效（`MBXPOI` 点框）时 flags 数组保持全 0 → Member_Entry 的 Spatial_Flags = 0（与 2.6 一致）。
-- SUBCOM 子件路径（`MBXCOM` n = 116 `sub_1036CC5C(&v38, &v39, a16, &v23)`）亦经 `MBXCAT` 写 `a16`，但 `a17` 在 `MPBXBR` 语境下未绑定（2.6 caveat），其是否真写额外条目未坐实。
+- SUBCOM 子件路径（`MBXCOM` n = 116 `sub_1036CC5C(&v38, &v39, a16, &v23)`）亦经 `MBXCAT` 写 `a16`，但 `a17` 在 `MPBXBR` 语境下未绑定，其是否真写额外条目未坐实——同一问题见 2.6 `spamap.branch.member_box` 节「未坐实：SUBCOM 子件经 `a17` 的额外 k = 0 写出」标记块，不在此重复四项内容。
 
 **六、k = 1（Tube_Entry / Head_Entry）flags 数组（MGTUBE `a6` = MPBXBR `v61`，见 2.7）**：`MGTUBE`（`sub_102FD9D7`）n = 49–51 清零 `*a6 = a6[1] = a6[2] = 0`：
 - 位 0 / 位 1：几何原语路径 n = 80–83 读 OBST（939021）`v18`——`v18 == 1 → *a6 = -1`（**位 0 ← OBST = 1**）、`v18 == 2 → a6[1] = -1`（**位 1 ← OBST = 2**）。
