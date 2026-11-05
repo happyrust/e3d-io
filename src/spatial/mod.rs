@@ -9,6 +9,7 @@
 //! SPAMAP write run this code before any write-side commit exists.
 
 pub mod aabb;
+pub mod branch;
 #[doc(hidden)]
 pub mod candidates;
 pub mod check;
