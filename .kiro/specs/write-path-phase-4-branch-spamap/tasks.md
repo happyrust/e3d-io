@@ -214,7 +214,7 @@
     - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 6. R3 Codec_Check `--catalogue` 与覆盖扩展（需求 4）
-  - [ ] 6.1 （需用户）在 Downstream_Crates 中搜 `spatial::check::Checked` 的结构体字面量
+  - [x] 6.1 （需用户）在 Downstream_Crates 中搜 `spatial::check::Checked` 的结构体字面量
     - 结果记入 Spec_Ledger「下游检查」；搜到即停下，把清单交用户确认后再做 6.2
     - _Requirements: 10.3, 10.7_
   - [ ] 6.2 实现分支核对计数：`src/spatial/branch/check.rs`
@@ -296,7 +296,7 @@
     - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 9. W1 `Transaction::mount_catalogue`（需求 6）
-  - [ ] 9.1 （需用户）在 Downstream_Crates 中搜受影响的写侧类型
+  - [x] 9.1 （需用户）在 Downstream_Crates 中搜受影响的写侧类型
     - 搜 `SpatialError` / `TransactionError` 的穷尽 `match`、`SpatialReport` 的结构体字面量，以及对 BRAN / HNGT 上 `set_aabb` 返回 `NotGeometric` 的依赖；结果记入 Spec_Ledger「下游检查」
     - 搜到即停下，把清单交用户确认后再做 9.2、9.3
     - _Requirements: 10.3, 10.7_
@@ -324,7 +324,7 @@
     - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 10. W2 plan 接 Branch_Codec 与 Recompute_Set ⑧（需求 5 第 6–10 条、需求 7）
-  - [ ] 10.1 （需用户）在 Downstream_Crates 中搜 `MissingReason` 与 `RecomputeCause` 的穷尽 `match`
+  - [x] 10.1 （需用户）在 Downstream_Crates 中搜 `MissingReason` 与 `RecomputeCause` 的穷尽 `match`
     - 结果记入 Spec_Ledger「下游检查」；搜到即停下，把清单交用户确认后再做 10.2
     - _Requirements: 10.3, 10.7_
   - [ ] 10.2 扩展原因类型（`src/spatial/mod.rs`）
@@ -667,7 +667,12 @@
 | 任务 | 检查内容 | Downstream_Crates | 结果 | 用户确认 |
 |---|---|---|---|---|
 | 3.1 | 对 `RuleId::ALL` 长度的依赖（按长度 30 解构、`[RuleId; 30]` 标注、`.len() == 30` 等）。2026-11-04 在本树 `deaedda8` 上搜：每个仓 `git grep -n -I --untracked -E 'RuleId\|core_rules\|RuleSet' -- '*.rs'`（无 git 的目录改用 `Select-String` 遍历 `*.rs`，排除 `target*` 与 `.git`）。正则取得比任务更宽：下游不写 `RuleId` / `core_rules` 这两个名字就引用不到 `RuleId::ALL`（`ALL` 是关联常量，e3d-io 根模块也不 re-export `RuleId`）。脚本与逐仓输出（HEAD、脏文件数、`e3d-io` 依赖行、命中行）在本机 `D:\e3dio-tmp\ruleid-scan\scan.ps1`、`scan.txt`（不入库） | `D:\work\plant-code\old\vendor\e3d-model*` 共 32 个目录（`e3d-model` 主 crate；第三期 14.5 查过的 9 个 verify 变体 `adr079`、`audit-verify`、`bisect`、`f29-verify`、`fix-verify`、`head-tmp`、`mintube`、`wall`、`wt-joint`；另有 22 个本机工作树：`cone`、`hooks`、`mainv`、`rel`、`s3census`、`s4tube`、`s6`、`t14`（无 git）、`t15`、`t15b`、`t17`、`t23`、`t24`、`t25`、`t27`、`t28`、`t30`、`t33`、`t35`、`t36`、`t37b`、`uda`）；`D:\work\plant-code\old\gen-model*` 共 11 个目录（`gen-model` 及 `arch-review`、`incr-verify`、`nearby`、`pipe-inv-s2`、`pipe-inventory`、`ptset`、`refactor-verify`、`timeline-scrub`、`wpa-check`；`wt-head` 是空目录，没有 `Cargo.toml` 也没有 `.rs`）。各 crate 都经 path 依赖 `e3d-io`（`e3d-model-rel` 指 `../e3d-io-rel`，`e3d-model-t14` 指 `../e3d-io-t14`） | **0 处依赖**。全部 43 个目录里没有一行出现 `RuleId` 或 `RuleSet`。唯一命中是 10 个 `gen-model*` 工作树里同一行 `src/data_interface/cable_endpoint.rs:769` 的测试名 `the_noun_table_is_exactly_the_two_core_rules`，是误报：它测的是 gen-model 自己的 `rule_for` / `Rule`（电缆端点规则 F / E），不引用 `e3d_io::core_rules`。`RuleId::ALL` 由 `[RuleId; 30]` 改为 `[RuleId; 41]` 不触及这些下游；CHANGELOG 仍按 design 写迁移方法（`&RuleId::ALL[..]`）。未改下游源码 | 不需：0 处，没有触发「搜到即停」。3.3 可按计划做 |
+| 6.1 | `spatial::check::Checked` 的结构体字面量。2026-11-05 在本树 `9eb6c03` 上搜，范围 = 3.1 行的 44 个目录（`e3d-model*` 33 + `gen-model*` 11）外加 `vendor\e3d-studio`（唯一以 `path = "../e3d-io-write"` 依赖本树的 crate，3.1 行未覆盖，本次补上）。逐仓命令：有 git 的用 `git -C <dir> grep -n -I --untracked -E '<pattern>' -- '*.rs'`，`e3d-model-t14`（无 git）用 `Get-ChildItem -Recurse -Include *.rs`（排除 `target*` 与 `.git`）再 `Select-String -CaseSensitive`。五个 pattern：`spatial::check::Checked`、`check::Checked`、`Checked\s*\{`、`Checked::default`、`e3d_io::spatial::check`。脚本与逐仓输出在 `D:\e3dio-tmp\downstream-scan\scan-final.ps1`、`scan-final.txt`（不入库） | 45 个目录（44 + `e3d-studio`）。各 crate 经 path 依赖 `e3d-io` / `e3d-io-rel` / `e3d-io-t14` / `e3d-io-write` | **0 命中**（五个 pattern 全 0）。宽口径 `Checked\b` 在 `e3d-model-t14` 有 12 行，全部与本类型无关：`examples/ppoint_probe.rs` 的 `bend_checked` 计数变量（130、605、610 行等）与 `src/catalogue_point.rs` 的 `catalogue_point_local_checked` 局部函数（231、365、369 行等），不是 `spatial::check::Checked` 的结构体字面量。`Checked` 加 `branch` 字段（design「兼容」节第 4 条，走 `..Default::default()`）不触及这些下游；未改下游源码 | 不需：0 命中，没有触发「搜到即停」。6.2 可按计划做 |
+| 9.1 | `SpatialError` / `TransactionError` 的穷尽 `match`、`SpatialReport` 的结构体字面量，以及对 BRAN / HNGT 上 `set_aabb` 返回 `NotGeometric` 的依赖。2026-11-05 同范围（45 个目录）同命令搜六个 pattern：`SpatialError`、`TransactionError`、`SpatialReport`、`NotGeometric`、`set_aabb`、`e3d_io::spatial`。另补搜 `e3d_io::write`（20 行，见结果栏）与 `SpatialPolicy`、`Transaction`、`SpatialState`、`MissingAabb`、`AabbSource`、`ElementSpatial`、`SpamapTableChange`、`SpatialStage`、`mount_catalogue` 作旁证。脚本与输出同上（`scan-final.ps1` / `scan-final.txt`） | 45 个目录（同上）。下游对 `e3d-io` 的写侧依赖只有两处：10 个 `gen-model*` 工作树的 `src/fast_model/orientation_source_diff_fixture.rs`（`use e3d_io::write::{ElementWrite, RecordDraft, SessionRequest, write_element_session}` 与 `e3d_io::write::record::pack_offset`），与 `vendor\e3d-studio`（`crates/e3d-studio/src/db/worker.rs`、`examples/append-session.rs` 用 `e3d_io::write::{SessionRequest, write_empty_session}`） | **0 命中**（六个 pattern 全 0；旁证 `SpatialPolicy`、`Transaction`、`MissingAabb`、`AabbSource`、`ElementSpatial`、`SpamapTableChange`、`SpatialStage`、`mount_catalogue` 亦全 0）。`e3d_io::write` 的 20 行只涉及 `SessionRequest` / `write_element_session` / `write_empty_session` / `ElementWrite` / `RecordDraft` / `record::pack_offset`，都不在 `SpatialError`、`TransactionError`、`SpatialReport`、`set_aabb`、`NotGeometric` 的范围内；`SpatialState` 的 90 行全是 gen-model 自己的 `crate::fast_model::spatial_state::SpatialStateSnapshot`，与 `e3d_io::spatial::SpatialState` 同名不同物。`SpatialError` 与 `TransactionError` 均已是 `#[non_exhaustive]`，`SpatialReport` 亦然，故加变体 / 加字段不触及这些下游；`set_aabb` 对 Branch_Owner 由 `NotGeometric` 改为成功也没有下游依赖。未改下游源码 | 不需：0 命中，没有触发「搜到即停」。9.2、9.3 可按计划做 |
+| 10.1 | `MissingReason` 与 `RecomputeCause` 的穷尽 `match`。2026-11-05 同范围（45 个目录）同命令搜两个 pattern：`MissingReason`、`RecomputeCause` | 45 个目录（同上） | **0 命中**。两个类型在 0.5.0 未标 `#[non_exhaustive]`，本期加标记与新变体（design「兼容」节第 3 条）不触及这些下游；CHANGELOG 仍按 design 写「`match` 加通配分支」的迁移方法。未改下游源码 | 不需：0 命中，没有触发「搜到即停」。10.2 可按计划做 |
+| 13.5 | 用 path override 指向本工作树，对全部 Downstream_Crates 跑 `cargo check --offline` | 45 个目录（同上） | **本期不做**。用户 2026-11-05 第三轮裁决第 10 条：「13.5 不对下游 crate 跑 `cargo check`，重点放在 e3d-io 自身。3.1 / 6.1 / 9.1 / 10.1 的只读搜索保留（只是 grep，几分钟）」。理由：下游 crate 与本树的 `e3d-io` 是 path 依赖，`cargo check` 会拉整条依赖链（含 `e3d-attlib`、gen-model 的 178 个脏文件工作树），耗时与磁盘代价远超本期收益；本期对下游的兼容性结论由四份只读搜索（全部 0 命中）与需求 10 第 3 条的 CHANGELOG 迁移说明承担 | 已裁决：不做。13.5 在台账记「不做」，不标 PASS |
 
+> 复核（2026-11-05，`downstream-readonly-searches`）：3.1 行已在 HEAD（`9eb6c03`）入库，内容与本机 `D:\e3dio-tmp\ruleid-scan\scan.txt` 一致。本次按同一范围重跑 3.1 的 `RuleId` / `core_rules` / `RuleSet` 三个 pattern（45 个目录）：`RuleId` 0、`RuleSet` 0、`core_rules` 10（10 个 `gen-model*` 工作树里同一行 `src/data_interface/cable_endpoint.rs:769` 的测试名 `the_noun_table_is_exactly_the_two_core_rules`，误报，不引用 `e3d_io::core_rules`），结论「0 处依赖」不变。6.1 / 9.1 / 10.1 本次首做，三处均 0 命中，未触发「搜到即停」，下游兼容策略无需用户裁决。
 ## Task Dependency Graph
 
 ```json
