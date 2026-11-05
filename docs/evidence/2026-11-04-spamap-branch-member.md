@@ -166,7 +166,7 @@
 
 本文「结论」节引用的全部子例程地址，本轮逐一重跑 `check_xrefs.ps1`，计数与 2.1、2.6–2.8 各轮所记逐项相同（`helper = sql`，均 complete）：
 
-- Core3D_IDB：`sub_102FC293`（MPBXBR）2；`sub_102FD2BC`（MBXCOM）1；`sub_102FD9D7`（MGTUBE）2；`sub_102FECE3`2；`sub_102FE6A2`2；`sub_1025B49F`7；`sub_102FE99B`（MBXPAR）2；`sub_10220F82`（MLSADD）11；`sub_102208C7`（VDEMPR）2；`SPKBRK` 跳板 `0x108E98FA` 15；`sub_10342683`（MBXGML）6；`sub_1036CC5C`（MBXCAT）9；`sub_10370AF4`2；`sub_103782B8`91；`sub_1038158C`（POFLG）17；`sub_1038F5E4`（MAPINS）2；`sub_103B7CE4`16；`sub_103B8834`124；`sub_103BB4F4`24；`PARRIV` @ `0x103BCEF8` 47；`PLEAVE` @ `0x103BD1C4` 42；`sub_103BF5C0`4；`sub_103BF6D8`6；`sub_103C453C`2；`sub_108C7000`1；`0x108E9738` 60；`0x108EB156` 79；`sub_102FB475`（MPBOX）2；`sub_102FD8C2`（MBXGO）12。
+- Core3D_IDB：`sub_102FC293`（MPBXBR）2；`sub_102FD2BC`（MBXCOM）1；`sub_102FD9D7`（MGTUBE）2；`sub_102FECE3`2；`sub_102FE6A2`2；`sub_1025B49F`7；`sub_102FE99B`（MBXPAR）2；`sub_10220F82`（MLSADD）11；`sub_102208C7`（VDEMPR）2；`SPKBRK` 跳板 `0x108E98FA` 15；`sub_10342683`（MBXGML）6；`sub_1036CC5C`（MBXCAT）9；`sub_10370AF4`2；`sub_103782B8`91；`sub_1038158C`（POFLG）17；`sub_1038F5E4`（MAPINS）2；`sub_103B7CE4`16；`sub_103B8834`124；`sub_103BB4F4`24；`PARRIV` @ `0x103BD1C4` 42；`PLEAVE` @ `0x103BCEF8` 47；`sub_103BF5C0`4；`sub_103BF6D8`6；`sub_103C453C`2；`sub_108C7000`1；`0x108E9738` 60；`0x108EB156` 79；`sub_102FB475`（MPBOX）2；`sub_102FD8C2`（MBXGO）12。
 - Core_IDB：`GATPAR` @ `0x51B228F` 7；`GATINS` @ `0x51B2E1E` 1；`GTSINS` @ `0x51B2EE9` 1；`GTGINS` @ `0x51B2F4E` 1；`0x5A36580` 14。
 
 每个地址与「环境」节 2.1 / 2.6–2.8 各轮表或条目中已记录的计数逐一核对一致，无任何计数变化；本轮确认各轮结论未被后续提交破坏。
@@ -224,7 +224,7 @@
 - 假设：`MBXCOM` n = 118 的 `MBXGO(&v39, a16, 0, -1, a17)` 若在某条调用路径上收到非空 `a17`，会把 SUBCOM 子件的框按 `a17` 指向的目标表另写一条 k = 0 条目（与主 k = 0 框 `a11` 分开记）；但 MPBXBR 是 MBXCOM 唯一调用方且只传 15 个实参，未传 a17，故在本取证范围（VAL-EVID-004：`MPBXBR` 及其列明子例程）内这条路径的 `a17` 始终未绑定，该写出是否真的发生无法由本节读到的调用链判定。
 - 须用到它的输入类别：目录件在其几何集中含 SUBCOM 子件（`sub_108C7000` 计数 `v25 > 0`）的 Branch_Member。
 - Corpus 反例个数：未统计（原因：本行未跑 Corpus；源码侧 `a17` 是否在 MPBXBR 之外的其它调用路径被绑定尚未读到可下结论的程度，不具备可比对的源码判定）。
-- 至少 1 个 refno：待 6.7 回填（本节未跑 Corpus 候选）。
+- 至少 1 个 refno：本块属于「读不到可下结论的程度」一类（需求 1 第 12 条），不要求 refno；refno 只在「结论与 Corpus 不符」一类（需求 1 第 13 条）才需要，本块未下结论，不适用。
 
 - Corpus 核对：待 6.7 回填（本任务不跑 Corpus）。
 - 依赖与范围：成员 k = 0 框依赖目录几何集的读取与 `spamap.branch.tube_spec`（2.7，管径 / 类型，影响 MBXGML 的 TUBI 分支）；两端点依赖目录 P_Point 求值（设计需求 2 的 `catalogue_pml` / `axis_spec`）。本节读到的来源与 Corpus 中 E3D 写的成员 k = 0 条目是否逐字相符待 6.7 回填；不符则按需求 1 第 13 条改记未坐实，并列不符个数与至少 1 个 refno。
@@ -484,11 +484,19 @@ powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\
 powershell -NoProfile -File tools/ida/ib.ps1 env
 ```
 
-### 一次性机械核对（VAL-EVID-002，地址 ⊆ xref 记录）
+### 一次性机械核对（VAL-EVID-002，地址 ⊆ xref 记录，`evidence-scrutiny-fixes-round1`，仅比结论节）
 
-本轮对四份文档各自核对：「结论」节出现的每个子例程地址（`sub_XXXXXXXX` 名或「名字 @ \`0x...\`」，不含裸的「指令 @ 0xADDR」「调用 @ 0xADDR」这类指令地址标注）是否都在本文档自己的「环境」节有对应记录。核对方法：用 `Select-String -Pattern '^## '` 先切出每份文档「环境」「结论」两节的起止行号，再分别用 `[regex]::Matches` 以模式 `` sub_([0-9A-Fa-f]{6,8})\b `` 与 `` `?([A-Za-z_][A-Za-z0-9_:./]{2,})`?\s*@\s*`?(0x[0-9A-Fa-f]+) ``（后一条跳过「指令」「调用」「调用点」「跳板」开头的记法）抓地址集合，对「结论」集合减「环境」集合求差集。实现脚本留在 `D:\e3dio-tmp\compare_xrefs_coverage.ps1`（mission 临时目录，不入库；复跑时按上述两条正则重写等价脚本即可）。
+本轮对四份文档各自核对：「结论」节出现的每个子例程地址（`sub_XXXXXXXX` 名或「名字 @ \`0x...\`」，不含裸的「指令 @ 0xADDR」「调用 @ 0xADDR」这类指令地址标注）是否都在本文档自己的「环境」节有对应记录。核对方法：用 `Select-String -Pattern '^## '` 先切出每份文档「环境」「结论」两节的起止行号，再分别用 `[regex]::Matches` 以模式 `` sub_([0-9A-Fa-f]{6,8})\b `` 与 `` `?([A-Za-z_][A-Za-z0-9_:./]{2,})`?\s*@\s*`?(0x[0-9A-Fa-f]+) ``（后一条跳过「指令」「调用」「调用点」「跳板」开头的记法）抓地址集合，对「结论」集合减「环境」集合求差集。
 
 本轮对四份文档运行的结果（差集均为空，即本文档「结论」节引用的子例程地址都能在本文档「环境」节找到记录）：`walk.md` 结论地址 38 / 环境地址 48 / 缺记录 0；`member.md` 结论地址 26 / 环境地址 44 / 缺记录 0；`tube.md` 结论地址 30 / 环境地址 52 / 缺记录 0；`recompute.md` 结论地址 17 / 环境地址 29 / 缺记录 0。
+
+**用户测试第 1 轮发现**（VAL-EVID-002 synthesis）：上面这次核对只比了「结论」节的地址，漏了只出现在「复现命令」节、正文叙述但未落入「结论」节判定、或只以 `end_ea` 范围边界出现的地址（例如 `walk.md` 2.3 轮 `funcs` 范围查询带出的 3 个脚本地址、`recompute.md` 的 `sub_102FD8C2`/`sub_102FEE44`）。下面改为对**全文**核对，见下「一次性机械核对（VAL-EVID-002，全文版）」。
+
+### 一次性机械核对（VAL-EVID-002，全文版，`evidence-user-testing-fixes-round1`）
+
+核对范围从「结论」节扩到**全文**：对每份文档，取该文档「环境」节之外全部内容（标题、正文、结论、反例、复现命令等）出现的每个 `sub_XXXXXXXX` 名与「名字 @ \`0x...\`」记法（同上，跳过「指令」「调用」「调用点」「跳板」开头的裸地址标注）抓地址集合，与该文档「环境」节内出现的全部 `0x` 十六进制 token（含表格单元格「`` | `0x...` | `名字` | ... ``」与条目列表「`` - `0x...`（名字）N ``」这类不带 `@` 的记法）求差集。核对命令：`powershell -NoProfile -File D:\e3dio-tmp\compare_xrefs_fulltext.ps1`（mission 临时目录的一次性比对脚本，不入库，不是 IDA 取证命令，故不放进上面的代码块；复跑时按本节描述的两套正则重写等价脚本即可）。
+
+本轮对四份文档运行的结果（差集均为空）：`walk.md` 全文地址 38 / 环境地址 55 / 缺记录 0；`member.md` 全文地址 26 / 环境地址 44 / 缺记录 0；`tube.md` 全文地址 30 / 环境地址 52 / 缺记录 0；`recompute.md` 全文地址 17 / 环境地址 28 / 缺记录 0。核对前先补齐了 `walk.md`「环境」节「本轮（`evidence-user-testing-fixes-round1`，补 3 个脚本地址的 xref 行）」与 `recompute.md` 对应新轮（MBXGO、`sub_102FEE44`）的 `check_xrefs.ps1` 结果行，这两处补齐前差集非空。
 
 ## 反例
 

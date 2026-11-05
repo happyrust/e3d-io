@@ -141,6 +141,22 @@ Branch_Recompute_Rows（本文「结论」节「四」）引用了第三期 `des
 - `0x101F2989`（VDESRO）：`PASS xrefs 0x101F2989 helper=1 sql=1 (complete)`
 - `0x101F2755`（VDESIR）：`PASS xrefs 0x101F2755 helper=1 sql=1 (complete)`
 
+### 本轮（`evidence-user-testing-fixes-round1`，补 MBXGO 与 `sub_102FEE44` 的 xref 行）
+
+本文正文提到 `sub_102FD8C2`（`mapboxlib/MBXGO`，本节「一」`MBXPAR` 写 Member_Entry 所调的例程，见「结论」`spamap.branch.recompute` 节「一」）与 `sub_102FEE44`（「结论」`spamap.branch.queue` 节「四」提到、标注「未读，不展开」的另一例程），但本文「环境」节此前只把这两个地址列为别的函数的 `end_ea` 边界（`0x102FD2BC`–`0x102FD8C2`、`0x102FECE3`–`0x102FEE44`），没有它们自己的 `check_xrefs.ps1` 结果行。`MBXGO` 是 `MPBXBR` 的被调方（VAL-EVID-004 允许的调用链上下文引用，不单独作结论出处，详见 2.2 walk、2.6 member 两份文档已有的 `MBXGO` 节）；`sub_102FEE44` 在本文中明确标注未读、不展开，仅因在同一函数内与重记范围相邻而被提及。本轮补这两个地址的 `check_xrefs.ps1` 结果行，连同首末 `env` 一并记录；不新增结论，也不扩大取证范围。
+
+| 项 | 值 |
+|---|---|
+| Core3D_IDB SHA-256（首条调用前） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| IDA 版本 | 9.2 |
+| HEAD（本轮首末均为此值） | `5c263b95a386aa25a5fdac068939c42342357830` |
+| Core3D_IDB SHA-256（末条调用后） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+
+首末哈希相同，本轮有效。沿用 bridge 上已打开的 Core3D_IDB 实例，未另起实例。`check_xrefs.ps1` 结果（Core3D_IDB）：
+
+- `sub_102FD8C2`（MBXGO）@ `0x102FD8C2`：`PASS xrefs 0x102FD8C2 helper=12 sql=12 (complete)`
+- `sub_102FEE44` @ `0x102FEE44`：`PASS xrefs 0x102FEE44 helper=3 sql=3 (complete)`
+
 ## 结论
 
 `spamap.branch.queue` 已由 2.11 读完（下）；`spamap.branch.recompute` 的源码部分已由 2.12 读完，但按需求 5 第 3 条仍待 2.13 E3D_Session 实测核验，本节不记为坐实。每节取证后按模板填 Corpus 核对（6.7 用候选跑出后回填）与 E3D_Session 实测。
@@ -273,7 +289,7 @@ n = 21 `if (dword_10FC1780 != -1)` 队列非空才做；n = 26–27 把队列根
 - 假设：Branch_Owner 的 owner 链（设计库层级的上级，如 ZONE、SITE、EQUI 等）的 POS/ORI 改动，会使 Branch_Owner 本身被第三期 `spamap.descendants.pos`/`.ori`（`mapboxlib/MPBOX` n = 95–120，已坐实）下探到——但 `2026-10-03-spamap-recompute.md` 的 `spamap.descendants.pos`/`.ori` 一节明确记「不在 IMAP 0 元素、BRAN、HNGT noun 之下继续」（`rules::mpbox_walks_below`），即 `MPBOX` 一般下探在到达 Branch_Owner 这一级时**不继续往下走成员**，但未明确「到达 Branch_Owner 这一级本身」时是走 `MPBOX2`（IMAP 1/5 的条目记法）还是本节的 `MPBXBR` 全量路径。本文 2.11 节「二」已证 `VDEMPR` 对标志 0、noun 为 BRAN/`HTCOMP` 的队列树节点走 `MPBXBR`，但那是**队列树**（`MLSADD`→`GLSADD` 建的树），不是 `MPBOX` 自己基于 owner/成员关系做的**下探**（`DFIND` 逐层走子元素，本文「MPBOX」n = 119–168 的循环）；这两种遍历是否在「祖先 POS/ORI 改动」这一具体改动上殊途同归地都落到同一次 `MPBXBR` 全量调用，本节未读到能下结论的程度。
 - 须用到它的输入类别：Branch_Owner 的祖先元素（ZONE/SITE/EQUI 等容器）POS/ORI 改动且该祖先与 Branch_Owner 之间无 IMAP 0 元素阻断下探路径的分支树。
 - Corpus 反例个数：未统计（原因：本行未跑 Corpus，源码侧「到达 Branch_Owner 这一级时走哪个例程」尚未读到可下结论的程度，不具备可比对的源码判定；待 2.13 E3D_Session 实测或后续取证补 `MPBOX` n = 119–168 下探到 BRAN/`HTCOMP` 时具体调用哪个例程后再统计）。
-- 至少 1 个 refno：无（未跑样本，源码级未坐实，暂无可引用的 refno；6.7 Corpus 候选跑出后回填）。
+- 至少 1 个 refno：本块属于「读不到可下结论的程度」一类（需求 1 第 12 条），不要求 refno；refno 只在「结论与 Corpus 不符」一类（需求 1 第 13 条）才需要，本块未下结论，不适用。
 - 依 D7（`design.md`「D7 回退」表，`spamap.branch.recompute` 未坐实行按「触发」处理，范围 `WholeTree`）：此行在坐实前记「触发，`WholeTree`」（已反映在上表）。
 
 - Corpus 核对：不适用（本节以源码与 E3D_Session 实测为据，不跑 Corpus）。
@@ -287,7 +303,7 @@ n = 21 `if (dword_10FC1780 != -1)` 队列非空才做；n = 26–27 把队列根
 - 假设：新成员插入 Branch_Tree 时，入队机制与「属性改动」同一条路径——即插入点本身调用 `MLSADD` 把新元素（或其 Branch_Owner）规范化入队，重记范围与第一行（属性改动）相同（`Itself` + `HeadwardNeighbour` + 条件性 `OwnerHead`）。这与第三期 `VDESPT`（属性改动的入队路径）同类，但本节未重读插入专属的调用点：没有找到插入路径上调用 `MLSADD` 的指令地址与 `pseudocode.n`，也没有确认插入是否像删除（本节「三」）一样额外强制 Branch_Owner 入队、从而落到 `WholeTree`。
 - 须用到它的输入类别：向已有 Branch_Tree 插入新 Branch_Member 的提交（队列模式与全量模式均可能涉及）。
 - Corpus 反例个数：未统计（本行未跑 Corpus，源码侧插入专属调用点未读到，不具备可比对的源码判定；待后续取证补插入路径的 `MLSADD` 调用点后再统计）。
-- 至少 1 个 refno：待 6.7 回填（本节未跑 Corpus 候选）。
+- 至少 1 个 refno：本块属于「读不到可下结论的程度」一类（需求 1 第 12 条），不要求 refno；refno 只在「结论与 Corpus 不符」一类（需求 1 第 13 条）才需要，本块未下结论，不适用。
 - 依 D7（`design.md`「D7 回退」表，`spamap.branch.recompute` 未坐实行按「触发」处理，范围 `WholeTree`）：此行在坐实前记「触发，`WholeTree`」（已反映在上表，取代之前窄于 D7 的「`Itself` + `HeadwardNeighbour`」记法）。
 
 ## 复现命令
@@ -410,11 +426,32 @@ powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\
 powershell -NoProfile -File tools/ida/ib.ps1 env
 ```
 
-### 一次性机械核对（VAL-EVID-002，地址 ⊆ xref 记录）
+### 本轮（`evidence-user-testing-fixes-round1`）命令
 
-本轮对四份文档各自核对：「结论」节出现的每个子例程地址（`sub_XXXXXXXX` 名或「名字 @ \`0x...\`」，不含裸的「指令 @ 0xADDR」「调用 @ 0xADDR」这类指令地址标注）是否都在本文档自己的「环境」节有对应记录。核对方法：用 `Select-String -Pattern '^## '` 先切出每份文档「环境」「结论」两节的起止行号，再分别用 `[regex]::Matches` 以模式 `` sub_([0-9A-Fa-f]{6,8})\b `` 与 `` `?([A-Za-z_][A-Za-z0-9_:./]{2,})`?\s*@\s*`?(0x[0-9A-Fa-f]+) ``（后一条跳过「指令」「调用」「调用点」「跳板」开头的记法）抓地址集合，对「结论」集合减「环境」集合求差集。实现脚本留在 `D:\e3dio-tmp\compare_xrefs_coverage.ps1`（mission 临时目录，不入库；复跑时按上述两条正则重写等价脚本即可）。
+在仓库根执行。第 1、2 条为本轮首条调用前的 `env`，第 4、5 条为末条调用后的 `env`；第 3 条为 `sub_102FD8C2`（MBXGO）与 `sub_102FEE44` 补的交叉引用核对（本文「环境」节「本轮（`evidence-user-testing-fixes-round1`，补 MBXGO 与 `sub_102FEE44` 的 xref 行）」）。
+
+```powershell
+powershell -NoProfile -File tools/ida/ib.ps1 env
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102FD8C2 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102FEE44 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/ib.ps1 env
+```
+
+### 一次性机械核对（VAL-EVID-002，地址 ⊆ xref 记录，`evidence-scrutiny-fixes-round1`，仅比结论节）
+
+本轮对四份文档各自核对：「结论」节出现的每个子例程地址（`sub_XXXXXXXX` 名或「名字 @ \`0x...\`」，不含裸的「指令 @ 0xADDR」「调用 @ 0xADDR」这类指令地址标注）是否都在本文档自己的「环境」节有对应记录。核对方法：用 `Select-String -Pattern '^## '` 先切出每份文档「环境」「结论」两节的起止行号，再分别用 `[regex]::Matches` 以模式 `` sub_([0-9A-Fa-f]{6,8})\b `` 与 `` `?([A-Za-z_][A-Za-z0-9_:./]{2,})`?\s*@\s*`?(0x[0-9A-Fa-f]+) ``（后一条跳过「指令」「调用」「调用点」「跳板」开头的记法）抓地址集合，对「结论」集合减「环境」集合求差集。
 
 本轮对四份文档运行的结果（差集均为空，即本文档「结论」节引用的子例程地址都能在本文档「环境」节找到记录）：`walk.md` 结论地址 38 / 环境地址 48 / 缺记录 0；`member.md` 结论地址 26 / 环境地址 44 / 缺记录 0；`tube.md` 结论地址 30 / 环境地址 52 / 缺记录 0；`recompute.md` 结论地址 17 / 环境地址 29 / 缺记录 0。
+
+**用户测试第 1 轮发现**（VAL-EVID-002 synthesis）：上面这次核对只比了「结论」节的地址，漏了只出现在「复现命令」节、正文叙述但未落入「结论」节判定、或只以 `end_ea` 范围边界出现的地址（例如 `walk.md` 2.3 轮 `funcs` 范围查询带出的 3 个脚本地址、本文的 `sub_102FD8C2`/`sub_102FEE44`，见上「本轮（`evidence-user-testing-fixes-round1`，补 MBXGO 与 `sub_102FEE44` 的 xref 行）」）。下面改为对**全文**核对，见下「一次性机械核对（VAL-EVID-002，全文版）」。
+
+### 一次性机械核对（VAL-EVID-002，全文版，`evidence-user-testing-fixes-round1`）
+
+核对范围从「结论」节扩到**全文**：对每份文档，取该文档「环境」节之外全部内容（标题、正文、结论、反例、复现命令等）出现的每个 `sub_XXXXXXXX` 名与「名字 @ \`0x...\`」记法（同上，跳过「指令」「调用」「调用点」「跳板」开头的裸地址标注）抓地址集合，与该文档「环境」节内出现的全部 `0x` 十六进制 token（含表格单元格「`` | `0x...` | `名字` | ... ``」与条目列表「`` - `0x...`（名字）N ``」这类不带 `@` 的记法）求差集。核对命令：`powershell -NoProfile -File D:\e3dio-tmp\compare_xrefs_fulltext.ps1`（mission 临时目录的一次性比对脚本，不入库，不是 IDA 取证命令，故不放进上面的代码块；复跑时按本节描述的两套正则重写等价脚本即可）。
+
+本轮对四份文档运行的结果（差集均为空）：`walk.md` 全文地址 38 / 环境地址 55 / 缺记录 0；`member.md` 全文地址 26 / 环境地址 44 / 缺记录 0；`tube.md` 全文地址 30 / 环境地址 52 / 缺记录 0；`recompute.md` 全文地址 17 / 环境地址 28 / 缺记录 0。核对前先补齐了 `walk.md`「环境」节「本轮（`evidence-user-testing-fixes-round1`，补 3 个脚本地址的 xref 行）」与本文对应新轮（MBXGO、`sub_102FEE44`）的 `check_xrefs.ps1` 结果行，这两处补齐前差集非空。
 
 ## 反例
 

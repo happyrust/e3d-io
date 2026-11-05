@@ -153,7 +153,7 @@
 
 本文「结论」节引用的全部子例程地址，本轮逐一重跑 `check_xrefs.ps1`，计数与 2.1–2.5 各轮所记逐项相同（`helper = sql`，均 complete）：
 
-- Core3D_IDB：`sub_102FC293`（MPBXBR）2；`sub_102FD2BC`（MBXCOM）1；`sub_102FD9D7`2；`sub_102FECE3`2；`sub_102FE6A2`2；`sub_1025B49F`7；`sub_102FE99B`（MBXPAR）2；`sub_10220F82`（MLSADD）11；`sub_102208C7`（VDEMPR）2；`SPKBRK` 跳板 `0x108E98FA` 15；`sub_10049072`（GATWPO）1；`ATTABK` @ `0x101F0DEE` 1；`QATTAB` @ `0x102C17DB` 1；`sub_102FB475`（MPBOX）2；`sub_102FD8C2`（MBXGO）12；`sub_1038158C`（POFLG）17；`PARRIV` @ `0x103BCEF8` 47；`PLEAVE` @ `0x103BD1C4` 42；`sub_106F3030`16；`sub_106F5950`1；`sub_106FFF00`2；`sub_10702750`2；`IQGSPB` 跳板 @ `0x108E997E` 6；`IGSPBK` 跳板 @ `0x108E9B4C` 6。
+- Core3D_IDB：`sub_102FC293`（MPBXBR）2；`sub_102FD2BC`（MBXCOM）1；`sub_102FD9D7`2；`sub_102FECE3`2；`sub_102FE6A2`2；`sub_1025B49F`7；`sub_102FE99B`（MBXPAR）2；`sub_10220F82`（MLSADD）11；`sub_102208C7`（VDEMPR）2；`SPKBRK` 跳板 `0x108E98FA` 15；`sub_10049072`（GATWPO）1；`ATTABK` @ `0x101F0DEE` 1；`QATTAB` @ `0x102C17DB` 1；`sub_102FB475`（MPBOX）2；`sub_102FD8C2`（MBXGO）12；`sub_1038158C`（POFLG）17；`PARRIV` @ `0x103BD1C4` 42；`PLEAVE` @ `0x103BCEF8` 47；`sub_106F3030`16；`sub_106F5950`1；`sub_106FFF00`2；`sub_10702750`2；`IQGSPB` 跳板 @ `0x108E997E` 6；`IGSPBK` 跳板 @ `0x108E9B4C` 6。
 - Core_IDB：`SPKBRK` @ `0x53A0DB8` 2；`HTCOMP` @ `0x53A8D58` 24；`DGTERR` @ `0x53AAAFC` 267；`IQGSPB` @ `0x55BD7E4` 3；`sub_55F4290`（ATTOPE）1；`IGSPBK` @ `0x55F5C5C` 2；`DAFTER` @ `0x5AAF8F0` 13；`DCLERR` @ `0x5AAF9B0` 1929；`DFIND` @ `0x5AAFF40` 336；`DGETL` @ `0x5AB0390` 65；`DRETUR` @ `0x5AB1A10` 507；`sub_5AB6CB0`16；`sub_5AB9D50`1；`sub_5ABC1D0`2；`sub_5AC8B60`3；`sub_5AEB6B0`165；`sub_5AEDE80`117；模式全局 `0x6BCA6A0` 2。
 
 每个地址与「环境」节 2.1 轮表或各子轮条目中已记录的计数逐一核对一致，无任何计数变化；本轮确认 2.1–2.5 的结论未被后续提交破坏。
@@ -176,6 +176,23 @@
 `check_xrefs.ps1` 结果（Core3D_IDB）：
 
 - `0x108C7000`：`PASS xrefs 0x108C7000 helper=1 sql=1 (complete)`
+
+### 本轮（`evidence-user-testing-fixes-round1`，补 3 个脚本地址的 xref 行）
+
+2.3 轮「本轮（2.3）命令」第 23 条（`funcs` 范围查询）里带了 `0x10025565`、`0x10025985`、`0x10025FA7` 三个地址，但本文「结论」节从未引用这三个名字或地址——它们是 `sub_1002522C`（上一级调用方 `sub_10037B2C`）尾调用链上的三段（`sub_10025565` → `sub_10025985` → `sub_10025DA7` → `sub_10025FA7`），落在 `0x10025xxx`/`0x10037xxx` 一段，与「结论」`spamap.branch.atta_break` 节讨论的 spooler 调用点（`0x106F5950`–`0x10702D5E` 一段）是另一处地址范围，未被用作任何结论的出处，只是当时 `funcs` 范围查询顺手带上的地址。本轮补齐这三个地址的 `check_xrefs.ps1` 结果，使「复现命令」节出现的每个地址在本文「环境」节都有记录；不新增结论，也不删除该查询行。
+
+| 项 | 值 |
+|---|---|
+| Core3D_IDB SHA-256（首条调用前） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| IDA 版本 | 9.2 |
+| HEAD（本轮首末均为此值） | `5c263b95a386aa25a5fdac068939c42342357830` |
+| Core3D_IDB SHA-256（末条调用后） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+
+首末哈希相同，本轮有效。沿用 bridge 上已打开的 Core3D_IDB 实例，未另起实例。`check_xrefs.ps1` 结果（Core3D_IDB）：
+
+- `sub_10025565` @ `0x10025565`：`PASS xrefs 0x10025565 helper=1 sql=1 (complete)`
+- `sub_10025985` @ `0x10025985`：`PASS xrefs 0x10025985 helper=1 sql=1 (complete)`
+- `sub_10025FA7` @ `0x10025FA7`：`PASS xrefs 0x10025FA7 helper=3 sql=3 (complete)`
 
 ## 结论
 
@@ -281,6 +298,7 @@ MPBXBR n = 84–90（指令见复现命令）：
   - Core3D `sub_106F3030` @ `0x106F3030`（n = 3 `IGSPBK(&a1)`）：16 处调用都在 `0x106F5950`–`0x10702D5E` 一段，同段的 `sub_106F5950` 抛 `AVSPOOL_AlreadyInSPLDRG` / `AVSPOOL_NoPath`（n = 28、34），即 spooler 模块。调用 @ `0x106FFF2F`（`sub_106FFF00`）与 @ `0x1070278D`（`sub_10702750`）之前为 `push 2`（置 OFF），其余 14 处之前为 `push 0`（置 0，按 SPKBRK 处理）。从调用位置看，spooler 进入时置 OFF，退出或出错时置 0。
   - Core_IDB `ATTOPE`（`sub_55F4290`，MTRENT 串在 n = 53）@ `0x55F4290`：n = 145 `IGSPBK(0)`（`0x5DB4608` = 0）。同一函数 n = 156 有出错串 "Unable to open the Attribute Data File - "，可见它是打开 Attribute Data File 的例程；n = 145 所在分支的进入条件（n = 136、140 两个全局标志）本轮未追。
 - 小结：能把模式置 1（ON）的只有 `ATTABK`；置 2（OFF）的有 `ATTABK`、`GATWPO`（运行期间，结束写回原值）与 spooler（进入时）；置 0（SPKBRK）的有 `ATTABK`、`ATTOPE` 与 spooler（退出或出错时）。模式不进库。
+- `QATTAB`、`ATTABK`、`GATWPO`、spooler（`sub_106F3030` 及其调用方 `sub_106F5950`/`sub_106FFF00`/`sub_10702750`）、`ATTOPE` 都不是本节结论的独立出处：它们是 ATTA 断点模式全局 `dword_6BCA6A0` 的写者（经唯一写入点 `IGSPBK`），该全局由允许例程 `SPKBRK`（经 `IQGSPB`）读取；这里列出它们只是为了说明模式全局的取值从哪里写入、写入时机为何（需求 1 第 14 条 / VAL-EVID-004 允许的写者引用），本节「C4 且 C5」判据的结论仍以 `SPKBRK` 本身的比较逻辑为出处。
 
 **`v17` 在 MPBXBR 中的作用：非断点 ATTA 对「上一点」的影响**
 
@@ -698,11 +716,33 @@ powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\
 powershell -NoProfile -File tools/ida/ib.ps1 env
 ```
 
-### 一次性机械核对（VAL-EVID-002，地址 ⊆ xref 记录）
+### 本轮（`evidence-user-testing-fixes-round1`）命令
 
-本轮对四份文档各自核对：「结论」节出现的每个子例程地址（`sub_XXXXXXXX` 名或「名字 @ \`0x...\`」，不含裸的「指令 @ 0xADDR」「调用 @ 0xADDR」这类指令地址标注）是否都在本文档自己的「环境」节有对应记录。核对方法：用 `Select-String -Pattern '^## '` 先切出每份文档「环境」「结论」两节的起止行号，再分别用 `[regex]::Matches` 以模式 `` sub_([0-9A-Fa-f]{6,8})\b `` 与 `` `?([A-Za-z_][A-Za-z0-9_:./]{2,})`?\s*@\s*`?(0x[0-9A-Fa-f]+) ``（后一条跳过「指令」「调用」「调用点」「跳板」开头的记法）抓地址集合，对「结论」集合减「环境」集合求差集。实现脚本留在 `D:\e3dio-tmp\compare_xrefs_coverage.ps1`（mission 临时目录，不入库；复跑时按上述两条正则重写等价脚本即可）。
+在仓库根执行。第 1、2 条为本轮首条调用前的 `env`，第 4、5 条为末条调用后的 `env`；第 3 条为 2.3 轮 `funcs` 范围查询带出的 3 个脚本地址（`0x10025565`、`0x10025985`、`0x10025FA7`）补的交叉引用核对（本文「环境」节「本轮（`evidence-user-testing-fixes-round1`，补 3 个脚本地址的 xref 行）」）。
+
+```powershell
+powershell -NoProfile -File tools/ida/ib.ps1 env
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x10025565 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x10025985 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x10025FA7 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/ib.ps1 env
+```
+
+### 一次性机械核对（VAL-EVID-002，地址 ⊆ xref 记录，`evidence-scrutiny-fixes-round1`，仅比结论节）
+
+本轮对四份文档各自核对：「结论」节出现的每个子例程地址（`sub_XXXXXXXX` 名或「名字 @ \`0x...\`」，不含裸的「指令 @ 0xADDR」「调用 @ 0xADDR」这类指令地址标注）是否都在本文档自己的「环境」节有对应记录。核对方法：用 `Select-String -Pattern '^## '` 先切出每份文档「环境」「结论」两节的起止行号，再分别用 `[regex]::Matches` 以模式 `` sub_([0-9A-Fa-f]{6,8})\b `` 与 `` `?([A-Za-z_][A-Za-z0-9_:./]{2,})`?\s*@\s*`?(0x[0-9A-Fa-f]+) ``（后一条跳过「指令」「调用」「调用点」「跳板」开头的记法）抓地址集合，对「结论」集合减「环境」集合求差集。
 
 本轮对四份文档运行的结果（差集均为空，即本文档「结论」节引用的子例程地址都能在本文档「环境」节找到记录）：`walk.md` 结论地址 38 / 环境地址 48 / 缺记录 0；`member.md` 结论地址 26 / 环境地址 44 / 缺记录 0；`tube.md` 结论地址 30 / 环境地址 52 / 缺记录 0；`recompute.md` 结论地址 17 / 环境地址 29 / 缺记录 0。
+
+**用户测试第 1 轮发现**（VAL-EVID-002 synthesis）：上面这次核对只比了「结论」节的地址，漏了只出现在「复现命令」节（如本文 2.3 轮 `funcs` 范围查询带出的 `0x10025565`、`0x10025985`、`0x10025FA7` 三个脚本地址，见本文「环境」节「本轮（`evidence-user-testing-fixes-round1`，补 3 个脚本地址的 xref 行）」）、正文叙述但未落入「结论」节判定、或只以 `end_ea` 范围边界出现（如 recompute.md 的 `sub_102FD8C2`、`sub_102FEE44`）的地址。下面改为对**全文**（环境节之外的全部内容：结论、反例、复现命令等）核对，见下「一次性机械核对（VAL-EVID-002，全文版）」。
+
+### 一次性机械核对（VAL-EVID-002，全文版，`evidence-user-testing-fixes-round1`）
+
+核对范围从「结论」节扩到**全文**：对每份文档，取该文档「环境」节之外全部内容（标题、正文、结论、反例、复现命令等）出现的每个 `sub_XXXXXXXX` 名与「名字 @ \`0x...\`」记法（同上，跳过「指令」「调用」「调用点」「跳板」开头的裸地址标注）抓地址集合，与该文档「环境」节内出现的全部 `0x` 十六进制 token（含表格单元格「`` | `0x...` | `名字` | ... ``」与条目列表「`` - `0x...`（名字）N ``」这类不带 `@` 的记法）求差集。核对命令：`powershell -NoProfile -File D:\e3dio-tmp\compare_xrefs_fulltext.ps1`（mission 临时目录的一次性比对脚本，不入库，不是 IDA 取证命令，故不放进上面的代码块；复跑时按本节描述的两套正则重写等价脚本即可）。
+
+本轮对四份文档运行的结果（差集均为空）：`walk.md` 全文地址 38 / 环境地址 55 / 缺记录 0；`member.md` 全文地址 26 / 环境地址 44 / 缺记录 0；`tube.md` 全文地址 30 / 环境地址 52 / 缺记录 0；`recompute.md` 全文地址 17 / 环境地址 28 / 缺记录 0。核对前先补齐了本文「环境」节「本轮（`evidence-user-testing-fixes-round1`，补 3 个脚本地址的 xref 行）」与 `recompute.md` 对应新轮（MBXGO、`sub_102FEE44`）的 `check_xrefs.ps1` 结果行，这两处补齐前差集非空。
 
 ## 反例
 
