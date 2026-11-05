@@ -134,6 +134,30 @@
 
 本轮开始时与末条调用时 HEAD 都是 `896c4910111a950b372b074b6a2dafb54394fa66`。本轮只读 `MPBXBR`（`pseudocode.n` = 105–202、227–292）两段已被 2.1 / 2.2 / 2.6 / 2.7 / 2.10 轮核过 xref 的既有地址，未引用新地址，不新增 `check_xrefs.ps1` 条目。
 
+### 本轮（`evidence-env-and-xrefs`，四份文档「环境」节的复核轮）
+
+本轮为四份 Phase_4_Evidence_Doc（本文、`2026-11-04-spamap-branch-member.md`、`-tube.md`、`-recompute.md`）共用的复核轮：首条调用前、末条调用后对 Core_IDB 与 Core3D_IDB 各跑一次 `ib.ps1 env`，并对本文「结论」节引用的全部子例程地址重跑一次 `check_xrefs.ps1`，核对计数与此前各轮所记是否一致。本轮不新增结论，只核验既有记录未被破坏。
+
+| 项 | 值 |
+|---|---|
+| Core_IDB | `D:\ida_scratch\plant3\core.dll.i64` |
+| Core_IDB SHA-256（首条调用前） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+| Core3D_IDB | `D:\ida_scratch\plant3\Core3D.dll.i64` |
+| Core3D_IDB SHA-256（首条调用前） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| IDA 版本 | 9.2（两个实例相同） |
+| HEAD（本轮开始与末条调用均为此值） | `64c500a5891dde142811c3064747ef511d297bd6` |
+| Core3D_IDB SHA-256（末条调用后） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| Core_IDB SHA-256（末条调用后） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+
+两个 IDB 首末哈希相同，本轮有效（需求 1 第 11 条）；哈希与 2.1–2.5 各轮所记逐字相同。沿用 bridge 上已打开这两个 IDB 的实例，未另起实例，未改名、加注释、改类型或保存 IDB。
+
+本文「结论」节引用的全部子例程地址，本轮逐一重跑 `check_xrefs.ps1`，计数与 2.1–2.5 各轮所记逐项相同（`helper = sql`，均 complete）：
+
+- Core3D_IDB：`sub_102FC293`（MPBXBR）2；`sub_102FD2BC`（MBXCOM）1；`sub_102FD9D7`2；`sub_102FECE3`2；`sub_102FE6A2`2；`sub_1025B49F`7；`sub_102FE99B`（MBXPAR）2；`sub_10220F82`（MLSADD）11；`sub_102208C7`（VDEMPR）2；`SPKBRK` 跳板 `0x108E98FA` 15；`sub_10049072`（GATWPO）1；`ATTABK` @ `0x101F0DEE` 1；`QATTAB` @ `0x102C17DB` 1；`sub_102FB475`（MPBOX）2；`sub_102FD8C2`（MBXGO）12；`sub_1038158C`（POFLG）17；`PARRIV` @ `0x103BCEF8` 47；`PLEAVE` @ `0x103BD1C4` 42；`sub_106F3030`16；`sub_106F5950`1；`sub_106FFF00`2；`sub_10702750`2；`IQGSPB` 跳板 @ `0x108E997E` 6；`IGSPBK` 跳板 @ `0x108E9B4C` 6。
+- Core_IDB：`SPKBRK` @ `0x53A0DB8` 2；`HTCOMP` @ `0x53A8D58` 24；`DGTERR` @ `0x53AAAFC` 267；`IQGSPB` @ `0x55BD7E4` 3；`sub_55F4290`（ATTOPE）1；`IGSPBK` @ `0x55F5C5C` 2；`DAFTER` @ `0x5AAF8F0` 13；`DCLERR` @ `0x5AAF9B0` 1929；`DFIND` @ `0x5AAFF40` 336；`DGETL` @ `0x5AB0390` 65；`DRETUR` @ `0x5AB1A10` 507；`sub_5AB6CB0`16；`sub_5AB9D50`1；`sub_5ABC1D0`2；`sub_5AC8B60`3；`sub_5AEB6B0`165；`sub_5AEDE80`117；模式全局 `0x6BCA6A0` 2。
+
+每个地址与「环境」节 2.1 轮表或各子轮条目中已记录的计数逐一核对一致，无任何计数变化；本轮确认 2.1–2.5 的结论未被后续提交破坏。
+
 ## 结论
 
 骨架：四节均为「待取证」。每节列出须读的例程与须写出的项；取证后按模板改为「坐实」或「未坐实」，并填 Corpus 核对（6.7 用候选跑出后回填）。
@@ -583,6 +607,59 @@ powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\
 powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT n, printf('0x%X', ea) AS ea, line FROM pseudocode WHERE func_ea = 0x102FC293 AND n >= 105 AND n <= 202 ORDER BY n"
 powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT n, printf('0x%X', ea) AS ea, line FROM pseudocode WHERE func_ea = 0x102FC293 AND n >= 227 AND n <= 292 ORDER BY n"
 powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+```
+
+### 本轮（`evidence-env-and-xrefs`，四份文档「环境」节的复核轮）命令
+
+在仓库根执行。第 1、2 条为本轮首条调用前的 `env`；第 3–25 条为本文「结论」节引用全部子例程地址的 `check_xrefs.ps1` 复核（Core3D_IDB 与 Core_IDB 各一批）；末 2 条为末条调用后的 `env`。
+
+```powershell
+powershell -NoProfile -File tools/ida/ib.ps1 env
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102FC293 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102FD2BC --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102FD9D7 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102FECE3 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102FE6A2 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x1025B49F --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102FE99B --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x10220F82 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102208C7 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108E98FA --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x10049072 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x101F0DEE --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102C17DB --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102FB475 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102FD8C2 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x1038158C --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103BCEF8 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103BD1C4 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x106F3030 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x106F5950 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x106FFF00 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x10702750 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108E997E --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108E9B4C --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x53A0DB8
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x53A8D58
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x53AAAFC
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x55BD7E4
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x55F4290
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x55F5C5C
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5AAF8F0
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5AAF9B0
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5AAFF40
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5AB0390
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5AB1A10
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5AB6CB0
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5AB9D50
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5ABC1D0
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5AC8B60
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5AEB6B0
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5AEDE80
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x6BCA6A0
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/ib.ps1 env
 ```
 
 ## 反例
