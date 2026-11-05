@@ -185,11 +185,29 @@ impl CatalogueSource {
         &self.mounts
     }
 
+    /// The session pinned for `dbno` at mount time, or `None` when this source
+    /// has not mounted that database.
+    ///
+    /// A caller that reports what it read has to say which point in time it
+    /// read: the same catalogue resolves differently after E3D saves onto it,
+    /// and this number is the answer this source will keep giving (D4).
+    pub fn session_of(&self, dbno: u32) -> Option<u32> {
+        self.mounts
+            .iter()
+            .find(|mount| mount.dbno == dbno)
+            .map(|mount| mount.sesno)
+    }
+
     /// Resolve one catalogue reference: `from`'s `attr` holding `target`.
     ///
     /// One hop only. A chain (`SPRE → SPCO.CATR → SCOM.PTRE`) is walked by the
     /// caller one reference at a time, so every break names the attribute and
     /// the value that broke it (requirement 2.5, requirement 4.9).
+    ///
+    /// `from` is not required to be mounted: the first hop starts at a design
+    /// element, which this source never opens. What is required is that the
+    /// value's database is one of the mounted ones — a reference into a
+    /// database nobody named is a break, not a guess.
     pub fn element(
         &self,
         from: RefNo,
@@ -208,12 +226,6 @@ impl CatalogueSource {
                 CatalogueBreak::NotMounted {
                     dbno: target.dbno(),
                 },
-            ));
-        }
-        if !self.mounted(from.dbno()) {
-            return Err(unreachable(
-                target,
-                CatalogueBreak::BrokenLink { at: from, attr },
             ));
         }
         match self.set.element_exists(target) {
@@ -500,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chain_started_outside_the_mounted_databases_is_a_broken_link() {
+    fn the_first_hop_starts_at_a_design_element_the_source_never_opened() {
         if skip_without_fixture() {
             return;
         }
@@ -508,13 +520,41 @@ mod tests {
         let mut source = CatalogueSource::new(&schema()).expect("a source from the shipped pack");
         source.mount(path).expect("mount");
         let inside = an_existing_refno(path);
-        let outside = RefNo::new(1, 1);
-        let error = source
-            .element(outside, "SPRE", inside)
-            .expect_err("the chain starts where this source cannot see");
-        assert!(
-            matches!(error.cause, CatalogueBreak::BrokenLink { at, attr } if at == outside && attr == "SPRE"),
-            "expected BrokenLink, got {error:?}"
+        // A design element: a database number this source has not mounted.
+        let design = RefNo::new(1, 1);
+        assert!(!source
+            .mounts()
+            .iter()
+            .any(|mount| mount.dbno == design.dbno()));
+        let resolved = source.element(design, "SPRE", inside).expect(
+            "the first hop leaves the design database, which is not this source's business",
+        );
+        assert_eq!(resolved.refno(), inside);
+        assert_eq!(
+            source.session_of(inside.dbno()),
+            Some(
+                source
+                    .mounts()
+                    .iter()
+                    .find(|mount| mount.dbno == inside.dbno())
+                    .expect("mounted")
+                    .sesno
+            )
+        );
+    }
+
+    #[test]
+    fn the_pinned_session_is_reported_per_database() {
+        if skip_without_fixture() {
+            return;
+        }
+        let mut source = CatalogueSource::new(&schema()).expect("a source from the shipped pack");
+        let mount = source.mount(PINNED).expect("mount").clone();
+        assert_eq!(source.session_of(mount.dbno), Some(mount.sesno));
+        assert_eq!(
+            source.session_of(9_999),
+            None,
+            "a database this source has not mounted has no pinned session"
         );
     }
 
