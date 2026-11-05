@@ -248,11 +248,12 @@ n = 21 `if (dword_10FC1780 != -1)` 队列非空才做；n = 26–27 把队列根
 
 **五、未坐实：Branch_Owner 祖先的 POS、ORI**
 
-- 状态：未坐实
-- 所作假设：Branch_Owner 的 owner 链（设计库层级的上级，如 ZONE、SITE、EQUI 等）的 POS/ORI 改动，会使 Branch_Owner 本身被第三期 `spamap.descendants.pos`/`.ori`（`mapboxlib/MPBOX` n = 95–120，已坐实）下探到——但 `2026-10-03-spamap-recompute.md` 的 `spamap.descendants.pos`/`.ori` 一节明确记「不在 IMAP 0 元素、BRAN、HNGT noun 之下继续」（`rules::mpbox_walks_below`），即 `MPBOX` 一般下探在到达 Branch_Owner 这一级时**不继续往下走成员**，但未明确「到达 Branch_Owner 这一级本身」时是走 `MPBOX2`（IMAP 1/5 的条目记法）还是本节的 `MPBXBR` 全量路径。本文 2.11 节「二」已证 `VDEMPR` 对标志 0、noun 为 BRAN/`HTCOMP` 的队列树节点走 `MPBXBR`，但那是**队列树**（`MLSADD`→`GLSADD` 建的树），不是 `MPBOX` 自己基于 owner/成员关系做的**下探**（`DFIND` 逐层走子元素，本文「MPBOX」n = 119–168 的循环）；这两种遍历是否在「祖先 POS/ORI 改动」这一具体改动上殊途同归地都落到同一次 `MPBXBR` 全量调用，本节未读到能下结论的程度。
+状态: 未坐实
+
+- 假设：Branch_Owner 的 owner 链（设计库层级的上级，如 ZONE、SITE、EQUI 等）的 POS/ORI 改动，会使 Branch_Owner 本身被第三期 `spamap.descendants.pos`/`.ori`（`mapboxlib/MPBOX` n = 95–120，已坐实）下探到——但 `2026-10-03-spamap-recompute.md` 的 `spamap.descendants.pos`/`.ori` 一节明确记「不在 IMAP 0 元素、BRAN、HNGT noun 之下继续」（`rules::mpbox_walks_below`），即 `MPBOX` 一般下探在到达 Branch_Owner 这一级时**不继续往下走成员**，但未明确「到达 Branch_Owner 这一级本身」时是走 `MPBOX2`（IMAP 1/5 的条目记法）还是本节的 `MPBXBR` 全量路径。本文 2.11 节「二」已证 `VDEMPR` 对标志 0、noun 为 BRAN/`HTCOMP` 的队列树节点走 `MPBXBR`，但那是**队列树**（`MLSADD`→`GLSADD` 建的树），不是 `MPBOX` 自己基于 owner/成员关系做的**下探**（`DFIND` 逐层走子元素，本文「MPBOX」n = 119–168 的循环）；这两种遍历是否在「祖先 POS/ORI 改动」这一具体改动上殊途同归地都落到同一次 `MPBXBR` 全量调用，本节未读到能下结论的程度。
 - 须用到它的输入类别：Branch_Owner 的祖先元素（ZONE/SITE/EQUI 等容器）POS/ORI 改动且该祖先与 Branch_Owner 之间无 IMAP 0 元素阻断下探路径的分支树。
 - Corpus 反例个数：0（本行未跑 Corpus，不适用源码判定；待 2.13 E3D_Session 实测或后续取证补 `MPBOX` n = 119–168 下探到 BRAN/`HTCOMP` 时具体调用哪个例程）。
-- 至少 1 个 refno：无（未跑样本，源码级未坐实，暂无可引用的 refno）。
+- 至少 1 个 refno：无（未跑样本，源码级未坐实，暂无可引用的 refno；6.7 Corpus 候选跑出后回填）。
 - 依 D7（`design.md`「D7 回退」表，`spamap.branch.recompute` 未坐实行按「触发」处理，范围 `WholeTree`）：此行在坐实前记「触发，`WholeTree`」（已反映在上表）。
 
 - Corpus 核对：不适用（本节以源码与 E3D_Session 实测为据，不跑 Corpus）。
