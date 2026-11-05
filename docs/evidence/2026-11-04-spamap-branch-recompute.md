@@ -121,6 +121,26 @@
 
 每个地址与「环境」节 2.1、2.11、2.12 各轮表或条目中已记录的计数逐一核对一致，无任何计数变化；本轮确认各轮结论未被后续提交破坏。
 
+### 本轮（`evidence-scrutiny-fixes-round1`，补 VDESRO / VDESIR 的 xref 行）
+
+Branch_Recompute_Rows（本文「结论」节「四」）引用了第三期 `descases/VDESRO` @ `0x101F2989` 与 `descases/VDESIR` @ `0x101F2755`（`reorder`、`move_to` 两行的入队出处），本轮补这两个地址的 `check_xrefs.ps1` 结果行，连同首末 `env` 一并记录：
+
+| 项 | 值 |
+|---|---|
+| Core_IDB SHA-256（首条调用前） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+| Core3D_IDB SHA-256（首条调用前） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| IDA 版本 | 9.2 |
+| HEAD | `4eb51223fc4b16cd7f9baf71ba66afc0bae4a5f1` |
+| Core3D_IDB SHA-256（末条调用后） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| Core_IDB SHA-256（末条调用后） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+
+两个 IDB 首末哈希相同，本轮有效。沿用 bridge 上已打开这两个 IDB 的实例，未另起实例。
+
+`check_xrefs.ps1` 结果（Core3D_IDB）：
+
+- `0x101F2989`（VDESRO）：`PASS xrefs 0x101F2989 helper=1 sql=1 (complete)`
+- `0x101F2755`（VDESIR）：`PASS xrefs 0x101F2755 helper=1 sql=1 (complete)`
+
 ## 结论
 
 `spamap.branch.queue` 已由 2.11 读完（下）；`spamap.branch.recompute` 的源码部分已由 2.12 读完，但按需求 5 第 3 条仍待 2.13 E3D_Session 实测核验，本节不记为坐实。每节取证后按模板填 Corpus 核对（6.7 用候选跑出后回填）与 E3D_Session 实测。
@@ -376,6 +396,25 @@ powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5CBAD20
 powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
 powershell -NoProfile -File tools/ida/ib.ps1 env
 ```
+
+### 本轮（`evidence-scrutiny-fixes-round1`）命令
+
+在仓库根执行。第 1、2 条为本轮首条调用前的 `env`，第 5、6 条为末条调用后的 `env`；第 3、4 条为 VDESRO / VDESIR 的交叉引用核对。
+
+```powershell
+powershell -NoProfile -File tools/ida/ib.ps1 env
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x101F2989 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x101F2755 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/ib.ps1 env
+```
+
+### 一次性机械核对（VAL-EVID-002，地址 ⊆ xref 记录）
+
+本轮对四份文档各自核对：「结论」节出现的每个子例程地址（`sub_XXXXXXXX` 名或「名字 @ \`0x...\`」，不含裸的「指令 @ 0xADDR」「调用 @ 0xADDR」这类指令地址标注）是否都在本文档自己的「环境」节有对应记录。核对方法：用 `Select-String -Pattern '^## '` 先切出每份文档「环境」「结论」两节的起止行号，再分别用 `[regex]::Matches` 以模式 `` sub_([0-9A-Fa-f]{6,8})\b `` 与 `` `?([A-Za-z_][A-Za-z0-9_:./]{2,})`?\s*@\s*`?(0x[0-9A-Fa-f]+) ``（后一条跳过「指令」「调用」「调用点」「跳板」开头的记法）抓地址集合，对「结论」集合减「环境」集合求差集。实现脚本留在 `D:\e3dio-tmp\compare_xrefs_coverage.ps1`（mission 临时目录，不入库；复跑时按上述两条正则重写等价脚本即可）。
+
+本轮对四份文档运行的结果（差集均为空，即本文档「结论」节引用的子例程地址都能在本文档「环境」节找到记录）：`walk.md` 结论地址 38 / 环境地址 48 / 缺记录 0；`member.md` 结论地址 26 / 环境地址 44 / 缺记录 0；`tube.md` 结论地址 30 / 环境地址 52 / 缺记录 0；`recompute.md` 结论地址 17 / 环境地址 29 / 缺记录 0。
 
 ## 反例
 

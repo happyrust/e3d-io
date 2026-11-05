@@ -158,6 +158,25 @@
 
 每个地址与「环境」节 2.1 轮表或各子轮条目中已记录的计数逐一核对一致，无任何计数变化；本轮确认 2.1–2.5 的结论未被后续提交破坏。
 
+### 本轮（`evidence-scrutiny-fixes-round1`，补 `sub_108C7000` 的 xref 行）
+
+「结论」节 `spamap.branch.walk` 第 6 条提到 `MBXCOM` 经 `sub_108C7000` 枚举成员的 SUBCOM 子件；该地址此前只记在 `2026-11-04-spamap-branch-member.md` 的环境节，本轮补齐到本文自己的环境节，连同首末 `env` 一并记录：
+
+| 项 | 值 |
+|---|---|
+| Core_IDB SHA-256（首条调用前） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+| Core3D_IDB SHA-256（首条调用前） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| IDA 版本 | 9.2 |
+| HEAD | `4eb51223fc4b16cd7f9baf71ba66afc0bae4a5f1` |
+| Core3D_IDB SHA-256（末条调用后） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| Core_IDB SHA-256（末条调用后） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+
+两个 IDB 首末哈希相同，本轮有效。沿用 bridge 上已打开这两个 IDB 的实例，未另起实例。
+
+`check_xrefs.ps1` 结果（Core3D_IDB）：
+
+- `0x108C7000`：`PASS xrefs 0x108C7000 helper=1 sql=1 (complete)`
+
 ## 结论
 
 四节源码均已读完，各节状态见节内「状态」行；Corpus 核对（6.7 用候选跑出后回填）前暂不升级为「坐实」。
@@ -414,7 +433,7 @@ MPBXBR n = 84–90（指令见复现命令）：
 **「Branch_Owner 有条目 ⇔ Head_Entry 成立」**：分两种模式，各自单一结论，不合并成一句话。
 
 - **全量模式**（`MPBOX` 调用、或 `VDEMPR` 调用且 n = 229–231 的「本段是否重算」为真）：等价成立。Branch_Owner（即 BRAN 及 HNGT 为真的 owner）在 SPAMAP 中的条目只有头管这一条 k = 1（walk 节第 4 条：owner 没有 k = 0）；头管段恰好决定这条 k = 1 的写或删（n = 280 写、n = 284/290 删）。「有条目」与「Head_Entry 成立」在本函数内是同一件事的两种说法——n = 280 与「成立」是同一条件（合取①②③④全真），n = 284/290 与「不成立」也是同一条件，两者没有额外的独立判据，owner 也没有 Head_Entry 之外的第二条目可以让两者分离。故在全量模式下该等价恒成立，不需要 Corpus 另外验证两个独立量是否相符；6.7 要核对的是「本节读出的合取」与「Corpus 里 E3D 实际写 / 删这条 k = 1」是否逐字相符。
-- **队列模式**（`VDEMPR` 调用且 n = 229–231 三项——`(v11 & 1)`、`!*a3`、`MBXPAR(...)`——全假）：本段judge为「不重算」，`MBXGO` 不被调用，这条 k = 1 条目保持上一次写 / 删的原样，不随本次调用改变。此时「有条目」与「Head_Entry 成立」仍然一致（因为条目没动），但这个一致性不是本次调用判出来的，而是延续自上一次；判断哪些 owner 落在「重算」范围内（也就是 n = 229–231 何时为真）由 2.11 的队列范围决定，本节不重复。
+- **队列模式**（`VDEMPR` 调用且 n = 229–231 三项——`(v11 & 1)`、`!*a3`、`MBXPAR(...)`——全假）：本段判为「不重算」，`MBXGO` 不被调用，这条 k = 1 条目保持上一次写 / 删的原样，不随本次调用改变。此时「有条目」与「Head_Entry 成立」仍然一致（因为条目没动），但这个一致性不是本次调用判出来的，而是延续自上一次；判断哪些 owner 落在「重算」范围内（也就是 n = 229–231 何时为真）由 2.11 的队列范围决定，本节不重复。
 
 两种模式合起来看，等价关系本身没有反例，但证明路径不同：全量模式下是头管段合取的直接推论；队列模式下是「未重算则条目不变」的推论，范围见 2.11。
 
@@ -666,6 +685,24 @@ powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x6BCA6A0
 powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
 powershell -NoProfile -File tools/ida/ib.ps1 env
 ```
+
+### 本轮（`evidence-scrutiny-fixes-round1`）命令
+
+在仓库根执行。第 1、2 条为本轮首条调用前的 `env`，第 4、5 条为末条调用后的 `env`；第 3 条为 `sub_108C7000` 的交叉引用核对。
+
+```powershell
+powershell -NoProfile -File tools/ida/ib.ps1 env
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108C7000 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/ib.ps1 env
+```
+
+### 一次性机械核对（VAL-EVID-002，地址 ⊆ xref 记录）
+
+本轮对四份文档各自核对：「结论」节出现的每个子例程地址（`sub_XXXXXXXX` 名或「名字 @ \`0x...\`」，不含裸的「指令 @ 0xADDR」「调用 @ 0xADDR」这类指令地址标注）是否都在本文档自己的「环境」节有对应记录。核对方法：用 `Select-String -Pattern '^## '` 先切出每份文档「环境」「结论」两节的起止行号，再分别用 `[regex]::Matches` 以模式 `` sub_([0-9A-Fa-f]{6,8})\b `` 与 `` `?([A-Za-z_][A-Za-z0-9_:./]{2,})`?\s*@\s*`?(0x[0-9A-Fa-f]+) ``（后一条跳过「指令」「调用」「调用点」「跳板」开头的记法）抓地址集合，对「结论」集合减「环境」集合求差集。实现脚本留在 `D:\e3dio-tmp\compare_xrefs_coverage.ps1`（mission 临时目录，不入库；复跑时按上述两条正则重写等价脚本即可）。
+
+本轮对四份文档运行的结果（差集均为空，即本文档「结论」节引用的子例程地址都能在本文档「环境」节找到记录）：`walk.md` 结论地址 38 / 环境地址 48 / 缺记录 0；`member.md` 结论地址 26 / 环境地址 44 / 缺记录 0；`tube.md` 结论地址 30 / 环境地址 52 / 缺记录 0；`recompute.md` 结论地址 17 / 环境地址 29 / 缺记录 0。
 
 ## 反例
 

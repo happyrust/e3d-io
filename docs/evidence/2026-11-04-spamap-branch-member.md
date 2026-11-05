@@ -475,6 +475,12 @@ powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\
 powershell -NoProfile -File tools/ida/ib.ps1 env
 ```
 
+### 一次性机械核对（VAL-EVID-002，地址 ⊆ xref 记录）
+
+本轮对四份文档各自核对：「结论」节出现的每个子例程地址（`sub_XXXXXXXX` 名或「名字 @ \`0x...\`」，不含裸的「指令 @ 0xADDR」「调用 @ 0xADDR」这类指令地址标注）是否都在本文档自己的「环境」节有对应记录。核对方法：用 `Select-String -Pattern '^## '` 先切出每份文档「环境」「结论」两节的起止行号，再分别用 `[regex]::Matches` 以模式 `` sub_([0-9A-Fa-f]{6,8})\b `` 与 `` `?([A-Za-z_][A-Za-z0-9_:./]{2,})`?\s*@\s*`?(0x[0-9A-Fa-f]+) ``（后一条跳过「指令」「调用」「调用点」「跳板」开头的记法）抓地址集合，对「结论」集合减「环境」集合求差集。实现脚本留在 `D:\e3dio-tmp\compare_xrefs_coverage.ps1`（mission 临时目录，不入库；复跑时按上述两条正则重写等价脚本即可）。
+
+本轮对四份文档运行的结果（差集均为空，即本文档「结论」节引用的子例程地址都能在本文档「环境」节找到记录）：`walk.md` 结论地址 38 / 环境地址 48 / 缺记录 0；`member.md` 结论地址 26 / 环境地址 44 / 缺记录 0；`tube.md` 结论地址 30 / 环境地址 52 / 缺记录 0；`recompute.md` 结论地址 17 / 环境地址 29 / 缺记录 0。
+
 ## 反例
 
 `spamap.branch.member_box`、`spamap.branch.tube_spec` 的 Corpus 反例在 6.7 用候选跑出后回填。
