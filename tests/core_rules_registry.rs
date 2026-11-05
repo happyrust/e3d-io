@@ -8,11 +8,97 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use e3d_io::core_rules::{BucketCollision, BucketPersist, CandidatePick, RuleSet, RuleStatus, RULES};
+use e3d_io::core_rules::{
+    BucketCollision, BucketPersist, CandidatePick, RuleId, RuleSet, RuleStatus, SlotState, RULES,
+};
 
 const REPO: &str = env!("CARGO_MANIFEST_DIR");
 const EVIDENCE_DIR: &str = "docs/evidence";
 const UNCONFIRMED_MARKER: &str = "状态: 未坐实";
+
+/// The 30 rules of `db448d8`, in order, before the branch rules landed. The
+/// registry may only append to `RuleId::ALL`: a reordering would move a rule
+/// id under a downstream caller that names it.
+const PHASE_3_NAMES: [&str; 30] = [
+    "spamap.table_shape",
+    "spamap.table_header_rest",
+    "spamap.word_sign",
+    "spamap.rounding",
+    "spamap.key0",
+    "spamap.short_axis",
+    "spamap.zero_extent",
+    "spamap.bucket",
+    "spamap.entries_k",
+    "spamap.flags",
+    "spamap.coverage",
+    "spamap.recompute.<NOUN>",
+    "spamap.descendants.move",
+    "spamap.descendants.pos",
+    "spamap.descendants.ori",
+    "spamap.delete_residue",
+    "spamap.record_item.<NOUN>",
+    "aabb.ori_form",
+    "aabb.compose",
+    "aabb.box",
+    "aabb.cyli",
+    "aabb.cone",
+    "aabb.pyramid",
+    "aabb.members",
+    "aabb.degenerate",
+    "aabb.arithmetic",
+    "alloc.counter_semantics",
+    "alloc.index_order",
+    "bucket.collision",
+    "bucket.persist",
+];
+
+/// The 11 branch rules of `write-path-phase-4`, in the design's order.
+const BRANCH_NAMES: [&str; 11] = [
+    "spamap.branch.walk",
+    "spamap.branch.member_box",
+    "spamap.branch.tube_spec",
+    "spamap.branch.tube_box",
+    "spamap.branch.tube_condition",
+    "spamap.branch.connect",
+    "spamap.branch.atta_break",
+    "spamap.branch.flags",
+    "spamap.branch.hngt_variants",
+    "spamap.branch.queue",
+    "spamap.branch.recompute",
+];
+
+/// `RuleId::ALL` grew from 30 to 41 by appending the branch rules: the first
+/// 30 are the phase-3 names in their phase-3 order, the last 11 the branch
+/// rules in the design's order, and each of the 11 starts unconfirmed.
+#[test]
+fn the_registry_appends_the_eleven_branch_rules_and_leaves_the_first_thirty_alone() {
+    assert_eq!(RuleId::ALL.len(), 41, "RuleId::ALL is [RuleId; 41]");
+    assert_eq!(RULES.len(), 41, "one row per rule");
+
+    let names: Vec<&str> = RuleId::ALL.iter().map(|id| id.name()).collect();
+    assert_eq!(&names[..30], &PHASE_3_NAMES[..], "the first 30 rules keep db448d8's names and order");
+    assert_eq!(&names[30..], &BRANCH_NAMES[..], "the branch rules follow in the design's order");
+
+    for name in BRANCH_NAMES {
+        let rule = RULES
+            .iter()
+            .find(|rule| rule.name == name)
+            .unwrap_or_else(|| panic!("{name}: no row in RULES"));
+        assert!(
+            matches!(rule.status, RuleStatus::Unconfirmed { .. }),
+            "{name}: the branch rules start unconfirmed, RULES has it confirmed"
+        );
+        assert_eq!(
+            RuleSet::confirmed().state(rule.id),
+            SlotState::Pending,
+            "{name}: the confirmed set leaves a branch rule pending"
+        );
+    }
+    for name in PHASE_3_NAMES {
+        let rule = RULES.iter().find(|rule| rule.name == name).unwrap_or_else(|| panic!("{name}: no row in RULES"));
+        assert!(rule.status.is_confirmed(), "{name}: the phase-3 rules stay confirmed");
+    }
+}
 
 /// The write side touches page 1 only when both bucket rules (and the counter
 /// meaning) are confirmed; a pending slot reads as None and keeps it unwritten.
@@ -74,48 +160,60 @@ fn conclusions(markdown: &str) -> Vec<String> {
 /// `RuleStatus::Unconfirmed`, not `Confirmed`: the fixed marker line is the
 /// only thing a worker can rely on when a rule is registered but the
 /// evidence underneath it was never finished (`tasks.md` 2.12 is the first
-/// case, `spamap.branch.recompute`'s Branch_Owner-ancestor-POS/ORI row). This
-/// does not require the rule to already exist in `RULES`: the 11
-/// `spamap.branch.*` names land in a later milestone, and the marker line
-/// must be ready in the Evidence_Doc before that registration happens.
+/// case, `spamap.branch.recompute`'s Branch_Owner-ancestor-POS/ORI row).
+///
+/// The marker is also checked against the registry the other way round: the
+/// section's name must be a rule in `RULES`, and that rule's `evidence` must
+/// point at exactly this section (`path#规则名`). A typo in the heading, a
+/// marker in a section that names no rule, or an `evidence` that points
+/// elsewhere now fails here instead of passing silently.
 #[test]
 fn every_unconfirmed_marker_names_a_rule_that_reads_back_unconfirmed() {
-    let marked = unconfirmed_marker_rule_names();
+    let marked = unconfirmed_marker_sections();
     assert!(!marked.is_empty(), "expected at least one {UNCONFIRMED_MARKER:?} marker under docs/evidence");
-    for rule in RULES {
-        if marked.contains(rule.name) {
-            assert!(
-                matches!(rule.status, RuleStatus::Unconfirmed { .. }),
-                "{}: an Evidence_Doc marks it {UNCONFIRMED_MARKER:?} but RULES has it Confirmed",
-                rule.name
-            );
+    let mut problems = Vec::new();
+    for (file, name) in &marked {
+        let Some(rule) = RULES.iter().find(|rule| rule.name == name) else {
+            problems.push(format!("{file}: section `{name}` is marked {UNCONFIRMED_MARKER:?} but no rule has that name"));
+            continue;
+        };
+        let RuleStatus::Unconfirmed { evidence, .. } = rule.status else {
+            problems.push(format!("{name}: an Evidence_Doc marks it {UNCONFIRMED_MARKER:?} but RULES has it Confirmed"));
+            continue;
+        };
+        let expected = format!("{file}#{name}");
+        if evidence != Some(expected.as_str()) {
+            problems.push(format!("{name}: evidence is {evidence:?}, the marker sits in {expected:?}"));
         }
     }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-/// The names of every rule section, across every `docs/evidence/*.md`, whose
-/// body contains the fixed marker line `状态: 未坐实` verbatim (its own line,
-/// trimmed). A rule section is a level-3-or-deeper heading
-/// `### \`<name>\`` (or `####`, …); the marker may sit under a nested bold
-/// sub-heading inside that section (as in 2026-11-04-spamap-branch-recompute.md's
-/// Branch_Owner-ancestor row), which is not a markdown heading and so stays
-/// inside the enclosing rule section.
-fn unconfirmed_marker_rule_names() -> HashSet<String> {
-    let mut names = HashSet::new();
+/// The `(file, rule name)` of every rule section, across every
+/// `docs/evidence/*.md`, whose body contains the fixed marker line
+/// `状态: 未坐实` verbatim (its own line, trimmed). `file` is the path
+/// relative to the repository root, as an `evidence` field spells it. A rule
+/// section is a level-3-or-deeper heading `### \`<name>\`` (or `####`, …); the
+/// marker may sit under a nested bold sub-heading inside that section (as in
+/// 2026-11-04-spamap-branch-recompute.md's Branch_Owner-ancestor row), which
+/// is not a markdown heading and so stays inside the enclosing rule section.
+fn unconfirmed_marker_sections() -> HashSet<(String, String)> {
+    let mut marked = HashSet::new();
     let dir = Path::new(REPO).join(EVIDENCE_DIR);
     for entry in fs::read_dir(&dir).unwrap_or_else(|error| panic!("list {EVIDENCE_DIR}: {error}")) {
         let path = entry.expect("a directory entry").path();
         if path.extension().is_none_or(|ext| ext != "md") {
             continue;
         }
+        let file = format!("{EVIDENCE_DIR}/{}", path.file_name().unwrap().to_string_lossy());
         let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         for (name, body) in rule_sections(&text) {
             if body.lines().any(|line| line.trim() == UNCONFIRMED_MARKER) {
-                names.insert(name);
+                marked.insert((file.clone(), name));
             }
         }
     }
-    names
+    marked
 }
 
 /// Every `### \`<name>\`` (or deeper) heading and the text of its section, up

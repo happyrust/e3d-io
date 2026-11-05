@@ -301,7 +301,13 @@
 
 - Corpus 核对：本任务未跑（见第八点）。源码推出的 flags 取值域为 {0..7}（三位任意组合）；第三期普查（`docs/evidence/2026-10-03-spamap-census.md`，表级 totals、混 k）四库只见 0 / 1 / 2 / 3 / 6 / 7，未见 4 / 5——分支分 k 下是否相容待计数回填（需求 1 第 13 条）。
 - 依赖与范围：k = 0 / k = 1 的位 0 / 1 依赖目录几何集 OBST、位 2 依赖目录保温参数（设计 §DesignHost 的 `catalogue_pml`）；启用位依赖 owner 链（非目录）。本节来源与 Corpus 中 E3D 写的 Spatial_Flags 是否逐条相符待 6.7 回填；不符按需求 1 第 13 条改记未坐实，列不符个数与至少 1 个 refno。
-- 未坐实时另写：所作假设——（a）不启用分支树在队列重算下 flags 翻转（第四点）；（b）样本复冻到会话 853 / 213 / 10 / 109 后 `spamap-census` / `spamap --db` 计数可复现。须用到它的输入类别：目录可达的 Branch_Element（三位）、不启用 owner 链下的分支树（启用位）、队列模式提交（改成员属性）。反例见「反例」。
+状态: 未坐实
+
+- 假设：（a）不启用分支树在队列重算下 flags 翻转（见上第四点）；（b）样本复冻到会话 853 / 213 / 10 / 109 后 `spamap-census` / `spamap --db` 计数可复现。SUBCOM 子件路径经 `a17` 的额外 k = 0 写出另见 2.6 `spamap.branch.member_box` 节「未坐实：SUBCOM 子件经 `a17` 的额外 k = 0 写出」标记块（本文第 220–227 行，锚点 `#spamap.branch.member_box`）。
+- 须用到它的输入类别：目录可达的 Branch_Element（三位）、不启用 owner 链下的分支树（启用位）、队列模式提交（改成员属性）、目录件几何集含 SUBCOM 子件的 Branch_Member。
+- Corpus 反例个数：未统计（原因：本轮样本漂移、`check-samples.ps1` 退出 1，且只读 CLI 无 (k, flags) 交叉表，见上第八点）。
+- 至少 1 个 refno：本块属于「读不到可下结论的程度」一类（需求 1 第 12 条），不要求 refno；refno 只在「结论与 Corpus 不符」一类（需求 1 第 13 条）才需要，本块未下结论，不适用。
+- 反例见「反例」。
 - 属性名与 hash：OBST 939021（`0x10B69074`）见 2.6 字段字读取与 `src/spatial/rules.rs`；IPAR 886905 见 2.7 与 `GATPAR` 反编译；DDEP 850126（`0x10B2FD68`）见第三期 `spamap.flags`；noun 立即数 BRAN 808220、WORL 781187、TPWL / APPLDW / TRNWLD / FEMWLD 784856 / 332930359 / 64767782 / 64766688、SITE / BLOCK / SSOWLD / HBLWLD 644698 / 6447602 / 64768537 / 64765880、BEND 620516 直接见本轮 MPBOX / MBXCOM 反编译，名由 `e3d_attlib::db1_dehash`（base-27）解码并与第三期 `spamap.flags`、`spamap.coverage` 对上。
 
 ## 复现命令
