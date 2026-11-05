@@ -69,10 +69,10 @@
   - [x] 2.7 取证 `spamap.branch.tube_spec`
     - 读 `sub_102FD9D7` @ `0x102FD9D7`：由 LSTU / LSRO / HSTU / HSRO 取类型、管径、flags 的方法；管径取外径还是通径、取自哪个元素的哪个属性或目录参数（属性名与 hash，或参数序号）、规格元素到该元素的目录链、类型值（如 TUBE = 631901）读自哪个属性
     - _Requirements: 1.2_
-  - [ ] 2.8 取证 `spamap.branch.flags`
+  - [x] 2.8 取证 `spamap.branch.flags`
     - 写明分支树条目 Spatial_Flags 每一位的来源（`sub_102FD2BC`、`sub_102FD9D7` 的 flags 出口，反编译行与所读属性或常数）
     - 用 `cargo run --bin e3d-descriptor -- spamap-census …` 按 Corpus 各库最新会话中 Branch_Element 条目实际出现的每个 Spatial_Flags 值，分 k = 0 与 k = 1 给出条目个数，复现命令写入「复现命令」节
-    - 改回未勾（evidence-scrutiny-fixes-round1）：第一条（flags 每一位来源）已完成，见 `docs/evidence/2026-11-04-spamap-branch-member.md` 2.8 节；第二条未完成——`spamap-census` 每 noun 只分别给 `flags` 与 `k` 两个独立直方图，不作 (k, flags) 交叉表，且不区分「Branch_Element 的 k = 0」与「`MPBOX2` 非分支条目的 k = 0」（它按 noun 聚合、没有批量 refno→是否 Branch_Element 的只读出口），现有只读 CLI 给不出任务要的「分支 Branch_Element 条目分 k = 0 / k = 1、按 Spatial_Flags 值」计数；要补这个输出得新增代码（出口或交叉表），不在本 evidence 文档修订（不改 `src/`）范围内。详见 member.md 2.8 节「八、Corpus 计数：本任务未产出，缺口在只读 CLI」
+    - 复勾（spamap-census-branch-flags-by-k）：第一条（flags 每一位来源）见 `docs/evidence/2026-11-04-spamap-branch-member.md` 2.8 节第五–七点；第二条已补——`spamap-census` 新增只读参数 `--branch-flags on`，按 `spatial::rules::records_its_members` 判 Branch_Owner、按 owner 判 Branch_Member，把命中 refno 的条目按 k = 0 / k = 1 分组、按每个 Spatial_Flags 值计数（k 非 0/1 另计 `other_k`，owner 与 member 另在 `by_role` 分开）；不带该参数时既有输出逐字节不变，由 `tests/spamap_census_real.rs::branch_flags_by_k_is_added_only_when_asked` 锁住。计数结果与复现命令见 member.md 2.8 节第八点与「复现命令」2.8 节，产物 `docs/evidence/assets/2026-11-04-spamap-branch-flags-census.json`
     - _Requirements: 1.9, 3.4_
   - [x] 2.9 取证 `spamap.branch.tube_box`
     - 读 `sub_102FECE3` @ `0x102FECE3`（TUBE 圆管框）与 `sub_102FE6A2` @ `0x102FE6A2`（非 TUBE 框）：每步算式与所在行、圆管框半径、端面方向的外扩方式、浮点宽度（单 / 双精度）、每个常数的十进制值与原始字面量

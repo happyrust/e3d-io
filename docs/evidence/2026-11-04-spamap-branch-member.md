@@ -7,7 +7,7 @@
 > 按 `.kiro/specs/write-path-phase-4-branch-spamap/requirements.md` 需求 1 第 1、2、9–14 条与 `tools/ida/EVIDENCE_TEMPLATE.md` 写；交稿前跑
 > `powershell -NoProfile -File tools/ida/check_evidence.ps1 docs/evidence/2026-11-04-spamap-branch-member.md`。
 > 接 `docs/evidence/2026-10-03-spamap-branch-entries.md`（`sub_102FD2BC`、`sub_102FD9D7` 在那里标为未读）。4.10 的 E3D_Session P 点位置核对（第二独立来源）也记入本文。
-> `spamap.branch.member_box`（2.6）、`spamap.branch.tube_spec`（2.7）、`spamap.branch.flags`（2.8）三节源码均已读完（源码一级，Corpus 核对待 6.7 回填；2.8 的分 k flags 值计数因样本漂移待复冻后跑，见「反例」）。
+> `spamap.branch.member_box`（2.6）、`spamap.branch.tube_spec`（2.7）、`spamap.branch.flags`（2.8）三节源码均已读完（源码一级，Corpus 核对待 6.7 回填；2.8 的分 k flags 值计数已由 `spamap-census --branch-flags on` 跑出，见该节第八点）。
 
 ## 环境
 
@@ -173,7 +173,7 @@
 
 ## 结论
 
-`spamap.branch.member_box`（2.6）、`spamap.branch.tube_spec`（2.7）与 `spamap.branch.flags`（2.8）三节源码均已读完（下，源码一级）。每节取证后按模板填 Corpus 核对（6.7 用候选跑出后回填）；`spamap.branch.flags` 分 k = 0 / k = 1 的逐 flags 值计数因本轮样本漂移未跑，待复冻与 6.7 回填。
+`spamap.branch.member_box`（2.6）、`spamap.branch.tube_spec`（2.7）与 `spamap.branch.flags`（2.8）三节源码均已读完（下，源码一级）。每节取证后按模板填 Corpus 核对（6.7 用候选跑出后回填）；`spamap.branch.flags` 分 k = 0 / k = 1 的逐 flags 值计数已由 `spamap-census --branch-flags on` 跑出（见该节第八点），逐条目核对待 6.7。
 
 ### `spamap.branch.member_box`
 
@@ -268,7 +268,7 @@
 
 ### `spamap.branch.flags`
 
-- 状态：源码已读完，分支树条目 Spatial_Flags 三位的来源（k = 0 的 Member_Entry、k = 1 的 Tube_Entry / Head_Entry）与「是否启用」句柄（`MPBXBR` 第五参）都可下结论；但**本任务未产出 Corpus 计数**：本轮样本漂移（`tools/mission/check-samples.ps1` 退出 1，`ams8000_0001`、`ams7999_0001` 两库 2026-11-04 15:08 被 E3D 重写，见「反例」），且现有只读子命令不直接给「Branch_Element 条目分 k 的逐 flags 值计数」（见下第八点）。故本节不记为坐实；分 k = 0 / k = 1 的逐 flags 值计数与逐条目 Corpus 核对待样本复冻与 6.7 回填（需求 1 第 9、13 条）。
+- 状态：源码已读完，分支树条目 Spatial_Flags 三位的来源（k = 0 的 Member_Entry、k = 1 的 Tube_Entry / Head_Entry）与「是否启用」句柄（`MPBXBR` 第五参）都可下结论。Corpus 计数已跑出（第八点，`spamap-census --branch-flags on`）；逐条目核对（每个 refno 的 k 与 flags 是否与位来源一一对应）待 6.7 用候选集回填，故本节整体仍不记为坐实（需求 1 第 9、13 条）。
 - 例程：k = 0 出口 `sub_102FD2BC`（`mapboxlib/MBXCOM`）@ `0x102FD2BC`、`sub_1036CC5C`（`dbboxlib/MBXCAT`）@ `0x1036CC5C`、`sub_10342683`（`cachegml/MBXGML`）@ `0x10342683`；k = 1 出口 `sub_102FD9D7`（`mapboxlib/MGTUBE`）@ `0x102FD9D7`（见 2.7）；打包 `maplib/MAPINS`（`sub_1038F5E4`）@ `0x1038F5E4`；启用闸 `mapboxlib/MBXGO`（`sub_102FD8C2`）@ `0x102FD8C2`；第五参来源 `mapboxlib/MPBXBR`（`sub_102FC293`）@ `0x102FC293`、`mapboxlib/MPBOX`（`sub_102FB475`）@ `0x102FB475`、`maplist/VDEMPR`（`sub_102208C7`）@ `0x102208C7`；保温全局 `catdblib/GTSINS` @ `0x51B2EE9`、`catdblib/GATINS` @ `0x51B2E1E`、`catdblib/GTGINS` @ `0x51B2F4E`、`exppdms/GATPAR` @ `0x51B228F`（见 2.7）。下文行号为各例程本轮 `pseudo.ps1` 的 `pseudocode.n`。
 
 **一、一个 flags 字 = 三个逻辑量按 1 / 2 / 4 相加（MAPINS @ `0x1038F5E4`）**：条目由 `MBXGO` → `MAPINS` 写（见 2.6 的 `spamap.entries_k` 链）。`MAPINS` 第二参 `a3` 为 3 个 dword 的 flags 数组，n = 51–57 打包成 `v27`：n = 52–53 `if (*a3 & 1) ++v27`（**位 0 = 值 1**）、n = 54–55 `if (a3[1] & 1) v27 += 2`（**位 1 = 值 2**）、n = 56–57 `if (a3[2] & 1) v27 += 4`（**位 2 = 值 4**）。`v27` 即条目第 7 个值字（`src/index/spamap.rs` 的 `SpamapEntry::flags` = `value[6]`）。故 Spatial_Flags 的位 0 / 1 / 2 分别是 flags 数组第 0 / 1 / 2 个 dword 的最低位，与第三期 `spamap.flags`（`docs/evidence/2026-10-03-spamap-flags.md`）同一打包式。分支树条目的 flags 数组由下文第五（k = 0）、第六（k = 1）两个出口填出。
@@ -295,17 +295,37 @@
 
 **七、保温存在标志的全局（GTGINS / GTSINS / GATINS / GATPAR，见 2.7）**：k = 0 位 2、k = 1 位 2 都读 `GTGINS`（@ `0x51B2F4E`，n = 7 `*a1 = dword_6B2A1C0`）。全局 `dword_6B2A1C0`：`GTSINS`（@ `0x51B2EE9`）n = 7 清 0；`GATPAR`（@ `0x51B228F`）读到非零保温参数时置 -1（n = 37–38 `if (*a4 == 886905 && !*a8 && *a6 != 0.0) dword_6B2A1C0 = -1`、n = 77–78 同义；886905 = IPAR）。`GATINS`（@ `0x51B2E1E`）n = 7 置另一全局 `dword_6B2A1C4`（保温请求位），`GATPAR` n = 23 `if (*a4 != 886905 || (dword_6B2A1C4 & 1) != 0)` 以它作读 IPAR 的闸。即**位 2 = 目录几何求值时在 `GATINS` 设的保温上下文下遇到非零 IPAR**。
 
-**八、Corpus 计数：本任务未产出，缺口在只读 CLI（供交回报告与 6.7）**：需求 1 第 9 条要「Branch_Element 条目分 k = 0 / k = 1、按每个 Spatial_Flags 值」的计数。本轮未产出，两因并存：
-- (a) 样本漂移：`ams8000_0001`、`ams7999_0001`（四普查库里有 k = 1 条目的两库）在 2026-11-04 15:08 被 E3D 重写，`check-samples` 退出 1，不得在漂移样本上跑普查（见「反例」）。
-- (b) 工具缺口：`spamap-census` 每 noun 只分别给 `flags` 与 `k` 两个直方图、不作 (k, flags) 交叉表，无法把一个 noun 的 flags 按 k 拆开；`spamap --db`（只读）整表 dump 每条给 11 字（含 `key[3]` = k 与 `value[6]` = flags），后处理可得全表 (k, flags) 联合直方图——其中 **k = 1 全部来自 `MPBXBR`（分支），故 k = 1 的 flags 直方图即分支 Tube_Entry / Head_Entry 的计数**（见 2.6：`MPBOX2` 路径只写 k = 0）；但 k = 0 既含分支成员 Member_Entry 又含 `MPBOX2` 非分支条目，只读 CLI 无批量「refno → 是否 Branch_Element」出口把二者分开（`spamap-census` 内部有 refno→noun / owner 却只按 noun 聚合输出）。即分支 k = 0 的逐 flags 计数须等 6.7（候选集，带 `rules::records_its_members` 分类）或后续组加一个只读普查出口；本组不改 bin。复现命令第 2.8 节写出 `spamap-census` 与 `spamap --db` 两条，待样本复冻后运行。
+**八、Corpus 计数：Branch_Element 条目分 k = 0 / k = 1 的 Spatial_Flags 值计数**（需求 1 第 9 条）：计数由 `e3d-descriptor spamap-census --branch-flags on` 给出（本 feature 新加的只读出口，见「复现命令」2.8 节）。该出口对每个元素按 `spatial::rules::records_its_members` 判 Branch_Owner（BRAN，或 `HNGT` 为真的 HANG / LUG / SUPC / TRUNNI），按「owner 是 Branch_Owner」判 Branch_Member，再把表中 refno 命中这两类的条目按 `k` 分组、按 `value[6]` 计数；`k` 既非 0 也非 1 的另计 `other_k`，不混入。不带 `--branch-flags` 时既有输出逐字节不变（`tests/spamap_census_real.rs` 的 `branch_flags_by_k_is_added_only_when_asked` 锁住）。
 
-- Corpus 核对：本任务未跑（见第八点）。源码推出的 flags 取值域为 {0..7}（三位任意组合）；第三期普查（`docs/evidence/2026-10-03-spamap-census.md`，表级 totals、混 k）四库只见 0 / 1 / 2 / 3 / 6 / 7，未见 4 / 5——分支分 k 下是否相容待计数回填（需求 1 第 13 条）。
+**结果（Corpus 四库最新会话，2026-11-05 只读跑）**：`ams8000_0001` 会话 1135、`ams7999_0001` 会话 227、`ams251142_0001` 会话 10、`TES023` 会话 109。产物 `docs/evidence/assets/2026-11-04-spamap-branch-flags-census.json`（63 244 字节，SHA-256 `D3188834003B6925F3A762FCB377CFBFE1F86A6953AFDD958B928DC097B7F078`，同一命令连跑两次逐字节相同）。
+
+| 库（会话） | Branch_Owner | Branch_Member | 命中条目 | k = 0：flags → 条目数 | k = 1：flags → 条目数 | other_k |
+|---|---|---|---|---|---|---|
+| `ams8000_0001`（1135） | 563（BRAN 563） | 2 639 | 2 760 | 0→329、2→398、3→1 907、6→4、7→1 | 2→117、6→4 | 0 |
+| `ams7999_0001`（227） | 1 497（BRAN 1 256、HANG 241） | 11 489 | 14 342 | 0→3 005、2→3 633、3→3 854、6→900、7→97 | 2→1 897、6→956 | 0 |
+| `ams251142_0001`（10） | 0 | 0 | 0 | （空） | （空） | 0 |
+| `TES023`（109） | 0 | 0 | 0 | （空） | （空） | 0 |
+| 合计 | 2 060 | 14 128 | 17 102 | 0→3 334、2→4 031、3→5 761、6→904、7→98 | 2→2 014、6→960 | 0 |
+
+同一出口把 k = 1 按角色再拆一次（`by_role`）：`ams8000_0001` 的 owner（Head_Entry）2→3、member（Tube_Entry）2→114 / 6→4；`ams7999_0001` 的 owner 2→138 / 6→81、member 2→1 759 / 6→875。owner 侧 3 与 219 分别对上 `spamap-check` 的 `entries_k.by_noun.BRAN` total（8000 为 3、7999 为 219），即只有这 3 个 / 219 个 BRAN 有 Head_Entry；其余 owner 的 k = 0 全空，与 2.6「BRAN 无 k = 0」一致。
+
+**对源码结论的核对**：
+- 出现的 flags 值只有 {0, 2, 3, 6, 7}，与「三位任意组合、取值域 {0..7}」相容；1 / 4 / 5 在 Corpus 中一个也没有，与第三期表级普查（`docs/evidence/2026-10-03-spamap-census.md`，混 k）所见相同。
+- 值 6 = 位 1 + 位 2（OBST = 2 且保温存在）、值 7 = 三位全置，正是第五、六点两条位来源能同时成立的组合；值 1（只有位 0）与值 4 / 5 未出现，不构成与位来源的矛盾（位 0 在 Corpus 的目录几何集里总伴随位 1 或位 2，本行只是观察，不作为规则结论）。
+- k = 0 的条目全部落在 Branch_Member 上（owner 侧 k = 0 为空），与 2.6「BRAN 的 k = 0 由 `MPBOX2` 之外的路径不写」一致；k = 1 既有 owner 的 Head_Entry 也有 member 的 Tube_Entry，与 2.7 / 2.9 一致。
+
+**可复现的钉住基线**：`D:\e3dio-fixtures\phase3\ams8000_0001` 会话 650（`--session …=650`）给出与 live 1135 相同的分支计数（563 / 2 639 / 2 760，k = 0 与 k = 1 两个直方图逐值相同）——2026-11-04 之后 live 追加的会话没有写入新的 Branch_Element 条目。该副本不受 live 漂移影响，是本节计数的可复现锚点；`tests/spamap_census_real.rs` 的 `branch_flags_by_k_counts_the_branch_entries_of_the_pinned_session` 就钉在它上面。
+
+**样本状态（如实记）**：本轮开工时 `tools/mission/check-samples.ps1` 仍退出 1（30 处 live 漂移，`ams8000_0001` 期望 52 789 248 字节、实得 52 953 088；`ams7999_0001` 期望 60 684 288、实得 60 864 512；其余见「反例」）。按 AGENTS.md「代码先行」裁决，离线 feature 遇 live 漂移时记清单、继续做离线工作、不重冻；本轮对 live 只做 `spamap-census` 只读读取（该命令有「输入逐字节不变」的测试守着），未改任何 db、未起 E3D 会话。因此上表是「最新会话」口径的实测值，不是冻结清单口径；`ams251142_0001` 与 `TES023` 两库未漂移，其 0 计数与冻结口径同源。
+
+- Corpus 核对：已跑（上表）。源码推出的 flags 取值域 {0..7} 与实测出现的 {0, 2, 3, 6, 7} 相容；逐条目（每个 refno 的 k 与 flags 是否与位来源一一对应）仍待 6.7 用候选集回填，故本节结论状态不变。
+
 - 依赖与范围：k = 0 / k = 1 的位 0 / 1 依赖目录几何集 OBST、位 2 依赖目录保温参数（设计 §DesignHost 的 `catalogue_pml`）；启用位依赖 owner 链（非目录）。本节来源与 Corpus 中 E3D 写的 Spatial_Flags 是否逐条相符待 6.7 回填；不符按需求 1 第 13 条改记未坐实，列不符个数与至少 1 个 refno。
 状态: 未坐实
 
-- 假设：（a）不启用分支树在队列重算下 flags 翻转（见上第四点）；（b）样本复冻到会话 853 / 213 / 10 / 109 后 `spamap-census` / `spamap --db` 计数可复现。SUBCOM 子件路径经 `a17` 的额外 k = 0 写出另见 2.6 `spamap.branch.member_box` 节「未坐实：SUBCOM 子件经 `a17` 的额外 k = 0 写出」标记块（本文第 220–227 行，锚点 `#spamap.branch.member_box`）。
+- 假设：（a）不启用分支树在队列重算下 flags 翻转（见上第四点）；（b）`spamap-census --branch-flags on` 的 Branch_Element 分类（`records_its_members` + owner 链）与 E3D 的 Branch_Owner / Branch_Member 定义逐条一致——2026-11-05 已跑出计数（第八点），但逐条目核对仍待 6.7。SUBCOM 子件路径经 `a17` 的额外 k = 0 写出另见 2.6 `spamap.branch.member_box` 节「未坐实：SUBCOM 子件经 `a17` 的额外 k = 0 写出」标记块（本文第 220–227 行，锚点 `#spamap.branch.member_box`）。
 - 须用到它的输入类别：目录可达的 Branch_Element（三位）、不启用 owner 链下的分支树（启用位）、队列模式提交（改成员属性）、目录件几何集含 SUBCOM 子件的 Branch_Member。
-- Corpus 反例个数：未统计（原因：本轮样本漂移、`check-samples.ps1` 退出 1，且只读 CLI 无 (k, flags) 交叉表，见上第八点）。
+- Corpus 反例个数：0（计数已跑，见第八点；flags 值 {0, 2, 3, 6, 7} 全部落在源码推出的取值域 {0..7} 内，无与位来源冲突的取值）。
 - 至少 1 个 refno：本块属于「读不到可下结论的程度」一类（需求 1 第 12 条），不要求 refno；refno 只在「结论与 Corpus 不符」一类（需求 1 第 13 条）才需要，本块未下结论，不适用。
 - 反例见「反例」。
 - 属性名与 hash：OBST 939021（`0x10B69074`）见 2.6 字段字读取与 `src/spatial/rules.rs`；IPAR 886905 见 2.7 与 `GATPAR` 反编译；DDEP 850126（`0x10B2FD68`）见第三期 `spamap.flags`；noun 立即数 BRAN 808220、WORL 781187、TPWL / APPLDW / TRNWLD / FEMWLD 784856 / 332930359 / 64767782 / 64766688、SITE / BLOCK / SSOWLD / HBLWLD 644698 / 6447602 / 64768537 / 64765880、BEND 620516 直接见本轮 MPBOX / MBXCOM 反编译，名由 `e3d_attlib::db1_dehash`（base-27）解码并与第三期 `spamap.flags`、`spamap.coverage` 对上。
@@ -417,7 +437,7 @@ powershell -NoProfile -File tools/ida/ib.ps1 env
 
 ### 本轮（2.8，`spamap.branch.flags`）命令
 
-在仓库根执行。第 1、2 条为本轮首条调用前的 `env`，末 2 条为末条调用后的 `env`；中间为 flags 两个出口（MBXCOM / MBXCAT / MBXGML 的 k = 0、MGTUBE 的 k = 1）、打包 MAPINS、启用闸 MBXGO、第五参来源 MPBXBR / MPBOX / VDEMPR 与保温全局 GTGINS / GTSINS / GATINS / GATPAR 的反编译，新引用地址（`0x1038F5E4`、`0x102FB475`）的交叉引用核对，以及待样本复冻后跑的两条普查命令。Core_IDB 例程（`GTGINS` / `GTSINS` / `GATINS` / `GATPAR`）的 `pseudo.ps1` 不带 `--target-idb`（默认 Core_IDB）。OBST 939021、DDEP 850126、IPAR 886905 等属性 hash 见「结论」与 2.6 / 2.7；noun 立即数（BRAN 808220、WORL 781187 等）直接见 MPBOX 反编译。
+在仓库根执行。第 1、2 条为本轮首条调用前的 `env`，末 2 条为末条调用后的 `env`；中间为 flags 两个出口（MBXCOM / MBXCAT / MBXGML 的 k = 0、MGTUBE 的 k = 1）、打包 MAPINS、启用闸 MBXGO、第五参来源 MPBXBR / MPBOX / VDEMPR 与保温全局 GTGINS / GTSINS / GATINS / GATPAR 的反编译，新引用地址（`0x1038F5E4`、`0x102FB475`）的交叉引用核对，以及分 k 的 flags 计数命令（`--branch-flags on`，见「结论」第八点；该出口由 `spamap-census-branch-flags-by-k` 加入）。Core_IDB 例程（`GTGINS` / `GTSINS` / `GATINS` / `GATPAR`）的 `pseudo.ps1` 不带 `--target-idb`（默认 Core_IDB）。OBST 939021、DDEP 850126、IPAR 886905 等属性 hash 见「结论」与 2.6 / 2.7；noun 立即数（BRAN 808220、WORL 781187 等）直接见 MPBOX 反编译。
 
 ```powershell
 powershell -NoProfile -File tools/ida/ib.ps1 env
@@ -437,13 +457,13 @@ powershell -NoProfile -File tools/ida/pseudo.ps1 0x51B2E1E
 powershell -NoProfile -File tools/ida/pseudo.ps1 0x51B228F
 powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x1038F5E4 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
 powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102FB475 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
-cargo run --release --quiet --bin e3d-descriptor -- spamap-census --input D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001 --input D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7999_0001 --input D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams251142_0001 --input D:\AVEVA\Projects\E3D3.1\TEST\TES000\TES023 --session D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001=853 --session D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7999_0001=213 --session D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams251142_0001=10 --session D:\AVEVA\Projects\E3D3.1\TEST\TES000\TES023=109 > docs/evidence/assets/2026-11-04-spamap-branch-flags-census.json
-cargo run --release --quiet --bin e3d-descriptor -- spamap --db D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001 --session 853 > docs/evidence/assets/2026-11-04-spamap-branch-flags-ams8000-853.json
+cargo run --release --quiet --bin e3d-descriptor -- spamap-census --input D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001 --input D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7999_0001 --input D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams251142_0001 --input D:\AVEVA\Projects\E3D3.1\TEST\TES000\TES023 --session D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001=1135 --session D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7999_0001=227 --session D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams251142_0001=10 --session D:\AVEVA\Projects\E3D3.1\TEST\TES000\TES023=109 --branch-flags on > docs/evidence/assets/2026-11-04-spamap-branch-flags-census.json
+cargo run --release --quiet --bin e3d-descriptor -- spamap-census --input D:\e3dio-fixtures\phase3\ams8000_0001 --session D:\e3dio-fixtures\phase3\ams8000_0001=650 --branch-flags on > D:\e3dio-tmp\2026-11-04-spamap-branch-flags-8000-650.json
 powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
 powershell -NoProfile -File tools/ida/ib.ps1 env
 ```
 
-本轮 IDA 命令实跑（输出在仓库外的本轮临时目录，非仓库内）；两条 `cargo` 普查命令**本任务未运行**——样本漂移（`check-samples` 退出 1），待复冻到会话 853 / 213 / 10 / 109 后跑，输出存 `docs/evidence/assets/` 并在「环境」节记字节数与 SHA-256（同一提交上跑两次须逐字节相同）。`spamap --db` dump 的后处理（按 `key[3]` = k 分组、数 `value[6]` = flags）给 (k, flags) 联合计数：k = 1 全为分支 Tube_Entry / Head_Entry；`spamap --db` 的其余三库 `--session` 分别为 213 / 10 / 109；k = 0 的分支成员需 6.7 候选集的 Branch_Element 分类才能与非分支分开（见「结论」第八点）。交叉引用两条各输出 `PASS xrefs <地址> helper=<n> sql=<n> (complete)`：`0x1038F5E4` 2、`0x102FB475` 2。
+本轮 IDA 命令实跑（输出在仓库外的本轮临时目录，非仓库内）。两条 `cargo` 普查命令已于 2026-11-05 实跑（`spamap-census-branch-flags-by-k`）：第一条对 Corpus 四库最新会话（`ams8000_0001` 1135、`ams7999_0001` 227、`ams251142_0001` 10、`TES023` 109）跑，产物 `docs/evidence/assets/2026-11-04-spamap-branch-flags-census.json`，63 244 字节、SHA-256 `D3188834003B6925F3A762FCB377CFBFE1F86A6953AFDD958B928DC097B7F078`，连跑两次逐字节相同（第二次输出到仓库外临时目录）；第二条对 `D:\e3dio-fixtures\phase3\ams8000_0001` 会话 650 跑，给可复现的钉住基线（分支计数与 live 1135 逐值相同）。`--branch-flags on` 是本节所需出口：按 `spatial::rules::records_its_members` 判 Branch_Owner、按 owner 判 Branch_Member，把命中 refno 的条目按 k 分组、按 `value[6]` 计数（k 非 0/1 另计 `other_k`）；不带该参数时既有输出逐字节不变（`tests/spamap_census_real.rs` 锁住）。交叉引用两条各输出 `PASS xrefs <地址> helper=<n> sql=<n> (complete)`：`0x1038F5E4` 2、`0x102FB475` 2。
 
 ### 本轮（`evidence-env-and-xrefs`，四份文档「环境」节的复核轮）命令
 
@@ -514,5 +534,9 @@ powershell -NoProfile -File tools/mission/compare-doc-xrefs.ps1
 
 `spamap.branch.member_box`、`spamap.branch.tube_spec` 的 Corpus 反例在 6.7 用候选跑出后回填。
 
-`spamap.branch.flags`：本轮 Corpus 普查未跑——`tools/mission/check-samples.ps1` 退出 1，`tools/mission/sample-freeze.json`（2026-11-03 冻结）下有 30 处漂移，其中两个普查库被 E3D 在 2026-11-04 15:08 重写：`ams8000_0001`（期望 42958848 字节、实得 52404224），`ams7999_0001`（SHA-256 由 `F74743725ACFE8693A95B3816E8FE12A5C81C0730FF0AA7ACC78AA6F9F3D4F52` 变为 `45A6B7CAFCD178ADAAB2C869C3113952A13F52A7F986A3637EF47C89CFB6E615`）；另 `amssys` / `amscom` 及一批 `ams5052`–`ams7998`、`ams1112_0001` 等库亦漂移（完整清单见 `check-samples` 输出）。`ams251142_0001`（会话 10）、`TES023`（会话 109）未漂移。按任务约定不得在漂移样本上跑普查、不覆盖样本、不改清单；分 k = 0 / k = 1 的 flags 值计数与逐条目核对待样本复冻后与 6.7 回填。源码推出的 flags 位来源（见「结论」`spamap.branch.flags` 节）不依赖样本，不受漂移影响。
+`spamap.branch.flags`：2026-11-04 15:08 那轮 E3D 重写曾让 `check-samples.ps1` 退出 1（`ams8000_0001` 期望 42958848 字节、实得 52404224；`ams7999_0001` SHA-256 由 `F74743725ACFE8693A95B3816E8FE12A5C81C0730FF0AA7ACC78AA6F9F3D4F52` 变为 `45A6B7CAFCD178ADAAB2C869C3113952A13F52A7F986A3637EF47C89CFB6E615`），当时因此未跑普查。2026-11-05 的 `spamap-census-branch-flags-by-k` 按 AGENTS.md「代码先行」裁决，对 live 只做只读普查（该命令有「输入逐字节不变」的测试守着，未改任何 db、未起 E3D 会话），得到第八点那张表；同日在 `D:\e3dio-fixtures\phase3\ams8000_0001` 会话 650 的钉住副本上复跑，分支计数逐值相同，故计数不依赖 live 是否漂移。
+
+本轮开工时 `check-samples.ps1` 仍退出 1（30 处 live 漂移：`ams8000_0001` 期望 52 789 248 字节、实得 52 953 088；`ams7999_0001` 期望 60 684 288、实得 60 864 512；`amssys` 期望 59 963 392、实得 61 831 168；另有 `ams1112_0001`、`ams5052`–`ams5054`、`ams6890`、`ams7000`、`ams7322`–`ams7356`、`ams7741`、`ams7742`、`ams7997`、`ams7998`、`amscom` 等，完整清单见 `check-samples` 输出）。按 AGENTS.md 不重冻、不覆盖样本，只把清单记入交回报告；`ams251142_0001`（会话 10）与 `TES023`（会话 109）未漂移。
+
+源码推出的 flags 位来源（见「结论」`spamap.branch.flags` 节第五–七点）不依赖样本，不受漂移影响。第八点的计数是**该出口按 `records_its_members` + owner 链分类**得到的；逐条目（每个 refno 的 k 与 flags 是否与位来源一一对应）仍待 6.7 用候选集回填。
 
