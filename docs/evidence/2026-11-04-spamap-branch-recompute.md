@@ -447,11 +447,17 @@ powershell -NoProfile -File tools/ida/ib.ps1 env
 
 **用户测试第 1 轮发现**（VAL-EVID-002 synthesis）：上面这次核对只比了「结论」节的地址，漏了只出现在「复现命令」节、正文叙述但未落入「结论」节判定、或只以 `end_ea` 范围边界出现的地址（例如 `walk.md` 2.3 轮 `funcs` 范围查询带出的 3 个脚本地址、本文的 `sub_102FD8C2`/`sub_102FEE44`，见上「本轮（`evidence-user-testing-fixes-round1`，补 MBXGO 与 `sub_102FEE44` 的 xref 行）」）。下面改为对**全文**核对，见下「一次性机械核对（VAL-EVID-002，全文版）」。
 
-### 一次性机械核对（VAL-EVID-002，全文版，`evidence-user-testing-fixes-round1`）
+### 一次性机械核对（VAL-EVID-002，全文版，`evidence-user-testing-fixes-round1` 起；`evidence-user-testing-fixes-round2` 改用入库脚本）
 
-核对范围从「结论」节扩到**全文**：对每份文档，取该文档「环境」节之外全部内容（标题、正文、结论、反例、复现命令等）出现的每个 `sub_XXXXXXXX` 名与「名字 @ \`0x...\`」记法（同上，跳过「指令」「调用」「调用点」「跳板」开头的裸地址标注）抓地址集合，与该文档「环境」节内出现的全部 `0x` 十六进制 token（含表格单元格「`` | `0x...` | `名字` | ... ``」与条目列表「`` - `0x...`（名字）N ``」这类不带 `@` 的记法）求差集。核对命令：`powershell -NoProfile -File D:\e3dio-tmp\compare_xrefs_fulltext.ps1`（mission 临时目录的一次性比对脚本，不入库，不是 IDA 取证命令，故不放进上面的代码块；复跑时按本节描述的两套正则重写等价脚本即可）。
+核对范围从「结论」节扩到**全文**：对每份文档，取该文档「环境」节之外全部内容（标题、正文、结论、反例、复现命令等）出现的每个 `sub_XXXXXXXX` 名与「名字 @ \`0x...\`」记法（同上，跳过「指令」「调用」「调用点」「跳板」开头的裸地址标注）抓地址集合，与该文档「环境」节内出现的全部 `0x` 十六进制 token（含表格单元格「`` | `0x...` | `名字` | ... ``」与条目列表「`` - `0x...`（名字）N ``」这类不带 `@` 的记法）求差集。两侧都按**地址值**归一：`sub_` 前缀的符号名与 `0x` 前缀的地址只要数值相同，即视为同一个地址。核对脚本已入库（`evidence-user-testing-fixes-round2`）：
 
-本轮对四份文档运行的结果（差集均为空）：`walk.md` 全文地址 38 / 环境地址 55 / 缺记录 0；`member.md` 全文地址 26 / 环境地址 44 / 缺记录 0；`tube.md` 全文地址 30 / 环境地址 52 / 缺记录 0；`recompute.md` 全文地址 17 / 环境地址 28 / 缺记录 0。核对前先补齐了 `walk.md`「环境」节「本轮（`evidence-user-testing-fixes-round1`，补 3 个脚本地址的 xref 行）」与本文对应新轮（MBXGO、`sub_102FEE44`）的 `check_xrefs.ps1` 结果行，这两处补齐前差集非空。
+```powershell
+powershell -NoProfile -File tools/mission/compare-doc-xrefs.ps1
+```
+
+不带参数时依次核对四份 Phase_4_Evidence_Doc，也可传文档路径。每份输出一行 `body=` / `environment=` / `missing=` 计数；差集非空时逐条列出 `MISSING 0x...` 并退出 1，差集为空退出 0。
+
+本轮（`evidence-user-testing-fixes-round2`）对四份文档运行的结果（差集均为空）：`walk.md` 全文地址 39 / 环境地址 57 / 缺记录 0；`member.md` 全文地址 27 / 环境地址 44 / 缺记录 0；`tube.md` 全文地址 32 / 环境地址 52 / 缺记录 0；`recompute.md` 全文地址 17 / 环境地址 29 / 缺记录 0。计数与上一轮（38 / 26 / 30 / 17）的差别来自 `walk.md` `atta_break` 节改写新增的常数地址与环境节既有的 `sub_` 写法被一并归一，差集仍为空。
 
 ## 反例
 
