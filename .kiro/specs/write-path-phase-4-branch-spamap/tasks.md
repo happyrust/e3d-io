@@ -573,6 +573,23 @@
 | 读侧 | `tests/spamap_census_real.rs:37` 只 `fs::copy` 单个库（`copy_source(AMS251142)`）进自己的临时输入目录；其余读侧测试直接读 live 样本，不复制 |
 | `ams7999_0001` 的钉板 | 只加进 `snapshot.ps1` 的清单，**本次未执行钉板**：钉它会给 `phase3` 增加第 6 个文件，与 574 文件的冻结清单不符。实际钉板随 1.2 重录金样时一并做（`snapshot.ps1` 不带 `-Refresh` 只补缺的那个，不会重钉 `ams8000_0001` 的 34 177 024 字节） |
 
+### ams7999_0001 钉板（1.2 收尾，feature `pin-ams7999-into-phase3`）
+
+| 项 | 实测 |
+|---|---|
+| 开工漂移守卫 | `tools/mission/check-samples.ps1`（全量）退出 1：30 处漂移，**全在 live `ams000`**（`ams1112_0001` 长度 +90 112、`ams5052_0001`…`ams7742_0001` 的 SHA256、`ams7999_0001` 60 684 288→60 999 680 B、`ams8000_0001` 52 789 248→53 116 928 B、`amssys` 59 963 392→62 803 968 B、`amscom`），`phase3` 5 个文件零差异。按 AGENTS.md 2026-11-05「代码先行」裁决，漂移只记 handoff，不重冻 live、不跑门禁，继续做离线钉板 |
+| 写穿源 | `aios-database.exe` 仍在跑：PID 8284（`D:\work\plant-code\old\gen-model\target\debug\aios-database.exe serve --watch-dbnum 7997,7998,8000`）、PID 70056（`D:\work\plant-code\accept-clean\gen-model` 树，`--watch-dbnum 1112,6003,7009,7321,7324,7326,7327,7329,7330,7331,7332,7333,7350,7352,7353,7354,7356,7997,7999,8000`）。按用户裁决**未结束**，只记录 |
+| `snapshot.ps1` 清单 | 已是 5 个（含 `ams7999_0001`），脚本无需改动 |
+| 钉板命令 | `pwsh -NoProfile -File tools\golden\snapshot.ps1`（**不带 `-Refresh`**）：只输出 `[snapshot] pinned ams7999_0001` 一行，其余四个未重钉 |
+| 新钉文件 | `D:\e3dio-fixtures\phase3\ams7999_0001`，60 999 680 B，SHA-256 `F5EFB619FBDD362B1BE1C3ADB43217BBFBD8C1D3ADC12BB7B6436D9ABE7FE40F`，`installed_last_write=2026-11-06 17:58:01`。取自 live 时 live 已从 213 会话追加到 230 |
+| 其余四个快照文件 | 哈希与钉板前逐字相同：`ams8000_0001` `CD926F69…` 34 177 024、`ams5100_0001` `E333695C…` 169 984、`ams251142_0001` `57F5076B…` 305 152、`TES023` `CDB87F44…` 288 768 |
+| `MANIFEST.tsv` | `snapshot.ps1` 按清单顺序整份重写，703 B → 873 B（新增 `ams7999_0001` 行），SHA-256 `5E1489AD48120CC2E4CED3ECC69CC789CA3D97E4C9DFB3251658D377210B6914` |
+| 样本清单 | `tools/mission/sample-freeze.json` 与 mission 目录 `sample-freeze.json` 同步更新：新增 `phase3\ams7999_0001` 一条、`phase3\MANIFEST.tsv` 一条改为新长度/哈希/mtime、`count` 574 → 575。`recorded_at` 仍 `2026-11-05T05:51:06.3402944+08:00`，`roots` 与 `errors` 未动——这是补缺，不是重冻 |
+| 钉后守卫 | `check-samples.ps1`（全量）仍退出 1，但差异集合与开工时**逐条相同**的 30 处 live 漂移；`phase3` 无任何 `MISSING`/`SIZE`/`SHA256`/`MTIME`/`EXTRA` 行，汇总为 `expected 575 files: ams000 452, TES000 117, phase3 6`，无 `UNPINNED` notice |
+| 钉后读数（`tests/spamap_branch_codec_real.rs`，`--nocapture`） | 4 passed / 0 failed。`ams7999_0001` 现在读 `D:\e3dio-fixtures\phase3\ams7999_0001`（不再是 live 路径）：**1497 trees、12 986 elements、219 k = 1 on disk**，与钉板前从 live 读到的 1497 / 219 一致；corpus total 2623 trees / 19 390 elements / 225 k = 1 亦与钉前相同。说明钉住的是完整副本，不是 watcher 半写状态 |
+| 全量 `cargo test` | 隔离目录 `D:\Rust\target-phase4`：**950 passed / 0 failed / 35 ignored / skip_messages 3**，150 个 `test result` 段、含 `Doc-tests e3d_io` 汇总行，与读侧当前实测一致，未恶化 |
+| 首次全量测试的失败 | 第一次全量测试（默认并发）在编译段就崩：`warning: could not load dep-graph … 页面文件太小，无法完成操作 (os error 1455)` 之后是 688 条 `only metadata stub found for rlib dependency`。不是代码问题——同时有 6 个别的项目的 `cargo build`/`cargo test` 在跑，页面文件被挤干，增量缓存被截断。处理：清空 `D:\Rust\target-phase4\debug\incremental`，以 `CARGO_INCREMENTAL=0 -j 4` 重跑，一次通过 |
+| 本节不做 | 未重冻 live 574 条基准；未改 `ams8000_0001` 等已有快照文件；未动 `ib_tmp.txt`；未暂存 `tasks.md` 的既有未暂存改动；未跑真 E3D 门禁（本 feature 属离线） |
 ### 规则坐实状态总表（第 2、7 组）
 
 | 规则名 | 取证任务 | 坐实任务 | 状态 | Evidence_Doc 节 | 提交 | Corpus 一致数 / 总数 | 备注 |

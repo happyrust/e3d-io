@@ -5,7 +5,7 @@
     "D:\\AVEVA\\Projects\\E3D3.1\\TEST\\TES000",
     "D:\\e3dio-fixtures\\phase3"
   ],
-  "count": 574,
+  "count": 575,
   "errors": [],
   "files": [
     {
@@ -3435,6 +3435,12 @@
       "last_write": "2022-07-01T21:25:34.0000000+08:00"
     },
     {
+      "path": "D:\\e3dio-fixtures\\phase3\\ams7999_0001",
+      "size": 60999680,
+      "sha256": "F5EFB619FBDD362B1BE1C3ADB43217BBFBD8C1D3ADC12BB7B6436D9ABE7FE40F",
+      "last_write": "2026-11-06T17:58:01.2337314+08:00"
+    },
+    {
       "path": "D:\\e3dio-fixtures\\phase3\\ams8000_0001",
       "size": 34177024,
       "sha256": "CD926F697CC831633406463BD24C95D5A4D03397C4F114E101855A3C2C9F844A",
@@ -3442,9 +3448,9 @@
     },
     {
       "path": "D:\\e3dio-fixtures\\phase3\\MANIFEST.tsv",
-      "size": 703,
-      "sha256": "1C3EB96E27DE231EAFD3BEEFCE06146215B18786B1ACE301CA6C1CE9E08AD180",
-      "last_write": "2026-11-01T19:59:05.9345277+08:00"
+      "size": 873,
+      "sha256": "5E1489AD48120CC2E4CED3ECC69CC789CA3D97E4C9DFB3251658D377210B6914",
+      "last_write": "2026-11-06T19:13:55.9349898+08:00"
     },
     {
       "path": "D:\\e3dio-fixtures\\phase3\\TES023",
