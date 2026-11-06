@@ -171,10 +171,10 @@
     - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 5. R2 Branch_Codec、成员框与覆盖（需求 3）
-  - [ ] 5.1 实现 `SpamapCodec::encode_box`（`src/spatial/codec.rs`）
+  - [x] 5.1 实现 `SpamapCodec::encode_box`（`src/spatial/codec.rs`）
     - 给定 refno、k、毫米框与 flags，走 `spamap.rounding` → `word_sign` → `short_axis` → `zero_extent` → `bucket` → `key0`，不经 `entries_k` 与 `flags` 规则；越界返回 `OutOfRange`
     - _Requirements: 3.5_
-  - [ ] 5.2 写 `encode_box` proptest（扩充 `tests/spamap_codec_props.rs`）
+  - [x] 5.2 写 `encode_box` proptest（扩充 `tests/spamap_codec_props.rs`）
     - 坐标含各轴边界附近与越界、最短轴并列、最短轴 extent 为 0；与第三期 `SpamapCodec::encode` 对同一框的条目逐字对照
     - **第三期 Property 7: `encode_box` 与第三期编码一致**
     - 冠以「第三期」以与第三期自己的 Property 7（覆盖对账）区分；本项比对第三期 `SpamapCodec::encode` 对同一框编出的条目
