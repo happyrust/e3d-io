@@ -187,4 +187,20 @@ impl SpatialState for ReadState {
                 _ => None,
             })
     }
+
+    fn explicit_value(&self, refno: RefNo, hash: u32) -> Option<DescriptorValue> {
+        let mut engine = self.engine.borrow_mut();
+        let view = engine.find_element(refno).ok().flatten()?;
+        let mut parsed =
+            crate::record::element::ParsedElement::parse_as(&view.raw_bytes, engine.text_format())
+                .ok()?;
+        engine.resolve_hunks(&mut parsed).ok()?;
+        // The first entry for the hash, exactly as
+        // `UdaDefinition::stored_value` picks it off the same stream.
+        parsed
+            .explicit_attributes
+            .iter()
+            .find(|attribute| attribute.hash == hash)
+            .map(|attribute| crate::uda_catalog::explicit_value(&attribute.value))
+    }
 }

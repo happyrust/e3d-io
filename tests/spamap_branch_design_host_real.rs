@@ -12,6 +12,13 @@
 //! write-side corpus uses — so this is a real catalogue of real elements, not
 //! a fixture shaped to agree. Nothing here copies the database: both sides read
 //! it read-only.
+//!
+//! A UDA key is the one channel `SpatialState::attr` cannot answer: it decodes
+//! the noun template's rows, and `UKEY` / `OLDKEY` are not rows. So the walk
+//! over `ams8000_0001` never reaches a catalogue formula that names a UDA, and
+//! the last test below asks the question on the database that has one — the
+//! E3D 2.1 sample's `/HRTUBE1-BOXI`, whose `PXLE` is `( :HXYsize[2 ] )` and
+//! whose expected 600 / 675 come from `tests/uda_dictionary_dbset_real.rs`.
 
 mod common;
 
@@ -323,6 +330,337 @@ fn the_state_host_answers_every_attribute_of_a_real_session_like_db_element() {
     assert!(
         stored > 0,
         "no attribute read as a number: the walk proves nothing"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The UDA channel: a catalogue formula whose operand is a Dictionary key.
+//
+// `SpatialState::attr` decodes the noun template's rows, so a `UKEY` /
+// `OLDKEY` has no row and `uda_by_key` through `attr` answered `Ok(None)` for
+// every UDA. The database that has such a formula is the E3D 2.1 sample's
+// CADC HVAC catalogue (`/HRTUBE1-BOXI`), whose `PXLE` / `PZLE` are
+// `( :HXYsize[2 ] )` and whose expected 600 / 675 are the numbers
+// `tests/uda_dictionary_dbset_real.rs` already pins on `DbElement`.
+// ---------------------------------------------------------------------------
+
+const HVAC_BINARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d210/binaries");
+/// The design database the HVAC branches live in: `/-CCV-S-2-L-1405` is
+/// `RefNo 24381/59287`, i.e. dbno 7997.
+const HVAC_AMS7997: &str = r"D:\AVEVA\Projects\E3D2.1\AvevaMarineSample\ams000\ams7997_0001";
+/// `*CNPESTD/DICT`: the project's own Dictionary, `/HXYsize` UKEY `0x2652AB52`.
+const HVAC_AMS5100: &str = r"D:\AVEVA\Projects\E3D2.1\AvevaMarineSample\ams000\ams5100_0001";
+/// `AvevaCatalogue` Dictionary, `/UDA/HVAC/HXYsize` UKEY `0x2C00D576`
+/// (OLDKEY `0x17EF4B61`) — the key the catalogue program stores.
+const HVAC_ACP7006: &str = r"D:\AVEVA\Projects\E3D2.1\AvevaCatalogue\acp000\acp7006_0001";
+/// The CADC HVAC catalogue holding `/HRTUBE1-BOXI`.
+const HVAC_ACP7002: &str = r"D:\AVEVA\Projects\E3D2.1\AvevaCatalogue\acp000\acp7002_0001";
+/// `/-CCV-S-2-L-1405`, E3D `Q :HXYsize` = `675 600`.
+const HVAC_BRAN_1405: RefNo = RefNo::new(24_381, 59_287);
+/// The key the catalogue program stores, and the one the BRAN stores under.
+const HVAC_ACP_OLD_KEY: u32 = 0x17EF_4B61;
+const HVAC_AMS_KEY: u32 = 0x2652_AB52;
+const HVAC_BOXI_DBNO: u32 = 7002;
+
+fn hvac_binaries() -> &'static Path {
+    Path::new(HVAC_BINARIES)
+}
+
+fn hvac_pin(file: &str, db_type: &str) -> DbFilePin {
+    DbFilePin {
+        file: PathBuf::from(file),
+        template: hvac_binaries().join(format!("{}vir.dat", db_type[..3].to_lowercase())),
+        db_type: Some(db_type.to_string()),
+        sesno: None,
+    }
+}
+
+/// `/ALL`'s two Dictionaries that declare `HXYsize`, merged in MDB order: the
+/// project's own first, exactly as `tests/uda_dictionary_dbset_real.rs` pins it
+/// (E3D's `Q :HXYsize` answers `675 600`).
+fn hvac_dictionaries() -> e3d_io::uda_catalog::UdaCatalog {
+    let attlib =
+        AttlibData::parse_file(hvac_binaries().join("attlib.dat")).expect("the 2.1 attlib parses");
+    let dicvir = hvac_binaries().join("dicvir.dat");
+    let mut merged = e3d_io::uda_catalog::UdaCatalog::read(HVAC_AMS5100, &dicvir, &attlib)
+        .expect("read ams5100");
+    merged.merge_in_order(
+        e3d_io::uda_catalog::UdaCatalog::read(HVAC_ACP7006, &dicvir, &attlib)
+            .expect("read acp7006"),
+    );
+    merged
+}
+
+/// Property 3 on a formula that names a UDA: `StateDesignHost` over the design
+/// database's own session answers what `DbElement` answers, so the catalogue
+/// component's `PXLE` / `PZLE` come out 600 / 675 through both sides rather
+/// than resolving on one and staying unresolved on the other.
+///
+/// The design side is the BRAN `/-CCV-S-2-L-1405`; the value it carries is
+/// stored under `ams5100`'s key while the program names `acp7006`'s `OLDKEY`,
+/// which is the case `DbParamEnv::uda_number`'s same-name fallback exists for.
+#[test]
+fn a_formula_that_names_a_uda_answers_the_same_through_both_design_sides() {
+    let attlib_file = hvac_binaries().join("attlib.dat");
+    let dicvir_file = hvac_binaries().join("dicvir.dat");
+    let catvir_file = hvac_binaries().join("catvir.dat");
+    let desvir_file = hvac_binaries().join("desvir.dat");
+    let fixtures = [
+        HVAC_AMS7997,
+        HVAC_AMS5100,
+        HVAC_ACP7006,
+        HVAC_ACP7002,
+        attlib_file.to_str().expect("utf-8 path"),
+        dicvir_file.to_str().expect("utf-8 path"),
+        catvir_file.to_str().expect("utf-8 path"),
+        desvir_file.to_str().expect("utf-8 path"),
+    ];
+    if common::missing(&fixtures) {
+        return;
+    }
+    let catalog = Arc::new(hvac_dictionaries());
+    let set = DbSet::with_attlib_file(&attlib_file)
+        .expect("the 2.1 attlib parses")
+        .with_uda_catalog(Arc::clone(&catalog));
+    set.add_db(hvac_pin(HVAC_AMS7997, "DESI"))
+        .expect("ams7997 opens");
+    set.add_db(hvac_pin(HVAC_AMS5100, "DICT"))
+        .expect("ams5100 opens");
+    set.add_db(hvac_pin(HVAC_ACP7006, "DICT"))
+        .expect("acp7006 opens");
+    set.add_db(hvac_pin(HVAC_ACP7002, "CATA"))
+        .expect("acp7002 opens");
+    let set = Arc::new(set);
+    let boxi = set
+        .find_named(HVAC_BOXI_DBNO, "/HRTUBE1-BOXI")
+        .expect("scan acp7002 names")
+        .into_iter()
+        .map(|refno| set.element(refno))
+        .next()
+        .expect("/HRTUBE1-BOXI exists");
+    let bran = set.element(HVAC_BRAN_1405);
+
+    // The state side: the design database's own session, read through
+    // `ReadState`, over the same BRAN.
+    let state = ReadState::open(
+        HVAC_AMS7997,
+        e3d_io::session::SessionSelector::Latest,
+        AttlibData::parse_file(&attlib_file).expect("the 2.1 attlib parses"),
+        TemplateProvider::open(&desvir_file, Some(DESIGN_TEMPLATE_TYPE)).expect("2.1 desvir opens"),
+    )
+    .expect("open the design database");
+    let templates = RefCell::new(
+        TemplateProvider::open(&desvir_file, Some(DESIGN_TEMPLATE_TYPE)).expect("2.1 desvir opens"),
+    );
+
+    // The UDA itself, read the two ways. This is the channel the state side
+    // had no route to: `attr` has no row for either UDA key.
+    use e3d_io::spatial::branch::design_host::DesignHost;
+    let state_bran = StateDesignHost::new(&state, HVAC_BRAN_1405, Some(&templates), Some(&catalog));
+    let sizes = Some(e3d_io::record::descriptor::DescriptorValue::RealArray(
+        vec![675.0, 600.0],
+    ));
+    // The BRAN stores its `675 600` under the *project's* Dictionary key, so
+    // the CADC definition's key (current and old) finds nothing on this
+    // element — the same `None` `uda_dictionary_dbset_real` pins, and the
+    // reason `uda_number` falls through to the same-named definition.
+    assert_eq!(
+        bran.uda_by_key(HVAC_ACP_OLD_KEY).expect("the key is known"),
+        None,
+        "the DbElement side: nothing stored under the CADC key"
+    );
+    assert_eq!(
+        state_bran
+            .uda_by_key(HVAC_ACP_OLD_KEY)
+            .expect("the key is known"),
+        None,
+        "the state side agrees, and it agrees on the *value* not just the shape"
+    );
+    assert_eq!(
+        bran.uda_by_key(HVAC_AMS_KEY).expect("the key is known"),
+        sizes,
+        "the DbElement side reads the value stored under ams5100's key"
+    );
+    assert_eq!(
+        state_bran
+            .uda_by_key(HVAC_AMS_KEY)
+            .expect("the key is known"),
+        sizes,
+        "the state side has to read the same explicit-stream entry"
+    );
+    // Neither key is a template row, so `attr` has nothing for either: the
+    // read above cannot be passing through the template channel.
+    assert_eq!(state.attr(HVAC_BRAN_1405, HVAC_ACP_OLD_KEY).unwrap(), None);
+    assert_eq!(state.attr(HVAC_BRAN_1405, HVAC_AMS_KEY).unwrap(), None);
+
+    // Both environments, same catalogue component.
+    let db_env = DbElementParamEnv::new(Some(bran.clone()), Some(boxi.clone()));
+    let state_env = DbElementParamEnv::with_design_host(
+        Some(Box::new(StateDesignHost::new(
+            &state,
+            HVAC_BRAN_1405,
+            Some(&templates),
+            Some(&catalog),
+        ))),
+        Some(boxi.clone()),
+    );
+    for (name, expected) in [("PXLE", 600.0), ("PZLE", 675.0)] {
+        // The formula lives on the catalogue component, so both sides ask the
+        // *same* element the same question; only the environment's design side
+        // differs. That is the pair `BranchGeometry::param_env` builds.
+        let from_element = boxi.get_number(name, &db_env).expect("PXLE is declared");
+        let from_state = boxi.get_number(name, &state_env).expect("PXLE is declared");
+        assert_eq!(
+            number_tag(&from_element),
+            number_tag(&from_state),
+            "{name}: {from_element:?} / {from_state:?}"
+        );
+        assert_eq!(
+            from_element,
+            AttributeNumber::Evaluated {
+                value: expected,
+                form: e3d_io::record::catalogue_eval::ExpressionForm::Pml,
+            },
+            "{name}: the DbElement side is the number E3D reports"
+        );
+        assert_eq!(from_state, from_element, "{name}: the two sides agree");
+    }
+
+    // A state with no Dictionary cannot name the key, so both sides must be
+    // Unevaluable *and* print the same text — the key, not a guessed name.
+    // That text is what `BranchGeometryError::Unevaluable` carries.
+    let bare_set = DbSet::with_attlib_file(&attlib_file).expect("the 2.1 attlib parses");
+    bare_set
+        .add_db(hvac_pin(HVAC_AMS7997, "DESI"))
+        .expect("ams7997 opens");
+    bare_set
+        .add_db(hvac_pin(HVAC_ACP7002, "CATA"))
+        .expect("acp7002 opens");
+    let bare_set = Arc::new(bare_set);
+    let bare_boxi = bare_set.element(boxi.refno());
+    let bare_bran = bare_set.element(HVAC_BRAN_1405);
+    let bare_env = DbElementParamEnv::new(Some(bare_bran), Some(bare_boxi.clone()));
+    let bare_state_env = DbElementParamEnv::with_design_host(
+        Some(Box::new(StateDesignHost::new(
+            &state,
+            HVAC_BRAN_1405,
+            Some(&templates),
+            None,
+        ))),
+        Some(bare_boxi.clone()),
+    );
+    let bare_from_element = bare_boxi
+        .get_number("PXLE", &bare_env)
+        .expect("PXLE is declared");
+    let bare_from_state = bare_boxi
+        .get_number("PXLE", &bare_state_env)
+        .expect("PXLE is declared");
+    assert_eq!(
+        number_tag(&bare_from_element),
+        number_tag(&bare_from_state),
+        "no Dictionary: {bare_from_element:?} / {bare_from_state:?}"
+    );
+    assert_eq!(
+        bare_from_state,
+        AttributeNumber::Unresolved {
+            form: e3d_io::record::catalogue_eval::ExpressionForm::Pml,
+            text: Some(format!("( :0x{HVAC_ACP_OLD_KEY:08X}[2 ] )")),
+        }
+    );
+}
+
+/// The same formula asked of the design side that *carries* it: `PXLE` sits on
+/// `/HRTUBE1-BOXI` itself, so making the BOXI the design element puts the
+/// unresolved branch of `StateDesignHost::number` on the path.
+///
+/// The text it reports is what `BranchGeometryError::Unevaluable` carries, and
+/// `DbElement::get_number` fills that field with
+/// `catalogue_pml::render_with_dictionary(words, dictionary)`. A `StateDesignHost`
+/// that renders without its Dictionary prints `:0x17EF4B61` where `DbElement`
+/// prints `:HXYsize` — the same element, the same formula, two different
+/// error texts.
+#[test]
+fn an_unresolved_uda_formula_reports_the_same_text_on_both_design_sides() {
+    let attlib_file = hvac_binaries().join("attlib.dat");
+    let dicvir_file = hvac_binaries().join("dicvir.dat");
+    let catvir_file = hvac_binaries().join("catvir.dat");
+    let fixtures = [
+        HVAC_AMS5100,
+        HVAC_ACP7006,
+        HVAC_ACP7002,
+        attlib_file.to_str().expect("utf-8 path"),
+        dicvir_file.to_str().expect("utf-8 path"),
+        catvir_file.to_str().expect("utf-8 path"),
+    ];
+    if common::missing(&fixtures) {
+        return;
+    }
+    let catalog = Arc::new(hvac_dictionaries());
+    let set = DbSet::with_attlib_file(&attlib_file)
+        .expect("the 2.1 attlib parses")
+        .with_uda_catalog(Arc::clone(&catalog));
+    set.add_db(hvac_pin(HVAC_AMS5100, "DICT"))
+        .expect("ams5100 opens");
+    set.add_db(hvac_pin(HVAC_ACP7006, "DICT"))
+        .expect("acp7006 opens");
+    set.add_db(hvac_pin(HVAC_ACP7002, "CATA"))
+        .expect("acp7002 opens");
+    let set = Arc::new(set);
+    let boxi = set
+        .find_named(HVAC_BOXI_DBNO, "/HRTUBE1-BOXI")
+        .expect("scan acp7002 names")
+        .into_iter()
+        .map(|refno| set.element(refno))
+        .next()
+        .expect("/HRTUBE1-BOXI exists");
+
+    // The same element, read through a state, with the CATA template pack.
+    let cata_type = e3d_attlib::db1_hash("CATA");
+    let state = ReadState::open(
+        HVAC_ACP7002,
+        e3d_io::session::SessionSelector::Latest,
+        AttlibData::parse_file(&attlib_file).expect("the 2.1 attlib parses"),
+        TemplateProvider::open(&catvir_file, Some(cata_type)).expect("catvir opens"),
+    )
+    .expect("open the catalogue database");
+    let templates =
+        RefCell::new(TemplateProvider::open(&catvir_file, Some(cata_type)).expect("catvir opens"));
+
+    // The BOXI is its own design side here, so nothing carries an `HXYsize`
+    // for it: the formula cannot resolve on either side.
+    let db_env = DbElementParamEnv::new(Some(boxi.clone()), Some(boxi.clone()));
+    let state_env = DbElementParamEnv::with_design_host(
+        Some(Box::new(StateDesignHost::new(
+            &state,
+            boxi.refno(),
+            Some(&templates),
+            Some(&catalog),
+        ))),
+        Some(boxi.clone()),
+    );
+    let from_element = boxi.get_number("PXLE", &db_env).expect("PXLE is declared");
+    use e3d_io::spatial::branch::design_host::DesignHost;
+    let from_state = StateDesignHost::new(&state, boxi.refno(), Some(&templates), Some(&catalog))
+        .number("PXLE", &state_env)
+        .expect("PXLE is declared");
+
+    assert_eq!(
+        from_element,
+        AttributeNumber::Unresolved {
+            form: e3d_io::record::catalogue_eval::ExpressionForm::Pml,
+            text: Some("( :HXYsize[2 ] )".into()),
+        },
+        "the DbElement side names the UDA through its Dictionary"
+    );
+    assert_eq!(
+        number_tag(&from_element),
+        number_tag(&from_state),
+        "{}: {from_element:?} / {from_state:?}",
+        boxi.refno()
+    );
+    assert_eq!(
+        from_state, from_element,
+        "the state side has to print the same text, not the bare key"
     );
 }
 

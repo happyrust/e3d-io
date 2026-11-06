@@ -400,7 +400,14 @@ impl UdaCatalog {
     }
 }
 
-fn explicit_value(value: &ExplicitValue) -> DescriptorValue {
+/// A stored explicit value as the descriptor value `Q` prints.
+///
+/// Deliberately not `engine::explicit_value_to_descriptor_value`: a UDA has no
+/// attlib row and no template descriptor, so there is no storage type to
+/// disambiguate a word or an angle with. `DbElement::uda_by_key` reads through
+/// here, and a `SpatialState` that answers UDA keys must produce the same
+/// value for the same stored bytes (requirement 2.4, Property 3).
+pub(crate) fn explicit_value(value: &ExplicitValue) -> DescriptorValue {
     match value {
         ExplicitValue::Integer(value) => DescriptorValue::Int(*value),
         ExplicitValue::Real(value) => DescriptorValue::Real(*value),

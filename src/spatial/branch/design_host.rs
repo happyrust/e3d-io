@@ -35,7 +35,7 @@ use crate::record::template::TemplateProvider;
 use crate::record::{catalogue_expr, catalogue_pml};
 use crate::refno::RefNo;
 use crate::spatial::SpatialState;
-use crate::uda_catalog::UdaCatalog;
+use crate::uda_catalog::{UdaCatalog, UdaDefaultResolution};
 
 /// The design-side element, as the catalogue evaluator asks about it.
 ///
@@ -236,7 +236,10 @@ impl<'d, 's: 'd> DesignHost<'d> for StateDesignHost<'s> {
                     },
                     None => AttributeNumber::Unresolved {
                         form: ExpressionForm::Pml,
-                        text: catalogue_pml::render(&words),
+                        // The text `DbElement::get_number` puts here, which is
+                        // what `Unevaluable` reports: a UDA key prints by name
+                        // when the Dictionary knows it.
+                        text: catalogue_pml::render_with_dictionary(&words, self.uda),
                     },
                 });
             }
@@ -322,18 +325,21 @@ impl<'d, 's: 'd> DesignHost<'d> for StateDesignHost<'s> {
         }
         // The value sits in the explicit stream under the current key, and
         // under the old key on elements written before the dictionary moved
-        // it; both are plain attribute hashes here.
+        // it. Neither is a row any noun template declares, so `state.attr`
+        // answers `None` for both: read the stream the way
+        // `DbElement::uda_by_key` reads `parsed.explicit_attributes`.
         for key in [definition.key, definition.old_key.unwrap_or(definition.key)] {
-            let value = self
-                .state
-                .attr(self.refno, key)
-                .map_err(|_| uda_error(format!("attribute {key:#x} could not be decoded")))?;
-            match value {
+            match self.state.explicit_value(self.refno, key) {
                 Some(DescriptorValue::Unset) | None => continue,
                 Some(value) => return Ok(Some(value)),
             }
         }
-        Ok(None)
+        // Nothing persisted: the type-checked Dictionary default answers, which
+        // is what `UdaDefinition::value_for` gives `DbElement::uda_by_key`.
+        Ok(match definition.resolve_default() {
+            UdaDefaultResolution::Value(value) => Some(value),
+            UdaDefaultResolution::Unset | UdaDefaultResolution::Invalid { .. } => None,
+        })
     }
 
     fn reference(&self, name: &str) -> Result<Option<RefNo>, DbElementError> {
@@ -390,15 +396,22 @@ fn attribute_name(hash: u32) -> String {
 mod tests {
     use super::*;
     use crate::spatial::UndecodableAttr;
+    use crate::uda_catalog::UdaDefinition;
     use std::collections::HashMap;
 
     /// One element, entirely in memory: the shape the adapter has to read is
     /// the state's, and a state is four methods wide.
+    ///
+    /// `attrs` is what [`SpatialState::attr`] answers — the template's rows —
+    /// and `uda` is what [`SpatialState::explicit_value`] answers. They are
+    /// kept apart on purpose: a real `ReadState` has no row for a UDA key, and
+    /// a fixture that answered one through `attr` would hide that.
     struct One {
         noun: u32,
         owner: Option<RefNo>,
         members: Vec<RefNo>,
         attrs: HashMap<u32, DescriptorValue>,
+        uda: HashMap<u32, DescriptorValue>,
     }
 
     impl SpatialState for One {
@@ -423,6 +436,11 @@ mod tests {
                 DescriptorValue::IntArray(words) => Some(words.clone()),
                 _ => None,
             }
+        }
+        /// The stored UDA values this element carries, keyed by `UKEY` /
+        /// `OLDKEY` — a row `attr` has none for, exactly like the real states.
+        fn explicit_value(&self, _refno: RefNo, hash: u32) -> Option<DescriptorValue> {
+            self.uda.get(&hash).cloned()
         }
     }
 
@@ -460,6 +478,7 @@ mod tests {
                 hash("PXLE").wrapping_neg(),
                 DescriptorValue::IntArray(ten_plus_twenty()),
             )]),
+            uda: HashMap::new(),
         };
         let host = StateDesignHost::new(&state, refno, None, None);
         let env = crate::record::catalogue_eval::MapParamEnv::new();
@@ -488,6 +507,7 @@ mod tests {
             owner: Some(RefNo::new(1, 1)),
             members: vec![RefNo::new(1, 4)],
             attrs: HashMap::from([(hash("HEIG"), DescriptorValue::Real(1500.0))]),
+            uda: HashMap::new(),
         };
         let host = StateDesignHost::new(&state, refno, None, None);
         assert_eq!(
@@ -519,6 +539,7 @@ mod tests {
                 (hash("SPRE"), DescriptorValue::RefNo(target)),
                 (hash("CREF"), DescriptorValue::RefNo(RefNo::new(0, 0))),
             ]),
+            uda: HashMap::new(),
         };
         let host = StateDesignHost::new(&state, refno, None, None);
         assert_eq!(host.reference("SPRE").expect("SPRE reads"), Some(target));
@@ -534,9 +555,150 @@ mod tests {
             owner: None,
             members: Vec::new(),
             attrs: HashMap::new(),
+            uda: HashMap::new(),
         };
         let host = StateDesignHost::new(&state, RefNo::new(1, 6), None, None);
         assert!(host.attribute_names().is_err());
         assert!(host.has_attribute("ISPE").is_err());
+    }
+
+    /// `:HXYsize`'s key in the CADC catalogue's Dictionary (`acp7006`), the
+    /// word `/HRTUBE1-BOXI.PXLE` stores.
+    const HXYSIZE_KEY: u32 = 0x17EF_4B61;
+    const HXYSIZE_OLD_KEY: u32 = 0x2652_AB52;
+
+    fn hxysize_definition() -> UdaDefinition {
+        UdaDefinition {
+            refno: RefNo::new(15_198, 55),
+            owner: RefNo::new(15_198, 0),
+            key: HXYSIZE_KEY,
+            old_key: Some(HXYSIZE_OLD_KEY),
+            element_name: "/UDA/HVAC/HXYsize".into(),
+            name: "HXYsize".into(),
+            dynamic_name: false,
+            is_pseudo: false,
+            value_type_hash: e3d_attlib::db1_hash("REALAR"),
+            value_type: Some("REALAR".into()),
+            length: 2,
+            applicable_nouns: vec![hash("FTUB")],
+            default_is_defined: false,
+            default_type: None,
+            default_mode: 0,
+            default_text: None,
+            default_real: None,
+            default_location: None,
+            default_attribute: None,
+            default_expression: None,
+        }
+    }
+
+    /// `( :HXYsize[2 ] )`: push 2, then the attribute named by the key with
+    /// its subscript off the stack.
+    fn hxysize_subscript_two() -> Vec<i32> {
+        let mut program = vec![0, 1];
+        program.extend_from_slice(&number(2));
+        program.extend_from_slice(&[106, 2, HXYSIZE_KEY as i32, -1, -1, 0, 1601, 1701]);
+        program[0] = program.len() as i32;
+        program
+    }
+
+    /// A UDA key is not a row any noun template declares, so `state.attr` has
+    /// none for it. The adapter has to read the explicit stream instead —
+    /// `state.explicit_value` — the way `DbElement::uda_by_key` reads
+    /// `parsed.explicit_attributes`; a read through `attr` answers `None` for
+    /// every UDA and leaves the catalogue formula unresolved.
+    #[test]
+    fn a_uda_key_is_read_from_the_explicit_stream_not_from_the_template_rows() {
+        let refno = RefNo::new(1, 7);
+        let stored = DescriptorValue::RealArray(vec![675.0, 600.0]);
+        let state = One {
+            noun: hash("FTUB"),
+            owner: None,
+            members: Vec::new(),
+            attrs: HashMap::new(),
+            uda: HashMap::from([(HXYSIZE_KEY, stored.clone())]),
+        };
+        let catalog = UdaCatalog::from_definitions(vec![hxysize_definition()]);
+        let host = StateDesignHost::new(&state, refno, None, Some(&catalog));
+        assert_eq!(
+            host.uda_by_key(HXYSIZE_KEY).expect("the key is known"),
+            Some(stored.clone())
+        );
+        // `by_key` resolves the `OLDKEY` to the same definition, and the
+        // definition reads the value under either key — the same answer
+        // `DbElement::uda_by_key` gives (`value_for` tries both).
+        assert_eq!(
+            host.uda_by_key(HXYSIZE_OLD_KEY).expect("OLDKEY is known"),
+            Some(stored)
+        );
+        // And the template row channel really has nothing for either key, so
+        // the assertion above cannot be passing through it.
+        assert_eq!(state.attr(refno, HXYSIZE_KEY).unwrap(), None);
+        assert_eq!(state.attr(refno, HXYSIZE_OLD_KEY).unwrap(), None);
+    }
+
+    /// Nothing persisted: the type-checked Dictionary default answers, which is
+    /// what `UdaDefinition::value_for` gives `DbElement::uda_by_key`.
+    #[test]
+    fn an_unset_uda_falls_back_to_its_dictionary_default() {
+        let mut definition = hxysize_definition();
+        // `resolve_default` types the default by `UTYP`, exactly as the
+        // Dictionary states it: a `REAL` default on a `REAL` definition.
+        definition.value_type = Some("REAL".into());
+        definition.default_text = Some("0.5".into());
+        definition.default_type = Some("REAL".into());
+        let catalog = UdaCatalog::from_definitions(vec![definition]);
+        let state = One {
+            noun: hash("FTUB"),
+            owner: None,
+            members: Vec::new(),
+            attrs: HashMap::new(),
+            uda: HashMap::new(),
+        };
+        let host = StateDesignHost::new(&state, RefNo::new(1, 8), None, Some(&catalog));
+        assert_eq!(
+            host.uda_by_key(HXYSIZE_KEY).expect("the key is known"),
+            Some(DescriptorValue::Real(0.5))
+        );
+    }
+
+    /// The text an unresolved formula reports is the text `DbElement` puts in
+    /// the same field, and `Unevaluable` is that text: a UDA key prints by
+    /// name when the Dictionary knows it.
+    #[test]
+    fn an_unresolved_formula_names_its_uda_the_way_db_element_does() {
+        let refno = RefNo::new(1, 9);
+        let state = One {
+            noun: hash("FTUB"),
+            owner: None,
+            members: Vec::new(),
+            attrs: HashMap::from([(
+                hash("PXLE").wrapping_neg(),
+                DescriptorValue::IntArray(hxysize_subscript_two()),
+            )]),
+            uda: HashMap::new(),
+        };
+        let catalog = UdaCatalog::from_definitions(vec![hxysize_definition()]);
+        let env = crate::record::catalogue_eval::MapParamEnv::new();
+        let with_dictionary = StateDesignHost::new(&state, refno, None, Some(&catalog));
+        assert_eq!(
+            with_dictionary
+                .number("PXLE", &env)
+                .expect("PXLE is declared"),
+            AttributeNumber::Unresolved {
+                form: ExpressionForm::Pml,
+                text: Some("( :HXYsize[2 ] )".into()),
+            }
+        );
+        // Without a Dictionary the same formula prints its key — which is the
+        // text `DbElement` gives when its pool carries no Dictionary either.
+        let without = StateDesignHost::new(&state, refno, None, None);
+        assert_eq!(
+            without.number("PXLE", &env).expect("PXLE is declared"),
+            AttributeNumber::Unresolved {
+                form: ExpressionForm::Pml,
+                text: Some(format!("( :0x{HXYSIZE_KEY:08X}[2 ] )")),
+            }
+        );
     }
 }
