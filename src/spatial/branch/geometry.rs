@@ -304,6 +304,26 @@ impl<'r> BranchGeometry<'r> {
         })
     }
 
+    /// An element's world origin, or why it has none.
+    ///
+    /// `MBXPOI` turns a member's world origin into a point box (requirement
+    /// 3.1), so `Branch_Codec` needs the origin without needing a rule: this is
+    /// the composer alone, and a chain that does not reach a WORL is `None`
+    /// rather than a guessed origin.
+    pub(crate) fn world_origin(
+        &self,
+        state: &dyn SpatialState,
+        element: RefNo,
+    ) -> Result<Option<[f64; 3]>, BranchGeometryError> {
+        match self.composer.world_frame(state, element)? {
+            FrameOutcome::Frame(frame) => Ok(Some(frame.origin_mm)),
+            FrameOutcome::NeedsUnconfirmed(pending) => {
+                Err(BranchGeometryError::NeedsUnconfirmed(pending))
+            }
+            FrameOutcome::NoWorld => Ok(None),
+        }
+    }
+
     /// The member's world frame, by the phase-3 composer.
     fn member_frame(
         &self,

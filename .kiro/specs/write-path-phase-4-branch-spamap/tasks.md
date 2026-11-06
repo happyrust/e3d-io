@@ -179,23 +179,23 @@
     - **第三期 Property 7: `encode_box` 与第三期编码一致**
     - 冠以「第三期」以与第三期自己的 Property 7（覆盖对账）区分；本项比对第三期 `SpamapCodec::encode` 对同一框编出的条目
     - **Validates: Requirements 3.5**
-  - [ ] 5.3 写分支规则候选：`src/spatial/candidates.rs`
+  - [x] 5.3 写分支规则候选：`src/spatial/candidates.rs`
     - 按第 2 组各节的假设为 walk、member_box、tube_spec、tube_box、tube_condition、connect、atta_break、flags、hngt_variants 写候选，每个候选注释写明所作假设与对应文档节；不覆盖的情形返回 `None`
     - 只经 `RuleSet::candidates(&CandidatePick)` 接入（改 `src/core_rules.rs` 的 `candidates()`），`confirmed()` 不可达
     - _Requirements: 3.8_
-  - [ ] 5.4 实现成员 k = 0 框：`src/spatial/branch/member_box.rs`
+  - [x] 5.4 实现成员 k = 0 框：`src/spatial/branch/member_box.rs`
     - `BUILT_IN_MEMBER_CASES: &[MemberCase] = &[]`（D1 唯一落点，坐实前为空）、`MemberBox` 五态、`member_box(rules, inputs, given)`
     - 判定顺序：可用调用方给值 → `MBXPOI` 点框（`spamap.branch.member_box` 坐实后启用，世界原点由 `ChainComposer` 求）→ `BUILT_IN_MEMBER_CASES` → `NeedsCaller`；所需规则 `Pending` 时 `NeedsUnconfirmed`
     - _Requirements: 3.1, 3.6, 7.3, 7.11, 7.12_
-  - [ ] 5.5 写 `member_box` 判定顺序单测（`member_box.rs` 模块内）
+  - [x] 5.5 写 `member_box` 判定顺序单测（`member_box.rs` 模块内）
     - 给值优先于自算；不可用给值落回自算或 `NeedsCaller`；Branch_Owner 上的给值不进入判定
     - _Requirements: 3.1, 7.3, 7.11, 7.12_
-  - [ ] 5.6 实现 Branch_Codec：`src/spatial/branch/codec.rs`
+  - [x] 5.6 实现 Branch_Codec：`src/spatial/branch/codec.rs`
     - `BranchCodec::encode_tree(state, owner, given)` → `BranchEncoded { owner, order, elements }`；内部 `facts`（调 Branch_Geometry_Reader `segments_partial` 与 `member_box`，得 `ElementFacts`）与纯函数 `assemble`（定出每元素每 k 的 `KDisposition`，再调 `encode_box`）
     - 每个成员恰一条 k = 0（框取到与否都写；「框无效」写法未坐实时 `NeedsUnconfirmed([spamap.branch.member_box])`）；成员 k = 1 段成立写、否则 `Remove`；Branch_Owner 只有 k = 1，成立写、否则 `Remove`，从不产生 k = 0；成员表为空时只判 Head_Entry
     - 目录不可达：该元素与用到它 P_Point 的相邻元素为 `MissingInput(Catalogue(..))`，其余照常；`MemberBoxNeeded`；candidates 下给出 `relied_on`，confirmed 下 `NeedsUnconfirmed(规则名)`，从不给出只含部分 k 的结果
     - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 3.8, 3.9, 3.11_
-  - [ ] 5.7 写 `assemble` 性质测试（`codec.rs` 模块内，不读库文件，256 例）
+  - [x] 5.7 写 `assemble` 性质测试（`codec.rs` 模块内，不读库文件，256 例）
     - **Property 6: Branch_Entries 的条数与 k**
     - **Validates: Requirements 3.1, 3.2, 3.3, 3.11**
     - **Property 8: Branch_Codec 结果三分**
@@ -205,7 +205,7 @@
   - [ ] 5.8 实现 `coverage_with_branches`（`src/spatial/rules.rs`）
     - `coverage_by_imap` 签名不改；非 Branch_Owner 用其答案；Branch_Owner 在 `spamap.branch.tube_condition` 坐实后答「Head_Entry 成立」，未坐实时答 `None`
     - _Requirements: 3.7, 4.5_
-  - [ ] 5.9 写 Branch_Codec Corpus 核对与固定样例：`tests/spamap_branch_codec_real.rs`
+  - [x] 5.9 写 Branch_Codec Corpus 核对与固定样例：`tests/spamap_branch_codec_real.rs`
     - Corpus 各库最新会话（`ams8000_0001` 853、`ams7999_0001` 213、`ams251142_0001` 10、`TES023` 109）与 SPAMAP_Baseline（会话 640）全量遍历 E3D_Authored_Element、目录可达的 Branch_Element；反例只按第三期需求 4 第 17 条剔除；坐实前用 candidates 跑、只作取证数据
     - 固定样例：Phase_4_Evidence_Doc 选定的会话 640 `ams8000_0001` 有 Head_Entry 的 BRAN，期望条目写入文档；不符时报第一条不同条目的键与成员 refno
     - **Property 10: Branch_Codec 与盘上逐字相同**

@@ -538,6 +538,10 @@ pub mod candidate {
     use super::{Axis, EntryBoxes, RefNo, SpatialState, UndecodableAttr};
     use crate::record::descriptor::DescriptorValue;
     use crate::spatial::aabb::{Link, WorldFrame};
+    use crate::spatial::branch::{
+        BranchAttrs, EntryKind, MemberGeometry, MemberInputs, PPoint, SegmentEnds, SegmentFacts,
+        SegmentFailure, SpecInputs, TubeSpec, WalkPlan,
+    };
 
     /// `spamap.rounding`: one axis' millimetre range as 0.1 mm integers.
     pub type Rounding = fn(min_mm: f64, max_mm: f64) -> (i64, i64);
@@ -616,6 +620,47 @@ pub mod candidate {
     /// `aabb.arithmetic`: how a value of the computation is held — as it is
     /// for double precision, through `f32` for single.
     pub type Arithmetic = fn(value: f64) -> f64;
+
+    // --- spamap.branch.* -----------------------------------------------------------
+    //
+    // The branch rules of `write-path-phase-4`. Each takes only the value types
+    // of `src/spatial/branch/` and `&dyn SpatialState`, so nothing here depends
+    // on `src/write/`. `None` means "this candidate does not cover the case",
+    // which counts as the rule pending.
+
+    /// `spamap.branch.walk`: the processing order and the head points an empty
+    /// member list leaves.
+    pub type BranchWalk =
+        fn(owner: RefNo, state: &dyn SpatialState) -> Result<Option<WalkPlan>, UndecodableAttr>;
+
+    /// `spamap.branch.member_box`: a member's k = 0 box, or the member's world
+    /// origin when the box is a point box.
+    pub type BranchMemberBox = fn(member: &MemberInputs<'_>) -> Option<MemberGeometry>;
+
+    /// `spamap.branch.tube_spec`: the type, diameter and flags of a tube spec.
+    pub type BranchTubeSpec = fn(spec: &SpecInputs<'_>) -> Option<TubeSpec>;
+
+    /// `spamap.branch.tube_box`: a k = 1 entry's box in millimetres from the
+    /// segment ends and the spec.
+    pub type BranchTubeBox = fn(segment: &SegmentEnds, spec: &TubeSpec) -> Option<[f64; 6]>;
+
+    /// `spamap.branch.connect`: whether two P points connect.
+    pub type BranchConnect = fn(previous: &PPoint, this: &PPoint) -> Option<bool>;
+
+    /// `spamap.branch.atta_break`: whether an ATTA is a break point.
+    pub type BranchAttaBreak =
+        fn(atta: RefNo, state: &dyn SpatialState) -> Result<Option<bool>, UndecodableAttr>;
+
+    /// `spamap.branch.tube_condition`: whether a segment holds.
+    pub type BranchTubeCondition = fn(facts: &SegmentFacts) -> Option<Result<(), SegmentFailure>>;
+
+    /// `spamap.branch.flags`: an entry's Spatial_Flags.
+    pub type BranchFlags =
+        fn(kind: EntryKind, member: Option<&MemberGeometry>, spec: Option<&TubeSpec>) -> Option<u32>;
+
+    /// `spamap.branch.hngt_variants`: the spec attributes of a Branch_Owner
+    /// noun.
+    pub type BranchHngtVariants = fn(noun: u32) -> Option<BranchAttrs>;
 }
 
 /// `spamap.table_shape`.
@@ -1017,6 +1062,30 @@ pub enum BranchHngtVariants {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BranchQueue {}
 
+// The branch implementation types are empty until each rule is confirmed, so
+// these matches have no arm and cannot be reached. They exist so a walk can
+// take a branch slot the way it takes any other (`Walk::take`), which is what
+// keeps `relied_on` and the pending list one mechanism for every rule.
+macro_rules! branch_candidate_impl {
+    ($confirmed:ty, $candidate:ty) => {
+        impl Implementation<$candidate> for $confirmed {
+            fn function(&self) -> $candidate {
+                match *self {}
+            }
+        }
+    };
+}
+
+branch_candidate_impl!(BranchWalk, candidate::BranchWalk);
+branch_candidate_impl!(BranchMemberBox, candidate::BranchMemberBox);
+branch_candidate_impl!(BranchTubeSpec, candidate::BranchTubeSpec);
+branch_candidate_impl!(BranchTubeBox, candidate::BranchTubeBox);
+branch_candidate_impl!(BranchTubeCondition, candidate::BranchTubeCondition);
+branch_candidate_impl!(BranchConnect, candidate::BranchConnect);
+branch_candidate_impl!(BranchAttaBreak, candidate::BranchAttaBreak);
+branch_candidate_impl!(BranchFlags, candidate::BranchFlags);
+branch_candidate_impl!(BranchHngtVariants, candidate::BranchHngtVariants);
+
 /// `spamap.branch.recompute`: which change recomputes which entry kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BranchRecompute {}
@@ -1056,18 +1125,17 @@ pub struct RuleSet {
     pub(crate) bucket_persist: Slot<BucketPersist>,
     // The branch rules of `write-path-phase-4`. Each starts `Pending`; a
     // confirmed one fills its slot in `CONFIRMED` in the same commit that
-    // adds a variant to its implementation type. Their candidates need the
-    // value types of `src/spatial/branch/`, so the slots carry no candidate
-    // type yet.
-    pub(crate) branch_walk: Slot<BranchWalk>,
-    pub(crate) branch_member_box: Slot<BranchMemberBox>,
-    pub(crate) branch_tube_spec: Slot<BranchTubeSpec>,
-    pub(crate) branch_tube_box: Slot<BranchTubeBox>,
-    pub(crate) branch_tube_condition: Slot<BranchTubeCondition>,
-    pub(crate) branch_connect: Slot<BranchConnect>,
-    pub(crate) branch_atta_break: Slot<BranchAttaBreak>,
-    pub(crate) branch_flags: Slot<BranchFlags>,
-    pub(crate) branch_hngt_variants: Slot<BranchHngtVariants>,
+    // adds a variant to its implementation type. The nine with candidates
+    // carry one; `queue` and `recompute` have confirmed forms only.
+    pub(crate) branch_walk: Slot<BranchWalk, candidate::BranchWalk>,
+    pub(crate) branch_member_box: Slot<BranchMemberBox, candidate::BranchMemberBox>,
+    pub(crate) branch_tube_spec: Slot<BranchTubeSpec, candidate::BranchTubeSpec>,
+    pub(crate) branch_tube_box: Slot<BranchTubeBox, candidate::BranchTubeBox>,
+    pub(crate) branch_tube_condition: Slot<BranchTubeCondition, candidate::BranchTubeCondition>,
+    pub(crate) branch_connect: Slot<BranchConnect, candidate::BranchConnect>,
+    pub(crate) branch_atta_break: Slot<BranchAttaBreak, candidate::BranchAttaBreak>,
+    pub(crate) branch_flags: Slot<BranchFlags, candidate::BranchFlags>,
+    pub(crate) branch_hngt_variants: Slot<BranchHngtVariants, candidate::BranchHngtVariants>,
     pub(crate) branch_queue: Slot<BranchQueue>,
     pub(crate) branch_recompute: Slot<BranchRecompute>,
 }
@@ -1258,6 +1326,15 @@ impl RuleSet {
             members,
             degenerate,
             arithmetic,
+            branch_walk,
+            branch_member_box,
+            branch_tube_spec,
+            branch_tube_box,
+            branch_tube_condition,
+            branch_connect,
+            branch_atta_break,
+            branch_flags,
+            branch_hngt_variants,
         } = *pick;
         fill(&mut set.rounding, rounding);
         fill(&mut set.word_sign, word_sign);
@@ -1277,6 +1354,15 @@ impl RuleSet {
         fill(&mut set.members, members);
         fill(&mut set.degenerate, degenerate);
         fill(&mut set.arithmetic, arithmetic);
+        fill(&mut set.branch_walk, branch_walk);
+        fill(&mut set.branch_member_box, branch_member_box);
+        fill(&mut set.branch_tube_spec, branch_tube_spec);
+        fill(&mut set.branch_tube_box, branch_tube_box);
+        fill(&mut set.branch_tube_condition, branch_tube_condition);
+        fill(&mut set.branch_connect, branch_connect);
+        fill(&mut set.branch_atta_break, branch_atta_break);
+        fill(&mut set.branch_flags, branch_flags);
+        fill(&mut set.branch_hngt_variants, branch_hngt_variants);
         set
     }
 
@@ -1353,6 +1439,17 @@ pub struct CandidatePick {
     pub members: Option<candidate::Members>,
     pub degenerate: Option<candidate::Degenerate>,
     pub arithmetic: Option<candidate::Arithmetic>,
+    // The branch rules of `write-path-phase-4`. `queue` and `recompute` have
+    // no candidate, so they are absent here.
+    pub branch_walk: Option<candidate::BranchWalk>,
+    pub branch_member_box: Option<candidate::BranchMemberBox>,
+    pub branch_tube_spec: Option<candidate::BranchTubeSpec>,
+    pub branch_tube_box: Option<candidate::BranchTubeBox>,
+    pub branch_tube_condition: Option<candidate::BranchTubeCondition>,
+    pub branch_connect: Option<candidate::BranchConnect>,
+    pub branch_atta_break: Option<candidate::BranchAttaBreak>,
+    pub branch_flags: Option<candidate::BranchFlags>,
+    pub branch_hngt_variants: Option<candidate::BranchHngtVariants>,
 }
 
 /// Whether a change makes E3D_Core recompute an element's entries.

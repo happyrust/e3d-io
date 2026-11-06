@@ -41,6 +41,15 @@ pub fn pick() -> CandidatePick {
         members: Some(super::rules::imap_3_into_imap_5),
         degenerate: Some(super::rules::degenerate_below_half),
         arithmetic: Some(super::rules::double_precision),
+        branch_walk: Some(walk_tail_first_then_the_head),
+        branch_member_box: Some(member_box_from_catalogue),
+        branch_tube_spec: Some(tube_spec_from_the_catalogue),
+        branch_tube_box: Some(tube_box_by_the_two_routines),
+        branch_tube_condition: Some(segment_holds_by_the_conjunction),
+        branch_connect: Some(connects_by_limpoks_quantities),
+        branch_atta_break: Some(atta_breaks_by_its_spkbrk),
+        branch_flags: Some(flags_by_the_three_bits),
+        branch_hngt_variants: Some(hngt_attributes_by_owner_noun),
     }
 }
 
@@ -294,6 +303,236 @@ pub fn zero_as_half_a_millimetre(size_mm: f64) -> Option<f64> {
 /// a cylinder of no height. Misses the two TES023 CYLI above.
 pub fn size_as_its_magnitude(size_mm: f64) -> Option<f64> {
     Some(size_mm.abs())
+}
+
+// --- spamap.branch.walk -------------------------------------------------------------
+
+/// The members from the last to the first, then the owner; an owner with no
+/// members leaves exactly its own head (`docs/evidence/2026-11-04-spamap-branch-walk.md`,
+/// `spamap.branch.walk`, points 6 and 7). The order is structure, not a rule,
+/// so this candidate reads only the member list.
+pub fn walk_tail_first_then_the_head(
+    owner: RefNo,
+    state: &dyn SpatialState,
+) -> Result<Option<super::branch::WalkPlan>, UndecodableAttr> {
+    let Some(members) = state.members(owner) else { return Ok(None) };
+    let mut order: Vec<(RefNo, super::branch::EntryKind)> = members
+        .into_iter()
+        .rev()
+        .map(|member| (member, super::branch::EntryKind::Tube))
+        .collect();
+    order.push((owner, super::branch::EntryKind::Head));
+    Ok(Some(super::branch::WalkPlan { order }))
+}
+
+// --- spamap.branch.member_box -------------------------------------------------------
+
+/// `MBXPOI`'s point box: the member's world origin with no extension. The
+/// catalogue box (`MBXCOM`'s `GMRE` / `GMSE` primitives through `MBXCAT`) needs
+/// catalogue geometry and is not closed form, so this candidate covers only the
+/// invalid-box case (`spamap.branch.member_box`, "闭式可算与须目录几何集（D1）").
+pub fn member_box_from_catalogue(inputs: &super::branch::MemberInputs<'_>) -> Option<super::branch::MemberGeometry> {
+    inputs.origin_mm.map(super::branch::MemberGeometry::Point)
+}
+
+// --- spamap.branch.tube_spec --------------------------------------------------------
+
+/// The type, diameter and flags `MGTUBE` reads: `GTYP` off the geometry
+/// primitive for the type, the largest `PDIA` for the diameter, and the three
+/// logicals `OBST` / insulation pack into the flags
+/// (`spamap.branch.tube_spec`, and `spamap.branch.flags` for the bits).
+///
+/// The catalogue walk this needs is `MBXCOM`'s, which the reader already owns;
+/// this candidate reads the spec element's own `GTYP` and `PDIA` when the
+/// spec's geometry set holds them, and answers `None` otherwise.
+pub fn tube_spec_from_the_catalogue(inputs: &super::branch::SpecInputs<'_>) -> Option<super::branch::TubeSpec> {
+    let spec = inputs.spec;
+    let type_word = match inputs.state.attr(spec, db1_hash("GTYP")).ok().flatten()? {
+        DescriptorValue::Word { raw, .. } => raw,
+        DescriptorValue::Int(value) => value as u32,
+        _ => return None,
+    };
+    let diameter_mm = match inputs.state.attr(spec, db1_hash("PDIA")).ok().flatten()? {
+        DescriptorValue::Real(value) => value,
+        DescriptorValue::RealArray(values) => *values.first()?,
+        _ => return None,
+    };
+    let obst = match inputs.state.attr(spec, db1_hash("OBST")).ok().flatten() {
+        Some(DescriptorValue::Word { raw, .. }) => raw,
+        Some(DescriptorValue::Int(value)) => value as u32,
+        _ => 0,
+    };
+    // Bits 0 and 1 are OBST's two values; bit 2 needs the insulation context,
+    // which this candidate does not read.
+    let flags = match obst {
+        1 => 1,
+        2 => 2,
+        _ => 0,
+    };
+    Some(super::branch::TubeSpec { spec, type_word, diameter_mm, flags })
+}
+
+// --- spamap.branch.tube_box ---------------------------------------------------------
+
+/// The two box routines (`spamap.branch.tube_box`): a TUBE's box is the union
+/// of its two end circles' projections, half-extent `radius · √(1 − u_i²)` per
+/// world axis; anything else is the oriented box about the segment's midpoint
+/// with half-lengths `(diameter, length, second section) / 2`.
+pub fn tube_box_by_the_two_routines(
+    segment: &super::branch::SegmentEnds,
+    spec: &super::branch::TubeSpec,
+) -> Option<[f64; 6]> {
+    let [first, second] = segment.ends_mm;
+    let delta = [second[0] - first[0], second[1] - first[1], second[2] - first[2]];
+    let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+    if length <= 0.0 || !length.is_finite() {
+        return None;
+    }
+    if spec.type_word == 631_901 {
+        // MBXCIR: per world axis, the circle's projection about each centre.
+        let axis = [delta[0] / length, delta[1] / length, delta[2] / length];
+        let radius = spec.diameter_mm.abs() / 2.0;
+        let mut aabb = [0.0; 6];
+        for i in 0..3 {
+            let reach = radius * (1.0 - axis[i] * axis[i]).max(0.0).sqrt();
+            let (low, high) = if first[i] <= second[i] { (first[i], second[i]) } else { (second[i], first[i]) };
+            aabb[i] = low - reach;
+            aabb[i + 3] = high + reach;
+        }
+        Some(aabb)
+    } else {
+        // MBXDUC: an oriented box about the midpoint. Without the second
+        // section size this candidate cannot size it, so it does not cover
+        // the case.
+        None
+    }
+}
+
+// --- spamap.branch.tube_condition ---------------------------------------------------
+
+/// The member conjunction: a tube component, both ends read, at least 1 mm²
+/// apart, connected, and a spec; the head conjunction is the same without the
+/// tube-component term (`spamap.branch.tube_condition`). Connectivity is the
+/// `spamap.branch.connect` candidate's, so this one judges only what the facts
+/// carry.
+pub fn segment_holds_by_the_conjunction(
+    facts: &super::branch::SegmentFacts,
+) -> Option<Result<(), super::branch::SegmentFailure>> {
+    let Some(ends) = facts.ends_mm else {
+        return Some(Err(super::branch::SegmentFailure::EndMissing));
+    };
+    if facts.kind == super::branch::EntryKind::Tube && !facts.tube_component {
+        return Some(Err(super::branch::SegmentFailure::NotTubeComponent));
+    }
+    let delta = [ends[1][0] - ends[0][0], ends[1][1] - ends[0][1], ends[1][2] - ends[0][2]];
+    let distance2 = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+    if distance2 < 1.0 {
+        return Some(Err(super::branch::SegmentFailure::TooShort { distance2_mm2: distance2 }));
+    }
+    if !facts.has_spec {
+        return Some(Err(super::branch::SegmentFailure::NoSpec));
+    }
+    Some(Ok(()))
+}
+
+// --- spamap.branch.connect ----------------------------------------------------------
+
+/// `LIMPOK`'s six quantities: a nominal-bore match, a normalisable segment,
+/// two direction sines below 0.001, two perpendicular offsets below 1 mm, the
+/// two ends facing each other, and a valid spec
+/// (`docs/evidence/2026-11-04-spamap-branch-tube.md`, `spamap.branch.connect`).
+///
+/// The spec and the run-time tolerances are not in a `PPoint`, so this
+/// candidate covers only the geometric half: a segment of non-zero length whose
+/// two directions are within the default tolerance of it and face each other.
+pub fn connects_by_limpoks_quantities(previous: &super::branch::PPoint, this: &super::branch::PPoint) -> Option<bool> {
+    let segment = [
+        previous.position_mm[0] - this.position_mm[0],
+        previous.position_mm[1] - this.position_mm[1],
+        previous.position_mm[2] - this.position_mm[2],
+    ];
+    let length = (segment[0] * segment[0] + segment[1] * segment[1] + segment[2] * segment[2]).sqrt();
+    if length <= 0.0 || !length.is_finite() {
+        return Some(false);
+    }
+    let unit = [segment[0] / length, segment[1] / length, segment[2] / length];
+    let cross_length = |direction: [f64; 3]| {
+        let cross = [
+            unit[1] * direction[2] - unit[2] * direction[1],
+            unit[2] * direction[0] - unit[0] * direction[2],
+            unit[0] * direction[1] - unit[1] * direction[0],
+        ];
+        (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt()
+    };
+    let dot = |direction: [f64; 3]| unit[0] * direction[0] + unit[1] * direction[1] + unit[2] * direction[2];
+    const ANGLE_TOLERANCE: f64 = 0.001;
+    const DISTANCE_TOLERANCE_MM: f64 = 1.0;
+    let s1 = cross_length(this.direction);
+    let s2 = cross_length(previous.direction);
+    let p1 = dot(this.direction);
+    let p2 = dot(previous.direction);
+    Some(
+        s1 < ANGLE_TOLERANCE
+            && s2 < ANGLE_TOLERANCE
+            && s1 * length < DISTANCE_TOLERANCE_MM
+            && s2 * length < DISTANCE_TOLERANCE_MM
+            && p1 >= 0.0
+            && p2 <= 0.0,
+    )
+}
+
+// --- spamap.branch.atta_break -------------------------------------------------------
+
+/// An ATTA is a break point when its own `SPKBRK` is set, given the session's
+/// break mode is the default (`spamap.branch.atta_break`). The mode is a
+/// Core_IDB global no database holds, so this candidate reads the attribute.
+pub fn atta_breaks_by_its_spkbrk(atta: RefNo, state: &dyn SpatialState) -> Result<Option<bool>, UndecodableAttr> {
+    if state.noun(atta) != Some(db1_hash("ATTA")) {
+        return Ok(None);
+    }
+    Ok(match state.attr(atta, db1_hash("SPKBRK"))? {
+        Some(DescriptorValue::Word { raw, .. }) => Some(raw != 0),
+        Some(DescriptorValue::Int(value)) => Some(value != 0),
+        _ => Some(false),
+    })
+}
+
+// --- spamap.branch.flags ------------------------------------------------------------
+
+/// Bits 0 and 1 from the geometry primitive's `OBST`, bit 2 from the insulation
+/// context (`spamap.branch.flags`, points five and six); `MGTUBE` packs all
+/// three into the flags word it hands on, which is `TubeSpec::flags`. For a
+/// member's k = 0 the one covered sub-case is the invalid-box one, where the
+/// flags array stays zero (point five). A member's catalogue-box flags need the
+/// geometry primitive's `OBST`, which a `MemberGeometry` does not carry, so that
+/// case is `None` — not covered, which counts as the rule pending.
+pub fn flags_by_the_three_bits(
+    kind: super::branch::EntryKind,
+    member: Option<&super::branch::MemberGeometry>,
+    spec: Option<&super::branch::TubeSpec>,
+) -> Option<u32> {
+    match (kind, member) {
+        (super::branch::EntryKind::Member, Some(super::branch::MemberGeometry::Point(_))) => Some(0),
+        (super::branch::EntryKind::Member, _) => None,
+        _ => spec.map(|spec| spec.flags),
+    }
+}
+
+// --- spamap.branch.hngt_variants ----------------------------------------------------
+
+/// BRAN, TRUNNI and LUG read a member's spec from `LSTU` and the head's from
+/// `HSTU`; HANG and SUPC read `LSRO` and `HSRO`. Nothing else branches on the
+/// owner noun (`spamap.branch.hngt_variants`).
+pub fn hngt_attributes_by_owner_noun(noun: u32) -> Option<super::branch::BranchAttrs> {
+    let branch_like = ["BRAN", "TRUNNI", "LUG"];
+    let rod_like = ["HANG", "SUPC"];
+    if branch_like.iter().any(|name| db1_hash(name) == noun) {
+        Some(super::branch::BranchAttrs { member_spec: "LSTU", head_spec: "HSTU" })
+    } else if rod_like.iter().any(|name| db1_hash(name) == noun) {
+        Some(super::branch::BranchAttrs { member_spec: "LSRO", head_spec: "HSRO" })
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

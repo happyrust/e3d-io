@@ -11,9 +11,11 @@
 //! session instead of the batch's end state.
 
 pub mod catalogue;
+pub mod codec;
 #[doc(hidden)]
 pub mod design_host;
 pub mod geometry;
+pub mod member_box;
 
 use std::fmt;
 
@@ -252,5 +254,92 @@ pub struct PartialSegment {
     pub element: RefNo,
     pub kind: EntryKind,
     pub outcome: Result<TubeSegment, BranchGeometryError>,
+}
+
+/// What a candidate for `spamap.branch.walk` answers: the processing order and
+/// the head points an empty member list leaves.
+///
+/// The order is structure rather than a rule, so the reader answers it even
+/// while every rule is pending; a candidate exists because requirement 3.8
+/// wants every rule the codec consults named in `relied_on`.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct WalkPlan {
+    /// Members from the last to the first, then the owner.
+    pub order: Vec<(RefNo, EntryKind)>,
+}
+
+/// What a candidate for `spamap.branch.member_box` reads off a member.
+#[doc(hidden)]
+pub struct MemberInputs<'s> {
+    pub member: RefNo,
+    pub noun: u32,
+    pub state: &'s dyn super::SpatialState,
+    /// The member's world origin, when the caller could work it out: what
+    /// `MBXPOI` turns into a point box (requirement 3.1).
+    pub origin_mm: Option<[f64; 3]>,
+}
+
+impl std::fmt::Debug for MemberInputs<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemberInputs")
+            .field("member", &self.member)
+            .field("noun", &self.noun)
+            .field("origin_mm", &self.origin_mm)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A member's k = 0 box, as a candidate for `spamap.branch.member_box` gives
+/// it: a box in millimetres, or the member's world origin for a point box.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MemberGeometry {
+    /// A box from the catalogue geometry set or the cached GML geometry.
+    Box([f64; 6]),
+    /// `MBXPOI`: min and max both the member's world origin.
+    Point([f64; 3]),
+}
+
+/// What a candidate for `spamap.branch.tube_spec` reads off a spec element.
+#[doc(hidden)]
+pub struct SpecInputs<'s> {
+    pub spec: RefNo,
+    pub state: &'s dyn super::SpatialState,
+}
+
+impl std::fmt::Debug for SpecInputs<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpecInputs").field("spec", &self.spec).finish_non_exhaustive()
+    }
+}
+
+/// The two ends of a segment as a candidate for `spamap.branch.tube_box`
+/// takes them.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SegmentEnds {
+    pub ends_mm: [[f64; 3]; 2],
+}
+
+/// Everything a candidate for `spamap.branch.tube_condition` judges.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SegmentFacts {
+    pub kind: EntryKind,
+    pub ends_mm: Option<[[f64; 3]; 2]>,
+    pub has_spec: bool,
+    pub tube_component: bool,
+}
+
+/// The attributes a candidate for `spamap.branch.hngt_variants` names for one
+/// Branch_Owner noun.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BranchAttrs {
+    /// The attribute a member's tube spec is read from (`LSTU` / `LSRO`).
+    pub member_spec: &'static str,
+    /// The attribute the owner's head spec is read from (`HSTU` / `HSRO`).
+    pub head_spec: &'static str,
 }
 
