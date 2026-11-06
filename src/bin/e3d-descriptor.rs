@@ -44,6 +44,9 @@ fn run() -> Result<(), String> {
     if command == "spamap-check" {
         return spamap_check_command(args);
     }
+    if command == "branch-geometry" {
+        return branch_geometry_command(args);
+    }
     let mut options = parse_options(args)?;
     apply_schema_pack(&command, &mut options)?;
     if command == "next-word1" {
@@ -2175,6 +2178,263 @@ fn world_frame_command(options: &HashMap<String, String>) -> Result<Value, Strin
     }))
 }
 
+/// `branch-geometry --db PATH [--session N] --refno WORD0/WORD1
+/// --catalogue PATH [--catalogue ...] (--schema PACK | --desvir PATH
+/// --attlib PATH) [--rules confirmed|candidates]`: one Branch_Element's read
+/// side, as requirement 2.8 and 2.9 need it.
+///
+/// A Branch_Member answers every P point of its point set in the world frame;
+/// a Branch_Owner answers the tree's walk order and, once the rules that
+/// govern them are confirmed, its Tube_Segment sequence. Everything the read
+/// side refuses is refused here too and nothing partial is printed: the
+/// `branch-geometry` exit code is how `design.md`'s error table says a
+/// `NotBranchMember` reaches a caller.
+///
+/// `--catalogue` is required rather than defaulted. A catalogue reference
+/// cannot resolve without the database it points into, and answering "every
+/// member unreachable" to a call that simply named no catalogue would look
+/// like a fact about the model.
+fn branch_geometry_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    use e3d_io::spatial::branch::catalogue::CatalogueSource;
+    use e3d_io::spatial::branch::geometry::BranchGeometry;
+    use e3d_io::spatial::branch::BranchGeometryError;
+    use e3d_io::spatial::rules::records_its_members;
+    use e3d_io::spatial::SpatialState;
+
+    let mut db: Option<String> = None;
+    let mut session: Option<u32> = None;
+    let mut refno: Option<String> = None;
+    let mut catalogues: Vec<PathBuf> = Vec::new();
+    let mut options: HashMap<String, String> = HashMap::new();
+    while let Some(flag) = args.next() {
+        if flag == "--help" || flag == "-h" {
+            println!("{}", usage());
+            return Ok(());
+        }
+        let value = args
+            .next()
+            .ok_or_else(|| format!("missing value for {flag}\n{}", usage()))?;
+        match flag.as_str() {
+            "--db" => db = Some(value),
+            "--session" => {
+                session = Some(
+                    value
+                        .parse()
+                        .map_err(|e| format!("--session {value}: {e}\n{}", usage()))?,
+                )
+            }
+            "--refno" => refno = Some(value),
+            "--catalogue" => catalogues.push(PathBuf::from(value)),
+            "--schema" | "--desvir" | "--attlib" | "--rules" => {
+                options.insert(flag.trim_start_matches("--").to_owned(), value);
+            }
+            other => {
+                return Err(format!(
+                    "branch-geometry does not take {other}\n{}",
+                    usage()
+                ))
+            }
+        }
+    }
+    let db = db.ok_or_else(usage)?;
+    let refno = parse_refno(&refno.ok_or_else(usage)?)?;
+    if catalogues.is_empty() {
+        return Err(format!(
+            "branch-geometry needs at least one --catalogue\n{}",
+            usage()
+        ));
+    }
+
+    // The pack the templates come from: the named one, else the release this
+    // checkout ships. `--desvir`/`--attlib` still win over it, so a caller
+    // reading another release spells its own files.
+    let pack = match options.get("schema") {
+        Some(path) => SchemaPack::open(path),
+        None => SchemaPack::open_version(e3d_io::bundled_schema_root(), "e3d31"),
+    }
+    .map_err(|e| format!("open schema pack: {e}"))?;
+    let desvir = match options.get("desvir") {
+        Some(path) => PathBuf::from(path),
+        None => pack
+            .template("DESI")
+            .map_err(|e| format!("schema pack template: {e}"))?,
+    };
+    let attlib_path = match options.get("attlib") {
+        Some(path) => PathBuf::from(path),
+        None => pack
+            .attlib()
+            .map_err(|e| format!("schema pack attlib: {e}"))?,
+    };
+
+    let mut source =
+        CatalogueSource::new(&pack).map_err(|error| format!("catalogue source: {error}"))?;
+    // Mount order is the command line's, and the report lists them that way: a
+    // caller comparing two runs sees the same order.
+    for path in &catalogues {
+        source
+            .mount(path)
+            .map_err(|error| format!("mount catalogue: {error}"))?;
+    }
+
+    let candidates = e3d_io::spatial::candidates::pick();
+    let (rules_name, rules) = match options
+        .get("rules")
+        .map(String::as_str)
+        .unwrap_or("confirmed")
+    {
+        "confirmed" => ("confirmed", *e3d_io::core_rules::RuleSet::confirmed()),
+        "candidates" => (
+            "candidates",
+            e3d_io::core_rules::RuleSet::candidates(&candidates),
+        ),
+        other => {
+            return Err(format!(
+                "--rules takes confirmed or candidates, got {other}"
+            ))
+        }
+    };
+    let attlib = AttlibData::parse_file(&attlib_path).map_err(|e| format!("attlib: {e}"))?;
+    let templates = TemplateProvider::open(&desvir, Some(DESIGN_TEMPLATE_TYPE))
+        .map_err(|e| format!("templates: {e}"))?;
+    let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
+    let state = e3d_io::spatial::state::ReadState::open(&db, at, attlib, templates)
+        .map_err(|e| format!("open database {db}: {e}"))?;
+    let sesno = state.sesno();
+    // A second provider for the reader's design-side lookups: `ReadState` owns
+    // its own, and `with_templates` borrows rather than shares.
+    let reader_templates = std::cell::RefCell::new(
+        TemplateProvider::open(&desvir, Some(DESIGN_TEMPLATE_TYPE))
+            .map_err(|e| format!("templates: {e}"))?,
+    );
+    let composer = e3d_io::spatial::aabb::ChainComposer::new(&rules);
+    let reader = BranchGeometry::new(&rules, &source, &composer).with_templates(&reader_templates);
+    let mounts = source
+        .mounts()
+        .iter()
+        .map(|mount| {
+            json!({
+                "path": display_path(&mount.path),
+                "dbno": mount.dbno,
+                "sesno": mount.sesno,
+            })
+        })
+        .collect::<Vec<_>>();
+    let noun = state
+        .noun(refno)
+        .ok_or_else(|| format!("{refno}: no such element in {db} at session {sesno}"))?;
+
+    let report = if records_its_members(noun) {
+        // A Branch_Owner: the order is structure, the segments are rules.
+        let order = reader
+            .walk_order(&state, refno)
+            .map_err(|e| e.to_string())?;
+        let elements = order
+            .iter()
+            .map(|(element, kind)| {
+                json!({
+                    "refno": element.to_string(),
+                    "entry": entry_kind_name(*kind),
+                    "k": kind.k(),
+                })
+            })
+            .collect::<Vec<_>>();
+        let (segments, needs_unconfirmed) = match reader.segments(&state, refno) {
+            Ok(segments) => (
+                json!(segments.iter().map(tube_segment_json).collect::<Vec<_>>()),
+                Value::Null,
+            ),
+            Err(BranchGeometryError::NeedsUnconfirmed(ids)) => (
+                Value::Null,
+                json!(ids.iter().map(|id| id.name()).collect::<Vec<_>>()),
+            ),
+            Err(error) => return Err(error.to_string()),
+        };
+        json!({
+            "db": db,
+            "sesno": sesno,
+            "refno": refno.to_string(),
+            "noun": db1_dehash(noun).unwrap_or_else(|| format!("#{noun}")),
+            "role": "owner",
+            "rules": rules_name,
+            "catalogues": mounts,
+            "elements": elements,
+            "segments": segments,
+            "needs_unconfirmed": needs_unconfirmed,
+        })
+    } else {
+        // A Branch_Member, or the refusal that says which noun it was instead.
+        let points = reader
+            .p_points(&state, refno)
+            .map_err(|error| error.to_string())?;
+        json!({
+            "db": db,
+            "sesno": sesno,
+            "refno": refno.to_string(),
+            "noun": db1_dehash(noun).unwrap_or_else(|| format!("#{noun}")),
+            "role": "member",
+            "rules": rules_name,
+            "catalogues": mounts,
+            "p_points": points.iter().map(p_point_json).collect::<Vec<_>>(),
+        })
+    };
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+/// `PPoint` as the report spells it: millimetres, and a direction whose length
+/// is 1 within 1e-6.
+fn p_point_json(point: &e3d_io::spatial::branch::PPoint) -> Value {
+    json!({
+        "number": point.number,
+        "catalogue": point.catalogue.to_string(),
+        "position_mm": point.position_mm,
+        "direction": point.direction,
+        "bore_mm": point.bore_mm,
+    })
+}
+
+/// One entry of a tree's walk, as `MPBXBR` names it.
+fn entry_kind_name(kind: e3d_io::spatial::branch::EntryKind) -> &'static str {
+    use e3d_io::spatial::branch::EntryKind;
+    match kind {
+        EntryKind::Member => "member",
+        EntryKind::Tube => "tube",
+        EntryKind::Head => "head",
+        // `EntryKind` is `#[non_exhaustive]`, so a kind this report does not
+        // know yet is named rather than dropped from the walk.
+        _ => "unknown",
+    }
+}
+
+/// `TubeSegment` as the report spells it: both ends when both could be read,
+/// the spec when one was, and the hold condition with its reason.
+fn tube_segment_json(segment: &e3d_io::spatial::branch::TubeSegment) -> Value {
+    let spec = segment.spec.map(|spec| {
+        json!({
+            "spec": spec.spec.to_string(),
+            "type_word": spec.type_word,
+            "diameter_mm": spec.diameter_mm,
+            "flags": spec.flags,
+        })
+    });
+    let (holds, failure) = match segment.holds {
+        Ok(()) => (true, Value::Null),
+        Err(failure) => (false, json!(failure.to_string())),
+    };
+    json!({
+        "refno": segment.element.to_string(),
+        "entry": entry_kind_name(segment.kind),
+        "k": segment.kind.k(),
+        "ends_mm": segment.ends_mm,
+        "spec": spec,
+        "holds": holds,
+        "failure": failure,
+    })
+}
+
 /// The census's own reading of Key0 ([`CENSUS_KEY0_READING`]), as
 /// `(axis, bucket)`; `None` is a Key0 mismatch. Independent of the codec's
 /// rules, confirmed or not.
@@ -3076,7 +3336,8 @@ fn layout_name(layout: StorageLayout) -> &'static str {
 }
 
 fn usage() -> String {
-    "usage:\n  any command below takes [--schema PACK_DIR | --schema-root DIR --e3d-version ID]\n  in place of --desvir/--attlib/--dicvir/--catalog-layout/--catalog-fields; automatic\n  schema selection is disabled until a durable database release field is proven.\n  An explicit file flag still wins. See schema/README.md.\n\n  e3d-descriptor sessions --db PATH\n  e3d-descriptor next-word1 --db PATH --extent WORD0 [--session N]\n  e3d-descriptor spamap --db PATH [--session N] [--refno WORD0/WORD1]\n  e3d-descriptor spamap-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--branch-flags on|off]\n  e3d-descriptor spamap-check --input FILE_OR_DIR [--input ...] [--session FILE=N ...] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates] [--exclude FILE] [--refno WORD0/WORD1]\n  e3d-descriptor world-frame --db PATH --refno WORD0/WORD1 [--session N] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates]\n  e3d-descriptor project-dab-tags --project-root PATH\n  e3d-descriptor diff --db PATH --from N [--to N] [--at-or-before on] [--steps on] [--content on] [--limit N] [--desvir PATH --attlib PATH [--template-type TYPE]]\n  e3d-descriptor describe --desvir PATH --attlib PATH --noun NOUN [--template-type TYPE] [--catalog-layout PATH --catalog-fields PATH]\n  e3d-descriptor extract --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor extract-complete --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 --tty-log PATH [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--reference-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor list-uda --db PATH [--desvir DICVIR --attlib PATH] --template-type DICT [--noun NOUN]\n  e3d-descriptor compile-metadata --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH\n  e3d-descriptor emit-attr-info --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH [--legacy-attr-info PATH] [--flat-winner DESI] [--compat-output PATH]\n  e3d-descriptor emit-uda-table --attlib PATH --dicvir PATH --output PATH (--dictionary-db PATH | --dictionary-db-list PATH1;PATH2)"
+    "usage:\n  any command below takes [--schema PACK_DIR | --schema-root DIR --e3d-version ID]\n  in place of --desvir/--attlib/--dicvir/--catalog-layout/--catalog-fields; automatic\n  schema selection is disabled until a durable database release field is proven.\n  An explicit file flag still wins. See schema/README.md.\n\n  e3d-descriptor sessions --db PATH\n  e3d-descriptor next-word1 --db PATH --extent WORD0 [--session N]\n  e3d-descriptor spamap --db PATH [--session N] [--refno WORD0/WORD1]\n  e3d-descriptor spamap-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--branch-flags on|off]\n  e3d-descriptor spamap-check --input FILE_OR_DIR [--input ...] [--session FILE=N ...] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates] [--exclude FILE] [--refno WORD0/WORD1]\n  e3d-descriptor world-frame --db PATH --refno WORD0/WORD1 [--session N] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates]
+  e3d-descriptor branch-geometry --db PATH [--session N] --refno WORD0/WORD1 --catalogue PATH [--catalogue ...] [--schema PACK_DIR | --desvir PATH --attlib PATH] [--rules confirmed|candidates]\n  e3d-descriptor project-dab-tags --project-root PATH\n  e3d-descriptor diff --db PATH --from N [--to N] [--at-or-before on] [--steps on] [--content on] [--limit N] [--desvir PATH --attlib PATH [--template-type TYPE]]\n  e3d-descriptor describe --desvir PATH --attlib PATH --noun NOUN [--template-type TYPE] [--catalog-layout PATH --catalog-fields PATH]\n  e3d-descriptor extract --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor extract-complete --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 --tty-log PATH [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--reference-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor list-uda --db PATH [--desvir DICVIR --attlib PATH] --template-type DICT [--noun NOUN]\n  e3d-descriptor compile-metadata --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH\n  e3d-descriptor emit-attr-info --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH [--legacy-attr-info PATH] [--flat-winner DESI] [--compat-output PATH]\n  e3d-descriptor emit-uda-table --attlib PATH --dicvir PATH --output PATH (--dictionary-db PATH | --dictionary-db-list PATH1;PATH2)"
         .into()
 }
 

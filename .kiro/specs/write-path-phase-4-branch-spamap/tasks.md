@@ -143,7 +143,7 @@
     - `member_ends`、`segments` 与 crate 私有 `segments_partial`（逐段 `Result`，`segments` 是首错即返的包装）；所需槽为 `Pending` 时返回 `NeedsUnconfirmed(规则名)`，不返回部分结果
     - 角色校验 `NotBranchMember` / `NotBranchOwner { refno, noun }`；Branch_Owner 判定用 `rules::records_its_members`；不缓存跨调用可变状态
     - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.10_
-  - [ ] 4.6 `e3d-descriptor` 加只读子命令 `branch-geometry`（`src/bin/e3d-descriptor.rs`）
+  - [x] 4.6 `e3d-descriptor` 加只读子命令 `branch-geometry`（`src/bin/e3d-descriptor.rs`）
     - `branch-geometry --db PATH --session N --refno W0/W1 --catalogue PATH… [--schema PACK] [--rules confirmed|candidates]`：成员输出全部 P_Point（WORL），Branch_Owner 输出 Tube_Segment 序列；JSON、确定输出
     - _Requirements: 2.8, 2.9_
   - [x] 4.7 写读侧 proptest：`tests/spamap_branch_geometry_props.rs`

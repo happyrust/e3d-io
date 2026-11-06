@@ -171,6 +171,41 @@ impl<'r> BranchGeometry<'r> {
         self.read_point(state, member, &component, &point, &frame)
     }
 
+    /// Every P point of the member's point set, in set order, in the world
+    /// frame.
+    ///
+    /// This is [`BranchGeometry::p_point`] without a number: requirement 2.8's
+    /// independent check compares the member's whole point set against E3D, and
+    /// a caller asking "what does this member look like" has no number to name
+    /// yet. Same walk, same frame, same arithmetic — one pass over the set
+    /// rather than one walk per point.
+    ///
+    /// Requirement 2.5 and 2.6 hold here too: a point whose expression cannot
+    /// be worked out is `Unevaluable`, and a point set that cannot be read is
+    /// `Catalogue`. Neither shortens the list into a partial answer.
+    pub fn p_points(
+        &self,
+        state: &dyn SpatialState,
+        member: RefNo,
+    ) -> Result<Vec<PPoint>, BranchGeometryError> {
+        self.assert_branch_member(state, member)?;
+        let frame = self.member_frame(state, member)?;
+        let component = self.component(state, member)?;
+        let set = self.point_set(member, &component)?;
+        let listed = set
+            .members()
+            .map_err(|error| BranchGeometryError::Unevaluable {
+                at: set.refno(),
+                attr: "members".to_string(),
+                text: error.to_string(),
+            })?;
+        let mut points = Vec::new();
+        for point in listed {
+            points.push(self.read_point(state, member, &component, &point, &frame)?);
+        }
+        Ok(points)
+    }
+
     /// The member's two ends: the points `ARRI` and `LEAV` name.
     ///
     /// `spamap.branch.member_box` decides that those are the two, so a pending
