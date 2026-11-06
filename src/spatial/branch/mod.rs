@@ -11,6 +11,7 @@
 //! session instead of the batch's end state.
 
 pub mod catalogue;
+pub mod check;
 pub mod codec;
 #[doc(hidden)]
 pub mod design_host;

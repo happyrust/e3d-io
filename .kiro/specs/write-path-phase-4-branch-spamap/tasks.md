@@ -218,21 +218,21 @@
   - [x] 6.1 （需用户）在 Downstream_Crates 中搜 `spatial::check::Checked` 的结构体字面量
     - 结果记入 Spec_Ledger「下游检查」；搜到即停下，把清单交用户确认后再做 6.2
     - _Requirements: 10.3, 10.7_
-  - [ ] 6.2 实现分支核对计数：`src/spatial/branch/check.rs`
+  - [x] 6.2 实现分支核对计数：`src/spatial/branch/check.rs`
     - `BranchChecked`：`entries_k`、`tube`、`head`、`member_built_in`、`member_given` 五个 `Item`（`agree` / `total` / `waiting` / 前 100 个反例，附所依未坐实规则名），`catalogue_unreachable` 计数与按 refno 升序前 100 个（附所断属性名）；目录不可达元素不计入任何一项
     - `member_given`：以盘上 k = 0 条目 6 个值字（经 `spamap.word_sign` 解码、除以 10 换毫米）为给值，核对 Key0 与 flags
     - `spatial::check::Checked` 加 `branch` 字段（`Default` 可用）
     - _Requirements: 4.6, 4.7, 4.8, 4.9_
-  - [ ] 6.3 `spamap-check` 加 `--catalogue PATH`（可重复，`src/bin/e3d-descriptor.rs`）
+  - [x] 6.3 `spamap-check` 加 `--catalogue PATH`（可重复，`src/bin/e3d-descriptor.rs`）
     - 挂载在任何核对之前；任一路径挂不上即以非零退出码结束，只打印路径与原因（不存在 / 不可读 / 非目录库），不打印报告
     - 不给 `--catalogue` 时分支项全记 `waiting`（原因「未挂目录」），其余输出与 0.5.0 相同；每库输出新增 `branch` 节（design JSON 形状）
     - 输出只含排序集合、无时间与绝对临时路径，同一提交运行两次逐字节相同
     - _Requirements: 4.1, 4.2, 4.9, 4.12_
-  - [ ] 6.4 写分支计数 proptest：`tests/spamap_branch_check_props.rs`
+  - [x] 6.4 写分支计数 proptest：`tests/spamap_branch_check_props.rs`
     - 向单条 Branch_Element 条目注入单项失配（改 Tube_Entry / Head_Entry / 自算 Member_Entry 一个值字、改给框 Member_Entry 的 Key0 或 flags、删一条 k = 1 条目）
     - **Property 12: 分支五项分开计数**
     - **Validates: Requirements 4.9**
-  - [ ] 6.5 写 `spamap-check --catalogue` 示例测试：`tests/spamap_branch_check_cli.rs`
+  - [x] 6.5 写 `spamap-check --catalogue` 示例测试：`tests/spamap_branch_check_cli.rs`
     - 真跑 bin：4.1 运行前后各目录库文件长度与内容逐字节相同；4.2 三种坏路径（不存在 / 不可读 / 非目录库）非零退出且无报告；4.12 同一参数运行两次标准输出逐字节相同
     - _Requirements: 4.1, 4.2, 4.12_
   - [ ] 6.6 扩展覆盖对账：`tests/spamap_coverage_real.rs`

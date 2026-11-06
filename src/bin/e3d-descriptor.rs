@@ -1568,6 +1568,13 @@ fn spamap_command(options: &HashMap<String, String>) -> Result<Value, String> {
 }
 
 /// An entry as stored: four key words, then seven value words, unsigned.
+/// Whether a listed miss waits on a pending rule or on an input e3d-io cannot
+/// have: D7's fallback, not a counterexample.
+fn waits(miss: &e3d_io::spatial::check::Miss) -> bool {
+    !miss.reasons.is_empty()
+        && miss.reasons.iter().all(|reason| reason.starts_with("unconfirmed:") || reason.starts_with("missing input:"))
+}
+
 fn entry_words(entry: &SpamapEntry) -> Value {
     json!(entry.key.iter().chain(&entry.value).copied().collect::<Vec<u32>>())
 }
@@ -1916,11 +1923,13 @@ fn branch_flags_by_k(
 fn spamap_check_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut inputs: Vec<PathBuf> = Vec::new();
     let mut sessions: BTreeMap<PathBuf, u32> = BTreeMap::new();
+    let mut catalogues: Vec<PathBuf> = Vec::new();
     let mut options: HashMap<String, String> = HashMap::new();
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(|| format!("missing value for {flag}"))?;
         match flag.as_str() {
             "--input" => inputs.push(PathBuf::from(value)),
+            "--catalogue" => catalogues.push(PathBuf::from(value)),
             "--session" => {
                 let (file, sesno) =
                     value.rsplit_once('=').ok_or_else(|| format!("--session takes FILE=N, got {value}"))?;
@@ -1957,6 +1966,11 @@ fn spamap_check_command(mut args: impl Iterator<Item = String>) -> Result<(), St
         None => Vec::new(),
     };
 
+    // Requirement 4.1 and 4.2: every catalogue is mounted before any check
+    // runs, and a path that will not mount ends the run before a report is
+    // printed.
+    let catalogue = mount_catalogues(&catalogues, options.get("schema"))?;
+
     let mut databases: Vec<PathBuf> = Vec::new();
     let mut errors: Vec<(String, String)> = Vec::new();
     for input in &inputs {
@@ -1982,7 +1996,14 @@ fn spamap_check_command(mut args: impl Iterator<Item = String>) -> Result<(), St
 
     let mut reports = Vec::new();
     for path in &databases {
-        let check = SpamapCheck { rules: &rules, desvir: &desvir, attlib: &attlib, exclusions: &exclusions, only };
+        let check = SpamapCheck {
+            rules: &rules,
+            desvir: &desvir,
+            attlib: &attlib,
+            exclusions: &exclusions,
+            only,
+            catalogue: catalogue.as_ref(),
+        };
         match check.database(path, sessions.get(path).copied()) {
             Ok(report) => reports.push(report),
             Err(error) => errors.push((display_path(path), error)),
@@ -2028,6 +2049,43 @@ struct SpamapCheck<'a> {
     attlib: &'a Path,
     exclusions: &'a [(String, RefNo, String)],
     only: Option<RefNo>,
+    /// The mounted catalogue databases, or `None` when none was named.
+    catalogue: Option<&'a e3d_io::spatial::branch::catalogue::CatalogueSource>,
+}
+
+/// Mount every `--catalogue PATH`, in the order the command line gave them.
+///
+/// Requirement 4.2: a path that does not exist, cannot be read, or is not an
+/// openable E3D 3.1 database ends the run here, before any check, with the
+/// path and the reason and no report.
+fn mount_catalogues(
+    paths: &[PathBuf],
+    schema: Option<&String>,
+) -> Result<Option<e3d_io::spatial::branch::catalogue::CatalogueSource>, String> {
+    use e3d_io::spatial::branch::catalogue::{CatalogueMountError, CatalogueSource};
+
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let pack = match schema {
+        Some(path) => SchemaPack::open(path),
+        None => SchemaPack::open_version(e3d_io::bundled_schema_root(), "e3d31"),
+    }
+    .map_err(|e| format!("open schema pack: {e}"))?;
+    let mut source = CatalogueSource::new(&pack).map_err(|error| format!("catalogue source: {error}"))?;
+    for path in paths {
+        source.mount(path).map_err(|error| match &error {
+            CatalogueMountError::NotFound { path } => format!("{}: no such file or directory", path.display()),
+            CatalogueMountError::NotOpenable { path, detail } => {
+                format!("{}: not an openable E3D 3.1 database ({detail})", path.display())
+            }
+            CatalogueMountError::SameAsDesign { path } => {
+                format!("{}: the same file as the design database", path.display())
+            }
+            other => format!("{}: {other}", path.display()),
+        })?;
+    }
+    Ok(Some(source))
 }
 
 impl SpamapCheck<'_> {
@@ -2056,7 +2114,7 @@ impl SpamapCheck<'_> {
         let codec = e3d_io::spatial::codec::SpamapCodec::new(self.rules);
         let composer = e3d_io::spatial::aabb::ChainComposer::new(self.rules);
         let built_in = e3d_io::spatial::aabb::BuiltInAabb::new(self.rules, &composer);
-        let checked = check(&entries, &state, &codec, &built_in, &authored, &excluded);
+        let mut checked = check(&entries, &state, &codec, &built_in, &authored, &excluded);
         let elements: Vec<RefNo> = match self.only {
             Some(refno) => vec![refno],
             None => {
@@ -2068,6 +2126,22 @@ impl SpamapCheck<'_> {
             }
         };
         let coverage = check_coverage(&elements, &entries, &state, self.rules, &authored);
+        // Requirement 4.9: the branch items, over the same elements and the
+        // same exclusion list. `None` when no catalogue was named: every
+        // branch element then waits, with "no catalogue is mounted" as its
+        // reason.
+        let branch_codec = self
+            .catalogue
+            .map(|catalogue| e3d_io::spatial::branch::codec::BranchCodec::new(self.rules, catalogue, &composer));
+        checked.branch = e3d_io::spatial::branch::check::check_branches(
+            &elements,
+            &entries,
+            &state,
+            &codec,
+            branch_codec.as_ref(),
+            &authored,
+            &excluded,
+        );
         let item = |item: &e3d_io::spatial::check::Item| {
             json!({
                 "agree": item.agree,
@@ -2081,6 +2155,33 @@ impl SpamapCheck<'_> {
                 })).collect::<Vec<_>>(),
             })
         };
+        // Requirement 4.9's branch shape: `agree`, `total`, `waiting`, the
+        // first hundred *counterexamples* — a miss that waits on a pending
+        // rule is D7's fallback, not a counterexample — and their count, so
+        // `agree + waiting + counterexamples = total` reads straight off the
+        // report (Property 12's first clause).
+        let branch_item = |item: &e3d_io::spatial::check::Item| {
+            let counterexamples = item.total - item.agree - item.waiting;
+            json!({
+                "agree": item.agree,
+                "total": item.total,
+                "waiting": item.waiting,
+                "counterexamples": counterexamples,
+                "by_noun": item.by_noun.iter().map(|(noun, (agree, total))| (noun.clone(), json!([agree, total]))).collect::<BTreeMap<_, _>>(),
+                "misses": item.misses.iter().filter(|miss| !waits(miss)).map(|miss| json!({
+                    "stored": miss.stored.iter().map(entry_words).collect::<Vec<_>>(),
+                    "codec": miss.codec,
+                    "reasons": miss.reasons,
+                })).collect::<Vec<_>>(),
+            })
+        };
+        let unreachable = json!({
+            "count": checked.branch.catalogue_unreachable,
+            "first": checked.branch.unreachable_listed.iter().map(|(refno, attrs)| json!({
+                "refno": refno.to_string(),
+                "attrs": attrs,
+            })).collect::<Vec<_>>(),
+        });
         Ok(json!({
             "path": display_path(path),
             "sesno": sesno,
@@ -2094,6 +2195,14 @@ impl SpamapCheck<'_> {
             "flags": item(&checked.flags),
             "built_in_aabb": item(&checked.built_in_aabb),
             "coverage": item(&coverage),
+            "branch": {
+                "entries_k": branch_item(&checked.branch.entries_k),
+                "tube": branch_item(&checked.branch.tube),
+                "head": branch_item(&checked.branch.head),
+                "member_built_in": branch_item(&checked.branch.member_built_in),
+                "member_given": branch_item(&checked.branch.member_given),
+                "catalogue_unreachable": unreachable,
+            },
         }))
     }
 }
@@ -3336,7 +3445,7 @@ fn layout_name(layout: StorageLayout) -> &'static str {
 }
 
 fn usage() -> String {
-    "usage:\n  any command below takes [--schema PACK_DIR | --schema-root DIR --e3d-version ID]\n  in place of --desvir/--attlib/--dicvir/--catalog-layout/--catalog-fields; automatic\n  schema selection is disabled until a durable database release field is proven.\n  An explicit file flag still wins. See schema/README.md.\n\n  e3d-descriptor sessions --db PATH\n  e3d-descriptor next-word1 --db PATH --extent WORD0 [--session N]\n  e3d-descriptor spamap --db PATH [--session N] [--refno WORD0/WORD1]\n  e3d-descriptor spamap-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--branch-flags on|off]\n  e3d-descriptor spamap-check --input FILE_OR_DIR [--input ...] [--session FILE=N ...] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates] [--exclude FILE] [--refno WORD0/WORD1]\n  e3d-descriptor world-frame --db PATH --refno WORD0/WORD1 [--session N] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates]
+    "usage:\n  any command below takes [--schema PACK_DIR | --schema-root DIR --e3d-version ID]\n  in place of --desvir/--attlib/--dicvir/--catalog-layout/--catalog-fields; automatic\n  schema selection is disabled until a durable database release field is proven.\n  An explicit file flag still wins. See schema/README.md.\n\n  e3d-descriptor sessions --db PATH\n  e3d-descriptor next-word1 --db PATH --extent WORD0 [--session N]\n  e3d-descriptor spamap --db PATH [--session N] [--refno WORD0/WORD1]\n  e3d-descriptor spamap-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--branch-flags on|off]\n  e3d-descriptor spamap-check --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--catalogue PATH ...] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates] [--exclude FILE] [--refno WORD0/WORD1]\n  e3d-descriptor world-frame --db PATH --refno WORD0/WORD1 [--session N] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates]
   e3d-descriptor branch-geometry --db PATH [--session N] --refno WORD0/WORD1 --catalogue PATH [--catalogue ...] [--schema PACK_DIR | --desvir PATH --attlib PATH] [--rules confirmed|candidates]\n  e3d-descriptor project-dab-tags --project-root PATH\n  e3d-descriptor diff --db PATH --from N [--to N] [--at-or-before on] [--steps on] [--content on] [--limit N] [--desvir PATH --attlib PATH [--template-type TYPE]]\n  e3d-descriptor describe --desvir PATH --attlib PATH --noun NOUN [--template-type TYPE] [--catalog-layout PATH --catalog-fields PATH]\n  e3d-descriptor extract --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor extract-complete --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 --tty-log PATH [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--reference-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor list-uda --db PATH [--desvir DICVIR --attlib PATH] --template-type DICT [--noun NOUN]\n  e3d-descriptor compile-metadata --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH\n  e3d-descriptor emit-attr-info --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH [--legacy-attr-info PATH] [--flat-winner DESI] [--compat-output PATH]\n  e3d-descriptor emit-uda-table --attlib PATH --dicvir PATH --output PATH (--dictionary-db PATH | --dictionary-db-list PATH1;PATH2)"
         .into()
 }

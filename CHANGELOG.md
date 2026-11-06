@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `e3d-descriptor spamap-check --catalogue PATH`, repeatable, mounts each catalogue database read-only before any check runs (requirement 4.1 of `.kiro/specs/write-path-phase-4-branch-spamap`). A path that does not exist, cannot be opened, or is not an E3D 3.1 database ends the run with a non-zero exit code and one message naming the path and the reason, and no report (requirement 4.2). The mount is read-only and leaves every catalogue file byte for byte unchanged.
+- Each database's `spamap-check` report gains a `branch` section (requirement 4.9): `entries_k`, `tube`, `head`, `member_built_in`, `member_given`, each with `agree`, `total`, `waiting`, `counterexamples` and the first hundred counterexamples, plus `catalogue_unreachable` with its count and the first hundred elements, each naming the reference attribute that broke. Without `--catalogue` the section is present with every branch element `waiting`, and the rest of the report is unchanged from 0.5.0.
+- `e3d_io::spatial::branch::check` — `BranchChecked` and `check_branches`: the five branch items counted apart, and `member_given` encoded from the six value words already on disk (decoded by `spamap.word_sign`, divided by ten to millimetres), which is the Key0-and-flags check of requirement 4.8. `spatial::check::Checked` gains a `branch` field, `Default`-constructible. `Unmade` and `Item::count` are crate-visible so the branch items share the phase-3 counting.
+- `tests/spamap_branch_check_props.rs` (Property 12: the five items count apart) and `tests/spamap_branch_check_cli.rs` (the real binary: the field set without `--catalogue`, the five items with it, byte-identical catalogue files across a run, the three bad paths, and two identical runs printing identical bytes).
+
 ## 0.5.0 — 2026-10-19
 
 ### Added

@@ -75,14 +75,18 @@ pub struct Checked {
     /// exclusion list took out of the count and flags items.
     pub authored_elements: u64,
     pub excluded_elements: u64,
+    /// The branch items (requirement 4.9); all `waiting` when no catalogue is
+    /// mounted.
+    pub branch: super::branch::check::BranchChecked,
 }
 
 /// Why the codec made nothing for a case.
-enum Unmade {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unmade {
     /// It waits on these pending rules.
     Pending(Vec<RuleId>),
     /// A confirmed rule needs this input, which e3d-io cannot have.
-    Missing(&'static str),
+    Missing(String),
     /// Something no rule would change.
     Other(String),
 }
@@ -90,7 +94,12 @@ enum Unmade {
 impl Item {
     /// Count one case: whether what the codec made agrees and what it made,
     /// or why it made nothing.
-    fn count(&mut self, noun: Option<&str>, made: Result<(bool, Vec<u32>), Unmade>, stored: impl FnOnce() -> Vec<SpamapEntry>) {
+    pub(crate) fn count(
+        &mut self,
+        noun: Option<&str>,
+        made: Result<(bool, Vec<u32>), Unmade>,
+        stored: impl FnOnce() -> Vec<SpamapEntry>,
+    ) {
         let agreed = matches!(made, Ok((true, _)));
         self.total += 1;
         if agreed {
@@ -314,8 +323,10 @@ fn branch_coverage(
         // Requirement 3.9's element is the one this item cannot judge: its
         // catalogue is unreachable, so neither answer is E3D's. Waiting is D7's
         // fallback for it, and the branch item (requirement 4.9) excludes it.
-        Ok(BranchCoverage::Unreachable(_)) => Err(Unmade::Missing("the tree's catalogue is unreachable")),
-        Ok(BranchCoverage::Missing(why)) => Err(Unmade::Missing(why)),
+        Ok(BranchCoverage::Unreachable(_)) => {
+            Err(Unmade::Missing("the tree's catalogue is unreachable".to_owned()))
+        }
+        Ok(BranchCoverage::Missing(why)) => Err(Unmade::Missing(why.to_owned())),
         Err(error) => Err(Unmade::Other(error.to_string())),
     }
 }
@@ -334,7 +345,7 @@ fn codec_ks(codec: &SpamapCodec<'_>, refno: RefNo, state: &dyn SpatialState, fir
             Ok(ks)
         }
         Ok(EntriesOf::NeedsUnconfirmed(pending)) => Err(Unmade::Pending(pending)),
-        Ok(EntriesOf::MissingInput(input)) => Err(Unmade::Missing(input)),
+        Ok(EntriesOf::MissingInput(input)) => Err(Unmade::Missing(input.to_owned())),
         Err(error) => Err(Unmade::Other(error.to_string())),
     }
 }
@@ -352,14 +363,14 @@ fn built_in_entries(
         Ok(AabbOutcome::Aabb(aabb)) => aabb,
         Ok(AabbOutcome::NotBuiltIn) => return None,
         Ok(AabbOutcome::NeedsUnconfirmed(pending)) => return Some(Err(Unmade::Pending(pending))),
-        Ok(AabbOutcome::MissingInput(input)) => return Some(Err(Unmade::Missing(input))),
+        Ok(AabbOutcome::MissingInput(input)) => return Some(Err(Unmade::Missing(input.to_owned()))),
         Ok(AabbOutcome::NoWorld) => return Some(Err(Unmade::Other("the owner chain does not reach a WORL".to_owned()))),
         Err(undecodable) => return Some(Err(Unmade::Other(undecodable.to_string()))),
     };
     Some(match codec.encode(refno, state, &aabb) {
         Ok(Encoded::Entries { entries, .. }) => Ok(entries),
         Ok(Encoded::NeedsUnconfirmed(pending)) => Err(Unmade::Pending(pending)),
-        Ok(Encoded::MissingInput(input)) => Err(Unmade::Missing(input)),
+        Ok(Encoded::MissingInput(input)) => Err(Unmade::Missing(input.to_owned())),
         Err(error) => Err(Unmade::Other(error.to_string())),
     })
 }
