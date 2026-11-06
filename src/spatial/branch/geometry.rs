@@ -324,6 +324,32 @@ impl<'r> BranchGeometry<'r> {
         }
     }
 
+    /// Whether a Branch_Member's catalogue reference resolves at all.
+    ///
+    /// Requirement 2.5 makes "the catalogue is unreachable" an answer about the
+    /// element, not about a rule: the reference and the hops are read the same
+    /// way whatever the rule slots say. Requirement 3.9 then puts that answer
+    /// ahead of every other one the element could give, so `Branch_Codec` asks
+    /// this before it reports a rule that waits — otherwise a break would be
+    /// invisible until the segment rules are confirmed, and Property 9's
+    /// one-hop scope would have nothing to measure.
+    ///
+    /// The walk stops at the component, which is where the `SPRE` chain ends.
+    /// The point set behind it is not part of "is this reference reachable":
+    /// `PTRE` is a reference *inside* the catalogue component, and a component
+    /// without a geometry set is D1's "the box must come from the caller"
+    /// rather than a break. Reading it here would turn every caller-boxed
+    /// member of the corpus into an unreachable one.
+    pub(crate) fn catalogue_reach(
+        &self,
+        state: &dyn SpatialState,
+        member: RefNo,
+    ) -> Result<(), BranchGeometryError> {
+        self.assert_branch_member(state, member)?;
+        self.component(state, member)?;
+        Ok(())
+    }
+
     /// The member's world frame, by the phase-3 composer.
     fn member_frame(
         &self,

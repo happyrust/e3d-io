@@ -470,6 +470,7 @@ fn the_pinned_design_session_walks_its_trees() {
     let codec = BranchCodec::new(&rules, &source, &composer);
     let mut walked = 0usize;
     let mut pending = 0usize;
+    let mut unreachable = 0usize;
     for owner in &owners {
         let encoded = codec
             .encode_tree(&state, *owner, &|_| None)
@@ -479,17 +480,25 @@ fn the_pinned_design_session_walks_its_trees() {
             walked += 1;
             match encoded.elements.get(element).expect("answered") {
                 BranchElementOutcome::NeedsUnconfirmed(_) => pending += 1,
+                // Requirement 3.9: a member whose catalogue reference does not
+                // resolve answers with the break, which is a more specific
+                // answer than a rule that waits — so it is counted apart.
+                BranchElementOutcome::MissingInput(
+                    e3d_io::spatial::branch::codec::BranchMissing::Catalogue(_),
+                ) => unreachable += 1,
                 other => panic!("{element}: {other:?}"),
             }
         }
     }
     eprintln!(
-        "pinned session {PINNED_SESSION}: {} BRAN, {walked} elements, {pending} pending",
+        "pinned session {PINNED_SESSION}: {} BRAN, {walked} elements, {pending} pending, \
+         {unreachable} catalogue-unreachable",
         owners.len()
     );
     assert_eq!(
-        walked, pending,
-        "every element names the rules it still needs"
+        walked,
+        pending + unreachable,
+        "every element either names the rules it still needs or the reference that broke"
     );
     assert!(
         owners.iter().all(|owner| state.members(*owner).is_some()),

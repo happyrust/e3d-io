@@ -312,6 +312,20 @@ impl<'r> BranchCodec<'r> {
                 facts.segment_flags = self.flags(&mut walk, tube.kind, None, tube.spec.as_ref());
             }
             Err(BranchGeometryError::NeedsUnconfirmed(ids)) => {
+                // The segment half waits on a rule, but whether a member's
+                // catalogue reference resolves is not a rule's question
+                // (requirement 2.5), and requirement 3.9 puts that answer
+                // first. Asking it here is what makes Property 9's one-hop
+                // scope observable while the segment rules are still pending.
+                // A Branch_Owner's own catalogue stays a rule's question: which
+                // two points its head tube takes is `spamap.branch.walk`'s.
+                if segment.kind != EntryKind::Head {
+                    if let Err(BranchGeometryError::Catalogue(unreachable)) =
+                        self.geometry.catalogue_reach(state, segment.element)
+                    {
+                        facts.missing = Some(BranchMissing::Catalogue(unreachable));
+                    }
+                }
                 facts.needs_unconfirmed.extend(ids.iter().copied());
             }
             Err(BranchGeometryError::Catalogue(unreachable)) => {
