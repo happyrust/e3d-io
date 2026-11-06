@@ -9,8 +9,9 @@
 //!   `SPRE → [SPCO → CATR]* → SCOM → PTRE → PTSE`, picks the point whose
 //!   `NUMB` matches, works the coordinates out with the catalogue expression
 //!   evaluator, and puts them in the member's world frame with the phase-3
-//!   [`ChainComposer`]. That is what requirement 2.8's independent E3D check
-//!   compares, and it can be answered before any rule is confirmed.
+//!   [`crate::spatial::aabb::ChainComposer`]. That is what requirement 2.8's
+//!   independent E3D check compares, and it can be answered before any rule is
+//!   confirmed.
 //! * [`BranchGeometry::member_ends`] and [`BranchGeometry::segments`] are the
 //!   rule-governed half. Which two P points a member's segment takes is
 //!   `spamap.branch.member_box`'s to say, and the walk, the ATTA break, the
@@ -24,9 +25,8 @@
 //! writes the owner's head tube (`docs/evidence/2026-11-04-spamap-branch-walk.md`,
 //! `spamap.branch.walk` points 6 and 7). A caller that needs the order of a
 //! tree, or `Branch_Codec` needing "the rest of the tree while one element's
-//! catalogue is unreachable", gets the full list from
-//! [`BranchGeometry::segments_partial`] and only the per-element outcomes
-//! carry the rule gate.
+//! catalogue is unreachable", gets the full list from `segments_partial` and
+//! only the per-element outcomes carry the rule gate.
 //!
 //! Read-only and stateless: nothing is cached between calls, so the same input
 //! gives bit-identical output (requirement 2.1). The only state read is the
