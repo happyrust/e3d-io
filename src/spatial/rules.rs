@@ -20,9 +20,12 @@ use e3d_attlib::db1_hash;
 
 use super::aabb::{multiply, Link, WorldFrame, IDENTITY};
 use super::{Axis, EntryBoxes, SpatialState, UndecodableAttr};
-use crate::core_rules::candidate;
+use crate::core_rules::{candidate, RuleId};
 use crate::record::descriptor::DescriptorValue;
 use crate::refno::RefNo;
+use crate::spatial::branch::codec::{BranchCodec, BranchCodecError, BranchElementOutcome, BranchMissing, KDisposition};
+use crate::spatial::branch::{BranchGeometryError, CatalogueUnreachable};
+use crate::spatial::codec::CodecError;
 
 // --- spamap.rounding ---------------------------------------------------------------
 
@@ -472,6 +475,95 @@ pub fn coverage_by_imap(refno: RefNo, state: &dyn SpatialState) -> Result<Option
     Ok(Some(recorded))
 }
 
+/// [`coverage_by_imap`] with the Branch_Owners answered by their trees
+/// (`.kiro/specs/write-path-phase-4-branch-spamap`, requirement 3.7's second
+/// half, requirement 4.5).
+///
+/// A Branch_Owner is the one element the phase-3 rule leaves unsaid: BRAN and
+/// the nouns whose `HNGT` is set go to `mapboxlib/MPBXBR`, which writes the
+/// element's entry only for a head tube that holds — the same conjunction
+/// `spamap.branch.tube_condition` states, so the answer is "the Head_Entry
+/// holds" rather than "E3D gives it entries". Every other element, including
+/// a Branch_Owner's members, is [`coverage_by_imap`]'s to answer.
+///
+/// `None` is the third value: the branch rules that decide the head are still
+/// pending, or the tree's inputs are missing. That is D7's fallback, and it is
+/// why the corpus's waiting count stays at the Branch_Owner count until task
+/// 7.8 confirms the condition.
+pub fn coverage_with_branches(
+    refno: RefNo,
+    state: &dyn SpatialState,
+    branch: &BranchCodec<'_>,
+) -> Result<Option<bool>, CodecError> {
+    let Some(noun) = state.noun(refno) else { return Ok(None) };
+    if !records_its_members(noun) {
+        return coverage_by_imap(refno, state).map_err(CodecError::Undecodable);
+    }
+    Ok(match branch_owner_coverage(refno, state, branch)? {
+        BranchCoverage::Gives(gives) => Some(gives),
+        BranchCoverage::Unreachable(_) | BranchCoverage::Waiting(_) | BranchCoverage::Missing(_) => None,
+    })
+}
+
+/// What [`coverage_with_branches`] answered for a Branch_Owner, and why when
+/// the answer is `None`.
+///
+/// [`coverage_with_branches`] has one value for "not said"; Codec_Check needs
+/// to tell the three reasons apart, because a miss that waits on a pending
+/// rule is D7's fallback and a miss on a reachable element is a
+/// counterexample. One implementation, two doors.
+#[doc(hidden)]
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchCoverage {
+    /// The head tube holds, or it does not: E3D writes the owner an entry
+    /// exactly when it does.
+    Gives(bool),
+    /// A catalogue reference in the tree does not resolve (requirement 3.9):
+    /// neither answer is E3D's, so the element is not counted at all.
+    Unreachable(CatalogueUnreachable),
+    /// The rules that decide the head are still pending, in [`RuleId`] order.
+    Waiting(Vec<RuleId>),
+    /// An input that is neither a catalogue break nor a pending rule.
+    Missing(&'static str),
+}
+
+pub(crate) fn branch_owner_coverage(
+    refno: RefNo,
+    state: &dyn SpatialState,
+    branch: &BranchCodec<'_>,
+) -> Result<BranchCoverage, CodecError> {
+    let encoded = match branch.encode_tree(state, refno, &|_| None) {
+        Ok(encoded) => encoded,
+        Err(BranchCodecError::Codec(error)) => return Err(error),
+        Err(BranchCodecError::Geometry(BranchGeometryError::Undecodable(error))) => {
+            return Err(CodecError::Undecodable(error))
+        }
+        // A tree whose order cannot be walked, or whose owner has no world
+        // frame, says nothing about the owner: the third value again, not an
+        // encoding failure.
+        Err(BranchCodecError::Geometry(BranchGeometryError::Catalogue(unreachable))) => {
+            return Ok(BranchCoverage::Unreachable(unreachable))
+        }
+        Err(_) => return Ok(BranchCoverage::Missing("the tree cannot be walked")),
+    };
+    Ok(match encoded.elements.get(&refno) {
+        Some(BranchElementOutcome::Entries { by_k, .. }) => {
+            BranchCoverage::Gives(matches!(by_k.get(&1), Some(KDisposition::Write(_))))
+        }
+        Some(BranchElementOutcome::NeedsUnconfirmed(ids)) => BranchCoverage::Waiting(ids.clone()),
+        Some(BranchElementOutcome::MissingInput(missing)) => match missing {
+            BranchMissing::Catalogue(unreachable) => BranchCoverage::Unreachable(unreachable.clone()),
+            BranchMissing::MemberBoxNeeded => BranchCoverage::Missing("the member box must come from the caller"),
+            BranchMissing::NoCatalogue => BranchCoverage::Missing("no catalogue is mounted"),
+            BranchMissing::Unreadable(_) => BranchCoverage::Missing("an input cannot be read"),
+        },
+        // `BranchElementOutcome` is `#[non_exhaustive]`: a variant added later
+        // is a new answer, not one of these three.
+        _ => BranchCoverage::Missing("the codec answered in a way this rule does not know"),
+    })
+}
+
 /// The `IMAP` `UDSOFT` and `ATNINT` read for the element, or `None` when its
 /// soft type is a UDET.
 pub(crate) fn soft_imap(refno: RefNo, noun: u32, state: &dyn SpatialState) -> Result<Option<u8>, UndecodableAttr> {
@@ -889,5 +981,67 @@ mod tests {
             .with(OWNER, db1_hash("BRAN"), None, &[])
             .with(ELEMENT, db1_hash("ELBO"), Some(OWNER), &[]);
         assert_eq!(flags(&in_a_branch, 0), None);
+    }
+
+    /// An empty catalogue, shared: `coverage_with_branches` reads it only for a
+    /// Branch_Owner's tree, and opening a schema pack per case is what the
+    /// codec's own property tests had to hoist.
+    fn empty_source() -> &'static crate::spatial::branch::catalogue::CatalogueSource {
+        static SOURCE: OnceLock<crate::spatial::branch::catalogue::CatalogueSource> = OnceLock::new();
+        SOURCE.get_or_init(|| {
+            let schema = crate::schema::SchemaPack::open_version(crate::schema::bundled_schema_root(), "e3d31")
+                .expect("the shipped schema pack opens");
+            crate::spatial::branch::catalogue::CatalogueSource::new(&schema).expect("an empty source opens")
+        })
+    }
+
+    /// Requirement 3.7's two halves and requirement 4.5: the branch-aware rule
+    /// answers a non-owner exactly as `spamap.coverage` does, leaves a
+    /// Branch_Owner unsaid while `spamap.branch.tube_condition` is pending, and
+    /// never turns a member of a Branch_Owner into an owner.
+    #[test]
+    fn the_branch_aware_coverage_answers_only_the_owners() {
+        let rules = crate::core_rules::RuleSet::confirmed();
+        let composer = crate::spatial::aabb::ChainComposer::new(rules);
+        let branch = crate::spatial::branch::codec::BranchCodec::new(rules, empty_source(), &composer);
+
+        // A plain element: the phase-3 word, unchanged.
+        let tree = Tree::default().with(ELEMENT, db1_hash("BOX"), None, &[]);
+        assert_eq!(coverage_with_branches(ELEMENT, &tree, &branch).unwrap(), Some(true));
+        assert_eq!(coverage_with_branches(ELEMENT, &tree, &branch).unwrap(), coverage_by_imap(ELEMENT, &tree).unwrap());
+
+        // A member of a Branch_Owner is recorded by its owner's tree, which is
+        // the phase-3 rule's answer too, not the branch rule's.
+        let member = RefNo { word0: 24_384, word1: 3 };
+        let in_a_tree =
+            Tree::default().with(OWNER, db1_hash("BRAN"), None, &[]).with(member, db1_hash("ELBO"), Some(OWNER), &[]);
+        assert_eq!(coverage_with_branches(member, &in_a_tree, &branch).unwrap(), Some(true));
+
+        // The owner itself: unsaid by `spamap.coverage`, and unsaid by the
+        // branch rule until the condition that decides the head is confirmed.
+        assert_eq!(coverage_by_imap(OWNER, &in_a_tree).unwrap(), None);
+        assert_eq!(coverage_with_branches(OWNER, &in_a_tree, &branch).unwrap(), None);
+
+        // An element no state holds: the same third value.
+        assert_eq!(coverage_with_branches(ELEMENT, &Tree::default(), &branch).unwrap(), None);
+    }
+
+    /// The reason a Branch_Owner's answer is `None` is the pending condition,
+    /// not a missing input: Codec_Check counts the two differently.
+    #[test]
+    fn a_pending_condition_is_what_leaves_an_owner_unsaid() {
+        let rules = crate::core_rules::RuleSet::confirmed();
+        let composer = crate::spatial::aabb::ChainComposer::new(rules);
+        let branch = crate::spatial::branch::codec::BranchCodec::new(rules, empty_source(), &composer);
+        let tree = Tree::default().with(OWNER, db1_hash("BRAN"), None, &[]);
+        match branch_owner_coverage(OWNER, &tree, &branch).expect("no codec error") {
+            BranchCoverage::Waiting(ids) => {
+                assert!(ids.contains(&RuleId::SpamapBranchTubeCondition), "{ids:?}");
+                let mut sorted = ids.clone();
+                sorted.sort();
+                assert_eq!(ids, sorted, "pending rules in RuleId order");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

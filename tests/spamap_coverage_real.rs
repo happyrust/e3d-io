@@ -11,19 +11,29 @@ mod common;
 use std::collections::{BTreeMap, HashSet};
 
 use common::corpus::CORPUS;
+use common::spamap_session::Session;
 use common::{ATTLIB, CATVIR, DESVIR};
 use e3d_attlib::{db1_dehash, db1_hash};
+use e3d_io::core_rules::RuleSet;
 use e3d_io::engine::ScanTier;
 use e3d_io::index::{read_spamap, SpamapRead};
 use e3d_io::record::template::TemplateProvider;
 use e3d_io::record::template_file::TemplateFile;
 use e3d_io::session::{DbView, SessionSelector};
-use e3d_io::spatial::check::Authors;
+use e3d_io::spatial::check::{Authors, Miss};
 use e3d_io::spatial::noun_fields::NounFields;
 use e3d_io::spatial::rules::{self, imap_of};
+use e3d_io::spatial::SpatialState;
 use e3d_io::{ReadOnlyEngine, RefNo};
 
 const DESIGN_TEMPLATE_TYPE: u32 = 0x000B_0692;
+
+/// Whether a listed miss waits on a pending rule or on an input e3d-io cannot
+/// have (D7's fallback), rather than being a counterexample.
+fn waits(miss: &Miss) -> bool {
+    !miss.reasons.is_empty()
+        && miss.reasons.iter().all(|reason| reason.starts_with("unconfirmed:") || reason.starts_with("missing input:"))
+}
 
 fn name(noun: u32) -> String {
     db1_dehash(noun).unwrap_or_else(|| format!("#{noun}"))
@@ -173,4 +183,182 @@ fn every_template_noun_with_its_corpus_elements() {
     for (class, nouns) in &by_class {
         println!("== {class}: {} nouns", nouns.len());
     }
+}
+
+/// The Corpus as the pinned snapshot has it, falling back to the installed
+/// file where the snapshot lacks one. E3D keeps appending sessions to the
+/// installed samples, and a count taken on moving bytes is not a count
+/// (mission fixture rule).
+fn pinned_corpus() -> Vec<String> {
+    CORPUS.iter().map(|path| common::write_fixture::copy_source(path).to_string_lossy().into_owned()).collect()
+}
+
+/// Feature: write-path-phase-4-branch-spamap, Property 11: 覆盖对账含分支
+///
+/// Every element E3D wrote in every Corpus database's newest session has
+/// entries exactly when `coverage_with_branches` says so: for anything but a
+/// Branch_Owner that is `spamap.coverage`'s answer unchanged, and for a
+/// Branch_Owner it is "the Head_Entry holds" (requirement 3.7's second half,
+/// requirement 4.5).
+///
+/// The branch rules that decide the head are still pending, so the owners wait
+/// on them (D7) and the counts are the Evidence_Doc's present state: 2 060
+/// waiting, BRAN 1 819 and HANG 241. Task 7.8 confirms
+/// `spamap.branch.tube_condition`; from that commit on, Property 11's own
+/// criterion — `waiting` is 0 — is what this test asserts, and the branch of
+/// the assertion below switches over by itself.
+#[test]
+fn every_element_e3d_wrote_has_entries_exactly_when_the_branch_aware_coverage_says_so() {
+    use e3d_io::spatial::aabb::ChainComposer;
+    use e3d_io::spatial::branch::codec::BranchCodec;
+    use e3d_io::spatial::rules::records_its_members;
+
+    if common::missing(&[DESVIR, ATTLIB]) {
+        return;
+    }
+    // The catalogue set is the Evidence_Doc's reproduction section's; a machine
+    // without it reports a skip rather than judging half a reconciliation.
+    let Some(source) = common::catalogue::source() else {
+        return;
+    };
+    let corpus = pinned_corpus();
+    let borrowed: Vec<&str> = corpus.iter().map(String::as_str).collect();
+    if common::missing(&borrowed) {
+        return;
+    }
+    let rules = RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let branch = BranchCodec::new(rules, &source, &composer);
+
+    let mut branch_waiting: BTreeMap<String, u64> = BTreeMap::new();
+    for path in &corpus {
+        let path = path.as_str();
+        let Some(session) = Session::open(path, SessionSelector::Latest) else {
+            eprintln!("{path}: no SPAMAP table");
+            continue;
+        };
+        assert!(session.state.failures().is_empty(), "{path}: {:?}", session.state.failures());
+        let plain = session.coverage(rules);
+        let with_branches = session.coverage_with_branches(rules, &branch);
+
+        // Requirement 4.5's criterion, in the same shape Property 7 asserts:
+        // the two counts account for every element, and no miss waits on
+        // nothing.
+        assert_eq!(
+            with_branches.agree + with_branches.waiting,
+            with_branches.total,
+            "{path} session {}: branch-aware coverage has misses that wait on no rule, as {:?}",
+            session.sesno,
+            with_branches.misses.iter().filter(|miss| !waits(miss)).collect::<Vec<_>>(),
+        );
+        // Requirement 3.7's first half: the set of elements counted is the
+        // same one `spamap.coverage` counts — the branch rules change the
+        // answer for an element, not which elements there are.
+        assert_eq!(
+            (with_branches.total, &with_branches.by_noun),
+            (plain.total, &plain.by_noun),
+            "{path}: the elements and their nouns do not depend on the rule that answers them"
+        );
+
+        // What the branch half decided, and by noun: the owners that wait on
+        // the pending branch rules.
+        let mut owners = 0u64;
+        let mut waiting_owners: BTreeMap<String, u64> = BTreeMap::new();
+        for element in session.elements() {
+            if !session.e3d_wrote(element) {
+                continue;
+            }
+            if !session.state.noun(element).is_some_and(records_its_members) {
+                continue;
+            }
+            owners += 1;
+            let has_entries = session.table.iter().any(|entry| entry.refno() == element);
+            let answered = e3d_io::spatial::rules::coverage_with_branches(element, &session.state, &branch)
+                .unwrap_or_else(|error| panic!("{element}: {error}"));
+            match answered {
+                Some(gives) => assert_eq!(
+                    gives, has_entries,
+                    "{path} {element}: the head says {gives} but the table says {has_entries}"
+                ),
+                None => {
+                    *waiting_owners.entry(name(session.state.noun(element).unwrap())).or_default() += 1;
+                }
+            }
+        }
+        let waiting_here: u64 = waiting_owners.values().sum();
+        assert_eq!(
+            waiting_here, with_branches.waiting,
+            "{path}: the item's waiting count is the branch owners that wait, as {waiting_owners:?}"
+        );
+        for (noun, count) in &waiting_owners {
+            *branch_waiting.entry(noun.clone()).or_default() += count;
+        }
+        eprintln!(
+            "{path} session {}: {} / {} ({} waiting; {} Branch_Owners, {} of them waiting: {:?})",
+            session.sesno,
+            with_branches.agree,
+            with_branches.total,
+            with_branches.waiting,
+            owners,
+            waiting_here,
+            waiting_owners,
+        );
+    }
+
+    // Property 11's criterion is `waiting = 0`. Until the rule that decides the
+    // head is confirmed, every Branch_Owner waits on it (D7), and what the
+    // corpus shows is the Evidence_Doc's present state: 2 060 of them, BRAN
+    // 1 819 and HANG 241. Task 7.8 confirms `spamap.branch.tube_condition`, and
+    // from that commit on this branch of the assertion is the one that runs.
+    let waiting: u64 = branch_waiting.values().sum();
+    eprintln!("corpus: {waiting} Branch_Owners waiting on the branch rules: {branch_waiting:?}");
+    let condition = rules.state(e3d_io::core_rules::RuleId::SpamapBranchTubeCondition);
+    if condition == e3d_io::core_rules::SlotState::Pending {
+        assert_eq!(waiting, 2_060, "the Evidence_Doc's branch waiting count");
+        assert_eq!(branch_waiting.get("BRAN").copied().unwrap_or(0), 1_819, "BRAN");
+        assert_eq!(branch_waiting.get("HANG").copied().unwrap_or(0), 241, "HANG");
+    } else {
+        assert_eq!(waiting, 0, "Property 11: coverage waiting is 0 once the condition is confirmed");
+    }
+}
+
+/// The item's whole criterion for a non-Branch_Owner is Property 7's: the
+/// branch-aware answer and `coverage_by_imap` are the same word for every
+/// element that is not a Branch_Owner, in both the pinned session and the
+/// newest one.
+#[test]
+fn only_branch_owners_are_answered_by_the_branch_rules() {
+    use e3d_io::spatial::rules::{coverage_by_imap, coverage_with_branches, records_its_members};
+
+    if common::missing(&[DESVIR, ATTLIB]) {
+        return;
+    }
+    let Some(source) = common::catalogue::source() else {
+        return;
+    };
+    let corpus = pinned_corpus();
+    let borrowed: Vec<&str> = corpus.iter().map(String::as_str).collect();
+    if common::missing(&borrowed) {
+        return;
+    }
+    let rules = RuleSet::confirmed();
+    let composer = e3d_io::spatial::aabb::ChainComposer::new(rules);
+    let branch = e3d_io::spatial::branch::codec::BranchCodec::new(rules, &source, &composer);
+    let mut compared = 0u64;
+    for path in &corpus {
+        let path = path.as_str();
+        let Some(session) = Session::open(path, SessionSelector::Latest) else {
+            continue;
+        };
+        for element in session.elements() {
+            if session.state.noun(element).is_some_and(records_its_members) {
+                continue;
+            }
+            let by_imap = coverage_by_imap(element, &session.state).expect("every attribute decodes");
+            let aware = coverage_with_branches(element, &session.state, &branch).expect("no codec error");
+            assert_eq!(by_imap, aware, "{path} {element}: a non-owner answered differently");
+            compared += 1;
+        }
+    }
+    assert!(compared > 0, "the corpus holds elements that are not Branch_Owners");
 }

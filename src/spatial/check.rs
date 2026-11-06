@@ -21,7 +21,9 @@ use std::collections::{BTreeMap, HashMap};
 use e3d_attlib::db1_dehash;
 
 use super::aabb::{AabbOutcome, BuiltInAabb};
+use super::branch::codec::BranchCodec;
 use super::codec::{Encoded, EntriesOf, SpamapCodec};
+use super::rules::{branch_owner_coverage, records_its_members, BranchCoverage};
 use super::state::ReadState;
 use super::{SpatialState, Walk, WorldAabb};
 use crate::core_rules::{RuleId, RuleSet};
@@ -237,6 +239,35 @@ pub fn check_coverage(
     rules: &RuleSet,
     authored: &dyn Fn(RefNo) -> bool,
 ) -> Item {
+    reconcile_coverage(elements, table, state, rules, None, authored)
+}
+
+/// Property 11 (requirement 4.5): [`check_coverage`] with the Branch_Owners
+/// answered by [`super::rules::coverage_with_branches`] — entries exactly when
+/// the tree's Head_Entry holds — rather than left unsaid.
+///
+/// One item, not two: requirement 4.5 asks for one reconciliation whose
+/// Branch_Owners are decided by the branch rules, and a Branch_Owner that
+/// waits on them is the same D7 fallback as any other pending rule.
+pub fn check_coverage_with_branches(
+    elements: &[RefNo],
+    table: &[SpamapEntry],
+    state: &dyn SpatialState,
+    rules: &RuleSet,
+    branch: &BranchCodec<'_>,
+    authored: &dyn Fn(RefNo) -> bool,
+) -> Item {
+    reconcile_coverage(elements, table, state, rules, Some(branch), authored)
+}
+
+fn reconcile_coverage(
+    elements: &[RefNo],
+    table: &[SpamapEntry],
+    state: &dyn SpatialState,
+    rules: &RuleSet,
+    branch: Option<&BranchCodec<'_>>,
+    authored: &dyn Fn(RefNo) -> bool,
+) -> Item {
     let mut stored: HashMap<RefNo, Vec<SpamapEntry>> = HashMap::new();
     for entry in table {
         stored.entry(entry.refno()).or_default().push(*entry);
@@ -247,14 +278,19 @@ pub fn check_coverage(
             continue;
         }
         let entries = stored.get(&refno);
-        let mut walk = Walk::default();
-        let made = match walk.take(RuleId::SpamapCoverage, &rules.coverage) {
-            None => Err(Unmade::Pending(walk.pending)),
-            Some(coverage) => match coverage(refno, state) {
-                Ok(Some(gives)) => Ok((gives == entries.is_some(), vec![u32::from(gives)])),
-                Ok(None) => Err(Unmade::Pending(vec![RuleId::SpamapCoverage])),
-                Err(undecodable) => Err(Unmade::Other(undecodable.to_string())),
-            },
+        let made = match branch.filter(|_| state.noun(refno).is_some_and(records_its_members)) {
+            Some(branch) => branch_coverage(refno, state, branch, entries.is_some()),
+            None => {
+                let mut walk = Walk::default();
+                match walk.take(RuleId::SpamapCoverage, &rules.coverage) {
+                    None => Err(Unmade::Pending(walk.pending)),
+                    Some(coverage) => match coverage(refno, state) {
+                        Ok(Some(gives)) => Ok((gives == entries.is_some(), vec![u32::from(gives)])),
+                        Ok(None) => Err(Unmade::Pending(vec![RuleId::SpamapCoverage])),
+                        Err(undecodable) => Err(Unmade::Other(undecodable.to_string())),
+                    },
+                }
+            }
         };
         let noun = match state.noun(refno) {
             Some(noun) => db1_dehash(noun).unwrap_or_else(|| format!("#{noun}")),
@@ -263,6 +299,25 @@ pub fn check_coverage(
         item.count(Some(&noun), made, || entries.cloned().unwrap_or_default());
     }
     item
+}
+
+/// What the branch rules make of one Branch_Owner, in the shape an item counts.
+fn branch_coverage(
+    refno: RefNo,
+    state: &dyn SpatialState,
+    branch: &BranchCodec<'_>,
+    has_entries: bool,
+) -> Result<(bool, Vec<u32>), Unmade> {
+    match branch_owner_coverage(refno, state, branch) {
+        Ok(BranchCoverage::Gives(gives)) => Ok((gives == has_entries, vec![u32::from(gives)])),
+        Ok(BranchCoverage::Waiting(ids)) => Err(Unmade::Pending(ids)),
+        // Requirement 3.9's element is the one this item cannot judge: its
+        // catalogue is unreachable, so neither answer is E3D's. Waiting is D7's
+        // fallback for it, and the branch item (requirement 4.9) excludes it.
+        Ok(BranchCoverage::Unreachable(_)) => Err(Unmade::Missing("the tree's catalogue is unreachable")),
+        Ok(BranchCoverage::Missing(why)) => Err(Unmade::Missing(why)),
+        Err(error) => Err(Unmade::Other(error.to_string())),
+    }
 }
 
 /// The k of each entry the codec gives `refno` for the box of `first`, in
