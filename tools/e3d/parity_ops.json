@@ -1,0 +1,7 @@
+{
+  "comment": "parity probe: same EQUI /E3DIO-PARITY inserted under /1RX03-MSUP as the E3D macro creates",
+  "ops": [
+    {"op": "insert", "owner": "/1RX03-MSUP", "noun": "EQUI",
+     "attrs": {"NAME": "/E3DIO-PARITY"}}
+  ]
+}

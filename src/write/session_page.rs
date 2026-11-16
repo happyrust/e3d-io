@@ -5,11 +5,16 @@
 //! carried over from the previous session page byte for byte. That is the
 //! stage-1 rule of the write plan (`docs/plans/2026-09-20-dabacon-write-plan.md`
 //! §2 阶段 1): the words whose meaning is pinned — `PREVSP`, `SESNO`,
-//! `LASTSP`, `DATE`, `UDATE`, `USER`, `DESC`, `DBVRSN`, `BASESN`, `REASON` —
-//! are set; `OWNSES`, `PRISES`, `TRANSA`, `RUNUM`, `MEMEXT`, `MEMPPS`,
-//! `LINKPS`, the table directory and both tree roots are copied from the page
+//! `LASTSP`, `DATE`, `UDATE`, `USER`, `DESC`, `DBVRSN`, `RUNUM`, `MEMEXT`,
+//! `MEMPPS`, `LINKPS`, `BASESN`, `REASON` — are set; `OWNSES`, `PRISES`,
+//! the table directory and both tree roots are copied from the page
 //! being superseded, which is also what `core.dll` does for a session that
 //! changed no tree (A3.3 shared-mode refresh writes the roots it has).
+//! Words 17–24 between `DATE` and `UDATE` (the unnamed stretch plus the
+//! `TRANSA`/SessionPackage area) are written zero, not carried over: a
+//! plain `SAVEWORK` leaves them zero (`sub_5AE38B0` writes no a-word there
+//! and the area is zero on every sampled page), so carrying a previous
+//! writer's Central-package blob forward would only misattribute it.
 //!
 //! What `core.dll` writes, word by word, is tabulated in the write-path note
 //! §2 and in the `core.dll` map on [`crate::session`].
@@ -155,6 +160,11 @@ pub fn build_session_page(
     put_be_word(&mut page, at::PRISES, PRISES_PLAIN_SAVEWORK);
 
     write_date(&mut page, at::DATE_LEN, at::DATE, new.clock.local, false);
+    // Words 17–24: the unnamed stretch after `DATE` plus the `TRANSA` /
+    // SessionPackage area. A plain `SAVEWORK` leaves them zero.
+    for off in (at::POST_DATE..at::UDATE_LEN).step_by(4) {
+        put_be_word(&mut page, off, 0);
+    }
     write_date(&mut page, at::UDATE_LEN, at::UDATE, new.clock.utc, true);
 
     write_text(
@@ -210,7 +220,16 @@ pub fn build_session_page(
 
     page[at::DABACON_VERSION_TAG..at::DABACON_VERSION_TAG + at::DABACON_VERSION_TAG_BYTES]
         .copy_from_slice(E3DIO_VERSION_TAG);
-    // RUNUM / MEMEXT / MEMPPS / LINKPS carried over; the two pinned tail words set.
+    // RUNUM / MEMEXT / MEMPPS / LINKPS are decided, not carried over: a
+    // plain `SAVEWORK` passes 0 for all four (`sub_5AE38B0` arguments
+    // a15/a18/a17 and the bucket number a writer without a 2GNE bucket
+    // does not have), so carrying the previous page's values would
+    // misattribute another writer's bucket or a `Saving Meta Data`
+    // session's MEMEXT=1 to this one.
+    put_be_word(&mut page, at::RUNUM, 0);
+    put_be_word(&mut page, at::MEMEXT, 0);
+    put_be_word(&mut page, at::MEMPPS, 0);
+    put_be_word(&mut page, at::LINKPS, 0);
     put_be_word(&mut page, at::BASESN, new.base_sesno);
     put_be_word(&mut page, at::REASON, REASON_PLAIN_SAVEWORK);
 

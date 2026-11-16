@@ -5,8 +5,9 @@ use crate::page::{PageId, PageSize, PageType};
 /// Byte offsets inside page 0, all big-endian words.
 ///
 /// `pub(crate)` so that [`crate::write`] commits through the same offsets this
-/// module reads: the write side changes `LATEST_SES_PGNO` / `EXT_NO` and, when
-/// positive, `TEMPLATE_VERSION`, and nothing else on the page.
+/// module reads: the write side changes `LATEST_SES_PGNO` / `EXT_NO`, negates
+/// `TEMPLATE_VERSION` when positive, and lands the commit counters `CLCCNT`
+/// / `HCCNT` — everything else on the page stays.
 pub(crate) mod at {
     pub const PAGE_TYPE: usize = 0x00;
     pub const NOUN: usize = 0x04;
@@ -21,6 +22,19 @@ pub(crate) mod at {
     pub const CREATION_INFO_WORDS: usize = 0x40;
     pub const CREATION_INFO: usize = 0x44;
     pub const FORMAT: usize = 0x154;
+    /// `CLCCNT`, +0x178 (word 94). `sub_5AE38B0` n418 clears it at the commit
+    /// point, then the flush that follows re-bumps it once per dispatched
+    /// claims op — one per element added or removed (`DAB_NativeClaimsManager`
+    /// vtable +0x50..0x68 handlers, one `++image[94]` each). Real E3D saves:
+    /// one new EQUI → 1, two → 2, one new BOX under an existing EQUI → 1,
+    /// and an owner's member-list update dispatches no op of its own.
+    pub const CLCCNT: usize = 0x178;
+    /// `HCCNT`, +0x180 (word 96). Cleared alongside `CLCCNT` at the commit
+    /// point (n419), then bumped once per allocation that raises the
+    /// descriptor's high-water field outside the flush plan (`sub_5AF2970`
+    /// and ten sibling sites). e3d-io plans its whole append in one pass, so
+    /// no such bump exists and the word stays 0.
+    pub const HCCNT: usize = 0x180;
 }
 
 impl DbDescriptor {
@@ -65,9 +79,9 @@ impl DbDescriptor {
     /// | +0x16C | 91 | `CPCNT` | *not read* | — |
     /// | +0x170 | 92 | `OCPCNT` | *not read* | — |
     /// | +0x174 | 93 | `SUBTYP` — 1 = Marine (`DB_DB::setSubTypeMarine`) | *not read* | 0 (1 on 13 marine files) |
-    /// | +0x178 | 94 | `CLCCNT` | *not read* | — |
-    /// | +0x17C | 95 | `EXPNG` — expunge count | *not read* | 0..253 across the corpus |
-    /// | +0x180 | 96 | `HCCNT` | *not read* | — |
+    /// | +0x178 | 94 | `CLCCNT` — dispatched claims ops of the last committed session | *not read* | 0 on 748/1002, 1 on 231, else ≤10 |
+    /// | +0x17C | 95 | `EXPNG` — expunge counter | *not read* | 0..2994 across the corpus |
+    /// | +0x180 | 96 | `HCCNT` — post-commit high-water raises | *not read* | 0 on 661/1002, 3–4 most common rest |
     /// | +0x188 | 98 | `NACCNT` | *not read* | — |
     /// | +0x198 | 102 | `USERID` | *not read* | — |
     /// | +0x19C | 103 | `NOWNEX` — number of owned extracts | *not read* | 0 |
