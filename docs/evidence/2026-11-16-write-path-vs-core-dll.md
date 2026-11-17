@@ -127,7 +127,7 @@ working→latest 别人的）→ `sub_5B0A920` 调和 → 逐条 `sub_5AB4BB0`/`
 
 | 机制 | core.dll | 现状与评估 |
 |---|---|---|
-| 类型 18 属性（含 `UDASTB`）读写与按条目集合合并 | `sub_5B0F1E0`（§2.4）；模板里仅 `UDASTB(1000)` | 整个类型未支持；merge 退化为整字段 last-writer-wins。**真空洞**，值得单开需求 |
+| 类型 18 属性（含 `UDASTB`）读写与按条目集合合并 | `sub_5B0F1E0`（§2.4）；模板里仅 `UDASTB(1000)` | ~~真空洞~~ 2026-11-18 已闭环：按条目集合调和实现于 `three_way_with_standing`（`merge_set_field`），证据见 `docs/evidence/2026-11-18-uda-set-merge.md`；字段值**设值写入**（apply 语法）仍不做（需求 4） |
 | 类型 19 串列表 / 23 外联形态 | `4SCEA` v114==19 分支、`DPUTSVEC` | 未支持；本机语料无设值样本，休眠（描述子注释已记） |
 | shared 模式（attr12==2）就地刷会话页 | `sub_5AE68D0` 模式 2 分支 | 未实现；e3d-io 总建新会话（普通写模式等价物） |
 | 部分存盘 `DPSWRK`/`DPSWAB`/`DPQUIT` | `sub_5AE5770`→`sub_5B15E10`；冲突码 565/573/582/649、`UNKNOW` 648 | 未实现；merge 天然只写改动元素，功能等价、冲突面窄 |
@@ -151,8 +151,10 @@ working→latest 别人的）→ `sub_5B0A920` 调和 → 逐条 `sub_5AB4BB0`/`
    - **CLAIM owner = 0** 维持，论证见 §7 末条；
    - parity 门（`tools/e3d/parity_gate.ps1`）已在真 E3D 3.1 上 PASS。
    剩余值得跟进的：
-   - **类型 18（UDA 表 `UDASTB`）** 是最大的真空洞：读写两端都没有，merge 的按条目集合语义
-     `sub_5B0F1E0` 已在本轮解出流程，可作为下一期需求输入；
+   - ~~**类型 18（UDA 表 `UDASTB`）** 是最大的真空洞~~ → 2026-11-18 经
+     `write-path-uda-set-merge` 规格闭环：双方同改按条目调和（`merge_set_field`），
+     证据 `docs/evidence/2026-11-18-uda-set-merge.md`；未坐实项（B+ 树索引、replay 精确
+     位置序、真实 fixture）记录于该文档 §7；
    - 会话页字 5/9 的绝对页号与 E3D 分配序不同（e3d-io claim 页在前、core 殿后）——
      两边各自自洽，属结构性豁免而非缺陷；如需字节级一致须调换 claim/会话页分配顺序。
 3. 明确不做的：SessionPackage Central、shared 模式就地刷新、部分存盘 API、`DWRTPG`、多 extent——
