@@ -81,6 +81,14 @@ pub const REFERENCE_ARRAY_TYPE_CODE: u16 = 17 << 10;
 /// data is a count word then the elements.
 pub const KEYED_TYPE_CODE: u16 = 14 << 10;
 
+/// The explicit-stream type code of a type-18 set attribute (`UDASTB` — the
+/// only type-18 attribute any design noun carries): data is a sequence of
+/// length-prefixed records `[len][key][payload…]`, `len` counting itself,
+/// and the merge reconciles them record by record rather than taking one
+/// side's whole field (`sub_5B0ED40` dispatches type 18 to `sub_5B0F1E0`,
+/// bypassing the generic attribute merge).
+pub const SET_TYPE_CODE: u16 = 18 << 10;
+
 /// Block header words: `[kind:u16 | words:u16][owner.0][owner.1][cont.0][cont.1]`.
 const BLOCK_HEADER_WORDS: usize = HEADER_BYTES / 4;
 
@@ -1115,8 +1123,38 @@ pub fn three_way_with_standing(
         if in_base == in_working {
             continue; // the writer did not change this attribute
         }
-        if flush && value_of(&latest_fields, hash) != in_base {
+        let in_latest = value_of(&latest_fields, hash);
+        if flush && in_latest != in_base {
             continue; // the committed session changed it too — it wins
+        }
+        // A type-18 set field (`UDASTB`) the committed side also changed is
+        // reconciled record by record, the way `sub_5B0F1E0` diffs and
+        // `sub_5B0A920` replays them — adds on both sides compose, a base
+        // record survives only where neither side removed it. A field whose
+        // data does not parse as records falls back to whole-field merging.
+        let all_type_18 = [&in_base, &in_latest, &in_working]
+            .into_iter()
+            .flatten()
+            .all(|v| v.0 == SET_TYPE_CODE);
+        if !flush && all_type_18 && in_latest != in_base {
+            let empty: &[u32] = &[];
+            let base_data = in_base.as_ref().map_or(empty, |v| v.1.as_slice());
+            let latest_data = in_latest.as_ref().map_or(empty, |v| v.1.as_slice());
+            let working_data = in_working.as_ref().map_or(empty, |v| v.1.as_slice());
+            if let Some(merged) = merge_set_field(base_data, latest_data, working_data) {
+                if merged.is_empty() {
+                    merged_fields.retain(|f| f.0 != hash);
+                } else {
+                    match merged_fields.iter_mut().find(|f| f.0 == hash) {
+                        Some(slot) => {
+                            slot.1 = SET_TYPE_CODE;
+                            slot.2 = merged;
+                        }
+                        None => merged_fields.push((hash, SET_TYPE_CODE, merged)),
+                    }
+                }
+                continue;
+            }
         }
         match in_working {
             Some((type_code, data)) => match merged_fields.iter_mut().find(|f| f.0 == hash) {
@@ -1235,6 +1273,21 @@ pub fn three_way_clashes(
     for hash in touched {
         let (b, l, w) = (value_of(&base_fields, hash), value_of(&latest_fields, hash), value_of(&working_fields, hash));
         if w != b && l != b && l != w {
+            // A type-18 set field does not clash when its records parse:
+            // `merge_set_field` composes both sides' edits with nothing left
+            // to break a tie over.
+            let all_type_18 = [&b, &l, &w].into_iter().flatten().all(|v| v.0 == SET_TYPE_CODE);
+            let empty: &[u32] = &[];
+            if all_type_18
+                && merge_set_field(
+                    b.as_ref().map_or(empty, |v| v.1.as_slice()),
+                    l.as_ref().map_or(empty, |v| v.1.as_slice()),
+                    w.as_ref().map_or(empty, |v| v.1.as_slice()),
+                )
+                .is_some()
+            {
+                continue;
+            }
             clashes.push(ClashSite::ExplicitAttribute(hash));
         }
     }
@@ -1417,6 +1470,70 @@ fn anchor_slot(merged: &[RefNo], working: &[RefNo], at: usize) -> usize {
         .rev()
         .find_map(|earlier| merged.iter().position(|m| m == earlier))
         .map_or(0, |anchor| anchor + 1)
+}
+
+/// A type-18 field's data as its records: a sequence of length-prefixed
+/// entries `[len][key][payload…]` where `len` counts itself (`sub_5B0BF60`
+/// walks the buffer the same way, summing the length words). `None` when
+/// the data does not parse as such a sequence — a zero length or a record
+/// running past the end — so callers can fall back to whole-field merging.
+fn set_records(data: &[u32]) -> Option<Vec<&[u32]>> {
+    let mut records = Vec::new();
+    let mut offset = 0;
+    while offset < data.len() {
+        let len = data[offset] as usize;
+        if len == 0 || offset + len > data.len() {
+            return None;
+        }
+        records.push(&data[offset..offset + len]);
+        offset += len;
+    }
+    Some(records)
+}
+
+/// The record-by-record reconcile `sub_5B0F1E0`/`sub_5B0A920` run on a
+/// type-18 set field both sides changed: records the committed side holds
+/// stay in the committed order — except base records the writer removed —
+/// and the writer's own additions follow in its order, each on a key no
+/// earlier record used. A record `a` matches `b` (`sub_5AB4BB0`) when they
+/// share a length and agree on the first `len - 2` payload words — the last
+/// word, a record trailer, is not part of the match; a record's key
+/// (`sub_5B06590` collects them into the dedup list) is its first payload
+/// word. `None` when any side's data does not parse as records.
+fn merge_set_field(base: &[u32], latest: &[u32], working: &[u32]) -> Option<Vec<u32>> {
+    let base = set_records(base)?;
+    let latest = set_records(latest)?;
+    let working = set_records(working)?;
+
+    let same = |a: &[u32], b: &[u32]| {
+        a.len() == b.len() && {
+            let end = if a.len() >= 3 { a.len() - 1 } else { a.len() };
+            a[1..end] == b[1..end]
+        }
+    };
+    let key = |record: &[u32]| if record.len() > 1 { record[1] } else { record[0] };
+
+    let my_adds: Vec<&[u32]> = working
+        .iter()
+        .copied()
+        .filter(|record| !base.iter().copied().any(|b| same(record, b)))
+        .collect();
+    let mut keys: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut merged: Vec<u32> = Vec::new();
+    for record in latest {
+        let writer_removed = base.iter().copied().any(|b| same(b, record))
+            && !working.iter().copied().any(|w| same(w, record));
+        if !writer_removed {
+            keys.insert(key(record));
+            merged.extend_from_slice(record);
+        }
+    }
+    for record in my_adds {
+        if keys.insert(key(record)) {
+            merged.extend_from_slice(record);
+        }
+    }
+    Some(merged)
 }
 
 /// An explicit stream's bytes as its big-endian words. The stream is whole
@@ -2414,5 +2531,204 @@ mod tests {
         let merged = three_way_with_mode(&base, &latest_changed, &working, MemberMerge::MemberByMember, MergeMode::ExtractFlush).unwrap();
         assert!(merged.pending_hunks().is_empty());
         assert_eq!(merged.explicit_words(0xA1), Some((0x1C00, vec![1, 9])));
+    }
+
+    /// A type-18 set field's fixture: `r(key, payload)` is one `[len][key]
+    /// [payload][trailer]` record — the trailer never participates in the
+    /// match, the way `sub_5AB4BB0` locates records.
+    fn r(key: u32, payload: u32) -> [u32; 4] {
+        [4, key, payload, 0]
+    }
+
+    /// A draft whose only explicit attribute is `0xDA`, a type-18 set field
+    /// holding `records` (concatenated `[len][key][payload…]` data); `None`
+    /// leaves the field out entirely.
+    fn set_draft(records: Option<&[u32]>) -> RecordDraft {
+        let mut draft =
+            RecordDraft::new(RefNo::new(1, 10), 0x861E0, RefNo::new(1, 1), implicit(&[10]), vec![], vec![]).unwrap();
+        if let Some(data) = records {
+            draft.set_explicit_words(0xDA, SET_TYPE_CODE, data.to_vec());
+        }
+        draft
+    }
+
+    fn set_data(draft: &RecordDraft) -> Option<Vec<u32>> {
+        draft.explicit_words(0xDA).map(|(_, data)| data)
+    }
+
+    /// Both sides adding records composes: the committed side's records keep
+    /// the committed order and the writer's additions follow in its order —
+    /// the union `sub_5B0A920`'s diff replay produces.
+    #[test]
+    fn set_field_disjoint_adds_compose() {
+        let base = set_draft(Some(&r(1, 10)));
+        let latest = set_draft(Some(&[r(1, 10), r(2, 20)].concat()));
+        let working = set_draft(Some(&[r(1, 10), r(3, 30)].concat()));
+
+        let merged = three_way(&base, &latest, &working).unwrap();
+        assert_eq!(
+            set_data(&merged),
+            Some([r(1, 10), r(2, 20), r(3, 30)].concat()),
+            "committed order, then the writer's own additions"
+        );
+    }
+
+    /// A base record survives only where neither side removed it: the writer
+    /// deleted what the committed side kept, and the other way around.
+    #[test]
+    fn set_field_deletes_on_both_sides_intersect() {
+        let base = set_draft(Some(&[r(1, 10), r(2, 20), r(3, 30)].concat()));
+        let latest = set_draft(Some(&[r(2, 20), r(3, 30)].concat())); // deleted 1
+        let working = set_draft(Some(&[r(1, 10), r(3, 30)].concat())); // deleted 2
+
+        let merged = three_way(&base, &latest, &working).unwrap();
+        assert_eq!(set_data(&merged), Some(r(3, 30).to_vec()), "only the record both sides kept stays");
+    }
+
+    /// A record the writer removed is gone even though the committed side
+    /// kept it — deleting beats an unchanged hold.
+    #[test]
+    fn set_field_writer_delete_beats_committed_keep() {
+        let base = set_draft(Some(&[r(1, 10), r(2, 20)].concat()));
+        let latest = set_draft(Some(&[r(1, 10), r(2, 20), r(3, 30)].concat()));
+        let working = set_draft(Some(&r(2, 20)));
+
+        let merged = three_way(&base, &latest, &working).unwrap();
+        assert_eq!(set_data(&merged), Some([r(2, 20), r(3, 30)].concat()));
+    }
+
+    /// Two sides adding a record on the same key: `sub_5B06590`'s dedup list
+    /// is keyed, so the first side through — the committed one here — wins
+    /// and no duplicate lands.
+    #[test]
+    fn set_field_same_key_add_committed_wins() {
+        let base = set_draft(Some(&r(1, 10)));
+        let latest = set_draft(Some(&[r(1, 10), r(9, 100)].concat()));
+        let working = set_draft(Some(&[r(1, 10), r(9, 200)].concat()));
+
+        let merged = three_way(&base, &latest, &working).unwrap();
+        assert_eq!(set_data(&merged), Some([r(1, 10), r(9, 100)].concat()));
+    }
+
+    /// Editing a record's payload is remove-old plus add-new: the writer's
+    /// version replaces the base copy the committed side still holds.
+    #[test]
+    fn set_field_payload_edit_is_remove_and_add() {
+        let base = set_draft(Some(&r(1, 10)));
+        let latest = set_draft(Some(&[r(1, 10), r(2, 20)].concat()));
+        let working = set_draft(Some(&r(1, 99)));
+
+        let merged = three_way(&base, &latest, &working).unwrap();
+        assert_eq!(
+            set_data(&merged),
+            Some([r(2, 20), r(1, 99)].concat()),
+            "the stale base copy drops, the edited record lands on its key"
+        );
+    }
+
+    /// A trailing word the match does not cover: two records agreeing on
+    /// length, key and payload but not the trailer are the same record.
+    #[test]
+    fn set_field_trailer_is_not_part_of_the_match() {
+        let base = set_draft(Some(&[4, 7, 55, 0xAAAA]));
+        let latest = set_draft(Some(&[[4, 7, 55, 0xAAAA], r(2, 20)].concat()));
+        let working = set_draft(Some(&[4, 7, 55, 0xBBBB]));
+
+        let merged = three_way(&base, &latest, &working).unwrap();
+        assert_eq!(
+            set_data(&merged),
+            Some([[4, 7, 55, 0xAAAA], r(2, 20)].concat()),
+            "the committed copy stands — the trailer difference is not a delete"
+        );
+    }
+
+    /// The committed side deleting the whole field removes every base
+    /// record; only the writer's own additions survive.
+    #[test]
+    fn set_field_committed_field_delete_drops_base_records() {
+        let base = set_draft(Some(&[r(1, 10), r(2, 20)].concat()));
+        let latest = set_draft(None);
+        let working = set_draft(Some(&[r(1, 10), r(3, 30)].concat()));
+
+        let merged = three_way(&base, &latest, &working).unwrap();
+        assert_eq!(set_data(&merged), Some(r(3, 30).to_vec()));
+    }
+
+    /// The writer deleting the whole field removes every base record; the
+    /// committed side's additions still land.
+    #[test]
+    fn set_field_writer_field_delete_keeps_committed_adds() {
+        let base = set_draft(Some(&r(1, 10)));
+        let latest = set_draft(Some(&[r(1, 10), r(2, 20)].concat()));
+        let working = set_draft(None);
+
+        let merged = three_way(&base, &latest, &working).unwrap();
+        assert_eq!(set_data(&merged), Some(r(2, 20).to_vec()));
+    }
+
+    /// Deleting every record from both sides leaves no field at all.
+    #[test]
+    fn set_field_empty_merge_drops_the_field() {
+        let base = set_draft(Some(&[r(1, 10), r(2, 20)].concat()));
+        let latest = set_draft(Some(&r(1, 10))); // deleted 2
+        let working = set_draft(Some(&r(2, 20))); // deleted 1
+
+        let merged = three_way(&base, &latest, &working).unwrap();
+        assert_eq!(set_data(&merged), None, "an empty set stores no field");
+    }
+
+    /// Field data that does not parse as `[len][…]` records falls back to
+    /// whole-field merging — the writer's value under plain `SAVEWORK`.
+    #[test]
+    fn set_field_unparseable_data_falls_back_to_the_writer() {
+        let base = set_draft(Some(&r(1, 10)));
+        let latest = set_draft(Some(&[r(1, 10), r(2, 20)].concat()));
+        let mut working = set_draft(Some(&r(1, 10)));
+        working.set_explicit_words(0xDA, SET_TYPE_CODE, vec![0]); // len 0 — not a record stream
+
+        let merged = three_way(&base, &latest, &working).unwrap();
+        assert_eq!(set_data(&merged), Some(vec![0]), "unparseable data keeps the whole-field behaviour");
+    }
+
+    /// Only the writer changing a type-18 field takes its whole value, the
+    /// same as any attribute — no reconcile runs one-sided.
+    #[test]
+    fn set_field_single_sided_change_takes_the_writer() {
+        let base = set_draft(Some(&r(1, 10)));
+        let latest = base.clone();
+        let working = set_draft(Some(&[r(1, 10), r(9, 90)].concat()));
+
+        let merged = three_way(&base, &latest, &working).unwrap();
+        assert_eq!(set_data(&merged), Some([r(1, 10), r(9, 90)].concat()));
+    }
+
+    /// Under extract flush the committed side still wins outright — the
+    /// one-sided merge path `sub_5B18A20` selects when `dword_6A54260` is
+    /// set does not reconcile.
+    #[test]
+    fn set_field_extract_flush_keeps_the_committed_side() {
+        let base = set_draft(Some(&r(1, 10)));
+        let latest = set_draft(Some(&[r(1, 10), r(2, 20)].concat()));
+        let working = set_draft(Some(&[r(1, 10), r(3, 30)].concat()));
+
+        let merged = three_way_with_mode(&base, &latest, &working, MemberMerge::MemberByMember, MergeMode::ExtractFlush).unwrap();
+        assert_eq!(set_data(&merged), Some([r(1, 10), r(2, 20)].concat()));
+    }
+
+    /// A both-sides-changed type-18 field composes without a tie to break,
+    /// so `three_way_clashes` does not name it; unparseable data still does.
+    #[test]
+    fn set_field_mergeable_does_not_clash() {
+        let base = set_draft(Some(&r(1, 10)));
+        let latest = set_draft(Some(&[r(1, 10), r(2, 20)].concat()));
+        let working = set_draft(Some(&[r(1, 10), r(3, 30)].concat()));
+
+        let clashes = three_way_clashes(&base, &latest, &working, MemberMerge::MemberByMember);
+        assert!(!clashes.iter().any(|c| matches!(c, ClashSite::ExplicitAttribute(0xDA))));
+
+        let mut bad = set_draft(Some(&r(1, 10)));
+        bad.set_explicit_words(0xDA, SET_TYPE_CODE, vec![5, 1]); // len 5 overruns the data
+        let clashes = three_way_clashes(&base, &latest, &bad, MemberMerge::MemberByMember);
+        assert!(clashes.iter().any(|c| matches!(c, ClashSite::ExplicitAttribute(0xDA))));
     }
 }
