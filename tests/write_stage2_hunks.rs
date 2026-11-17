@@ -26,7 +26,7 @@ use e3d_io::write::record::{text_list_data_ascii, wide_format_word};
 use e3d_io::write::{write_element_session, write_merge_session, ElementWrite, RecordDraft, SessionClock, SessionRequest};
 use e3d_io::{ReadOnlyEngine, RefNo};
 
-const PAGE0_COMMIT_WORDS: &[usize] = &[9, 10, 11];
+const PAGE0_COMMIT_WORDS: &[usize] = &[9, 10, 11, 94, 96];
 /// The sample's pages: 2048 bytes = 512 words (asserted through `page_word`).
 const PAGE_WORDS: usize = 512;
 

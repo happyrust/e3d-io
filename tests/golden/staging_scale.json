@@ -1,22 +1,15 @@
 {
-  "rerecorded": {
-    "on": "1002ac7b273f4b525a5ccd50d542683dc0b76317",
-    "date": "2026-10-17",
-    "sample": { "ams8000_0001": { "len": 34177024, "sha256": "CD926F697CC831633406463BD24C95D5A4D03397C4F114E101855A3C2C9F844A", "installed_last_write": "2026-10-16 01:39:54" } },
-    "entries": 5,
-    "reason": "The installed sample drifted again (3F8DED25 -> CD926F69 on 2026-10-16, E3D-appended sessions) while no pinned fixture existed, so golden copies made from it failed the sample-drift guard. snapshot.ps1 re-pinned the current bytes under E3DIO_WRITE_FIXTURES and every entry was re-recorded on them with record.ps1 (two runs agreed). No entry was dropped from any file; keys kept this time that earlier recordings dropped are additional coverage. These entries now pin byte-equality with the current HEAD's output on this sample, not with their original historical recordings."
-  },
-  "recorded_on": "1002ac7b273f4b525a5ccd50d542683dc0b76317",
-  "uncommitted_changes_under_src_or_tests": false,
+  "recorded_on": "e0fc6f7e423082a7b4bc5ccf5e43f565f08cc96c",
+  "uncommitted_changes_under_src_or_tests": true,
   "tests": ["write_scale_golden"],
   "samples": {
-    "ams8000_0001": { "len": 34177024, "sha256": "CD926F697CC831633406463BD24C95D5A4D03397C4F114E101855A3C2C9F844A", "installed": "D:\\AVEVA\\Projects\\E3D3.1\\AvevaMarineSample\\ams000\\ams8000_0001", "installed_last_write": "2026-10-16 01:39:54" }
+    "ams8000_0001": { "len": 53764096, "sha256": "53C66B32185743937ACF0F03CA9B723B260A58907D638B146C41614598182182", "installed": "D:\\AVEVA\\Projects\\E3D3.1\\AvevaMarineSample\\ams000\\ams8000_0001", "installed_last_write": "2026-11-11 12:50:07" }
   },
   "entries": {
-    "write_scale_golden::deterministic_pre_minted_batches_read_back#0": { "source": "ams8000_0001", "source_sha256": "CD926F697CC831633406463BD24C95D5A4D03397C4F114E101855A3C2C9F844A", "sha256": "1983AABF4939C8AAF99CC672B0BB7F4B7773D75194D5CA0BF2480061FE19FA9A", "len": 34201600 },
-    "write_scale_golden::deterministic_pre_minted_batches_read_back#1": { "source": "ams8000_0001", "source_sha256": "CD926F697CC831633406463BD24C95D5A4D03397C4F114E101855A3C2C9F844A", "sha256": "932699CF17630D93A4B26D810498C6DEDF383F73B86648A1FBA0F50E952BC024", "len": 34217984 },
-    "write_scale_golden::deterministic_pre_minted_batches_read_back#2": { "source": "ams8000_0001", "source_sha256": "CD926F697CC831633406463BD24C95D5A4D03397C4F114E101855A3C2C9F844A", "sha256": "768A1F765BBF31D7DE93D7A036B6238CC198AB435018D9F2FD3FA636C450D54A", "len": 34242560 },
-    "write_scale_golden::mixed_pre_minted_scale_batches_read_complete_member_order#0": { "source": "ams8000_0001", "source_sha256": "CD926F697CC831633406463BD24C95D5A4D03397C4F114E101855A3C2C9F844A", "sha256": "074EFCD963AF8001CDA44475B1488209CEAFC8A282193364A0D93F7B1D1EED37", "len": 36419584 },
-    "write_scale_golden::mixed_pre_minted_scale_batches_read_complete_member_order#1": { "source": "ams8000_0001", "source_sha256": "CD926F697CC831633406463BD24C95D5A4D03397C4F114E101855A3C2C9F844A", "sha256": "7B56C8C84CEDC8F52D397B5BBB7A3ADD61192B2097822F358340671217CAB46E", "len": 52799488 }
+    "write_scale_golden::deterministic_pre_minted_batches_read_back#0": { "source": "ams8000_0001", "source_sha256": "53C66B32185743937ACF0F03CA9B723B260A58907D638B146C41614598182182", "sha256": "F4343B6531D868EC7E720EA74B98714E058245D1C30592756221881442ACE2CD", "len": 53790720 },
+    "write_scale_golden::deterministic_pre_minted_batches_read_back#1": { "source": "ams8000_0001", "source_sha256": "53C66B32185743937ACF0F03CA9B723B260A58907D638B146C41614598182182", "sha256": "F4222BA1B26EA3D70807247EF5E5D458822C2F89C1A0E179291EE3DEA304C820", "len": 53807104 },
+    "write_scale_golden::deterministic_pre_minted_batches_read_back#2": { "source": "ams8000_0001", "source_sha256": "53C66B32185743937ACF0F03CA9B723B260A58907D638B146C41614598182182", "sha256": "1280D4AC1E5B3CD06CB7296BF7C1C87275487498F43E52BBAC82B78F76F88DFA", "len": 53831680 },
+    "write_scale_golden::mixed_pre_minted_scale_batches_read_complete_member_order#0": { "source": "ams8000_0001", "source_sha256": "53C66B32185743937ACF0F03CA9B723B260A58907D638B146C41614598182182", "sha256": "5599DCF55074685E42CD5E30903FA109BF0C1AE70D8E76F40D6FFAA39220281F", "len": 56006656 },
+    "write_scale_golden::mixed_pre_minted_scale_batches_read_complete_member_order#1": { "source": "ams8000_0001", "source_sha256": "53C66B32185743937ACF0F03CA9B723B260A58907D638B146C41614598182182", "sha256": "5C8C2FC77FDB8377AFF8CCDBD64AD95FA38A4AA9590F31C3EB1BEF3D35ECC6AB", "len": 72386560 }
   }
 }

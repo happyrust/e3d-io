@@ -54,7 +54,8 @@ pub use diff::{ChangeKind, ChangedElement, ChangedElements, SessionDiff};
 /// | +0x24 / +0x28 | 9 / 10 | `CLAIM` — root of the claim tree (the primary-element session index) | [`SessionPage::claim`]; read by [`crate::index::claim`], written by `write::claim_cow` (crate-private) |
 /// | +0x2C | 11 | `PRISES` — primary session | *not read* |
 /// | +0x30 / +0x34.. | 12 / 13..16 | `DATE` — word count (4) and `year, month, day×24+hour, minute×60+second`, local clock | [`SessionPage::date`]; the raw words on [`SessionPage::stamp_words`] |
-/// | +0x50.. | 20.. | `TRANSA` — an array the text table serves from word 20; its length rule is not decoded | *not read* |
+/// | +0x44.. | 17..19 | *unnamed* — between `DATE` and `TRANSA`; zero on every sampled page | *not read* |
+/// | +0x50.. | 20..24 | `TRANSA` — an array the text table serves from word 20; its length rule is not decoded; the Central package path also parks its SessionPackage blob here | *not read* |
 /// | +0x64 / +0x68.. | 25 / 26..29 | `UDATE` — the same four words in UTC, fourth in milliseconds; `UTCSES` is "the count is 4" (3.1 only) | [`SessionPage::utc_date`] |
 /// | +0x78 / +0x7C.. | 30 / 31..39 | `USER` — word count and text | [`SessionPage::user`], decoded under the header's `FORMAT` |
 /// | +0xA0 / +0xA4.. | 40 / 41.. | `DESC` — word count and text | [`SessionPage::comment`], decoded under the header's `FORMAT` |
@@ -100,6 +101,12 @@ pub(crate) mod at {
     pub const DATE_LEN: usize = 0x30;
     pub const DATE: usize = 0x34;
     pub const DATE_WORDS: usize = 4;
+    /// Word 17, the first unnamed word after `DATE`'s four words. It opens
+    /// the 17..24 stretch a fresh `core.dll` session page leaves at zero —
+    /// word 20 is where `TRANSA` (and, on the Central package path, the
+    /// SessionPackage blob) starts; [`crate::write`] writes the whole
+    /// stretch as zero instead of carrying it over.
+    pub const POST_DATE: usize = 0x44;
     /// `UDATE`: the same four words in UTC with the fourth in
     /// **milliseconds**, count at +0x64 (`UTCSES` is that count being 4) and
     /// words at +0x68. E3D 3.1 writes it; 2.1 states a count of 0.

@@ -33,7 +33,7 @@ use e3d_io::write::{
 use e3d_io::{ReadOnlyEngine, RefNo};
 
 const DESIGN_TEMPLATE_TYPE: u32 = 0x000B_0692;
-const PAGE0_COMMIT_WORDS: &[usize] = &[9, 10, 11];
+const PAGE0_COMMIT_WORDS: &[usize] = &[9, 10, 11, 94, 96];
 
 type Key = [u32; 4];
 

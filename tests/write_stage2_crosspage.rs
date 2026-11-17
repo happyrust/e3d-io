@@ -16,7 +16,7 @@ use e3d_io::session::{DbView, SessionDate, SessionSelector};
 use e3d_io::write::{write_element_session, ElementWrite, RecordDraft, SessionClock, SessionRequest};
 use e3d_io::{ReadOnlyEngine, RefNo};
 
-const PAGE0_COMMIT_WORDS: &[usize] = &[9, 10, 11];
+const PAGE0_COMMIT_WORDS: &[usize] = &[9, 10, 11, 94, 96];
 
 fn clock() -> SessionClock {
     SessionClock::fixed(

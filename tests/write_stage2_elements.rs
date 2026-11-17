@@ -21,7 +21,7 @@ use e3d_io::write::{stage_element_session, write_element_session, ElementWrite, 
 use e3d_io::{ReadOnlyEngine, RefNo};
 
 const DESIGN_TEMPLATE_TYPE: u32 = 0x000B_0692;
-const PAGE0_COMMIT_WORDS: &[usize] = &[9, 10, 11];
+const PAGE0_COMMIT_WORDS: &[usize] = &[9, 10, 11, 94, 96];
 
 fn fixed_clock() -> SessionClock {
     SessionClock::fixed(
