@@ -5,11 +5,12 @@
 -- Rendered by tools/e3d/group_gate.ps1 from this template; the refnos come from
 -- `e3d-group-gate`'s JSON on the project copy.
 --
--- The question this gate exists for is Q3: a GPSET whose members are GPITEMs carrying a
--- GPREF must expand to the real elements. Measured on APS 250204 (2026-11-08): `Q MEM` on
--- the GPSET prints the GPITEM itself (`1 GPITEM 1 =<ref>`), not the element its GPREF
--- names. Q2 therefore asserts the GPITEM member line, and Q4 separately proves the GPREF
--- target is a real design element E3D accepts.
+-- What each query verifies:
+--   - `Q MEM` on GPSET prints its stored physical children (`1 GPITEM 1 =<ref>`).
+--   - `Q SMEMB` and `Q SEXPND` on GPSET ask E3D's secondary-hierarchy pseudo-attributes
+--     (`DB_PseudoGroupSMEMB` / `DB_PseudoGroupSEXPND`) to dereference `GPREF` (same-db
+--     and cross-db) and evaluate `SCOSEL`, printing real design element names.
+--   - `Q ATT` on the rules GPSET confirms E3D renders the `Scosel` expression attribute.
 --
 -- One ALPHA LOG block per question: a block's log is written only at ALPHA LOG END, so an
 -- unhandled error loses that block's log and no other. Every navigation and every risky Q
@@ -52,7 +53,21 @@ elsehandle none
   Q TYPE
   Q OWNER
   Q NAME
+  $P GATE-20-MEM-BEGIN
   Q MEM
+  $P GATE-20-MEM-END
+  $P GATE-20-SMEMB-BEGIN
+  Q SMEMB
+  handle any
+    $P GATE-20-SMEMB-ERROR $!!error.text
+  endhandle
+  $P GATE-20-SMEMB-END
+  $P GATE-20-SEXPND-BEGIN
+  Q SEXPND
+  handle any
+    $P GATE-20-SEXPND-ERROR $!!error.text
+  endhandle
+  $P GATE-20-SEXPND-END
 endhandle
 $P GATE-20-END
 ALPHA LOG END
@@ -61,8 +76,8 @@ ALPHA LOG END
 --
 -- `Q GPREF` is NOT asked: measured on APS 250204, that question takes the whole session
 -- down (exit 0xC0000005) because GPREF is not in E3D's dictionary. `Q ATT` is the legal
--- substitute; it prints Name/Type/Lock/Owner/Description/SItem and no GPREF, so the
--- GPREF value is verified on the write side (e3d-io reads it back) and by Q4 below.
+-- substitute; it prints Name/Type/Lock/Owner/Description/SItem, while the GPREF target
+-- itself is verified end-to-end by `Q SMEMB` / `Q SEXPND` in block 20 and block 40/45.
 ALPHA LOG "{{LOGDIR}}/30_gpitem.log" OVER
 $P GATE-30-BEGIN
 ={{GPITEM_HERE}}
@@ -77,8 +92,8 @@ endhandle
 $P GATE-30-END
 ALPHA LOG END
 
--- The real element the same-db GPITEM points at, so the gate can compare: this is what the
--- GPSET's expansion should have printed.
+-- The real element the first GPITEM points at, so the gate can verify its exact E3D
+-- NAME appears in the GPSET's `Q SMEMB` and `Q SEXPND` expansion.
 ALPHA LOG "{{LOGDIR}}/40_target.log" OVER
 $P GATE-40-BEGIN
 ={{TARGET_HERE}}
@@ -93,8 +108,11 @@ endhandle
 $P GATE-40-END
 ALPHA LOG END
 
--- The rules set: its member list is the GPITEM written explicitly; the SCOSEL is what
--- E3D would evaluate. `Q MEM` here is the explicit half only.
+{{CROSS_TARGET_BLOCK}}
+
+-- The rules set: holds both an explicit GPITEM and a SCOSEL int-array hunk.
+-- `Q ATT` confirms E3D renders `Scosel`; `Q SMEMB` and `Q SEXPND` confirm E3D evaluates
+-- the rule and expands the explicit member.
 ALPHA LOG "{{LOGDIR}}/50_gpset_rules.log" OVER
 $P GATE-50-BEGIN
 ={{GPSET_RULES}}
@@ -104,7 +122,28 @@ elsehandle none
   Q REF
   Q TYPE
   Q OWNER
+  Q NAME
+  $P GATE-50-MEM-BEGIN
   Q MEM
+  $P GATE-50-MEM-END
+  $P GATE-50-ATT-BEGIN
+  Q ATT
+  handle any
+    $P GATE-50-ATT-ERROR $!!error.text
+  endhandle
+  $P GATE-50-ATT-END
+  $P GATE-50-SMEMB-BEGIN
+  Q SMEMB
+  handle any
+    $P GATE-50-SMEMB-ERROR $!!error.text
+  endhandle
+  $P GATE-50-SMEMB-END
+  $P GATE-50-SEXPND-BEGIN
+  Q SEXPND
+  handle any
+    $P GATE-50-SEXPND-ERROR $!!error.text
+  endhandle
+  $P GATE-50-SEXPND-END
 endhandle
 $P GATE-50-END
 ALPHA LOG END
@@ -112,7 +151,7 @@ ALPHA LOG END
 -- The driver's query log (see the note at the top): `<macro name>.log`, written last.
 ALPHA LOG "{{QUERYLOG}}" OVER
 $P GATE-SUMMARY-BEGIN
-$P GATE-SUMMARY all six blocks reached ALPHA LOG END
+$P GATE-SUMMARY all blocks reached ALPHA LOG END
 $P GATE-SUMMARY-END
 ALPHA LOG END
 

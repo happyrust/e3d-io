@@ -643,7 +643,7 @@ impl<'a> Transaction<'a> {
             }
             cursor = self.owner_of(at_ref)?.filter(|o| o.is_valid());
         }
-        self.check_anchor(new_owner, refno, at)?;
+        self.check_anchor(new_owner, Some(refno), at)?;
         let stored_owner = match self.writes.get(&refno) {
             Some(ElementWrite::Insert(_)) => None,
             _ => self
@@ -693,7 +693,7 @@ impl<'a> Transaction<'a> {
         if self.member_list_is_referenced(owner_noun)? {
             return Err(TransactionError::OwnerIsReferenceList { owner });
         }
-        self.check_anchor(owner, refno, at)?;
+        self.check_anchor(owner, Some(refno), at)?;
         self.member_ops.push(MemberOp::Add {
             owner,
             member: refno,
@@ -717,7 +717,7 @@ impl<'a> Transaction<'a> {
             return Err(TransactionError::NotAReferenceList { owner: group });
         }
         self.draft_noun(member, "referenced")?; // exists, not deleted
-        self.check_anchor(group, member, at)?;
+        self.check_anchor(group, Some(member), at)?;
         self.member_ops.push(MemberOp::Add {
             owner: group,
             member,
@@ -1444,17 +1444,21 @@ impl<'a> Transaction<'a> {
     /// Refuse an anchor that is neither in the owner's list as stored nor
     /// queued to be added to it in this transaction. The list itself is
     /// checked again at stage time, when the queued additions have landed.
-    fn check_anchor(
+    ///
+    /// Pass `member = None` when validating an anchor before inserting a brand
+    /// new element (so a caller-supplied `RefNo::new(0, 0)` cannot accidentally
+    /// match `anchor == member`).
+    pub(crate) fn check_anchor(
         &mut self,
         owner: RefNo,
-        member: RefNo,
+        member: Option<RefNo>,
         at: MemberPosition,
     ) -> Result<(), TransactionError> {
         let anchor = match at {
             MemberPosition::After(anchor) | MemberPosition::Before(anchor) => anchor,
             MemberPosition::Last | MemberPosition::First => return Ok(()),
         };
-        if anchor == member {
+        if member == Some(anchor) {
             return Ok(());
         }
         if self.members_of(owner)?.contains(&anchor) || self.pending_add(owner, anchor) {
@@ -1628,11 +1632,15 @@ impl<'a> Transaction<'a> {
                     self.text_format,
                 )
                 .map_err(|detail| TransactionError::Parse { refno, detail })?;
-                let end = word_offset.saturating_add(width);
+                let Some(end) = word_offset.checked_add(width) else {
+                    return Ok(None);
+                };
+                // Dabacon 记录的隐式区按 32-bit 大端字存储（与 `attrs::read_refno`
+                // 及 `RecordDraft::encode` 一致），此处必须用 `from_be_bytes`。
                 let words: Vec<u32> = parsed
                     .implicit_data
                     .chunks_exact(4)
-                    .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                    .map(|chunk| u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
                     .collect();
                 Ok((end <= words.len()).then(|| words[word_offset..end].to_vec()))
             }

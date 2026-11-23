@@ -246,8 +246,9 @@ fn run(
          \"target_cross\": {cross},\n  \"scosel_words\": {scosel_words},\n  \
          \"ref\": {{\"world\": \"{world_raw}\", \"gpwl\": \"{gpwl_raw}\", \
          \"gpset_items\": \"{sets_raw}\", \"gpset_rules\": \"{rules_raw}\", \
-         \"gpitem_here\": \"{gpitem_here_raw}\", \"gpitem_rules\": \"{gpitem_rules_raw}\", \
-         \"target_here\": \"{here_raw}\"}},\n  \"sesno\": {sesno}\n}}\n",
+         \"gpitem_here\": \"{gpitem_here_raw}\", \"gpitem_cross\": {cross_item_raw}, \
+         \"gpitem_rules\": \"{gpitem_rules_raw}\", \"target_here\": \"{here_raw}\", \
+         \"target_cross\": {cross_raw}}},\n  \"sesno\": {sesno}\n}}\n",
         db = format!("{:?}", db.display().to_string()),
         world = e3d_ref(world),
         gpwl_e3d = e3d_ref(gpwl),
@@ -262,6 +263,14 @@ fn run(
         },
         cross = match cross {
             Some(target) => format!("\"{}\"", e3d_ref(target)),
+            None => "null".to_string(),
+        },
+        cross_item_raw = match gpitem_cross {
+            Some(item) => format!("\"{item}\""),
+            None => "null".to_string(),
+        },
+        cross_raw = match cross {
+            Some(target) => format!("\"{target}\""),
             None => "null".to_string(),
         },
         world_raw = world,

@@ -87,6 +87,9 @@ impl<'a> Transaction<'a> {
         at: MemberPosition,
     ) -> Result<GpsetMember, TransactionError> {
         self.require_noun(gpset, "GPSET", "成员的父")?;
+        // 在插入新 `GPITEM` 之前先校验锚点：避免 `After`/`Before` 指向不存在的成员时
+        // 先行写入新元素、随后 `reorder` 失败而在事务中残留孤儿 `GPITEM`。
+        self.check_anchor(gpset, None, at)?;
         if let Some(item) = self.gpset_item_for(gpset, target)? {
             return Ok(GpsetMember::Existing(item));
         }
@@ -98,6 +101,11 @@ impl<'a> Transaction<'a> {
             // 显式流的那一份永远读不回来——属性回落到模板默认 0，分组静默变空。
             // 模板把它摆在隐式区就写隐式区；只有模板真声明成显式（wide 偏移 0）
             // 时才走显式流。
+            //
+            // IDA 反编译 `Core3D.dll` `DB_PseudoGroupSITEM::putAtt` (`0x108BAB50`) /
+            // `getAtt` (`0x108B4700`) 确证：若未来需要引用隐含管段 `TUBI`，还须显式
+            // 写 `GPRFTY` 属性；普通元素仅写 `GPREF` 隐式槽并留空显式块（字 6..9 为 0、
+            // 字 10 为 `0x20000000`），已通过 `core.dll` Dabacon 引擎核验完全安全。
             let slot = template
                 .attrs
                 .iter()
