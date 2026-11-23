@@ -9,23 +9,25 @@
   reference-list noun reached through `add_reference_member`. A GPSET is not that: its
   members are GPITEMs whose GPREF names the real element
   (docs/plans/2026-11-08-gpwl-gpset-m5-write-side.md §2: "搞混的后果是成员链上出现真身
-  refno，而 E3D 展开时找不到 GPITEM，分组变空"). No E3D session has yet opened a GPSET this
-  code wrote, so this gate is the one that says the GPSET shape is real.
+  refno，而 E3D 展开时找不到 GPITEM，分组变空").
 
   What it writes, into `AvevaPlantSample` (the project that actually has GPWL/GPSET --
   `AvevaMarineSample` has no GPWL under a WORLD at all):
 
     1. GPWL /E3DIO-GPWL under the WORL.
-    2. GPSET /E3DIO-GPSET-ITEMS under it, holding two GPITEMs: one whose GPREF names an
-       EQUI in the same database, one whose GPREF names an element in *another* database
-       (the cross-db case the read side already models).
-    3. GPSET /E3DIO-GPSET-RULES under it, holding one GPITEM and a SCOSEL rules set
+    2. GPSET /E3DIO-GPWL/ITEMS under it, holding one or two GPITEMs: one whose GPREF names
+       a design element (`-Target`), and optionally a second whose GPREF names an element in
+       *another* database (`-CrossDbTarget`).
+    3. GPSET /E3DIO-GPWL/RULES under it, holding one GPITEM and a SCOSEL rules set
        written through `set_int_array_hunk`.
 
-  Then a read-only TTY macro asks E3D about all of it: the GPWL's and both GPSETs'
-  REF/TYPE/OWNER/MEM. The point of the gate is the GPSET's `Q MEM`: if E3D expands the
-  group it prints the real elements, and if the GPITEM/GPREF shape is wrong it prints
-  nothing or the GPITEMs.
+  Then a read-only TTY macro asks E3D about all of it:
+    - GPWL: REF / TYPE / OWNER / NAME / MEM.
+    - /E3DIO-GPWL/ITEMS: `Q MEM` (physical GPITEM children), plus `Q SMEMB` and `Q SEXPND`
+      to verify E3D genuinely dereferences `GPREF` into real design element names (both
+      same-db / primary target and cross-db target when given).
+    - /E3DIO-GPWL/RULES: `Q MEM`, `Q ATT` (confirming E3D renders `Scosel`), `Q SMEMB` and
+      `Q SEXPND` (confirming E3D evaluates the rule set).
 
   Two preconditions this script *checks and reports*, because a PASS without them would be
   meaningless:
@@ -53,7 +55,10 @@ param(
     [string]$Project = 'D:\AVEVA\Projects\E3D3.1\AvevaPlantSample',
     [string]$Scratch = 'D:\e3dio-group-gate',
     [string]$GenModel = 'D:\work\plant-code\old\gen-model',
-    [string]$L3Exe = 'D:\Rust\target\debug\l3_suite.exe',
+    # If not passed, prefers `$GenModel\target\release\l3_suite.exe` (and the local
+    # `D:\work\plant-code\old\gen-model\target\release\l3_suite.exe`) when present,
+    # falling back to `D:\Rust\target\debug\l3_suite.exe`.
+    [string]$L3Exe = '',
     [string]$InstallDir = 'E:\reverse\e3d\shadow_e3d31_gen_model_test',
     # The database the gate writes into. It must be a design database that the project's
     # MDB actually opens: `aps250204_0001` is the one holding the 27 real GPSETs (and the
@@ -65,15 +70,16 @@ param(
     # The sample project is `AvevaPlantSample`, whose databases live in `aps000`, so the
     # code is APS; leaving it at the AMS default makes the launch script check `ams000`.
     [string]$ProjectCode = 'APS',
-    # The design element the same-db GPITEM's GPREF points at, as `word0/word1`. The written
+    # The design element the first GPITEM's GPREF points at, as `word0/word1`. The written
     # database (`aps250204`) holds no design element of its own, so this comes from
     # `aps250110_0001`: `2013286654/2405` is `/KIOSK_PUMP_STANDBY` (EQUI), verified by
     # navigating to it in a TTY session (Q4 in the gate).
     [string]$Target = '2013286654/2405',
-    # Cross-db target, written as `word0/word1` (the form E3D's `=A/B` navigation takes).
-    # A `/NAME` lookup would only work inside the written database's own NAME table, and
-    # the cross-db case is precisely the one where the target is elsewhere.
-    [string]$CrossDbTarget = '',
+    # Optional second cross-db target, written as `word0/word1` (the form E3D's `=A/B`
+    # navigation takes). Defaults to `2013286676/1251` (`PIPE /100-B-1` in a separate
+    # design DB from `2013286654/2405`), so default runs exercise both targets and verify
+    # both expand in `Q SMEMB` and `Q SEXPND`. Pass `-CrossDbTarget ''` to skip it.
+    [string]$CrossDbTarget = '2013286676/1251',
     [switch]$RefreshCopy,
     [switch]$SkipTty
 )
@@ -82,17 +88,24 @@ $ErrorActionPreference = 'Stop'
 $gateClock = [Diagnostics.Stopwatch]::StartNew()
 $sourceHash = (Get-FileHash (Join-Path $Project $DbRelative) -Algorithm SHA256).Hash
 if (-not $env:L3_E3D_INSTALL_DIR) { $env:L3_E3D_INSTALL_DIR = $InstallDir }
+if (-not $L3Exe) {
+    $l3Candidates = @(
+        (Join-Path $GenModel 'target\release\l3_suite.exe'),
+        'D:\work\plant-code\old\gen-model\target\release\l3_suite.exe',
+        'D:\Rust\target\debug\l3_suite.exe'
+    )
+    $L3Exe = ($l3Candidates | Where-Object { Test-Path $_ } | Select-Object -First 1)
+    if (-not $L3Exe) { $L3Exe = Join-Path $GenModel 'target\release\l3_suite.exe' }
+}
 $crate = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $copy = Join-Path $Scratch (Split-Path $Project -Leaf)
 $copyDb = Join-Path $copy $DbRelative
 $logDir = Join-Path $Scratch 'logs'
 $macro = Join-Path $Scratch 'group_gate.mac'
 $driverOut = Join-Path $Scratch 'driver-out'
-$opsDir = Join-Path $PSScriptRoot 'group_gate_ops'
-$opsOut = Join-Path $Scratch 'ops'
 $samplesFixture = Join-Path $GenModel 'tests\fixtures\group-contract\scosel-real-samples.json'
 
-foreach ($required in @($Project, (Join-Path $Project $DbRelative), $GenModel, $opsDir, $samplesFixture)) {
+foreach ($required in @($Project, (Join-Path $Project $DbRelative), $GenModel, $samplesFixture)) {
     if (-not (Test-Path $required)) { throw "missing: $required" }
 }
 if (-not $SkipTty) {
@@ -125,8 +138,8 @@ Write-Output "reset $copyDb from the original"
 
 Push-Location $crate
 try {
-    $build = Invoke-Native { cargo build --quiet --bin e3d-group-gate }
-    if ($build.ExitCode) { Write-Output $build.Output; throw 'cargo build --bin e3d-group-gate failed' }
+    $build = Invoke-Native { cargo build --quiet --release --bin e3d-group-gate }
+    if ($build.ExitCode) { Write-Output $build.Output; throw 'cargo build --release --bin e3d-group-gate failed' }
 } finally { Pop-Location }
 $utf8 = New-Object Text.UTF8Encoding($false)
 
@@ -144,18 +157,18 @@ Write-Output '        the re-encode precondition (encode(decode(sample)) == samp
 
 # 2b. The cross-db half is only exercised when a target in another library is given.
 if (-not $CrossDbTarget) {
-    Write-Output 'cross-db target: none given (-CrossDbTarget); the cross-db half is skipped'
+    Write-Output 'cross-db target: none given (-CrossDbTarget); the second cross-db GPITEM is skipped'
 }
 
 # 3. The session: the write half, through `e3d-group-gate` (the facade, not the CLI --
 #    `GPREF` is not in E3D's dictionary, so the CLI's `attrs` path refuses it and only
-#    `Transaction::set_explicit_refno` can write it).
+#    `Transaction::insert_gpset_member` can write it into the implicit slot).
 Write-Output 'sessions:'
 $gateJson = Join-Path $Scratch 'gate.json'
 Remove-Item $gateJson -Force -ErrorAction SilentlyContinue
-$gateArgs = @('run', '--quiet', '--bin', 'e3d-group-gate', '--', '--db', $copyDb, '--out', $gateJson,
+$gateArgs = @('run', '--quiet', '--release', '--bin', 'e3d-group-gate', '--', '--db', $copyDb, '--out', $gateJson,
               '--scosel', (($samples.samples[0].words) -join ' '))
-# `aps250204` holds only WORL / MNUM / GPWL / GPSET, so the same-db GPREF needs a target
+# `aps250204` holds only WORL / MNUM / GPWL / GPSET, so the GPREF needs a target
 # from a library that has design elements. Without it E3D answers "reference to an
 # illegal element" and Q4 cannot pass for any reason of ours.
 if ($Target) { $gateArgs += @('--target', $Target) }
@@ -168,7 +181,7 @@ if ($written.ExitCode -or -not (Test-Path $gateJson)) {
 } else {
     $ids = [IO.File]::ReadAllText($gateJson, $utf8) | ConvertFrom-Json
     Write-Output ("  GPWL {0}  GPSET-items {1}  GPSET-rules {2}" -f $ids.ref.gpwl, $ids.ref.gpset_items, $ids.ref.gpset_rules)
-    Write-Output ("  GPITEM {0} -> {1}   GPITEM {2} -> {3}   session {4}" -f $ids.ref.gpitem_here, $ids.ref.target_here, $ids.gpitem_cross, $ids.target_cross, $ids.sesno)
+    Write-Output ("  GPITEM {0} -> {1}   GPITEM {2} -> {3}   session {4}" -f $ids.ref.gpitem_here, $ids.ref.target_here, $ids.ref.gpitem_cross, $ids.ref.target_cross, $ids.sesno)
 }
 
 # 4. The TTY half.
@@ -178,22 +191,45 @@ if ($SkipTty) {
     New-Item -ItemType Directory -Force $logDir, $driverOut | Out-Null
     Remove-Item (Join-Path $logDir '*.log') -Force -ErrorAction SilentlyContinue
     $forward = { param([string]$p) $p -replace '\\', '/' }
+    $logDirFwd = & $forward $logDir
     $text = Get-Content (Join-Path $PSScriptRoot 'group_gate.mac.template') -Raw
-    $text = $text.Replace('{{LOGDIR}}', (& $forward $logDir))
+    $text = $text.Replace('{{LOGDIR}}', $logDirFwd)
     # The driver reads `<macro name>.log` beside the macro and fails the whole run without
     # it; the per-question logs live in `logs/` and are written first.
     $text = $text.Replace('{{QUERYLOG}}', (& $forward ($macro -replace '\.mac$', '.log')))
+    $crossBlock = '-- no cross-db target configured'
+    if ($ids.ref.target_cross) {
+        $crossBlock = @"
+-- The second (cross-db) target element, so the gate can verify its exact E3D NAME
+-- also appears in the GPSET's `Q SMEMB` and `Q SEXPND` expansion.
+ALPHA LOG "$logDirFwd/45_target_cross.log" OVER
+`$P GATE-45-BEGIN
+=$($ids.ref.target_cross)
+handle any
+  `$P GATE-45-NAV-ERROR `$!!error.text
+elsehandle none
+  Q REF
+  Q TYPE
+  Q NAME
+  Q OWNER
+endhandle
+`$P GATE-45-END
+ALPHA LOG END
+"@
+    }
     $vars = @{
-        GPWL         = $ids.ref.gpwl
-        GPSET_ITEMS  = $ids.ref.gpset_items
-        GPSET_RULES  = $ids.ref.gpset_rules
-        GPITEM_HERE  = $ids.ref.gpitem_here
-        TARGET_HERE  = $ids.ref.target_here
+        GPWL               = $ids.ref.gpwl
+        GPSET_ITEMS        = $ids.ref.gpset_items
+        GPSET_RULES        = $ids.ref.gpset_rules
+        GPITEM_HERE        = $ids.ref.gpitem_here
+        TARGET_HERE        = $ids.ref.target_here
+        CROSS_TARGET_BLOCK = $crossBlock
     }
     foreach ($key in $vars.Keys) { $text = $text.Replace("{{$key}}", $vars[$key]) }
     if ($text -match '\{\{[^}]+\}\}') { throw "unresolved macro placeholder: $($Matches[0])" }
     Set-Content -Path $macro -Value $text -Encoding ASCII
 
+    Write-Output "using l3_suite: $L3Exe"
     $driverArgs = @('--check-driver', $macro, '--project-dir', $copy, '--output', $driverOut,
                     '--e3d-project', $ProjectCode)
     $previous = $env:L3_ALLOW_EXISTING_E3D_SESSION
@@ -217,6 +253,20 @@ if ($SkipTty) {
             $ansi = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage)
             return $ansi.GetString($bytes)
         }
+    }
+    function Get-LogSection([string]$content, [string]$beginMarker, [string]$endMarker) {
+        $pattern = [regex]::Escape($beginMarker) + '([\s\S]*?)' + [regex]::Escape($endMarker)
+        $m = [regex]::Match($content, $pattern)
+        if ($m.Success) { return $m.Groups[1].Value }
+        return $null
+    }
+    function Get-E3dElementName([string]$log) {
+        $path = Join-Path $logDir $log
+        if (-not (Test-Path $path)) { return $null }
+        $content = Read-LogText $path
+        $m = [regex]::Match($content, '(?m)^\s*Name\s+(\S+)\s*$')
+        if ($m.Success) { return $m.Groups[1].Value }
+        return $null
     }
     $memberLine = '(?m)^\s*\d+\s+[A-Z][A-Z0-9]*\s+\d+\s*(=\d+/\d+|/\S+)\s*$'
     function Check([string]$question, [string]$log, [string[]]$expected, [string[]]$absent = @(), [string[]]$memberTypes = @()) {
@@ -250,26 +300,83 @@ if ($SkipTty) {
         }
         Write-Output "PASS $question"
     }
+    function Check-Section([string]$question, [string]$log, [string]$beginMarker, [string]$endMarker, [string[]]$expected, [string[]]$absent = @(), [string]$regex = '') {
+        $path = Join-Path $logDir $log
+        if (-not (Test-Path $path)) {
+            Write-Output "FAIL $question -- $log was never written"
+            $script:failures++
+            return
+        }
+        $content = Read-LogText $path
+        $section = Get-LogSection $content $beginMarker $endMarker
+        if ($null -eq $section) {
+            Write-Output "FAIL $question -- section $beginMarker .. $endMarker missing in $log"
+            $script:failures++
+            return
+        }
+        $missing = @($expected | Where-Object { $section -notlike "*$_*" })
+        $present = @($absent | Where-Object { $section -like "*$_*" })
+        $regexMiss = ($regex -and ($section -notmatch $regex))
+        if ($missing.Count -or $present.Count -or $regexMiss) {
+            Write-Output "FAIL $question"
+            foreach ($m in $missing) { Write-Output "     missing in section: $m" }
+            foreach ($p in $present) { Write-Output "     must not appear in section: $p" }
+            if ($regexMiss) { Write-Output "     pattern not matched in section: $regex" }
+            $script:failures++
+            return
+        }
+        Write-Output "PASS $question"
+    }
 
     Check 'Q0  the session reads the copied project' '00_project.log' @('GATE-00-END')
     # E3D prints a GPWL member by name (`1 GPSET 1 /E3DIO-GPWL/ITEMS`), and a GPSET member
-    # by refno (`1 GPITEM 1 =<ref>`). Both were measured on APS 250204 (2026-11-08); the
-    # two levels genuinely differ, so the two assertions differ too.
+    # by refno (`1 GPITEM 1 =<ref>`).
     Check 'Q1  the GPWL is under the WORL and lists the two GPSETs' '10_gpwl.log' @('Type GPWL', 'GPSET 1 /E3DIO-GPWL/ITEMS', 'GPSET 2 /E3DIO-GPWL/RULES')
-    # What E3D actually does, measured on APS 250204 (2026-11-08): a GPSET's `Q MEM`
-    # prints `1 GPITEM 1 =<ref>` -- the GPITEM itself, NOT the element its GPREF names.
-    # So the assertion is "the member line is a GPITEM pointing at the refno we wrote",
-    # not "the real element appears". `Q ATT` on the GPITEM prints Name/Type/Lock/Owner/
-    # Description/SItem and no GPREF at all: GPREF is not in E3D's dictionary, which is
-    # why `Q GPREF` crashes the session (0xC0000005) and must never be asked.
-    Check 'Q2  the GPSET lists its GPITEM member at the refno the write produced' '20_gpset_items.log' @('Type GPSET', "GPITEM 1 =$($ids.ref.gpitem_here)")
-    Check 'Q3  the GPITEM is a GPITEM, owned by the GPSET' '30_gpitem.log' @('Type GPITEM', 'Owner /E3DIO-GPWL/ITEMS')
-    # The target question is only answerable when the GPREF points at a real design
-    # element. A library that holds none (`aps250204`) needs `--target`; without it the
-    # gate points the GPREF at a system noun and E3D answers "reference to an illegal
-    # element", which is a write-side problem, not an E3D one.
+
+    $itemsExpected = @('Type GPSET', "GPITEM 1 =$($ids.ref.gpitem_here)")
+    if ($ids.ref.gpitem_cross) { $itemsExpected += "GPITEM 2 =$($ids.ref.gpitem_cross)" }
+    Check 'Q2  the GPSET lists its GPITEM member(s) at the refno(s) written' '20_gpset_items.log' $itemsExpected -absent @('SMEMB-ERROR', 'SEXPND-ERROR')
+
     Check 'Q4  the target is a design element E3D accepts' '40_target.log' @('GATE-40-END') -absent @('NAV-ERROR')
-    Check 'Q5  the rules set lists its explicit GPITEM member' '50_gpset_rules.log' @('Type GPSET')
+
+    $targetHereName = Get-E3dElementName '40_target.log'
+    if (-not $targetHereName) {
+        Write-Output 'FAIL Q4  could not parse target Name from 40_target.log'
+        $failures++
+    }
+
+    $gpitemExpected = @('Type GPITEM', 'Owner /E3DIO-GPWL/ITEMS')
+    if ($targetHereName) { $gpitemExpected += "SItem $targetHereName" }
+    Check 'Q3  the GPITEM is a GPITEM, owned by the GPSET, with SItem resolved' '30_gpitem.log' $gpitemExpected
+
+    $expandedNames = @()
+    if ($targetHereName) { $expandedNames += $targetHereName }
+    if ($ids.ref.target_cross) {
+        Check 'Q4b the cross-db target is a design element E3D accepts' '45_target_cross.log' @('GATE-45-END') -absent @('NAV-ERROR')
+        $targetCrossName = Get-E3dElementName '45_target_cross.log'
+        if (-not $targetCrossName) {
+            Write-Output 'FAIL Q4b could not parse cross-db target Name from 45_target_cross.log'
+            $failures++
+        } else {
+            $expandedNames += $targetCrossName
+        }
+    }
+
+    if ($expandedNames.Count) {
+        $label = $expandedNames -join ', '
+        Check-Section "Q2b /E3DIO-GPWL/ITEMS Q SMEMB expands GPREF to design element(s) ($label)" '20_gpset_items.log' 'GATE-20-SMEMB-BEGIN' 'GATE-20-SMEMB-END' $expandedNames -absent @('SMEMB-ERROR')
+        Check-Section "Q2c /E3DIO-GPWL/ITEMS Q SEXPND expands GPREF to design element(s) ($label)" '20_gpset_items.log' 'GATE-20-SEXPND-BEGIN' 'GATE-20-SEXPND-END' $expandedNames -absent @('SEXPND-ERROR')
+    }
+
+    Check 'Q5  the rules set lists its explicit GPITEM member' '50_gpset_rules.log' @('Type GPSET', "GPITEM 1 =$($ids.ref.gpitem_rules)") -absent @('ATT-ERROR', 'SMEMB-ERROR', 'SEXPND-ERROR')
+    Check-Section 'Q5b /E3DIO-GPWL/RULES Q ATT renders Scosel' '50_gpset_rules.log' 'GATE-50-ATT-BEGIN' 'GATE-50-ATT-END' @('Scosel') -absent @('ATT-ERROR', 'Scosel unset') -regex '(?m)^\s*Scosel\s+(?!unset\b)\S+'
+    $rulesExpandExpected = @()
+    if ($targetHereName) { $rulesExpandExpected += $targetHereName }
+    # E3D prints a numbered list (` 1 ...`, ` 2 ...`) only when there are >=2 members;
+    # requiring `$targetHereName` AND entry `2` proves SCOSEL evaluated to at least one
+    # rule-matched element beyond the explicit GPITEM.
+    Check-Section 'Q5c /E3DIO-GPWL/RULES Q SMEMB evaluates rules and explicit member' '50_gpset_rules.log' 'GATE-50-SMEMB-BEGIN' 'GATE-50-SMEMB-END' $rulesExpandExpected -absent @('SMEMB-ERROR') -regex '(?m)^\s*2\s+\S+'
+    Check-Section 'Q5d /E3DIO-GPWL/RULES Q SEXPND expands rules and explicit member' '50_gpset_rules.log' 'GATE-50-SEXPND-BEGIN' 'GATE-50-SEXPND-END' $rulesExpandExpected -absent @('SEXPND-ERROR') -regex '(?m)^\s*2\s+\S+'
 } else {
     Write-Output 'TTY half skipped: the write session was refused, so there is nothing to read back'
 }

@@ -352,3 +352,148 @@ fn a_set_under_a_non_gpwl_parent_is_refused() {
     assert!(matches!(error, TransactionError::NotAGroupContainer { .. }));
     drop(tx);
 }
+
+/// Adding the same target across two separate transactions must still dedupe:
+/// the second transaction reads the committed `GPITEM`'s implicit `GPREF` slot
+/// from base storage (big-endian) and returns `Existing` without growing the
+/// member list. Regression test for P0-1 (`from_le_bytes` byte-swap bug).
+#[test]
+fn adding_the_same_target_across_two_transactions_keeps_one_gpitem() {
+    if common::missing(&[APS250218, DESVIR, ATTLIB]) {
+        return;
+    }
+    let copy = DbCopy::of(APS250218);
+    let Some(sample) = sample_of(&copy.path) else {
+        eprintln!("APS250218 has no WORL or no design element to reference; skipping");
+        return;
+    };
+    let mut provider = provider();
+
+    // Transaction 1: create GPWL / GPSET and add `sample.here`.
+    let (gpset, first) = {
+        let mut tx = Transaction::open(&copy.path, &mut provider)
+            .expect("open tx1")
+            .with_spatial(e3d_io::spatial::SpatialPolicy::Off);
+        let gpwl = tx.insert_gpwl(sample.world, "/E3DIO-DEDUPE-XTX").expect("gpwl");
+        let gpset = tx.insert_gpset(gpwl, "/E3DIO-DEDUPE-XTX/SET").expect("gpset");
+        let first = tx
+            .insert_gpset_member(gpset, sample.here, MemberPosition::Last)
+            .expect("first");
+        tx.commit(&request()).expect("commit tx1");
+        (gpset, first)
+    };
+    assert!(matches!(first, GpsetMember::Inserted(_)), "tx1 inserts the GPITEM");
+    assert_eq!(members_of(&copy.path, gpset), vec![first.item()]);
+
+    // Transaction 2: add the exact same `sample.here` into the committed GPSET.
+    let second = {
+        let mut tx = Transaction::open(&copy.path, &mut provider)
+            .expect("open tx2")
+            .with_spatial(e3d_io::spatial::SpatialPolicy::Off);
+        let second = tx
+            .insert_gpset_member(gpset, sample.here, MemberPosition::Last)
+            .expect("second across tx");
+        tx.commit(&request()).expect("commit tx2");
+        second
+    };
+
+    assert_eq!(
+        second,
+        GpsetMember::Existing(first.item()),
+        "cross-transaction dedupe must find the committed GPITEM"
+    );
+    assert_eq!(
+        members_of(&copy.path, gpset),
+        vec![first.item()],
+        "the GPSET member count must not grow across transactions"
+    );
+}
+
+/// Passing a non-existent anchor to `After` / `Before` must fail immediately
+/// with `AnchorNotAMember` and leave zero orphan `GPITEM` in the transaction or
+/// committed database.
+#[test]
+fn insert_gpset_member_with_missing_anchor_leaves_no_orphan_gpitem() {
+    if common::missing(&[APS250218, DESVIR, ATTLIB]) {
+        return;
+    }
+    let copy = DbCopy::of(APS250218);
+    let Some(sample) = sample_of(&copy.path) else {
+        eprintln!("APS250218 has no WORL or no design element to reference; skipping");
+        return;
+    };
+    let mut provider = provider();
+    let bogus_after = RefNo::new(sample.world.word0, 999_991);
+    let bogus_before = RefNo::new(sample.world.word0, 999_992);
+
+    let (gpset, valid_item) = {
+        let mut tx = Transaction::open(&copy.path, &mut provider)
+            .expect("open tx")
+            .with_spatial(e3d_io::spatial::SpatialPolicy::Off);
+        let gpwl = tx.insert_gpwl(sample.world, "/E3DIO-ANCHOR").expect("gpwl");
+        let gpset = tx.insert_gpset(gpwl, "/E3DIO-ANCHOR/SET").expect("gpset");
+        let valid = tx
+            .insert_gpset_member(gpset, sample.here, MemberPosition::Last)
+            .expect("valid member");
+
+        let err_after = tx
+            .insert_gpset_member(gpset, sample.elsewhere, MemberPosition::After(bogus_after))
+            .expect_err("After(missing) must be refused");
+        assert!(
+            matches!(
+                err_after,
+                TransactionError::AnchorNotAMember { owner, anchor }
+                    if owner == gpset && anchor == bogus_after
+            ),
+            "After(missing) must return AnchorNotAMember, got {err_after:?}"
+        );
+
+        let err_before = tx
+            .insert_gpset_member(gpset, sample.elsewhere, MemberPosition::Before(bogus_before))
+            .expect_err("Before(missing) must be refused");
+        assert!(
+            matches!(
+                err_before,
+                TransactionError::AnchorNotAMember { owner, anchor }
+                    if owner == gpset && anchor == bogus_before
+            ),
+            "Before(missing) must return AnchorNotAMember, got {err_before:?}"
+        );
+
+        let zero_anchor = RefNo::new(0, 0);
+        let err_invalid = tx
+            .insert_gpset_member(gpset, sample.elsewhere, MemberPosition::After(zero_anchor))
+            .expect_err("After(0/0) must be refused");
+        assert!(
+            matches!(
+                err_invalid,
+                TransactionError::AnchorNotAMember { owner, anchor }
+                    if owner == gpset && anchor == zero_anchor
+            ),
+            "After(0/0) must return AnchorNotAMember, got {err_invalid:?}"
+        );
+
+        tx.commit(&request()).expect("commit tx with valid writes only");
+        (gpset, valid.item())
+    };
+
+    // Only the single valid GPITEM is in the GPSET's member list.
+    assert_eq!(
+        members_of(&copy.path, gpset),
+        vec![valid_item],
+        "no orphan GPITEM in GPSET member list"
+    );
+
+    // And the session diff must record exactly 3 inserts (GPWL, GPSET, valid GPITEM),
+    // proving no unlinked orphan GPITEM leaked into the transaction's write set.
+    let mut view = DbView::open(&copy.path).expect("open view");
+    let latest = view.session().sesno;
+    let diff = view
+        .diff_sessions(SessionSelector::Exact(latest - 1), SessionSelector::Exact(latest))
+        .expect("diff");
+    assert_eq!(
+        (diff.tally().inserted, diff.tally().modified),
+        (3, 1),
+        "only GPWL, GPSET, and the single valid GPITEM were inserted (no orphan GPITEM)"
+    );
+}
