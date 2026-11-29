@@ -268,7 +268,7 @@
   - [x] 7.5 坐实 `spamap.branch.member_box` 并填 `BUILT_IN_MEMBER_CASES`
     - 把闭式可算的成员情形（含 `MBXPOI` 点框）写进 `BUILT_IN_MEMBER_CASES`，每项附规则名与文档节；逐项记入 Spec_Ledger「Built_In_AABB 成员情形」（noun、规则名、Evidence_Doc 节）
     - _Requirements: 1.1, 1.14, 3.1, 3.6, 7.12_
-  - [ ] 7.6 坐实 `spamap.branch.tube_spec`
+  - [x] 7.6 坐实 `spamap.branch.tube_spec`
     - _Requirements: 1.2, 1.14_
   - [ ] 7.7 坐实 `spamap.branch.tube_box`
     - _Requirements: 1.3, 1.14_

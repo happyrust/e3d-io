@@ -905,6 +905,185 @@ pub fn member_box_from_catalogue(
     }
 }
 
+/// `mapboxlib/MGTUBE` @ `0x102FD9D7` (`docs/evidence/2026-11-04-spamap-branch-member.md`,
+/// `spamap.branch.tube_spec`, and `spamap.branch.flags` for the three flag bits):
+///
+/// 1. Navigate `CGOCAT` (`SPCO` / `GPART` / `PRTELE` → `CATR`, `TABITE` →
+///    `PRTREF`) to the component `SCOM`. If navigation fails, `*a8 = 0` (`None`).
+/// 2. Enter `GMRE` when present and walk primitives (`TUBE` 631901 reads max
+///    `PDIA` under insulation vs bare to detect `GTGINS`, `BOXI` 726491 /
+///    `ASBO` 828658 reads section width; `OBST` 1 / 2 sets flag bits 0 / 1,
+///    `GTGINS` sets bit 2).
+/// 3. Fallback `LABEL_53` when `GMRE` is absent or holds no `TUBE` / `BOXI`
+///    primitive: `type_word = 631901`, `OD2 = IPARAM(1) * 0.5`,
+///    `OD1 = PARA[2] + OD2 * 2.0`, bit 1 set, bit 2 set when `OD2 != 0`.
+pub fn tube_spec_from_the_catalogue(
+    inputs: &super::branch::SpecInputs<'_>,
+) -> Option<super::branch::TubeSpec> {
+    use crate::db_param_env::DesignHostParamEnv;
+    use crate::record::catalogue_eval::{AttributeNumber, ParamEnv};
+    use super::branch::design_host::StateDesignHost;
+
+    let spec = inputs.spec;
+    if let Some(catalogue) = inputs.catalogue {
+        let scom = walk_catalogue_component(catalogue, spec)?;
+        let make_env = |insulated: bool| {
+            let host = StateDesignHost::new(
+                inputs.state,
+                inputs.design_element,
+                inputs.templates,
+                None,
+            )
+            .with_catalogue(catalogue);
+            let env = DesignHostParamEnv::with_design_host(Some(Box::new(host)), Some(scom.clone()));
+            if insulated { env } else { env.without_insulation() }
+        };
+        let has_ispe = matches!(
+            inputs.state.attr(inputs.design_element, db1_hash("ISPE")),
+            Ok(Some(DescriptorValue::RefNo(r))) if r.is_valid()
+        );
+        let env = make_env(has_ispe);
+        let env_bare = has_ispe.then(|| make_env(false));
+
+        if let Ok(Some(gmre)) = scom.get_ref("GMRE") {
+            if gmre.is_valid() {
+                if let Some(gmse) = catalogue.get(gmre) {
+                    if let Ok(primitives) = gmse.members() {
+                        let mut count = 0usize;
+                        let mut type_word = 0u32;
+                        let mut max_od1 = 0.0f64;
+                        let mut bit0 = false;
+                        let mut bit1 = false;
+                        let mut bit2 = false;
+                        let eval_num = |el: &crate::db_element::DbElement,
+                                        attr: &str,
+                                        e: &DesignHostParamEnv<'_>|
+                         -> Option<f64> {
+                            match el.get_number(attr, e).ok()? {
+                                AttributeNumber::Stored(v) | AttributeNumber::Evaluated { value: v, .. } => Some(v),
+                                _ => None,
+                            }
+                        };
+                        for prim in primitives {
+                            match prim.attribute("OBST").ok().flatten() {
+                                Some(DescriptorValue::Int(1)) | Some(DescriptorValue::Word { raw: 1, .. }) => bit0 = true,
+                                Some(DescriptorValue::Int(2)) | Some(DescriptorValue::Word { raw: 2, .. }) => bit1 = true,
+                                _ => {}
+                            }
+                            let Ok(noun) = prim.element_type() else { continue };
+                            match noun.as_str() {
+                                "TUBE" => {
+                                    let Some(od_ins) = eval_num(&prim, "PDIA", &env) else { continue };
+                                    if let Some(bare) = env_bare.as_ref() {
+                                        let od_bare = eval_num(&prim, "PDIA", bare).unwrap_or(od_ins);
+                                        if (od_ins - od_bare).abs() > 0.0 {
+                                            bit2 = true;
+                                        }
+                                    }
+                                    type_word = 631_901;
+                                    if count == 0 || od_ins > max_od1 {
+                                        max_od1 = od_ins;
+                                    }
+                                    count += 1;
+                                }
+                                "BOXI" | "BOXING" => {
+                                    let Some(width) = eval_num(&prim, "PXLE", &env)
+                                        .or_else(|| eval_num(&prim, "XLEN", &env))
+                                    else {
+                                        continue;
+                                    };
+                                    if let Some(bare) = env_bare.as_ref() {
+                                        let width_bare = eval_num(&prim, "PXLE", bare)
+                                            .or_else(|| eval_num(&prim, "XLEN", bare))
+                                            .unwrap_or(width);
+                                        if (width - width_bare).abs() > 0.0 {
+                                            bit2 = true;
+                                        }
+                                    }
+                                    type_word = if count == 0 { 726_491 } else { 828_658 };
+                                    if count == 0 || width > max_od1 {
+                                        max_od1 = width;
+                                    }
+                                    count += 1;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if count > 0 {
+                            let flags = u32::from(bit0)
+                                | (u32::from(bit1) << 1)
+                                | (u32::from(bit2) << 2);
+                            return Some(super::branch::TubeSpec {
+                                spec,
+                                type_word,
+                                diameter_mm: max_od1,
+                                flags,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // LABEL_53 fallback: no TUBE / BOXI primitive in GMRE.
+        let ipar1 = env.iparam(1).unwrap_or(0.0);
+        let od2 = ipar1 * 0.5;
+        let para2 = env.param(2)?;
+        let od1 = para2 + od2 * 2.0;
+        let flags = 2 | (u32::from(od2 != 0.0) << 2);
+        return Some(super::branch::TubeSpec {
+            spec,
+            type_word: 631_901,
+            diameter_mm: od1,
+            flags,
+        });
+    }
+
+    // State-only fallback for unit tests without a mounted CatalogueSource.
+    let type_word = match inputs.state.attr(spec, db1_hash("GTYP")).ok().flatten()? {
+        DescriptorValue::Word { raw, .. } => raw,
+        DescriptorValue::Int(value) => value as u32,
+        _ => return None,
+    };
+    let diameter_mm = match inputs.state.attr(spec, db1_hash("PDIA")).ok().flatten()? {
+        DescriptorValue::Real(value) => value,
+        DescriptorValue::RealArray(values) => *values.first()?,
+        _ => return None,
+    };
+    let obst = match inputs.state.attr(spec, db1_hash("OBST")).ok().flatten() {
+        Some(DescriptorValue::Word { raw, .. }) => raw,
+        Some(DescriptorValue::Int(value)) => value as u32,
+        _ => 0,
+    };
+    let flags = match obst {
+        1 => 1,
+        2 => 2,
+        _ => 0,
+    };
+    Some(super::branch::TubeSpec { spec, type_word, diameter_mm, flags })
+}
+
+fn walk_catalogue_component(
+    catalogue: &super::branch::catalogue::CatalogueSource,
+    start: RefNo,
+) -> Option<crate::db_element::DbElement> {
+    let mut cursor = catalogue.get(start)?;
+    for _ in 0..8 {
+        let noun = cursor.element_type().ok()?;
+        let via = match noun.as_str() {
+            "SPCO" | "GPART" | "PRTELE" => "CATR",
+            "TABITE" | "TABITEM" => "PRTREF",
+            _ => return Some(cursor),
+        };
+        let target = cursor.get_ref(via).ok().flatten()?;
+        if !target.is_valid() {
+            return None;
+        }
+        cursor = catalogue.get(target)?;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

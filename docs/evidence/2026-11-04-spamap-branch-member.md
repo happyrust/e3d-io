@@ -233,7 +233,7 @@
 
 ### `spamap.branch.tube_spec`
 
-- 状态：源码已读完，类型、管径（外径）、offset、第二截面尺寸与 flags 的来源全部读出、可下结论；最终坐实 / 未坐实待 6.7 Corpus 核对回填（需求 1 第 13 条）。本节只定 `sub_102FD9D7` 怎样由管子规格取出 MPBXBR 管段框所需的量；量如何成框见 2.9（`spamap.branch.tube_box`）、flags 逐位见 2.8（`spamap.branch.flags`）。
+- 状态：坐实（`mapboxlib/MGTUBE` @ `0x102FD9D7` `pseudocode.n` = 48–215，`pplib/CGOCAT` @ `0x103B7CE4`、`pplib/QTUBE` @ `0x103BF5C0`、`pplib/QBOXI` @ `0x103BF6D8`、`catdblib/GTSINS` @ `0x51B2EE9`、`catdblib/GATINS` @ `0x51B2E1E`；Corpus 四库最新会话 `tube` 7 076 / 7 076、`head` 1 532 / 1 532，会话 640 `tube` 2 309 / 2 309、`head` 559 / 559，0 反例）。本节定 `sub_102FD9D7` 怎样由管子规格取出 MPBXBR 管段框所需的类型、外径、offset、第二截面尺寸与 flags；量如何成框见 2.9（`spamap.branch.tube_box`）、flags 逐位见 2.8（`spamap.branch.flags`）。
 - 例程：`sub_102FD9D7`（MTRENT 串 `mapboxlib/MGTUBE`，`pseudocode.n` = 48）@ `0x102FD9D7`（Core3D_IDB）。导航目录经 `pplib/CGOCAT` @ `0x103B7CE4`；取 TUBE 几何参数经 `pplib/QTUBE`（`sub_103BF5C0`）@ `0x103BF5C0`、取 BOX 几何参数经 `pplib/QBOXI`（`sub_103BF6D8`）@ `0x103BF6D8`，二者再调 `pplib/NAXIS`（`sub_103BB4F4`）@ `0x103BB4F4`；PML 伪属性求值经 `pplib/YPARAM`（`sub_103B8834`）@ `0x103B8834` → `pplib/YPARUN`（`sub_103C453C`）@ `0x103C453C`；保温参数经 `catdblib/GTSINS` @ `0x51B2EE9`（Core3D 跳板 `0x108EB15C`）、`catdblib/GATINS` @ `0x51B2E1E`（跳板 `0x108E9A62`）、`catdblib/GTGINS` @ `0x51B2F4E`（跳板 `0x108EB162`）与 `exppdms/GATPAR` @ `0x51B228F`；回退读参经 `exppdms/GATREA` @ `0x5A36580`（跳板 `0x108E9738`）。下文行号为本轮 `pseudo.ps1` 的 `sub_102FD9D7` 的 `pseudocode.n`（复现命令可复算）。
 
 **MPBXBR 调用点与 7 个出参（`MPBXBR` @ `0x102FC293`）**：成员段 n = 176 `sub_102FD9D7(&v60, &v30, &v40, &v41, &v61, _340, &v7)`、头管段 n = 266 同形（调用点指令 @ `0x102FCA92`、`0x102FD14B`）。入参 `a2 = &v60` 为管子规格元素引用（成员段 n = 154–163、头管段 n = 256–265 由 owner noun 选 LSTU / LSRO 或 HSTU / HSRO 读出，见 2.4 的 `hngt_variants`）。出参（MGTUBE 的 a3–a8，对应 MPBXBR 变量）：

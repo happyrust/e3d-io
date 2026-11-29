@@ -373,12 +373,7 @@ pub const RULES: &[Rule] = &[
         id: RuleId::SpamapBranchTubeSpec,
         name: "spamap.branch.tube_spec",
         governs: "the type, diameter, offset and second section size a tube spec takes, and where each comes from",
-        status: unconfirmed(
-            "MGTUBE reads type, diameter, offset and second section size from the catalogue as the tube_spec section \
-             reads it; the Corpus cross-check (6.7) is not filled in",
-            "every Branch_Member and Branch_Owner whose k = 1 entry needs a tube spec",
-            "docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.tube_spec",
-        ),
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.tube_spec"),
     },
     Rule {
         id: RuleId::SpamapBranchTubeBox,
@@ -1019,7 +1014,18 @@ impl Implementation<candidate::BranchMemberBox> for BranchMemberBox {
 /// `spamap.branch.tube_spec`: the type, diameter, offset and second section
 /// size a tube spec takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BranchTubeSpec {}
+pub enum BranchTubeSpec {
+    /// [`crate::spatial::rules::tube_spec_from_the_catalogue`].
+    ByMgtube,
+}
+
+impl Implementation<candidate::BranchTubeSpec> for BranchTubeSpec {
+    fn function(&self) -> candidate::BranchTubeSpec {
+        match self {
+            BranchTubeSpec::ByMgtube => crate::spatial::rules::tube_spec_from_the_catalogue,
+        }
+    }
+}
 
 /// `spamap.branch.tube_box`: a k = 1 entry's box from the segment ends and
 /// the spec.
@@ -1097,7 +1103,6 @@ macro_rules! branch_candidate_impl {
     };
 }
 
-branch_candidate_impl!(BranchTubeSpec, candidate::BranchTubeSpec);
 branch_candidate_impl!(BranchTubeBox, candidate::BranchTubeBox);
 branch_candidate_impl!(BranchTubeCondition, candidate::BranchTubeCondition);
 branch_candidate_impl!(BranchFlags, candidate::BranchFlags);
@@ -1190,7 +1195,7 @@ const CONFIRMED: RuleSet = RuleSet {
     bucket_persist: Slot::Confirmed(BucketPersist::InPlace),
     branch_walk: Slot::Confirmed(BranchWalk::TailFirstThenHead),
     branch_member_box: Slot::Confirmed(BranchMemberBox::MbxcomOrPointBox),
-    branch_tube_spec: Slot::Pending,
+    branch_tube_spec: Slot::Confirmed(BranchTubeSpec::ByMgtube),
     branch_tube_box: Slot::Pending,
     branch_tube_condition: Slot::Pending,
     branch_connect: Slot::Confirmed(BranchConnect::ByLimpok),
