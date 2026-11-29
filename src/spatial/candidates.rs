@@ -46,7 +46,7 @@ pub fn pick() -> CandidatePick {
         branch_tube_spec: Some(tube_spec_from_the_catalogue),
         branch_tube_box: Some(tube_box_by_the_two_routines),
         branch_tube_condition: Some(segment_holds_by_the_conjunction),
-        branch_connect: Some(connects_by_limpoks_quantities),
+        branch_connect: Some(super::rules::connects_by_limpoks_quantities),
         branch_atta_break: Some(super::rules::atta_breaks_by_its_spkbrk),
         branch_flags: Some(flags_by_the_three_bits),
         branch_hngt_variants: Some(super::rules::hngt_attributes_by_owner_noun),
@@ -618,63 +618,9 @@ pub fn segment_holds_by_the_conjunction(
     Some(Ok(()))
 }
 
-// --- spamap.branch.connect ----------------------------------------------------------
+// --- spamap.branch.connect (confirmed in rules.rs) ---------------------------------
 
-/// `build/LIMPOK` @ `0x1025B49F` (`docs/evidence/2026-11-04-spamap-branch-tube.md`,
-/// `spamap.branch.connect`): four position/orientation flags, bore match within
-/// 0.005 mm (or identical spec), non-degenerate segment, two direction sines
-/// below 0.001, two perpendicular offsets below 1.0 mm, and facing directions.
-pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> Option<bool> {
-    if !(inputs.this_pos_ok
-        && inputs.previous_pos_ok
-        && inputs.this_ori_ok
-        && inputs.previous_ori_ok)
-    {
-        return Some(false);
-    }
-    let bore_ok = (inputs.this.bore_mm - inputs.previous.bore_mm).abs() < 0.005;
-    let spec_ok = inputs.this_spec.is_some() && inputs.this_spec == inputs.previous_spec;
-    if !(bore_ok || spec_ok) {
-        return Some(false);
-    }
-    let previous = &inputs.previous;
-    let this = &inputs.this;
-    let segment = [
-        previous.position_mm[0] - this.position_mm[0],
-        previous.position_mm[1] - this.position_mm[1],
-        previous.position_mm[2] - this.position_mm[2],
-    ];
-    let length = (segment[0] * segment[0] + segment[1] * segment[1] + segment[2] * segment[2]).sqrt();
-    if length <= 0.0 || !length.is_finite() {
-        return Some(false);
-    }
-    let unit = [segment[0] / length, segment[1] / length, segment[2] / length];
-    let cross_length = |direction: [f64; 3]| {
-        let cross = [
-            unit[1] * direction[2] - unit[2] * direction[1],
-            unit[2] * direction[0] - unit[0] * direction[2],
-            unit[0] * direction[1] - unit[1] * direction[0],
-        ];
-        (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt()
-    };
-    let dot = |direction: [f64; 3]| {
-        unit[0] * direction[0] + unit[1] * direction[1] + unit[2] * direction[2]
-    };
-    const ANGLE_TOLERANCE: f64 = 0.001;
-    const DISTANCE_TOLERANCE_MM: f64 = 1.0;
-    let s1 = cross_length(this.direction);
-    let s2 = cross_length(previous.direction);
-    let p1 = dot(this.direction);
-    let p2 = dot(previous.direction);
-    Some(
-        s1 < ANGLE_TOLERANCE
-            && s2 < ANGLE_TOLERANCE
-            && s1 * length < DISTANCE_TOLERANCE_MM
-            && s2 * length < DISTANCE_TOLERANCE_MM
-            && p1 >= 0.0
-            && p2 <= 0.0,
-    )
-}
+pub use super::rules::connects_by_limpoks_quantities;
 
 // --- spamap.branch.atta_break (confirmed in rules.rs) ------------------------------
 

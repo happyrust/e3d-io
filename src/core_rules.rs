@@ -411,12 +411,7 @@ pub const RULES: &[Rule] = &[
         id: RuleId::SpamapBranchConnect,
         name: "spamap.branch.connect",
         governs: "LIMPOK's test that two endpoints connect: quantities, thresholds, operators, and the and / or structure",
-        status: unconfirmed(
-            "the six quantities, their thresholds, operators and the and / or structure as the connect section reads \
-             them decide connection for every member pair; the Corpus cross-check (6.7) is not filled in",
-            "every pair of adjacent Branch_Members whose k = 1 entry depends on LIMPOK",
-            "docs/evidence/2026-11-04-spamap-branch-tube.md#spamap.branch.connect",
-        ),
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-tube.md#spamap.branch.connect"),
     },
     Rule {
         id: RuleId::SpamapBranchAttaBreak,
@@ -1031,7 +1026,18 @@ pub enum BranchTubeCondition {}
 
 /// `spamap.branch.connect`: LIMPOK's test that two endpoints connect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BranchConnect {}
+pub enum BranchConnect {
+    /// [`crate::spatial::rules::connects_by_limpoks_quantities`].
+    ByLimpok,
+}
+
+impl Implementation<candidate::BranchConnect> for BranchConnect {
+    fn function(&self) -> candidate::BranchConnect {
+        match self {
+            BranchConnect::ByLimpok => crate::spatial::rules::connects_by_limpoks_quantities,
+        }
+    }
+}
 
 /// `spamap.branch.atta_break`: the ATTA break condition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1089,7 +1095,6 @@ branch_candidate_impl!(BranchMemberBox, candidate::BranchMemberBox);
 branch_candidate_impl!(BranchTubeSpec, candidate::BranchTubeSpec);
 branch_candidate_impl!(BranchTubeBox, candidate::BranchTubeBox);
 branch_candidate_impl!(BranchTubeCondition, candidate::BranchTubeCondition);
-branch_candidate_impl!(BranchConnect, candidate::BranchConnect);
 branch_candidate_impl!(BranchFlags, candidate::BranchFlags);
 
 /// `spamap.branch.recompute`: which change recomputes which entry kind.
@@ -1183,7 +1188,7 @@ const CONFIRMED: RuleSet = RuleSet {
     branch_tube_spec: Slot::Pending,
     branch_tube_box: Slot::Pending,
     branch_tube_condition: Slot::Pending,
-    branch_connect: Slot::Pending,
+    branch_connect: Slot::Confirmed(BranchConnect::ByLimpok),
     branch_atta_break: Slot::Confirmed(BranchAttaBreak::BySpkbrk),
     branch_flags: Slot::Pending,
     branch_hngt_variants: Slot::Confirmed(BranchHngtVariants::ByOwnerNoun),
