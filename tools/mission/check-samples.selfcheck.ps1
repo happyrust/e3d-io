@@ -177,7 +177,7 @@ try {
     } else {
         $live = Invoke-Guard @()
         Assert ($live.Code -eq 0) 'the recorded samples match the real manifest' $live.Text
-        Assert ($live.Text -match 'ams000 452, TES000 117, phase3 5') 'the real manifest covers 452 + 117 + 5 files' $live.Text
+        Assert ($live.Text -match 'ams000 452, TES000 117, phase3 6') 'the real manifest covers 452 + 117 + 6 files' $live.Text
     }
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -Recurse -Force -LiteralPath $work }
