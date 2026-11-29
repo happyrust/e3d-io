@@ -62,6 +62,13 @@ pub trait DesignHost<'d> {
     /// The same host moved to another element. `None` when the element is not
     /// in the database this host reads.
     fn host_for(&self, refno: RefNo) -> Option<Box<dyn DesignHost<'d> + 'd>>;
+    /// `exists`: whether `refno` is an element of the session this host reads.
+    ///
+    /// `Ok(false)` is a reference left dangling. `Err` is a database this host
+    /// does not read, which says nothing about the element: a caller that
+    /// reads the two alike reports a database that was not opened as an
+    /// element that was deleted.
+    fn element_exists(&self, refno: RefNo) -> Result<bool, DbElementError>;
     /// The UDA dictionary this host resolves keys through, when it has one.
     fn uda_catalog(&self) -> Option<&UdaCatalog>;
 }
@@ -109,6 +116,10 @@ impl<'d> DesignHost<'d> for DbElement {
 
     fn host_for(&self, refno: RefNo) -> Option<Box<dyn DesignHost<'d> + 'd>> {
         Some(Box::new(self.db_set().element(refno)))
+    }
+
+    fn element_exists(&self, refno: RefNo) -> Result<bool, DbElementError> {
+        self.db_set().element(refno).exists()
     }
 
     fn uda_catalog(&self) -> Option<&UdaCatalog> {
@@ -373,6 +384,19 @@ impl<'d, 's: 'd> DesignHost<'d> for StateDesignHost<'s> {
         }))
     }
 
+    /// A state holds one database, the one its own element is in. A refno of
+    /// that database it has no record for is dangling; a refno of any other
+    /// database gets the error a `DbSet` gives for a database it cannot open.
+    fn element_exists(&self, refno: RefNo) -> Result<bool, DbElementError> {
+        if self.state.noun(refno).is_some() {
+            return Ok(true);
+        }
+        if !refno.is_valid() || refno.dbno() == self.refno.dbno() {
+            return Ok(false);
+        }
+        Err(DbElementError::DbNotRegistered { dbno: refno.dbno() })
+    }
+
     fn uda_catalog(&self) -> Option<&UdaCatalog> {
         self.uda
     }
@@ -446,6 +470,51 @@ mod tests {
 
     fn hash(name: &str) -> u32 {
         e3d_attlib::db1_hash(name)
+    }
+
+    /// A state that holds the listed elements and no others.
+    struct Only(Vec<RefNo>);
+
+    impl SpatialState for Only {
+        fn noun(&self, refno: RefNo) -> Option<u32> {
+            self.0.contains(&refno).then(|| hash("FTUB"))
+        }
+        fn owner(&self, _refno: RefNo) -> Option<RefNo> {
+            None
+        }
+        fn attr(
+            &self,
+            _refno: RefNo,
+            _hash: u32,
+        ) -> Result<Option<DescriptorValue>, UndecodableAttr> {
+            Ok(None)
+        }
+    }
+
+    /// An element the state has no record for is dangling only when it
+    /// belongs to the database the state reads. One in another database is not
+    /// there to be asked about: answering "absent" for it would report a
+    /// database that was never opened as an element that was deleted.
+    #[test]
+    fn a_missing_element_is_dangling_only_inside_the_states_own_database() {
+        let here = RefNo::new(24_384, 100);
+        let sibling = RefNo::new(24_384, 101);
+        let gone = RefNo::new(24_384, 102);
+        let elsewhere = RefNo::new(20_734, 100);
+        assert_eq!(here.dbno(), gone.dbno());
+        assert_ne!(here.dbno(), elsewhere.dbno());
+
+        let state = Only(vec![here, sibling]);
+        let host = StateDesignHost::new(&state, here, None, None);
+        assert!(matches!(host.element_exists(here), Ok(true)));
+        assert!(matches!(host.element_exists(sibling), Ok(true)));
+        assert!(matches!(host.element_exists(gone), Ok(false)));
+        assert!(matches!(
+            host.element_exists(elsewhere),
+            Err(DbElementError::DbNotRegistered { dbno }) if dbno == elsewhere.dbno()
+        ));
+        // A null reference names no database: it is simply not an element.
+        assert!(matches!(host.element_exists(RefNo::new(0, 0)), Ok(false)));
     }
 
     /// A number literal as `catalogue_pml` writes it: `101 6 <three words> 0 6`,
