@@ -517,7 +517,7 @@ impl<'d> DbElementParamEnv<'d> {
         };
 
         for _ in 0..MAX_SELECTION_DEPTH {
-            match cursor.noun_name().unwrap_or_default().as_str() {
+            match readable_noun(cursor.as_ref())?.as_str() {
                 "SPCO" => {
                     let Some(target) = cursor.reference("CATR")? else {
                         return Ok(None);
@@ -548,7 +548,7 @@ impl<'d> DbElementParamEnv<'d> {
             let Some(host) = spec.host_for(child) else {
                 continue;
             };
-            if host.noun_name().as_deref() == Some("TEXT") {
+            if readable_noun(host.as_ref())? == "TEXT" {
                 continue;
             }
             if word_or_text(host.as_ref(), "TANS").as_deref() == Some("INSU") {
@@ -575,7 +575,7 @@ impl<'d> DbElementParamEnv<'d> {
             let Some(host) = selection.host_for(child) else {
                 continue;
             };
-            if host.noun_name().as_deref() == Some("TEXT") {
+            if readable_noun(host.as_ref())? == "TEXT" {
                 continue;
             }
             if word_or_text(host.as_ref(), "TANS").as_deref() == Some("ANY") {
@@ -1412,6 +1412,15 @@ fn design_table_row(catalogue: &DbElement, key: &str) -> Option<DbElement> {
         }
     }
     None
+}
+
+/// 元素的 noun。读不出是错，不是「不是要找的那一类」：保温选件链逐个成员问它，读不出的成员若被留作候选，
+/// 链会停在它身上，`IPARAM` 就成了 0（见 `DbElementParamEnv::iparam` 的约定）。
+fn readable_noun(element: &(dyn DesignHost<'_> + '_)) -> Result<String, DbElementError> {
+    element.noun_name().ok_or_else(|| DbElementError::Parse {
+        refno: element.refno(),
+        detail: "noun 读不出".to_string(),
+    })
 }
 
 /// 一个 word 属性的文本形态（`DKEY` / `PURP` 存的都是 `db1_hash` 词）。
