@@ -200,7 +200,7 @@
 
 ### `spamap.branch.walk`
 
-- 状态：源码已读完，走法、处理顺序、「上一点」初值、空成员表时的头管两端点与 Head_Entry 的写入 / 删除都可下结论；最终坐实 / 未坐实待 6.7 Corpus 核对回填（需求 1 第 13 条）。本节只定 `MPBXBR` 怎样走成员树、各条目何时写 / 删；条目各字段（框、端点、管径、类型、flags）与段成立合取的取法见 2.6（`sub_102FD2BC`）、2.7（`sub_102FD9D7`）、2.9（框）、2.10（连通）、2.3（ATTA 断点）、2.5（段成立）。
+- 状态：坐实（`mapboxlib/MPBXBR` @ `0x102FC293` `pseudocode.n` = 65–296，`DAFTER` @ `0x5AAF8F0`、`DFIND` @ `0x5AAFF40`、`DRETUR` @ `0x5AB1A10`；Corpus 四库最新会话 `entries_k` 8 608 / 8 608、会话 640 2 868 / 2 868，0 反例）。本节只定 `MPBXBR` 怎样走成员树、各条目何时写 / 删；条目各字段（框、端点、管径、类型、flags）与段成立合取的取法见 2.6（`sub_102FD2BC`）、2.7（`sub_102FD9D7`）、2.9（框）、2.10（连通）、2.3（ATTA 断点）、2.5（段成立）。
 - 例程：`sub_102FC293`（`mapboxlib/MPBXBR`）@ `0x102FC293`（Core3D_IDB）。入口两处调用方 `mapboxlib/MPBOX`（`sub_102FB475`）@ `0x102FB475`、`maplist/VDEMPR`（`sub_102208C7`）@ `0x102208C7`；条目写出经 `mapboxlib/MBXGO`（`sub_102FD8C2`）@ `0x102FD8C2`；成员框与两端点经 `mapboxlib/MBXCOM`（`sub_102FD2BC`）@ `0x102FD2BC`（2.6）。走成员的三条导航 `DAFTER` @ `0x5AAF8F0`、`DFIND` @ `0x5AAFF40`、`DRETUR` @ `0x5AB1A10` 及其成员表 worker `sub_5AB9D50` @ `0x5AB9D50`（DAFTER）、`sub_5AB6CB0` @ `0x5AB6CB0`（DFIND）、成员装载 `sub_5AEB6B0` @ `0x5AEB6B0`、循环终止 `DGTERR` @ `0x53AAAFC`、入口判定 `HTCOMP` @ `0x53A8D58`，均在 Core_IDB（Core3D 经同名 `__imp_` 跳板转调）。
 - 行号对应：本轮 `pseudo.ps1` 的行号与任务所列（出自第三期文档的 n = 68–82、92–96、242–317）不同。对应关系：尾属性读取与走法入口本轮 n = 65–96；成员循环体本轮 n = 79–226；头管段本轮 n = 229–296。下文行号均为本轮 `MPBXBR` 的 `pseudocode.n`（复现命令相应条可复算）。
 

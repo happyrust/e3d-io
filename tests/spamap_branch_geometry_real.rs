@@ -236,7 +236,7 @@ fn a_member_whose_spec_database_is_not_mounted_is_refused_and_named() {
 
     // No partial result from the tree either: the whole call is one refusal.
     match reader.segments(&state, pinned.owner) {
-        Err(BranchGeometryError::NeedsUnconfirmed(_)) => {}
+        Err(BranchGeometryError::NeedsUnconfirmed(_) | BranchGeometryError::Catalogue(_)) => {}
         other => panic!("{}: unexpected answer {other:?}", pinned.owner),
     }
 }

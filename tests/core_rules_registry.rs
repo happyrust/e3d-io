@@ -84,14 +84,15 @@ fn the_registry_appends_the_eleven_branch_rules_and_leaves_the_first_thirty_alon
             .iter()
             .find(|rule| rule.name == name)
             .unwrap_or_else(|| panic!("{name}: no row in RULES"));
-        assert!(
-            matches!(rule.status, RuleStatus::Unconfirmed { .. }),
-            "{name}: the branch rules start unconfirmed, RULES has it confirmed"
-        );
+        let expected = if rule.status.is_confirmed() {
+            SlotState::Confirmed
+        } else {
+            SlotState::Pending
+        };
         assert_eq!(
             RuleSet::confirmed().state(rule.id),
-            SlotState::Pending,
-            "{name}: the confirmed set leaves a branch rule pending"
+            expected,
+            "{name}: RULES status and RuleSet::confirmed() slot state must match"
         );
     }
     for name in PHASE_3_NAMES {

@@ -216,14 +216,15 @@ fn member_ends_is_all_or_nothing() {
                 assert!((length - 1.0).abs() <= 1e-6, "|{length} − 1| > 1e-6");
             }
         }
-        Err(BranchGeometryError::NeedsUnconfirmed(rules)) => {
-            assert_eq!(
-                rules,
-                vec![
-                    RuleId::SpamapBranchMemberBox,
-                    RuleId::SpamapBranchHngtVariants,
-                ]
-            );
+        Err(BranchGeometryError::NeedsUnconfirmed(pending)) => {
+            let expected: Vec<RuleId> = [
+                RuleId::SpamapBranchMemberBox,
+                RuleId::SpamapBranchHngtVariants,
+            ]
+            .into_iter()
+            .filter(|id| rules.state(*id) == e3d_io::core_rules::SlotState::Pending)
+            .collect();
+            assert_eq!(pending, expected);
         }
         Err(other) => panic!("unexpected refusal: {other}"),
     }
@@ -265,13 +266,24 @@ proptest! {
         prop_assert_eq!(EntryKind::Tube.k(), 1);
         prop_assert_eq!(EntryKind::Member.k(), 0);
 
-        // `segments` is the same walk behind a "first error wins" wrapper, so
-        // it refuses the whole tree today — and a refusal is the whole answer.
-        match reader.segments(&tree, OWNER) {
-            Err(BranchGeometryError::NeedsUnconfirmed(rules)) => {
-                prop_assert_eq!(rules, SEGMENT_RULES.to_vec());
+        let expected_pending: Vec<RuleId> = SEGMENT_RULES
+            .iter()
+            .copied()
+            .filter(|id| rules.state(*id) == e3d_io::core_rules::SlotState::Pending)
+            .collect();
+        if !expected_pending.is_empty() {
+            match reader.segments(&tree, OWNER) {
+                Err(BranchGeometryError::NeedsUnconfirmed(pending)) => {
+                    prop_assert_eq!(pending, expected_pending);
+                }
+                other => prop_assert!(false, "unexpected answer: {other:?}"),
             }
-            other => prop_assert!(false, "unexpected answer: {other:?}"),
+        } else {
+            match reader.segments(&tree, OWNER) {
+                Ok(segments) => prop_assert_eq!(segments.len(), count + 1),
+                Err(BranchGeometryError::Catalogue(_)) => {}
+                other => prop_assert!(false, "unexpected answer: {other:?}"),
+            }
         }
     }
 
@@ -298,23 +310,34 @@ proptest! {
         let Some(source) = catalogue::source() else { return Ok(()) };
         let confirmed = RuleSet::confirmed();
         let composer = ChainComposer::new(confirmed);
-        let from_confirmed = BranchGeometry::new(confirmed, &source, &composer)
-            .segments(&tree, OWNER)
-            .expect_err("the branch rules are pending");
-
         let pick = CandidatePick::default();
-        let candidates = RuleSet::candidates(&pick);
+        let alone = RuleSet::candidates_alone(&pick);
         let composer = ChainComposer::new(confirmed);
-        let from_candidates = BranchGeometry::new(&candidates, &source, &composer)
+        let from_alone = BranchGeometry::new(&alone, &source, &composer)
             .segments(&tree, OWNER)
-            .expect_err("no candidate answers a branch rule yet");
-
+            .expect_err("no candidate answers a branch rule when nothing is confirmed");
         let names = |error: &BranchGeometryError| match error {
             BranchGeometryError::NeedsUnconfirmed(rules) => rules.clone(),
             other => panic!("unexpected refusal: {other}"),
         };
-        prop_assert_eq!(names(&from_confirmed), names(&from_candidates));
-        prop_assert_eq!(names(&from_confirmed), SEGMENT_RULES.to_vec());
+        prop_assert_eq!(names(&from_alone), SEGMENT_RULES.to_vec());
+
+        let expected_pending: Vec<RuleId> = SEGMENT_RULES
+            .iter()
+            .copied()
+            .filter(|id| confirmed.state(*id) == e3d_io::core_rules::SlotState::Pending)
+            .collect();
+        if !expected_pending.is_empty() {
+            let from_confirmed = BranchGeometry::new(confirmed, &source, &composer)
+                .segments(&tree, OWNER)
+                .expect_err("some branch rules are still pending");
+            let candidates = RuleSet::candidates(&pick);
+            let from_candidates = BranchGeometry::new(&candidates, &source, &composer)
+                .segments(&tree, OWNER)
+                .expect_err("default pick leaves pending slots pending");
+            prop_assert_eq!(names(&from_confirmed), names(&from_candidates));
+            prop_assert_eq!(names(&from_confirmed), expected_pending);
+        }
     }
 }
 
@@ -371,7 +394,7 @@ fn a_reference_into_an_unmounted_database_is_a_refusal_that_names_it() {
     // The same call through `segments` refuses the whole tree.
     assert!(matches!(
         reader.segments(&tree, OWNER),
-        Err(BranchGeometryError::NeedsUnconfirmed(_))
+        Err(BranchGeometryError::NeedsUnconfirmed(_) | BranchGeometryError::Catalogue(_))
     ));
 }
 

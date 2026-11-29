@@ -361,14 +361,7 @@ pub const RULES: &[Rule] = &[
         id: RuleId::SpamapBranchWalk,
         name: "spamap.branch.walk",
         governs: "how MPBXBR walks a Branch_Owner's members, writes and deletes each entry, and which head points an empty member list leaves",
-        status: unconfirmed(
-            "MPBXBR's walk as the walk section reads it — tail attribute, member order, headward neighbour, and the head \
-             points of an empty member list — holds for every Branch_Owner noun; the Corpus entry cross-check (6.7) is \
-             not filled in",
-            "every Branch_Owner with members: the order its entries are written in, and the Head_Entry of an empty \
-             member list",
-            "docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.walk",
-        ),
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.walk"),
     },
     Rule {
         id: RuleId::SpamapBranchMemberBox,
@@ -1016,12 +1009,19 @@ pub enum BucketPersist {
 }
 
 /// `spamap.branch.walk`: the walk over a Branch_Owner's members.
-///
-/// Empty until the rule is confirmed: a confirmed implementation adds one
-/// variant, and its documentation names the function in
-/// `src/spatial/rules.rs` (`tasks.md` 3.3, design Rule_Registry).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BranchWalk {}
+pub enum BranchWalk {
+    /// [`crate::spatial::rules::walk_tail_first_then_the_head`].
+    TailFirstThenHead,
+}
+
+impl Implementation<candidate::BranchWalk> for BranchWalk {
+    fn function(&self) -> candidate::BranchWalk {
+        match self {
+            BranchWalk::TailFirstThenHead => crate::spatial::rules::walk_tail_first_then_the_head,
+        }
+    }
+}
 
 /// `spamap.branch.member_box`: a member's k = 0 box and its two endpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1075,7 +1075,6 @@ macro_rules! branch_candidate_impl {
     };
 }
 
-branch_candidate_impl!(BranchWalk, candidate::BranchWalk);
 branch_candidate_impl!(BranchMemberBox, candidate::BranchMemberBox);
 branch_candidate_impl!(BranchTubeSpec, candidate::BranchTubeSpec);
 branch_candidate_impl!(BranchTubeBox, candidate::BranchTubeBox);
@@ -1171,7 +1170,7 @@ const CONFIRMED: RuleSet = RuleSet {
     index_order: Slot::Confirmed(IndexOrder::NonnegativeLexicographic),
     bucket_collision: Slot::Confirmed(BucketCollision::HistoricalReuse),
     bucket_persist: Slot::Confirmed(BucketPersist::InPlace),
-    branch_walk: Slot::Pending,
+    branch_walk: Slot::Confirmed(BranchWalk::TailFirstThenHead),
     branch_member_box: Slot::Pending,
     branch_tube_spec: Slot::Pending,
     branch_tube_box: Slot::Pending,

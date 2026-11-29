@@ -41,7 +41,7 @@ pub fn pick() -> CandidatePick {
         members: Some(super::rules::imap_3_into_imap_5),
         degenerate: Some(super::rules::degenerate_below_half),
         arithmetic: Some(super::rules::double_precision),
-        branch_walk: Some(walk_tail_first_then_the_head),
+        branch_walk: Some(super::rules::walk_tail_first_then_the_head),
         branch_member_box: Some(member_box_from_catalogue),
         branch_tube_spec: Some(tube_spec_from_the_catalogue),
         branch_tube_box: Some(tube_box_by_the_two_routines),
@@ -305,25 +305,9 @@ pub fn size_as_its_magnitude(size_mm: f64) -> Option<f64> {
     Some(size_mm.abs())
 }
 
-// --- spamap.branch.walk -------------------------------------------------------------
+// --- spamap.branch.walk (confirmed in rules.rs) ------------------------------------
 
-/// The members from the last to the first, then the owner; an owner with no
-/// members leaves exactly its own head (`docs/evidence/2026-11-04-spamap-branch-walk.md`,
-/// `spamap.branch.walk`, points 6 and 7). The order is structure, not a rule,
-/// so this candidate reads only the member list.
-pub fn walk_tail_first_then_the_head(
-    owner: RefNo,
-    state: &dyn SpatialState,
-) -> Result<Option<super::branch::WalkPlan>, UndecodableAttr> {
-    let Some(members) = state.members(owner) else { return Ok(None) };
-    let mut order: Vec<(RefNo, super::branch::EntryKind)> = members
-        .into_iter()
-        .rev()
-        .map(|member| (member, super::branch::EntryKind::Tube))
-        .collect();
-    order.push((owner, super::branch::EntryKind::Head));
-    Ok(Some(super::branch::WalkPlan { order }))
-}
+pub use super::rules::walk_tail_first_then_the_head;
 
 // --- spamap.branch.member_box -------------------------------------------------------
 

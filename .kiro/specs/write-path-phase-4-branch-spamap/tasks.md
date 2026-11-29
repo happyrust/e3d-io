@@ -257,7 +257,7 @@
   - 7.1–7.11 每条规则一次提交：该规则节「结论」写坐实（例程地址、行号、Corpus 一致数 / 总数与 0 反例）；`src/core_rules.rs` 实现类型加变体（文档注释指向实现函数）；实现函数写入 `src/spatial/rules.rs`（候选迁出 `candidates.rs`）；`CONFIRMED` 填槽；`RULES` 改 `Confirmed`、`evidence` 写文件名与节名；用到它的性质测试期望值改由 `confirmed()` 算
   - 坐实不了的规则保持 `Unconfirmed`，文档写明假设、输入类别、反例数与 refno；该规则涉及的元素留在 D7 回退，记入 Spec_Ledger「规则坐实状态总表」
   - 每次提交前跑 `tools/ida/check_evidence.ps1` 与 `cargo test --test core_rules_registry`
-  - [ ] 7.1 坐实 `spamap.branch.walk`
+  - [x] 7.1 坐实 `spamap.branch.walk`
     - _Requirements: 1.8, 1.14_
   - [ ] 7.2 坐实 `spamap.branch.hngt_variants`
     - _Requirements: 1.7, 1.14_

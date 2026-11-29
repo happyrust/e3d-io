@@ -779,6 +779,26 @@ pub const ANCESTOR_RECOMPUTING: &[u32] = &[
     370145882,
 ];
 
+// --- spamap.branch.* (write-path-phase-4) -------------------------------------------
+
+/// `mapboxlib/MPBXBR` @ `0x102FC293` (`docs/evidence/2026-11-04-spamap-branch-walk.md`,
+/// `spamap.branch.walk`): `DAFTER(0)` then `DFIND(PREV, 1)` walks the members
+/// from the last to the first, each producing its `Tube_Entry` segment, and
+/// `DRETUR` returns to the owner to evaluate its `Head_Entry` segment last.
+pub fn walk_tail_first_then_the_head(
+    owner: RefNo,
+    state: &dyn SpatialState,
+) -> Result<Option<super::branch::WalkPlan>, UndecodableAttr> {
+    let Some(members) = state.members(owner) else { return Ok(None) };
+    let mut order: Vec<(RefNo, super::branch::EntryKind)> = members
+        .into_iter()
+        .rev()
+        .map(|member| (member, super::branch::EntryKind::Tube))
+        .collect();
+    order.push((owner, super::branch::EntryKind::Head));
+    Ok(Some(super::branch::WalkPlan { order }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
