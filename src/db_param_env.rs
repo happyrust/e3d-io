@@ -2881,4 +2881,177 @@ mod tests {
             }
         );
     }
+
+    // ---- 保温选件链上读不出的成员 ---------------------------------------------
+
+    /// 每个答案都写死的设计侧宿主，只为摆出「成员在成员表里、记录却读不出」：真库上摆不出这样的成员，
+    /// 状态宿主遇到它又是直接换不过去。`noun` 是 `None` 的元素就是读不出的那一只。
+    struct Canned<'w> {
+        world: &'w [CannedElement],
+        refno: RefNo,
+    }
+
+    struct CannedElement {
+        refno: RefNo,
+        noun: Option<&'static str>,
+        attrs: Vec<(&'static str, DescriptorValue)>,
+        members: Vec<RefNo>,
+    }
+
+    impl Canned<'_> {
+        fn readable(&self) -> Result<&CannedElement, DbElementError> {
+            self.world
+                .iter()
+                .find(|element| element.refno == self.refno && element.noun.is_some())
+                .ok_or_else(|| DbElementError::Parse {
+                    refno: self.refno,
+                    detail: "夹具里这只元素读不出".to_string(),
+                })
+        }
+    }
+
+    impl<'d, 'w: 'd> DesignHost<'d> for Canned<'w> {
+        fn refno(&self) -> RefNo {
+            self.refno
+        }
+
+        fn noun_name(&self) -> Option<String> {
+            self.readable().ok()?.noun.map(str::to_string)
+        }
+
+        fn attribute(&self, name: &str) -> Result<Option<DescriptorValue>, DbElementError> {
+            Ok(self
+                .readable()?
+                .attrs
+                .iter()
+                .find(|(known, _)| *known == name)
+                .map(|(_, value)| value.clone()))
+        }
+
+        fn number(
+            &self,
+            _name: &str,
+            _env: &dyn ParamEnv,
+        ) -> Result<AttributeNumber, DbElementError> {
+            self.readable().map(|_| AttributeNumber::Unset)
+        }
+
+        fn attribute_names(&self) -> Result<Vec<String>, DbElementError> {
+            Ok(self
+                .readable()?
+                .attrs
+                .iter()
+                .map(|(name, _)| name.to_string())
+                .collect())
+        }
+
+        fn has_attribute(&self, name: &str) -> Result<bool, DbElementError> {
+            Ok(self.attribute_names()?.iter().any(|known| known == name))
+        }
+
+        fn uda_by_key(&self, _key: u32) -> Result<Option<DescriptorValue>, DbElementError> {
+            self.readable().map(|_| None)
+        }
+
+        fn reference(&self, name: &str) -> Result<Option<RefNo>, DbElementError> {
+            Ok(match self.attribute(name)? {
+                Some(DescriptorValue::RefNo(refno)) if refno.is_valid() => Some(refno),
+                _ => None,
+            })
+        }
+
+        fn owner(&self) -> Result<Option<RefNo>, DbElementError> {
+            self.readable().map(|_| None)
+        }
+
+        fn members(&self) -> Result<Vec<RefNo>, DbElementError> {
+            Ok(self.readable()?.members.clone())
+        }
+
+        fn host_for(&self, refno: RefNo) -> Option<Box<dyn DesignHost<'d> + 'd>> {
+            Some(Box::new(Canned {
+                world: self.world,
+                refno,
+            }))
+        }
+
+        fn element_exists(&self, refno: RefNo) -> Result<bool, DbElementError> {
+            Ok(self.world.iter().any(|element| element.refno == refno))
+        }
+
+        fn uda_catalog(&self) -> Option<&crate::uda_catalog::UdaCatalog> {
+            None
+        }
+    }
+
+    /// 保温规格名下有一只成员的记录读不出：`IPARAM` 答不上，不是零保温。
+    ///
+    /// [`DbElementParamEnv::iparam`] 的约定是「解析 / 跨库读取错误保留为 `None`，不能把数据库缺失伪装成
+    /// 零保温」。选件链逐个成员问 noun：读不出的成员如果被当成「不是 `TEXT` 的成员」留在候选里，
+    /// 链就在它身上静静地停下，`IPARAM 1` 答成 0。
+    #[test]
+    fn an_unreadable_member_on_the_insulation_chain_is_not_zero_insulation() {
+        let design = RefNo::new(24_384, 40);
+        let spec = RefNo::new(24_384, 41);
+        let unreadable = RefNo::new(24_384, 42);
+        let world = [
+            CannedElement {
+                refno: design,
+                noun: Some("ELBO"),
+                attrs: vec![("ISPE", DescriptorValue::RefNo(spec))],
+                members: vec![],
+            },
+            CannedElement {
+                refno: spec,
+                noun: Some("SPEC"),
+                attrs: vec![],
+                members: vec![unreadable],
+            },
+            CannedElement {
+                refno: unreadable,
+                noun: None,
+                attrs: vec![],
+                members: vec![],
+            },
+        ];
+        let env = DbElementParamEnv::with_design_host(
+            Some(Box::new(Canned {
+                world: &world,
+                refno: design,
+            })),
+            None,
+        );
+
+        assert_eq!(env.iparam(1), None);
+    }
+
+    /// 对照：同一条链，规格名下没有可选的成员时是零个保温参数，`IPARAM 1` 是 0——上一条拦的不是这个。
+    #[test]
+    fn an_insulation_spec_with_no_choice_is_zero_insulation() {
+        let design = RefNo::new(24_384, 50);
+        let spec = RefNo::new(24_384, 51);
+        let world = [
+            CannedElement {
+                refno: design,
+                noun: Some("ELBO"),
+                attrs: vec![("ISPE", DescriptorValue::RefNo(spec))],
+                members: vec![],
+            },
+            CannedElement {
+                refno: spec,
+                noun: Some("SPEC"),
+                attrs: vec![],
+                members: vec![],
+            },
+        ];
+        let env = DbElementParamEnv::with_design_host(
+            Some(Box::new(Canned {
+                world: &world,
+                refno: design,
+            })),
+            None,
+        );
+
+        assert_eq!(env.iparam(1), Some(0.0));
+    }
 }
