@@ -55,7 +55,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path $L3Exe)) {
-    $fallback = @('D:\Rust\target-l3\debug\l3_suite.exe', 'D:\Rust\target\release\l3_suite.exe') | Where-Object { Test-Path $_ } | Select-Object -First 1
+    $fallback = @(
+        'D:\Rust\target-l3\debug\l3_suite.exe',
+        'D:\Rust\target\release\l3_suite.exe',
+        'D:\work\plant-code\old\gen-model\target\debug\l3_suite.exe',
+        'D:\work\plant-code\old\gen-model\target\release\l3_suite.exe'
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
     if ($fallback) { Write-Output "l3_suite not at $L3Exe; using $fallback"; $L3Exe = $fallback }
 }
 # run_ams_c_entrymacro.bat defaults to the unverified e3d31-runtime install; its
@@ -63,7 +68,8 @@ if (-not (Test-Path $L3Exe)) {
 # sessions with 0xC0020001. Pin the verified shadow runtime unless overridden.
 if (-not $env:L3_E3D_INSTALL_DIR) { $env:L3_E3D_INSTALL_DIR = $InstallDir }
 $crate = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$copy = Join-Path $Scratch (Split-Path $Project -Leaf)
+$copyLeaf = if (Test-Path (Join-Path $Project 'evarsAvevaMarineSample.bat')) { 'AvevaMarineSample' } else { Split-Path $Project -Leaf }
+$copy = Join-Path $Scratch $copyLeaf
 $copyDb = Join-Path $copy $DbRelative
 $logDir = Join-Path $Scratch 'logs-alt'
 $utf8 = New-Object Text.UTF8Encoding($false)

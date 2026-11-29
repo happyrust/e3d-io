@@ -86,7 +86,12 @@ try {
     $results.head=(& git rev-parse HEAD | Out-String).Trim()
     $results.working_tree=@(& git status --short)
     if(-not (Test-Path -LiteralPath $L3Exe)) {
-        $fallback=@('D:\Rust\target-l3\debug\l3_suite.exe','D:\Rust\target\release\l3_suite.exe') | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        $fallback=@(
+            'D:\Rust\target-l3\debug\l3_suite.exe',
+            'D:\Rust\target\release\l3_suite.exe',
+            'D:\work\plant-code\old\gen-model\target\debug\l3_suite.exe',
+            'D:\work\plant-code\old\gen-model\target\release\l3_suite.exe'
+        ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
         if($fallback){$L3Exe=$fallback}
     }
     foreach($tool in @((Get-Command cargo).Source,(Get-Command pwsh).Source,$L3Exe,$Format0Launcher)) {

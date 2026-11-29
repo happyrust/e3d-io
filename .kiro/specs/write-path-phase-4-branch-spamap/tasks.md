@@ -33,7 +33,7 @@
   - [x] 1.3 Checkpoint - 第 1 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 2. E0 core 取证：`MPBXBR` 及其子例程（需求 1、需求 5 第 1–5 条）
+- [x] 2. E0 core 取证：`MPBXBR` 及其子例程（需求 1、需求 5 第 1–5 条）
   - 取证一律经 `tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64`；每份文档按 `tools/ida/EVIDENCE_TEMPLATE.md` 写，节名即规则名，交稿前跑 `tools/ida/check_evidence.ps1 <doc>`
   - 每一轮首条调用前、末条调用后各跑一次 `ib.ps1 env`，记录 Core_IDB 与 Core3D_IDB 的 SHA-256、IDA 版本、40 位 HEAD；首末哈希不同则该轮无效、整轮重读（1.11）
   - 文中每个被引用的子例程地址都跑 `tools/ida/check_xrefs.ps1 <地址>`，结果写入「环境」节
@@ -87,12 +87,13 @@
     - 读 `maplist/MLSADD` @ `0x10220F82`、`maplist/VDEMPR` @ `0x102208C7` 与 `sub_102FE99B`：对需求 5 第 2 条所列每项改动，分 Member_Entry、Tube_Entry、Head_Entry 写「触发 / 不触发 / 未坐实」，范围限 `Itself`、`HeadwardNeighbour`、`OwnerHead`、`WholeTree` 的组合，每行注明函数地址与 `pseudocode.n` 行号范围
     - 无出处、或依赖未读完子例程的行记「未坐实」并写明缺什么证据；读出四种范围之外的范围时停下，先改需求（需用户）
     - _Requirements: 5.1, 5.2, 5.3_
-  - [ ] 2.13 E3D_Session 实测分支重算：`tools/e3d/spamap_probe.ps1` 分支模式
+  - [x] 2.13 E3D_Session 实测分支重算：`tools/e3d/spamap_probe.ps1` 分支模式
     - 给 `spamap_probe.ps1` 加分支模式：副本每轮从原件重置，会话 USER 为 `e3dio`；在一个至少 3 个成员的 Branch_Tree 上 (a) 改中间成员 POS 并 `SAVEWORK`，(b) 删一个中间成员并 `SAVEWORK`
     - 用 `e3d-descriptor spamap --refno` 逐条比较前后两会话该树全部 Branch_Entries（条数、k、键、值、Spatial_Flags），列出变化的元素与条目种类，记入 recompute 文档
     - 实测与源码结论冲突的行改为「未坐实」，记实测会话号与差异
+    - 完成（2026-11-30）：`spamap_probe.ps1` 增加 `-- branch-mode`、`-- setup-catalogues` 与 `-- expect-k`，跑通 `tools/e3d/spamap_probes/branch/{branch_mid_pos,branch_mid_delete}.pml`（会话 1156 → 1157，4 成员 `BRAN` `24384/26721`）：改 `POS` 仅重记 `Itself`（`k=0,1`）与 `HeadwardNeighbour`（`k=1`）；删成员经 `MPDEL` 触发 `WholeTree` 重记，两项均与 `recompute.md` 源码结论 0 冲突
     - _Requirements: 5.4, 5.5_
-  - [ ] 2.14 Checkpoint - 第 2 组：四份文档 `check_evidence.ps1` 通过，首末 `env` 哈希相同
+  - [x] 2.14 Checkpoint - 第 2 组：四份文档 `check_evidence.ps1` 通过，首末 `env` 哈希相同
     - Ensure all tests pass, ask the user if questions arise.
 
 - [x] 3. R0 Rule_Registry：11 条新规则，全部 `Pending`
@@ -124,7 +125,7 @@
   - [x] 3.6 Checkpoint - 第 3 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 4. R1 CatalogueSource、DesignHost 与 Branch_Geometry_Reader（需求 2）
+- [x] 4. R1 CatalogueSource、DesignHost 与 Branch_Geometry_Reader（需求 2）
   - [x] 4.1 实现 `src/spatial/branch/catalogue.rs`
     - `CatalogueSource::new(schema)`、`mount(path)`（规范化后同一路径返回已有项）、`mounts()`、`element(from, attr, target)`；以 `DbSet::add_db(DbFilePin { sesno: None, .. })` 只读挂载，开库时钉住最新会话；模板按 `db_element::template_file_for` 在 SchemaPack 中取 `*vir.dat`
     - `CatalogueMountError::{NotFound, NotOpenable}`（`SameAsDesign` 留给 9.2）；先在临时槽上开库并检查，通过后才登记，失败时状态不变
@@ -167,11 +168,12 @@
     - 坐实前用 candidates 跑，结果只作取证数据并回填 walk 文档；坐实后（7.8）改由 `confirmed()` 断言；核对的树数、不一致清单与复现命令写入 Phase_4_Evidence_Doc
     - **Property 5: 段成立与否与 Corpus 中的 k = 1 条目一一对应**
     - **Validates: Requirements 2.9**
-  - [ ] 4.10 E3D_Session P 点位置核对
+  - [x] 4.10 E3D_Session P 点位置核对
     - 写 `tools/e3d/branch_ppoint_probe.ps1`：从 Corpus 选至少 20 个 E3D_Authored_Element 的 Branch_Member，覆盖每种出现的 Branch_Member noun，副本上用 E3D 的 P 点位置查询取答，与 `e3d-descriptor branch-geometry` 的 `p_point` 比较，各轴差 ≤ 0.1 mm
     - 所用 E3D 命令、元素清单与逐元素差值写入 member 文档，作为第二独立来源
+    - 完成（2026-11-30）：`tools/e3d/branch_ppoint_probe.ps1` 在 `ams8000_0001` 与 `ams7999_0001` 覆盖全部 17 种可达 `Branch_Member` noun 共 44 个元素、338 个 P 点（`PREC 4 DP; Q P<n> POS WRT /*`），最大单轴绝对差 `0.000049 mm ≤ 0.1 mm`，结果记入 `member.md`
     - _Requirements: 2.8_
-  - [ ] 4.11 Checkpoint - 第 4 组：Ensure all tests pass
+  - [x] 4.11 Checkpoint - 第 4 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
 - [x] 5. R2 Branch_Codec、成员框与覆盖（需求 3）
@@ -633,8 +635,8 @@
 | `spamap.branch.tube_box` | 2.9 | 7.7 | `Confirmed` | `docs/evidence/2026-11-04-spamap-branch-tube.md#spamap.branch.tube_box` | `1be4bea` | 最新 `tube` 7 076 / 7 076、`head` 1 532 / 1 532；640：2 309 / 2 309、559 / 559（0 反例） | `MBXCY2` / `MBXDUC` 双精度算式 |
 | `spamap.branch.tube_condition` | 2.5 | 7.8 | `Confirmed` | `docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.tube_condition` | `e3d339f` | Property 5 1 724 棵完整可达树 0 反例；Property 11 覆盖 42 092 / 42 092（waiting 0） | `coverage_with_branches` 同步切到 `confirmed()` |
 | `spamap.branch.flags` | 2.8 | 7.9 | `Confirmed` | `docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.flags` | `fa72287` | 最新 8 608 / 8 608；640：2 868 / 2 868（0 反例） | 覆盖 {0, 2, 3, 6, 7} 全部出现值 |
-| `spamap.branch.queue` | 2.11 | 7.10 | `Unconfirmed` | `docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.queue` | `93f3b8e`（槽位保持 `Pending`） | 待 `2.13` E3D_Session 实测 | W-Q3-A：离线阶段按 D7 保持 `WholeTree` 保守回退 |
-| `spamap.branch.recompute` | 2.12、2.13 | 7.11 | `Unconfirmed` | `docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.recompute` | `93f3b8e`（槽位保持 `Pending`） | 待 `2.13` E3D_Session 实测 | W-Q3-A：`branch_recompute_row` 全行 `(Unconfirmed, [WholeTree])` |
+| `spamap.branch.queue` | 2.11 | 7.10 | `Unconfirmed` | `docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.queue` | `93f3b8e`（槽位保持 `Pending`） | `2.13` E3D_Session（1156→1157）实测 0 冲突 | 因插入 / 祖先位姿两行未坐实，按 D7 保持 `WholeTree` 保守回退 |
+| `spamap.branch.recompute` | 2.12、2.13 | 7.11 | `Unconfirmed` | `docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.recompute` | `93f3b8e`（槽位保持 `Pending`） | `2.13` E3D_Session（1156→1157）改 POS / 删成员均 0 冲突 | 因「五、祖先位姿」「六、成员插入」未坐实，`branch_recompute_row` 保持 `(Unconfirmed, [WholeTree])` |
 
 ### 取证门槛核查（8.1；另见 12.5）
 

@@ -47,6 +47,9 @@ fn run() -> Result<(), String> {
     if command == "branch-geometry" {
         return branch_geometry_command(args);
     }
+    if command == "branch-members" {
+        return branch_members_command(args);
+    }
     if command == "session-tail-census" {
         return session_tail_census_command(args);
     }
@@ -2818,6 +2821,192 @@ fn branch_geometry_command(mut args: impl Iterator<Item = String>) -> Result<(),
     println!(
         "{}",
         serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+/// `branch-members --db PATH [--session N] --catalogue PATH [--catalogue ...]
+/// [--per-noun N] [--schema PACK | --desvir PATH --attlib PATH]`: sample
+/// `E3D_Authored_Element` `Branch_Member`s grouped by noun, with resolved world
+/// `p_points` (task 4.10 helper).
+fn branch_members_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    use e3d_io::spatial::aabb::ChainComposer;
+    use e3d_io::spatial::branch::catalogue::CatalogueSource;
+    use e3d_io::spatial::branch::geometry::BranchGeometry;
+    use e3d_io::spatial::check::Authors;
+    use e3d_io::spatial::rules::records_its_members;
+    use e3d_io::spatial::SpatialState;
+
+    let mut db: Option<String> = None;
+    let mut session: Option<u32> = None;
+    let mut per_noun: usize = 3;
+    let mut catalogues: Vec<PathBuf> = Vec::new();
+    let mut options: HashMap<String, String> = HashMap::new();
+    while let Some(flag) = args.next() {
+        if flag == "--help" || flag == "-h" {
+            println!("{}", usage());
+            return Ok(());
+        }
+        let value = args
+            .next()
+            .ok_or_else(|| format!("missing value for {flag}\n{}", usage()))?;
+        match flag.as_str() {
+            "--db" => db = Some(value),
+            "--session" => {
+                session = Some(
+                    value
+                        .parse()
+                        .map_err(|e| format!("--session {value}: {e}\n{}", usage()))?,
+                )
+            }
+            "--per-noun" => {
+                per_noun = value
+                    .parse()
+                    .map_err(|e| format!("--per-noun {value}: {e}\n{}", usage()))?;
+            }
+            "--catalogue" => catalogues.push(PathBuf::from(value)),
+            "--schema" | "--desvir" | "--attlib" => {
+                options.insert(flag.trim_start_matches("--").to_owned(), value);
+            }
+            other => {
+                return Err(format!(
+                    "branch-members does not take {other}\n{}",
+                    usage()
+                ))
+            }
+        }
+    }
+    let db = db.ok_or_else(usage)?;
+    if catalogues.is_empty() {
+        return Err(format!(
+            "branch-members needs at least one --catalogue\n{}",
+            usage()
+        ));
+    }
+    let pack = match options.get("schema") {
+        Some(path) => SchemaPack::open(path),
+        None => SchemaPack::open_version(e3d_io::bundled_schema_root(), "e3d31"),
+    }
+    .map_err(|e| format!("open schema pack: {e}"))?;
+    let desvir = match options.get("desvir") {
+        Some(path) => PathBuf::from(path),
+        None => pack
+            .template("DESI")
+            .map_err(|e| format!("schema pack template: {e}"))?,
+    };
+    let attlib_path = match options.get("attlib") {
+        Some(path) => PathBuf::from(path),
+        None => pack
+            .attlib()
+            .map_err(|e| format!("schema pack attlib: {e}"))?,
+    };
+    let mut source =
+        CatalogueSource::new(&pack).map_err(|error| format!("catalogue source: {error}"))?;
+    for path in &catalogues {
+        source
+            .mount(path)
+            .map_err(|error| format!("mount catalogue: {error}"))?;
+    }
+    let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
+    let mut view = DbView::open_at(&db, at).map_err(|e| format!("open db view {db}: {e}"))?;
+    let sesno = view.selected_session();
+    let authors = Authors::from_sessions(
+        &view
+            .walk_sessions()
+            .map_err(|e| format!("walk sessions {db}: {e}"))?,
+    );
+    let attlib = AttlibData::parse_file(&attlib_path).map_err(|e| format!("attlib: {e}"))?;
+    let templates = TemplateProvider::open(&desvir, Some(DESIGN_TEMPLATE_TYPE))
+        .map_err(|e| format!("templates: {e}"))?;
+    let state = e3d_io::spatial::state::ReadState::open(&db, SessionSelector::Exact(sesno), attlib, templates)
+        .map_err(|e| format!("open database {db}: {e}"))?;
+    let reader_templates = std::cell::RefCell::new(
+        TemplateProvider::open(&desvir, Some(DESIGN_TEMPLATE_TYPE))
+            .map_err(|e| format!("templates: {e}"))?,
+    );
+    let rules = e3d_io::core_rules::RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let reader = BranchGeometry::new(rules, &source, &composer).with_templates(&reader_templates);
+
+    #[derive(Default)]
+    struct Bucket {
+        total_e3d: usize,
+        with_points: usize,
+        zero_points: usize,
+        unreachable: usize,
+        samples: Vec<Value>,
+    }
+
+    let mut by_noun: BTreeMap<String, Bucket> = BTreeMap::new();
+    let mut engine =
+        ReadOnlyEngine::open_at(&db, sesno).map_err(|e| format!("open engine {db}: {e}"))?;
+    let all_refs: Vec<RefNo> = engine
+        .scan_elements(ScanTier::Header)
+        .map_err(|e| format!("scan {db}: {e}"))?
+        .filter_map(Result::ok)
+        .map(|el| el.refno)
+        .collect();
+
+    for r in all_refs {
+        let Some(owner) = state.owner(r) else {
+            continue;
+        };
+        let Some(owner_noun) = state.noun(owner) else {
+            continue;
+        };
+        if !records_its_members(owner_noun) || !authors.e3d_wrote(&state, r) {
+            continue;
+        }
+        let Some(noun_hash) = state.noun(r) else {
+            continue;
+        };
+        let noun = db1_dehash(noun_hash).unwrap_or_else(|| format!("#{noun_hash}"));
+        let bucket = by_noun.entry(noun.clone()).or_default();
+        bucket.total_e3d += 1;
+        match reader.p_points(&state, r) {
+            Ok(points) if !points.is_empty() => {
+                bucket.with_points += 1;
+                if bucket.samples.len() < per_noun {
+                    bucket.samples.push(json!({
+                        "refno": r.to_string(),
+                        "noun": noun,
+                        "p_points": points.iter().map(p_point_json).collect::<Vec<_>>(),
+                    }));
+                }
+            }
+            Ok(_) => {
+                bucket.zero_points += 1;
+            }
+            Err(_) => {
+                bucket.unreachable += 1;
+            }
+        }
+    }
+
+    let nouns_json: BTreeMap<String, Value> = by_noun
+        .into_iter()
+        .map(|(noun, b)| {
+            (
+                noun,
+                json!({
+                    "total_e3d": b.total_e3d,
+                    "with_points": b.with_points,
+                    "zero_points": b.zero_points,
+                    "unreachable": b.unreachable,
+                    "samples": b.samples,
+                }),
+            )
+        })
+        .collect();
+
+    let out = json!({
+        "db": db,
+        "sesno": sesno,
+        "nouns": nouns_json,
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
     );
     Ok(())
 }

@@ -293,7 +293,10 @@ n = 21 `if (dword_10FC1780 != -1)` 队列非空才做；n = 26–27 把队列根
 - 依 D7（`design.md`「D7 回退」表，`spamap.branch.recompute` 未坐实行按「触发」处理，范围 `WholeTree`）：此行在坐实前记「触发，`WholeTree`」（已反映在上表）。
 
 - Corpus 核对：不适用（本节以源码与 E3D_Session 实测为据，不跑 Corpus）。
-- E3D_Session 实测：待 2.13（任务 2.13，`tools/e3d/spamap_probe.ps1` 分支模式）。本节的「触发/不触发」取值全部只有源码出处，依需求 5 第 3 条，2.13 完成前不作为最终结论；2.13 与源码结论冲突的行，依需求 5 第 5 条改记「未坐实」并记实测会话号与差异，回填于本节。
+- E3D_Session 实测（2.13，2026-11-30，`tools/e3d/spamap_probe.ps1 tools/e3d/spamap_probes/branch -Project D:\e3dio-parity\project -Scratch D:\e3dio-gate`）：由 `tools/e3d/spamap_probes/setup/branch_tree.json`（`USER = e3dio`，挂 `ams5052_0001`）在 `ams8000_0001` 副本会话 1156 写入 4 成员 `BRAN` `24384/26721`（成员 `m1..m4` = `24384/26722`..`24384/26725`，各带 `k = 0` 给框哨兵 `[*, 499700, 499700, *, 500300, 500300, 3]` 与 `k = 1` 管段条目），随后由真 E3D 3.1 TTY 会话改写并 `SAVEWORK` 到会话 1157，按 `(refno, k)` 逐条比对 11 字：
+  - **(a) 改中间成员 `POS`（`branch_mid_pos.pml`：`m3` = `24384/26724` `POS` 从 `53000` 改为 `53150`）**：`BRAN` `24384/26721 k=1` `same`；`m1` `24384/26722 k=0, k=1` 均 `same`；头向紧邻链上成员 `m2` `24384/26723` 的 `k=0` `same`（哨兵框未动），仅 `k=1` `rewritten`（`val[3]` `530000` → `531500`，其余 10 字含 `key0 = 1300499894`、`flags = 2` 不变）；被改成员 `m3` `24384/26724` 的 `k=0` `rewritten`（重写为目录真框 `[700499735, 24384, 26724, 0, 531500, 499735, 500000, 533500, 500265, 501300, 3]`）、`k=1` `rewritten`（`val[0]` `532000` → `533500`，`flags = 2`）；尾向邻居 `m4` `24384/26725 k=0, k=1` 均 `same`。**与本表第 1 行（`Member = Itself`，`Tube = Itself + HeadwardNeighbour`，`Head` 条件不满足不动）逐项一致，0 处冲突。**
+  - **(b) 删中间成员（`branch_mid_delete.pml`：`DELETE FTUB` 删除 `m3` = `24384/26724`）**：`m3` 的 `k=0`、`k=1` 均 `vanished`；仍留在树上的 `m1` `24384/26722 k=0`、`m2` `24384/26723 k=0`、`m4` `24384/26725 k=0` 全部从哨兵框 `rewritten` 为 E3D 真目录框，`m2 k=1` `rewritten` 为跨段 `[522000..540000]`（`BRAN k=1`、`m1 k=1`、`m4 k=1` 重算后与 `e3d-io` 原 11 字逐字相等故呈 `same`）。**证实 `DELETE` 经 `MPDEL` 把 `Branch_Owner` 入队触发整树 `WholeTree` 重记，与本表第 4 行逐项一致，0 处冲突。**
+  - 因本节「五、Branch_Owner 祖先的 POS、ORI」与「六、Branch_Member 的插入」两块仍标 `状态: 未坐实`，`spamap.branch.queue` 与 `spamap.branch.recompute` 在规则注册表中继续保持 `Unconfirmed`（写侧按 D7 回退 `WholeTree`）。
 - 未坐实时另写：见上「五」。
 
 **六、未坐实：Branch_Member 的插入**

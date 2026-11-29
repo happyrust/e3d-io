@@ -58,6 +58,7 @@ param(
     [string]$Scratch = 'D:\e3dio-gate',
     [string]$GenModel = 'D:\work\plant-code\old\gen-model',
     [string]$L3Exe = 'D:\Rust\target\debug\l3_suite.exe',
+    [string]$InstallDir = 'E:\reverse\e3d\shadow_e3d31_gen_model_test',
     [string]$DbRelative = 'ams000\ams8000_0001',
     [int]$QuitGraceSeconds = 20
 )
@@ -79,9 +80,15 @@ if ($SelfCheck -or ($ProbeFile -and (Test-Path $ProbeFile -PathType Container)))
 }
 if (-not $ProbeFile) { throw 'usage: tools/e3d/spamap_probe.ps1 <probe.pml> | -SelfCheck' }
 if (-not (Test-Path $L3Exe)) {
-    $fallback = @('D:\Rust\target-l3\debug\l3_suite.exe', 'D:\Rust\target\release\l3_suite.exe') | Where-Object { Test-Path $_ } | Select-Object -First 1
+    $fallback = @(
+        'D:\Rust\target-l3\debug\l3_suite.exe',
+        'D:\Rust\target\release\l3_suite.exe',
+        'D:\work\plant-code\old\gen-model\target\debug\l3_suite.exe',
+        'D:\work\plant-code\old\gen-model\target\release\l3_suite.exe'
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
     if ($fallback) { $L3Exe = $fallback }
 }
+if (-not $env:L3_E3D_INSTALL_DIR) { $env:L3_E3D_INSTALL_DIR = $InstallDir }
 $crate = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $ProbeFile = (Resolve-Path $ProbeFile).Path
 if (-not $Source) { $Source = Join-Path $Project $DbRelative }
@@ -89,7 +96,8 @@ foreach ($required in @($ProbeFile, $Source, $Project, $GenModel, $L3Exe)) {
     if (-not (Test-Path $required)) { throw "missing: $required" }
 }
 $name = [IO.Path]::GetFileNameWithoutExtension($ProbeFile)
-$copy = Join-Path $Scratch (Split-Path $Project -Leaf)
+$copyLeaf = if (Test-Path (Join-Path $Project 'evarsAvevaMarineSample.bat')) { 'AvevaMarineSample' } else { Split-Path $Project -Leaf }
+$copy = Join-Path $Scratch $copyLeaf
 $copyDb = Join-Path $copy $DbRelative
 $runDir = Join-Path $Scratch "probe\$name"
 $utf8 = New-Object Text.UTF8Encoding($false)
@@ -114,18 +122,27 @@ function Read-LogText([string]$path) {
 }
 
 # The probe file: directives, then the body.
-$watch = @(); $expect = [ordered]@{}; $setup = ''; $comment = "e3d-io SPAMAP probe $name"
+$watch = @(); $expect = [ordered]@{}; $expectK = [ordered]@{}; $setup = ''; $setupCatalogues = @(); $branchMode = $false; $comment = "e3d-io SPAMAP probe $name"
 $body = New-Object Collections.Generic.List[string]
 $prepare = $null
 foreach ($line in [IO.File]::ReadAllLines($ProbeFile, $utf8)) {
     if ($line -match '^--\s*prepare-end\s*$') { $prepare = $body; $body = New-Object Collections.Generic.List[string] }
+    elseif ($line -match '^--\s*branch-mode\s*$') { $branchMode = $true }
     elseif ($line -match '^--\s*watch:\s*(.+)$') { $watch += @($Matches[1].Trim() -split '[\s,]+' | Where-Object { $_ }) }
     elseif ($line -match '^--\s*setup:\s*(.+)$') { $setup = $Matches[1].Trim() }
+    elseif ($line -match '^--\s*setup-catalogues:\s*(.+)$') { $setupCatalogues += @($Matches[1].Trim() -split '[\s,]+' | Where-Object { $_ }) }
     elseif ($line -match '^--\s*comment:\s*(.+)$') { $comment = $Matches[1].Trim() }
     elseif ($line -match '^--\s*expect:\s*(.+)$') {
         foreach ($pair in ($Matches[1].Trim() -split '[\s,]+' | Where-Object { $_ })) {
             $refno, $verdict = $pair -split '=', 2
             $expect[$refno] = $verdict
+        }
+    }
+    elseif ($line -match '^--\s*expect-k:\s*(.+)$') {
+        $branchMode = $true
+        foreach ($pair in ($Matches[1].Trim() -split '[\s,]+' | Where-Object { $_ })) {
+            $slot, $verdict = $pair -split '=', 2
+            $expectK[$slot] = $verdict
         }
     }
     else { $body.Add($line) }
@@ -191,13 +208,18 @@ $fill = @{}
 if ($setup) {
     $setupPath = Join-Path $crate $setup
     $report = Join-Path $runDir 'setup.report.json'
-    $run = Invoke-Native { & $writer apply --db $copyDb --ops $setupPath --report $report }
+    $catArgs = @()
+    foreach ($cat in $setupCatalogues) {
+        $resolvedCat = if ([IO.Path]::IsPathRooted($cat)) { $cat } else { Join-Path $copy $cat }
+        $catArgs += @('--catalogue', $resolvedCat)
+    }
+    $run = Invoke-Native { & $writer apply --db $copyDb --ops $setupPath --user e3dio @catArgs --report $report }
     [IO.File]::WriteAllText((Join-Path $runDir 'setup.out.txt'), $run.Output, $utf8)
     if ($run.ExitCode) { Write-Output $run.Output; throw "e3d-write apply $setup failed ($($run.ExitCode))" }
     $parsed = [IO.File]::ReadAllText($report, $utf8) | ConvertFrom-Json
     $minted = @($parsed.ops | ForEach-Object { $_.refno })
     for ($i = 0; $i -lt $minted.Count; $i++) { $fill["SETUP$i"] = [string]$minted[$i] }
-    $setupInfo = [ordered]@{ ops = $setup; session = [int]$parsed.commit.written.sesno; refnos = $minted }
+    $setupInfo = [ordered]@{ ops = $setup; catalogues = $setupCatalogues; session = [int]$parsed.commit.written.sesno; refnos = $minted }
 }
 function Expand([string]$text) {
     foreach ($key in $fill.Keys) { $text = $text.Replace("{{$key}}", $fill[$key]) }
@@ -208,6 +230,9 @@ $watch = @($watch | ForEach-Object { Expand $_ })
 $expanded = [ordered]@{}
 foreach ($key in $expect.Keys) { $expanded[(Expand $key)] = $expect[$key] }
 $expect = $expanded
+$expandedK = [ordered]@{}
+foreach ($key in $expectK.Keys) { $expandedK[(Expand $key)] = $expectK[$key] }
+$expectK = $expandedK
 
 # 3. The session E3D starts from.
 $startSesno = Get-Newest
@@ -320,6 +345,17 @@ $before = @{}
 foreach ($refno in $watch) { $before[$refno] = @(Get-Entries $refno $beforeSesno) }
 $tableBefore = Get-Table $beforeSesno
 $rows = @()
+$branchRows = @()
+function Unpack-SpamapEntry($words) {
+    if ($null -eq $words -or @($words).Count -lt 11) { return $null }
+    [ordered]@{
+        k = [int]$words[3]
+        key = @([uint32]$words[0], [uint32]$words[1], [uint32]$words[2], [uint32]$words[3])
+        value = @([uint32]$words[4], [uint32]$words[5], [uint32]$words[6], [uint32]$words[7], [uint32]$words[8], [uint32]$words[9], [uint32]$words[10])
+        flags = [int]$words[10]
+        raw = @($words)
+    }
+}
 foreach ($refno in $watch) {
     $was = @($before[$refno])
     $now = @(Get-Entries $refno $afterSesno)
@@ -332,8 +368,37 @@ foreach ($refno in $watch) {
         else { 'rewritten' }
     if ($expect.Contains($refno) -and $expect[$refno] -ne $verdict) { $unmet += "$refno is $verdict, expected $($expect[$refno])" }
     $rows += [ordered]@{ refno = $refno; verdict = $verdict; before = $was; after = $now }
+    if ($branchMode) {
+        $wasByK = @{}; foreach ($e in $was) { $u = Unpack-SpamapEntry $e; if ($u) { $wasByK[[int]$u.k] = $u } }
+        $nowByK = @{}; foreach ($e in $now) { $u = Unpack-SpamapEntry $e; if ($u) { $nowByK[[int]$u.k] = $u } }
+        $allK = @(@($wasByK.Keys) + @($nowByK.Keys) | Sort-Object -Unique)
+        if ($allK.Count -eq 0) { $allK = @(0, 1) }
+        foreach ($k in $allK) {
+            $b = $wasByK[$k]; $a = $nowByK[$k]
+            $kv = if ($null -eq $b -and $null -eq $a) { 'none' }
+                elseif ($null -eq $b) { 'appeared' }
+                elseif ($null -eq $a) { 'vanished' }
+                elseif (($b.raw -join ',') -eq ($a.raw -join ',')) { 'same' }
+                else { 'rewritten' }
+            $slotKey = "${refno}:${k}"
+            if ($expectK.Contains($slotKey) -and $expectK[$slotKey] -ne $kv) {
+                $unmet += "$slotKey is $kv, expected $($expectK[$slotKey])"
+            }
+            $branchRows += [ordered]@{
+                refno = $refno
+                k = [int]$k
+                verdict = $kv
+                before = $b
+                after = $a
+            }
+        }
+    }
 }
 foreach ($refno in $expect.Keys) { if ($watch -notcontains $refno) { $unmet += "$refno is expected but not watched" } }
+foreach ($slotKey in $expectK.Keys) {
+    $rPart = ($slotKey -split ':', 2)[0]
+    if ($watch -notcontains $rPart) { $unmet += "$slotKey is expected-k but $rPart is not watched" }
+}
 # Table-wide: every refno whose entries the session changed, watched or not.
 $tableAfter = Get-Table $afterSesno
 $table = [ordered]@{
@@ -357,7 +422,9 @@ $result = [ordered]@{
     driver_exit = $driver.ExitCode
     e3d_stopped_after_done = ($stoppedE3d.Count -gt 0)
     e3d_errors = $errors
+    branch_mode = $branchMode
     watch = $rows
+    branch_entries = $branchRows
     table = $table
     unmet = $unmet
 }
@@ -369,6 +436,14 @@ foreach ($row in $rows) {
     Write-Output ("  {0,-14} {1}" -f $row.refno, $row.verdict)
     Write-Output ("    before {0}" -f (($row.before | ForEach-Object { '[' + ($_ -join ',') + ']' }) -join ' '))
     Write-Output ("    after  {0}" -f (($row.after | ForEach-Object { '[' + ($_ -join ',') + ']' }) -join ' '))
+}
+if ($branchMode -and $branchRows.Count) {
+    Write-Output "  branch_entries (per refno, k):"
+    foreach ($br in $branchRows) {
+        $bStr = if ($br.before) { "key=[$($br.before.key -join ',')] val=[$($br.before.value -join ',')] flags=$($br.before.flags)" } else { 'none' }
+        $aStr = if ($br.after)  { "key=[$($br.after.key -join ',')] val=[$($br.after.value -join ',')] flags=$($br.after.flags)" } else { 'none' }
+        Write-Output ("    {0,-14} k={1} {2,-10} | before: {3} | after: {4}" -f $br.refno, $br.k, $br.verdict, $bStr, $aStr)
+    }
 }
 Write-Output ("  table: {0} -> {1} refnos with entries; rewritten {2}, appeared {3}, vanished {4}" -f $table.entries_before, $table.entries_after, $table.rewritten.Count, $table.appeared.Count, $table.vanished.Count)
 foreach ($kind in 'rewritten', 'appeared', 'vanished') {
@@ -383,5 +458,5 @@ if ($unmet.Count) {
     foreach ($u in $unmet) { Write-Output "FAIL $u" }
     exit 1
 }
-if ($expect.Count) { Write-Output "PASS $name" }
+if ($expect.Count -or $expectK.Count) { Write-Output "PASS $name" }
 exit 0
