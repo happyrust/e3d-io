@@ -37,7 +37,6 @@ use e3d_io::spatial::branch::codec::{
     BranchCodec, BranchElementOutcome, BranchEncoded, BranchMissing,
 };
 use e3d_io::spatial::branch::{CatalogueBreak, CatalogueUnreachable};
-use e3d_io::spatial::candidates;
 use e3d_io::spatial::state::ReadState;
 
 use common::branch_state::{BranchTree, Pose};
@@ -119,12 +118,14 @@ fn pinned_tree(fixture: &Fixture, want: impl Fn(RefNo) -> bool) -> Option<Pinned
 }
 
 fn encode(tree: &BranchTree, source: &CatalogueSource) -> BranchEncoded {
-    let pick = candidates::pick();
-    let rules = RuleSet::candidates(&pick);
-    let composer = ChainComposer::new(&rules);
-    let codec = BranchCodec::new(&rules, source, &composer);
+    let rules = RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let templates = catalogue::templates();
+    let codec = BranchCodec::new(rules, source, &composer).with_templates(&templates);
+    let given_box = e3d_io::spatial::WorldAabb::from_mm([0.0, 0.0, 0.0, 100.0, 100.0, 100.0])
+        .expect("a valid box");
     codec
-        .encode_tree(tree, OWNER, &|_| None)
+        .encode_tree(tree, OWNER, &|_| Some(given_box))
         .expect("the tree walks")
 }
 

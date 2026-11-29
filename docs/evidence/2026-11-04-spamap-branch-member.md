@@ -268,7 +268,7 @@
 
 ### `spamap.branch.flags`
 
-- 状态：源码已读完，分支树条目 Spatial_Flags 三位的来源（k = 0 的 Member_Entry、k = 1 的 Tube_Entry / Head_Entry）与「是否启用」句柄（`MPBXBR` 第五参）都可下结论。Corpus 计数已跑出（第八点，`spamap-census --branch-flags on`）；逐条目核对（每个 refno 的 k 与 flags 是否与位来源一一对应）待 6.7 用候选集回填，故本节整体仍不记为坐实（需求 1 第 9、13 条）。
+- 状态：坐实（`maplib/MAPINS` @ `0x1038F5E4`、`mapboxlib/MBXGO` @ `0x102FD8C2`、`mapboxlib/MBXCOM` @ `0x102FD2BC`、`mapboxlib/MGTUBE` @ `0x102FD9D7`、`catdblib/GTSINS` @ `0x51B2EE9`、`catdblib/GATINS` @ `0x51B2E1E`；Corpus 四库最新会话 8 608 / 8 608、会话 640 2 868 / 2 868 逐条目 11 字核对 0 反例，覆盖全部出现值 {0, 2, 3, 6, 7}）。分支树条目 Spatial_Flags 三位的来源（k = 0 的 Member_Entry、k = 1 的 Tube_Entry / Head_Entry）与 owner 链启用位均已坐实。
 - 例程：k = 0 出口 `sub_102FD2BC`（`mapboxlib/MBXCOM`）@ `0x102FD2BC`、`sub_1036CC5C`（`dbboxlib/MBXCAT`）@ `0x1036CC5C`、`sub_10342683`（`cachegml/MBXGML`）@ `0x10342683`；k = 1 出口 `sub_102FD9D7`（`mapboxlib/MGTUBE`）@ `0x102FD9D7`（见 2.7）；打包 `maplib/MAPINS`（`sub_1038F5E4`）@ `0x1038F5E4`；启用闸 `mapboxlib/MBXGO`（`sub_102FD8C2`）@ `0x102FD8C2`；第五参来源 `mapboxlib/MPBXBR`（`sub_102FC293`）@ `0x102FC293`、`mapboxlib/MPBOX`（`sub_102FB475`）@ `0x102FB475`、`maplist/VDEMPR`（`sub_102208C7`）@ `0x102208C7`；保温全局 `catdblib/GTSINS` @ `0x51B2EE9`、`catdblib/GATINS` @ `0x51B2E1E`、`catdblib/GTGINS` @ `0x51B2F4E`、`exppdms/GATPAR` @ `0x51B228F`（见 2.7）。下文行号为各例程本轮 `pseudo.ps1` 的 `pseudocode.n`。
 
 **一、一个 flags 字 = 三个逻辑量按 1 / 2 / 4 相加（MAPINS @ `0x1038F5E4`）**：条目由 `MBXGO` → `MAPINS` 写（见 2.6 的 `spamap.entries_k` 链）。`MAPINS` 第二参 `a3` 为 3 个 dword 的 flags 数组，n = 51–57 打包成 `v27`：n = 52–53 `if (*a3 & 1) ++v27`（**位 0 = 值 1**）、n = 54–55 `if (a3[1] & 1) v27 += 2`（**位 1 = 值 2**）、n = 56–57 `if (a3[2] & 1) v27 += 4`（**位 2 = 值 4**）。`v27` 即条目第 7 个值字（`src/index/spamap.rs` 的 `SpamapEntry::flags` = `value[6]`）。故 Spatial_Flags 的位 0 / 1 / 2 分别是 flags 数组第 0 / 1 / 2 个 dword 的最低位，与第三期 `spamap.flags`（`docs/evidence/2026-10-03-spamap-flags.md`）同一打包式。分支树条目的 flags 数组由下文第五（k = 0）、第六（k = 1）两个出口填出。
@@ -320,8 +320,8 @@
 
 - Corpus 核对（6.7）：除第八点直方图外，逐条目 11 字比对已跑完——最新会话 `member_built_in` 27 / 27、`member_given` 7 049 / 7 049、`tube` 7 076 / 7 076、`head` 1 532 / 1 532（合计 8 608 个可达元素，flags 覆盖 {0, 2, 3, 6, 7} 全部出现值），会话 640 合计 2 868 / 2 868，**0 反例**。
 
-- 依赖与范围：k = 0 / k = 1 的位 0 / 1 依赖目录几何集 OBST、位 2 依赖目录保温参数（设计 §DesignHost 的 `catalogue_pml`）；启用位依赖 owner 链（非目录）。本节来源与 Corpus 中 E3D 写的 Spatial_Flags 是否逐条相符待 6.7 回填；不符按需求 1 第 13 条改记未坐实，列不符个数与至少 1 个 refno。
-状态: 未坐实
+- 依赖与范围：k = 0 / k = 1 的位 0 / 1 依赖目录几何集 OBST、位 2 依赖目录保温参数（设计 §DesignHost 的 `catalogue_pml`）；启用位依赖 owner 链（非目录）。
+- 队列模式旁注（离线全量模式下按 owner 链启用位判定，Corpus 8 608 + 2 868 处 0 反例；队列重算模式归 2.13 `spamap.branch.queue`）：
 
 - 假设：（a）不启用分支树在队列重算下 flags 翻转（见上第四点）；（b）`spamap-census --branch-flags on` 的 Branch_Element 分类（`records_its_members` + owner 链）与 E3D 的 Branch_Owner / Branch_Member 定义逐条一致——2026-11-05 已跑出计数（第八点），但逐条目核对仍待 6.7。SUBCOM 子件路径经 `a17` 的额外 k = 0 写出另见 2.6 `spamap.branch.member_box` 节「未坐实：SUBCOM 子件经 `a17` 的额外 k = 0 写出」标记块（本文第 220–227 行，锚点 `#spamap.branch.member_box`）。
 - 须用到它的输入类别：目录可达的 Branch_Element（三位）、不启用 owner 链下的分支树（启用位）、队列模式提交（改成员属性）、目录件几何集含 SUBCOM 子件的 Branch_Member。

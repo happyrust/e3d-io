@@ -48,7 +48,7 @@ pub fn pick() -> CandidatePick {
         branch_tube_condition: Some(super::rules::segment_holds_by_the_conjunction),
         branch_connect: Some(super::rules::connects_by_limpoks_quantities),
         branch_atta_break: Some(super::rules::atta_breaks_by_its_spkbrk),
-        branch_flags: Some(flags_by_the_three_bits),
+        branch_flags: Some(super::rules::flags_by_the_three_bits),
         branch_hngt_variants: Some(super::rules::hngt_attributes_by_owner_noun),
     }
 }
@@ -333,29 +333,9 @@ pub use super::rules::connects_by_limpoks_quantities;
 
 pub use super::rules::atta_breaks_by_its_spkbrk;
 
-// --- spamap.branch.flags ------------------------------------------------------------
+// --- spamap.branch.flags (confirmed in rules.rs) ----------------------------------
 
-/// `maplib/MAPINS` + `mapboxlib/MBXGO` (`spamap.branch.flags`): cleared to 0
-/// when the owner chain does not enable flags; otherwise 0 for an `MBXPOI`
-/// point box, the catalogue `OBST` + insulation bits for a member box, and
-/// `TubeSpec::flags` for a `Tube` / `Head` segment.
-pub fn flags_by_the_three_bits(inputs: &super::branch::FlagInputs) -> Option<u32> {
-    if !inputs.enabled {
-        return Some(0);
-    }
-    match inputs.kind {
-        super::branch::EntryKind::Member => {
-            if inputs.member_point_box {
-                Some(0)
-            } else {
-                inputs.member_raw_flags
-            }
-        }
-        super::branch::EntryKind::Tube | super::branch::EntryKind::Head => {
-            inputs.spec.map(|spec| spec.flags)
-        }
-    }
-}
+pub use super::rules::flags_by_the_three_bits;
 
 // --- spamap.branch.hngt_variants (confirmed in rules.rs) ---------------------------
 

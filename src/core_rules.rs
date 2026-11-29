@@ -403,13 +403,7 @@ pub const RULES: &[Rule] = &[
         id: RuleId::SpamapBranchFlags,
         name: "spamap.branch.flags",
         governs: "where each Spatial_Flags bit of a branch entry comes from",
-        status: unconfirmed(
-            "the three flag bits' sources as the flags section reads them — OBST for bits 0 and 1, the insulation \
-             context for bit 2, and the owner chain for the enable gate — hold for every branch entry; the per-k flag \
-             counts are not produced yet",
-            "every Branch_Element entry: its Spatial_Flags value",
-            "docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.flags",
-        ),
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.flags"),
     },
     Rule {
         id: RuleId::SpamapBranchHngtVariants,
@@ -1080,7 +1074,18 @@ impl Implementation<candidate::BranchAttaBreak> for BranchAttaBreak {
 
 /// `spamap.branch.flags`: the source of each Spatial_Flags bit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BranchFlags {}
+pub enum BranchFlags {
+    /// [`crate::spatial::rules::flags_by_the_three_bits`].
+    ByThreeBits,
+}
+
+impl Implementation<candidate::BranchFlags> for BranchFlags {
+    fn function(&self) -> candidate::BranchFlags {
+        match self {
+            BranchFlags::ByThreeBits => crate::spatial::rules::flags_by_the_three_bits,
+        }
+    }
+}
 
 /// `spamap.branch.hngt_variants`: the attributes of the five HNGT nouns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1100,22 +1105,6 @@ impl Implementation<candidate::BranchHngtVariants> for BranchHngtVariants {
 /// `spamap.branch.queue`: which entry a queue-mode pass rewrites.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BranchQueue {}
-
-// The branch implementation types are empty until each rule is confirmed, so
-// these matches have no arm and cannot be reached. They exist so a walk can
-// take a branch slot the way it takes any other (`Walk::take`), which is what
-// keeps `relied_on` and the pending list one mechanism for every rule.
-macro_rules! branch_candidate_impl {
-    ($confirmed:ty, $candidate:ty) => {
-        impl Implementation<$candidate> for $confirmed {
-            fn function(&self) -> $candidate {
-                match *self {}
-            }
-        }
-    };
-}
-
-branch_candidate_impl!(BranchFlags, candidate::BranchFlags);
 
 /// `spamap.branch.recompute`: which change recomputes which entry kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1210,7 +1199,7 @@ const CONFIRMED: RuleSet = RuleSet {
     branch_tube_condition: Slot::Confirmed(BranchTubeCondition::ByMpbxbrConjunction),
     branch_connect: Slot::Confirmed(BranchConnect::ByLimpok),
     branch_atta_break: Slot::Confirmed(BranchAttaBreak::BySpkbrk),
-    branch_flags: Slot::Pending,
+    branch_flags: Slot::Confirmed(BranchFlags::ByThreeBits),
     branch_hngt_variants: Slot::Confirmed(BranchHngtVariants::ByOwnerNoun),
     branch_queue: Slot::Pending,
     branch_recompute: Slot::Pending,

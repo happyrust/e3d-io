@@ -1164,6 +1164,29 @@ pub fn segment_holds_by_the_conjunction(
     Some(Ok(()))
 }
 
+/// `maplib/MAPINS` + `mapboxlib/MBXGO` (`docs/evidence/2026-11-04-spamap-branch-member.md`,
+/// `spamap.branch.flags`): cleared to 0 when the owner chain does not enable
+/// flags; otherwise 0 for an `MBXPOI` point box, the catalogue `OBST` +
+/// insulation bits for a member box, and `TubeSpec::flags` for a `Tube` /
+/// `Head` segment.
+pub fn flags_by_the_three_bits(inputs: &super::branch::FlagInputs) -> Option<u32> {
+    if !inputs.enabled {
+        return Some(0);
+    }
+    match inputs.kind {
+        super::branch::EntryKind::Member => {
+            if inputs.member_point_box {
+                Some(0)
+            } else {
+                inputs.member_raw_flags
+            }
+        }
+        super::branch::EntryKind::Tube | super::branch::EntryKind::Head => {
+            inputs.spec.map(|spec| spec.flags)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

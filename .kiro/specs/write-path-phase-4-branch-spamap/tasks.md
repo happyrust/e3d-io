@@ -275,7 +275,7 @@
   - [x] 7.8 坐实 `spamap.branch.tube_condition`，并把 `spamap.coverage` 的分支部分改为按头管条件判定
     - 4.9 的 Property 5 与 6.6 的 Property 11 改由 `confirmed()` 断言
     - _Requirements: 1.14, 2.9, 3.2, 3.3, 3.7_
-  - [ ] 7.9 坐实 `spamap.branch.flags`
+  - [x] 7.9 坐实 `spamap.branch.flags`
     - _Requirements: 1.9, 1.14, 3.4_
   - [ ] 7.10 坐实 `spamap.branch.queue`
     - _Requirements: 1.6, 1.14_
