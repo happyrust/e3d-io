@@ -140,6 +140,7 @@ pub struct StateDesignHost<'s> {
     refno: RefNo,
     templates: Option<&'s RefCell<TemplateProvider>>,
     uda: Option<&'s UdaCatalog>,
+    catalogue: Option<&'s super::catalogue::CatalogueSource>,
 }
 
 impl<'s> StateDesignHost<'s> {
@@ -158,15 +159,19 @@ impl<'s> StateDesignHost<'s> {
             refno,
             templates,
             uda,
+            catalogue: None,
         }
+    }
+
+    /// Hand cross-database hops (`ISPE`, `LSTU`, `SPRE`, …) to `catalogue`
+    /// (`design.md` §DesignHost).
+    pub fn with_catalogue(mut self, catalogue: &'s super::catalogue::CatalogueSource) -> Self {
+        self.catalogue = Some(catalogue);
+        self
     }
 
     /// The attribute names this element's noun declares, from the template.
     fn template_names(&self) -> Result<Vec<String>, DbElementError> {
-        let templates = self.templates.ok_or_else(|| DbElementError::Parse {
-            refno: self.refno,
-            detail: "no template provider: the noun's attribute names are unknown".into(),
-        })?;
         let noun = self
             .state
             .noun(self.refno)
@@ -174,22 +179,36 @@ impl<'s> StateDesignHost<'s> {
                 refno: self.refno,
                 detail: "no such element in this state".into(),
             })?;
-        let mut provider = templates.borrow_mut();
-        let template = provider
-            .template_for(noun)
-            .map_err(|error| DbElementError::Parse {
-                refno: self.refno,
-                detail: format!("load the noun template: {error}"),
-            })?
-            .ok_or_else(|| DbElementError::Parse {
-                refno: self.refno,
-                detail: format!("no template for noun 0x{noun:08X}"),
-            })?;
-        Ok(template
-            .attrs
-            .iter()
-            .map(|attr| attribute_name(attr.hash))
-            .collect())
+        if let Some(templates) = self.templates {
+            let mut provider = templates.borrow_mut();
+            let template = provider
+                .template_for(noun)
+                .map_err(|error| DbElementError::Parse {
+                    refno: self.refno,
+                    detail: format!("load the noun template: {error}"),
+                })?
+                .ok_or_else(|| DbElementError::Parse {
+                    refno: self.refno,
+                    detail: format!("no template for noun 0x{noun:08X}"),
+                })?;
+            return Ok(template
+                .attrs
+                .iter()
+                .map(|attr| attribute_name(attr.hash))
+                .collect());
+        }
+        if let Some(catalogue) = self.catalogue {
+            return catalogue
+                .design_attr_names(noun)
+                .map_err(|detail| DbElementError::Parse {
+                    refno: self.refno,
+                    detail,
+                });
+        }
+        Err(DbElementError::Parse {
+            refno: self.refno,
+            detail: "no template provider: the noun's attribute names are unknown".into(),
+        })
     }
 
     fn hash_of(&self, name: &str) -> u32 {
@@ -375,24 +394,33 @@ impl<'d, 's: 'd> DesignHost<'d> for StateDesignHost<'s> {
     }
 
     fn host_for(&self, refno: RefNo) -> Option<Box<dyn DesignHost<'d> + 'd>> {
-        self.state.noun(refno)?;
-        Some(Box::new(StateDesignHost {
-            state: self.state,
-            refno,
-            templates: self.templates,
-            uda: self.uda,
-        }))
+        if self.state.noun(refno).is_some() {
+            return Some(Box::new(StateDesignHost {
+                state: self.state,
+                refno,
+                templates: self.templates,
+                uda: self.uda,
+                catalogue: self.catalogue,
+            }));
+        }
+        self.catalogue
+            .and_then(|catalogue| catalogue.get(refno))
+            .map(|element| Box::new(element) as Box<dyn DesignHost<'d> + 'd>)
     }
 
     /// A state holds one database, the one its own element is in. A refno of
     /// that database it has no record for is dangling; a refno of any other
-    /// database gets the error a `DbSet` gives for a database it cannot open.
+    /// database gets the answer `CatalogueSource` gives when mounted, or
+    /// `DbNotRegistered` otherwise.
     fn element_exists(&self, refno: RefNo) -> Result<bool, DbElementError> {
         if self.state.noun(refno).is_some() {
             return Ok(true);
         }
         if !refno.is_valid() || refno.dbno() == self.refno.dbno() {
             return Ok(false);
+        }
+        if let Some(catalogue) = self.catalogue {
+            return catalogue.element_exists(refno);
         }
         Err(DbElementError::DbNotRegistered { dbno: refno.dbno() })
     }
@@ -409,7 +437,7 @@ pub(crate) fn noun_name(noun_hash: u32) -> String {
 }
 
 /// An attribute's name from its hash, the way the descriptor path names rows.
-fn attribute_name(hash: u32) -> String {
+pub(crate) fn attribute_name(hash: u32) -> String {
     e3d_attlib::lookup_system_name(hash)
         .map(String::from)
         .or_else(|| e3d_attlib::db1_dehash(hash))

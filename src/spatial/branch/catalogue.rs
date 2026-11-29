@@ -71,6 +71,9 @@ pub struct CatalogueSource {
     schema: SchemaPack,
     /// Where a `*vir.dat` is looked for, in the order the pack tries them.
     template_dirs: Vec<PathBuf>,
+    /// Lazy design-side noun templates (`desvir.dat`), for callers that build
+    /// a `BranchGeometry` or `BranchCodec` without their own `TemplateProvider`.
+    desi_templates: std::sync::Mutex<Option<crate::record::template::TemplateProvider>>,
 }
 
 impl std::fmt::Debug for CatalogueSource {
@@ -109,6 +112,7 @@ impl CatalogueSource {
             mounts: Vec::new(),
             schema: schema.clone(),
             template_dirs,
+            desi_templates: std::sync::Mutex::new(None),
         })
     }
 
@@ -245,6 +249,57 @@ impl CatalogueSource {
 
     fn mounted(&self, dbno: u32) -> bool {
         self.mounts.iter().any(|mount| mount.dbno == dbno)
+    }
+
+    /// Look up `target` when its database is mounted and holds the element.
+    pub(crate) fn get(&self, target: RefNo) -> Option<DbElement> {
+        if !target.is_valid() || !self.mounted(target.dbno()) {
+            return None;
+        }
+        match self.set.element_exists(target) {
+            Ok(true) => Some(self.set.element(target)),
+            _ => None,
+        }
+    }
+
+    /// Whether `target` exists in its mounted database, or `DbNotRegistered`
+    /// when its database was not mounted here.
+    pub(crate) fn element_exists(
+        &self,
+        target: RefNo,
+    ) -> Result<bool, crate::db_element::DbElementError> {
+        if !self.mounted(target.dbno()) {
+            return Err(crate::db_element::DbElementError::DbNotRegistered {
+                dbno: target.dbno(),
+            });
+        }
+        self.set.element_exists(target)
+    }
+
+    /// Attribute names of a `DESI` noun from the schema pack's `desvir.dat`.
+    pub(crate) fn design_attr_names(&self, noun: u32) -> Result<Vec<String>, String> {
+        const DESI_TEMPLATE_TYPE: u32 = 0x000B_0692;
+        let mut guard = self
+            .desi_templates
+            .lock()
+            .map_err(|_| "design template lock poisoned".to_string())?;
+        if guard.is_none() {
+            let path = self.template_for("DESI").map_err(|e| e.to_string())?;
+            let provider =
+                crate::record::template::TemplateProvider::open(&path, Some(DESI_TEMPLATE_TYPE))
+                    .map_err(|e| e.to_string())?;
+            *guard = Some(provider);
+        }
+        let provider = guard.as_mut().expect("initialized");
+        let template = provider
+            .template_for(noun)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("no template for noun 0x{noun:08X}"))?;
+        Ok(template
+            .attrs
+            .iter()
+            .map(|attr| super::design_host::attribute_name(attr.hash))
+            .collect())
     }
 
     /// The `*vir.dat` for `db_type`: the pack's manifest first, then the

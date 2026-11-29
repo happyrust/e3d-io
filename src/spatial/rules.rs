@@ -191,7 +191,7 @@ pub fn flags_by_mpbox(refno: RefNo, state: &dyn SpatialState, _k: u32) -> Result
 /// `mapboxlib/MPBOX` up the owner chain from the element itself: enabled at
 /// a `DDEP` of 1 but on [`DDEP_DOES_NOT_ENABLE`], or at one of
 /// [`ENABLE_FLAGS`]; not at the WORL or where an owner cannot be found.
-fn flags_enabled(refno: RefNo, state: &dyn SpatialState) -> Result<Option<bool>, UndecodableAttr> {
+pub(crate) fn flags_enabled(refno: RefNo, state: &dyn SpatialState) -> Result<Option<bool>, UndecodableAttr> {
     let mut at = refno;
     for _ in 0..OWNER_CHAIN_DEPTH {
         let Some(noun) = state.noun(at) else { return Ok(Some(false)) };

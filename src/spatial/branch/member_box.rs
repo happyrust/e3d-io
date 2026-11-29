@@ -92,11 +92,17 @@ pub fn member_box(
                 None => MemberBox::NeedsUnconfirmed(vec![RuleId::SpamapBranchMemberBox]),
             }
         }
-        SlotState::Confirmed | SlotState::Candidate => match inputs.origin_mm {
-            // `MBXPOI`: the member's world origin, no extension. The rule
-            // answers only when the catalogue box came out invalid, and until
-            // the rule is confirmed nothing else takes this branch.
-            Some(origin) => MemberBox::PointBox(origin),
+        SlotState::Confirmed | SlotState::Candidate => match member_geometry(rules, inputs) {
+            Some(MemberGeometry::Point(origin)) => MemberBox::PointBox(origin),
+            Some(MemberGeometry::Box(aabb_mm)) => {
+                let name = BUILT_IN_MEMBER_CASES
+                    .first()
+                    .map_or("member_box", |case| case.name);
+                MemberBox::BuiltIn(
+                    WorldAabb::from_mm(aabb_mm).expect("a case's box is a box"),
+                    name,
+                )
+            }
             None => match built_in(rules, inputs) {
                 Some(answer) => answer,
                 None => MemberBox::NeedsCaller,
@@ -188,6 +194,7 @@ mod tests {
             noun: state.noun,
             state,
             origin_mm,
+            has_catalogue_box: false,
         }
     }
 

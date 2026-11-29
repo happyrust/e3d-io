@@ -327,26 +327,159 @@ pub fn walk_tail_first_then_the_head(
 
 // --- spamap.branch.member_box -------------------------------------------------------
 
-/// `MBXPOI`'s point box: the member's world origin with no extension. The
-/// catalogue box (`MBXCOM`'s `GMRE` / `GMSE` primitives through `MBXCAT`) needs
-/// catalogue geometry and is not closed form, so this candidate covers only the
-/// invalid-box case (`spamap.branch.member_box`, "闭式可算与须目录几何集（D1）").
-pub fn member_box_from_catalogue(inputs: &super::branch::MemberInputs<'_>) -> Option<super::branch::MemberGeometry> {
-    inputs.origin_mm.map(super::branch::MemberGeometry::Point)
+/// `MBXPOI`'s point box: the member's world origin with no extension, taken
+/// only when `MBXCOM` produced no valid catalogue / GML box (`*a12 == 0`).
+/// A valid catalogue box (`GMRE` / `GMSE` primitives through `MBXCAT`, or
+/// `MBXGML` for a `BEND`) reads catalogue geometry and is not closed form, so
+/// under D1 this candidate returns `None` there (`spamap.branch.member_box`,
+/// "闭式可算与须目录几何集（D1）").
+pub fn member_box_from_catalogue(
+    inputs: &super::branch::MemberInputs<'_>,
+) -> Option<super::branch::MemberGeometry> {
+    if inputs.has_catalogue_box {
+        None
+    } else {
+        inputs.origin_mm.map(super::branch::MemberGeometry::Point)
+    }
 }
 
 // --- spamap.branch.tube_spec --------------------------------------------------------
 
-/// The type, diameter and flags `MGTUBE` reads: `GTYP` off the geometry
-/// primitive for the type, the largest `PDIA` for the diameter, and the three
-/// logicals `OBST` / insulation pack into the flags
-/// (`spamap.branch.tube_spec`, and `spamap.branch.flags` for the bits).
+/// `mapboxlib/MGTUBE` @ `0x102FD9D7` (`spamap.branch.tube_spec`, and
+/// `spamap.branch.flags` for the three flag bits):
 ///
-/// The catalogue walk this needs is `MBXCOM`'s, which the reader already owns;
-/// this candidate reads the spec element's own `GTYP` and `PDIA` when the
-/// spec's geometry set holds them, and answers `None` otherwise.
-pub fn tube_spec_from_the_catalogue(inputs: &super::branch::SpecInputs<'_>) -> Option<super::branch::TubeSpec> {
+/// 1. Navigate `CGOCAT` (`SPCO` / `GPART` / `PRTELE` → `CATR`, `TABITE` →
+///    `PRTREF`) to the component `SCOM`. If navigation fails, `*a8 = 0` (`None`).
+/// 2. Enter `GMRE` when present and walk primitives (`TUBE` 631901 reads max
+///    `PDIA` under insulation vs bare to detect `GTGINS`, `BOXI` 726491 /
+///    `ASBO` 828658 reads section width; `OBST` 1 / 2 sets flag bits 0 / 1,
+///    `GTGINS` sets bit 2).
+/// 3. Fallback `LABEL_53` when `GMRE` is absent or holds no `TUBE` / `BOXI`
+///    primitive: `type_word = 631901`, `OD2 = IPARAM(1) * 0.5`,
+///    `OD1 = PARA[2] + OD2 * 2.0`, bit 1 set, bit 2 set when `OD2 != 0`.
+pub fn tube_spec_from_the_catalogue(
+    inputs: &super::branch::SpecInputs<'_>,
+) -> Option<super::branch::TubeSpec> {
+    use crate::db_param_env::DesignHostParamEnv;
+    use crate::record::catalogue_eval::{AttributeNumber, ParamEnv};
+    use super::branch::design_host::StateDesignHost;
+
     let spec = inputs.spec;
+    if let Some(catalogue) = inputs.catalogue {
+        let scom = walk_catalogue_component(catalogue, spec)?;
+        let make_env = |insulated: bool| {
+            let host = StateDesignHost::new(
+                inputs.state,
+                inputs.design_element,
+                inputs.templates,
+                None,
+            )
+            .with_catalogue(catalogue);
+            let env = DesignHostParamEnv::with_design_host(Some(Box::new(host)), Some(scom.clone()));
+            if insulated { env } else { env.without_insulation() }
+        };
+        let has_ispe = matches!(
+            inputs.state.attr(inputs.design_element, db1_hash("ISPE")),
+            Ok(Some(DescriptorValue::RefNo(r))) if r.is_valid()
+        );
+        let env = make_env(has_ispe);
+        let env_bare = has_ispe.then(|| make_env(false));
+
+        if let Ok(Some(gmre)) = scom.get_ref("GMRE") {
+            if gmre.is_valid() {
+                if let Some(gmse) = catalogue.get(gmre) {
+                    if let Ok(primitives) = gmse.members() {
+                        let mut count = 0usize;
+                        let mut type_word = 0u32;
+                        let mut max_od1 = 0.0f64;
+                        let mut bit0 = false;
+                        let mut bit1 = false;
+                        let mut bit2 = false;
+                        let eval_num = |el: &crate::db_element::DbElement,
+                                        attr: &str,
+                                        e: &DesignHostParamEnv<'_>|
+                         -> Option<f64> {
+                            match el.get_number(attr, e).ok()? {
+                                AttributeNumber::Stored(v) | AttributeNumber::Evaluated { value: v, .. } => Some(v),
+                                _ => None,
+                            }
+                        };
+                        for prim in primitives {
+                            match prim.attribute("OBST").ok().flatten() {
+                                Some(DescriptorValue::Int(1)) | Some(DescriptorValue::Word { raw: 1, .. }) => bit0 = true,
+                                Some(DescriptorValue::Int(2)) | Some(DescriptorValue::Word { raw: 2, .. }) => bit1 = true,
+                                _ => {}
+                            }
+                            let Ok(noun) = prim.element_type() else { continue };
+                            match noun.as_str() {
+                                "TUBE" => {
+                                    let Some(od_ins) = eval_num(&prim, "PDIA", &env) else { continue };
+                                    if let Some(bare) = env_bare.as_ref() {
+                                        let od_bare = eval_num(&prim, "PDIA", bare).unwrap_or(od_ins);
+                                        if (od_ins - od_bare).abs() > 0.0 {
+                                            bit2 = true;
+                                        }
+                                    }
+                                    type_word = 631_901;
+                                    if count == 0 || od_ins > max_od1 {
+                                        max_od1 = od_ins;
+                                    }
+                                    count += 1;
+                                }
+                                "BOXI" | "BOXING" => {
+                                    let Some(width) = eval_num(&prim, "PXLE", &env)
+                                        .or_else(|| eval_num(&prim, "XLEN", &env))
+                                    else {
+                                        continue;
+                                    };
+                                    if let Some(bare) = env_bare.as_ref() {
+                                        let width_bare = eval_num(&prim, "PXLE", bare)
+                                            .or_else(|| eval_num(&prim, "XLEN", bare))
+                                            .unwrap_or(width);
+                                        if (width - width_bare).abs() > 0.0 {
+                                            bit2 = true;
+                                        }
+                                    }
+                                    type_word = if count == 0 { 726_491 } else { 828_658 };
+                                    if count == 0 || width > max_od1 {
+                                        max_od1 = width;
+                                    }
+                                    count += 1;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if count > 0 {
+                            let flags = u32::from(bit0)
+                                | (u32::from(bit1) << 1)
+                                | (u32::from(bit2) << 2);
+                            return Some(super::branch::TubeSpec {
+                                spec,
+                                type_word,
+                                diameter_mm: max_od1,
+                                flags,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // LABEL_53 fallback: no TUBE / BOXI primitive in GMRE.
+        let ipar1 = env.iparam(1).unwrap_or(0.0);
+        let od2 = ipar1 * 0.5;
+        let para2 = env.param(2)?;
+        let od1 = para2 + od2 * 2.0;
+        let flags = 2 | (u32::from(od2 != 0.0) << 2);
+        return Some(super::branch::TubeSpec {
+            spec,
+            type_word: 631_901,
+            diameter_mm: od1,
+            flags,
+        });
+    }
+
+    // State-only fallback for unit tests without a mounted CatalogueSource.
     let type_word = match inputs.state.attr(spec, db1_hash("GTYP")).ok().flatten()? {
         DescriptorValue::Word { raw, .. } => raw,
         DescriptorValue::Int(value) => value as u32,
@@ -362,8 +495,6 @@ pub fn tube_spec_from_the_catalogue(inputs: &super::branch::SpecInputs<'_>) -> O
         Some(DescriptorValue::Int(value)) => value as u32,
         _ => 0,
     };
-    // Bits 0 and 1 are OBST's two values; bit 2 needs the insulation context,
-    // which this candidate does not read.
     let flags = match obst {
         1 => 1,
         2 => 2,
@@ -372,12 +503,34 @@ pub fn tube_spec_from_the_catalogue(inputs: &super::branch::SpecInputs<'_>) -> O
     Some(super::branch::TubeSpec { spec, type_word, diameter_mm, flags })
 }
 
+fn walk_catalogue_component(
+    catalogue: &super::branch::catalogue::CatalogueSource,
+    start: RefNo,
+) -> Option<crate::db_element::DbElement> {
+    let mut cursor = catalogue.get(start)?;
+    for _ in 0..8 {
+        let noun = cursor.element_type().ok()?;
+        let via = match noun.as_str() {
+            "SPCO" | "GPART" | "PRTELE" => "CATR",
+            "TABITE" | "TABITEM" => "PRTREF",
+            _ => return Some(cursor),
+        };
+        let target = cursor.get_ref(via).ok().flatten()?;
+        if !target.is_valid() {
+            return None;
+        }
+        cursor = catalogue.get(target)?;
+    }
+    None
+}
+
 // --- spamap.branch.tube_box ---------------------------------------------------------
 
-/// The two box routines (`spamap.branch.tube_box`): a TUBE's box is the union
-/// of its two end circles' projections, half-extent `radius · √(1 − u_i²)` per
-/// world axis; anything else is the oriented box about the segment's midpoint
-/// with half-lengths `(diameter, length, second section) / 2`.
+/// The two box routines (`spamap.branch.tube_box`): a TUBE's box (`MBXCY2` →
+/// `MBXCIR`) is the union of its two end circles' projections, half-extent
+/// `radius · √(1 − u_i²)` per world axis; a non-TUBE segment with duct section
+/// data (`MBXDUC` → `MBXBOX`) is the oriented box about the shifted midpoint
+/// with half-lengths `(diameter, length, section2) / 2`.
 pub fn tube_box_by_the_two_routines(
     segment: &super::branch::SegmentEnds,
     spec: &super::branch::TubeSpec,
@@ -389,63 +542,119 @@ pub fn tube_box_by_the_two_routines(
         return None;
     }
     if spec.type_word == 631_901 {
-        // MBXCIR: per world axis, the circle's projection about each centre.
         let axis = [delta[0] / length, delta[1] / length, delta[2] / length];
-        let radius = spec.diameter_mm.abs() / 2.0;
+        let radius = spec.diameter_mm.abs() * 0.5;
         let mut aabb = [0.0; 6];
         for i in 0..3 {
-            let reach = radius * (1.0 - axis[i] * axis[i]).max(0.0).sqrt();
-            let (low, high) = if first[i] <= second[i] { (first[i], second[i]) } else { (second[i], first[i]) };
+            let sq = 1.0 - axis[i] * axis[i];
+            let reach = if sq >= 0.0 { radius * sq.sqrt() } else { 0.0 };
+            let (low, high) = if first[i] <= second[i] {
+                (first[i], second[i])
+            } else {
+                (second[i], first[i])
+            };
             aabb[i] = low - reach;
             aabb[i + 3] = high + reach;
         }
         Some(aabb)
+    } else if let Some(duct) = &segment.duct {
+        let mid = [
+            (first[0] + second[0]) * 0.5,
+            (first[1] + second[1]) * 0.5,
+            (first[2] + second[2]) * 0.5,
+        ];
+        let off = [duct.offset_mm[0], 0.0, duct.offset_mm[1]];
+        let rot = duct.world_rotation;
+        let centre = [
+            mid[0] + rot[0][0] * off[0] + rot[0][1] * off[1] + rot[0][2] * off[2],
+            mid[1] + rot[1][0] * off[0] + rot[1][1] * off[1] + rot[1][2] * off[2],
+            mid[2] + rot[2][0] * off[0] + rot[2][1] * off[1] + rot[2][2] * off[2],
+        ];
+        let half = [
+            spec.diameter_mm.abs() * 0.5,
+            length * 0.5,
+            duct.section2_mm.abs() * 0.5,
+        ];
+        let mut aabb = [0.0; 6];
+        for i in 0..3 {
+            let reach = rot[i][0].abs() * half[0]
+                + rot[i][1].abs() * half[1]
+                + rot[i][2].abs() * half[2];
+            aabb[i] = centre[i] - reach;
+            aabb[i + 3] = centre[i] + reach;
+        }
+        Some(aabb)
     } else {
-        // MBXDUC: an oriented box about the midpoint. Without the second
-        // section size this candidate cannot size it, so it does not cover
-        // the case.
         None
     }
 }
 
 // --- spamap.branch.tube_condition ---------------------------------------------------
 
-/// The member conjunction: a tube component, both ends read, at least 1 mm²
-/// apart, connected, and a spec; the head conjunction is the same without the
-/// tube-component term (`spamap.branch.tube_condition`). Connectivity is the
-/// `spamap.branch.connect` candidate's, so this one judges only what the facts
-/// carry.
+/// `MPBXBR` segment conjunctions (`spamap.branch.tube_condition`):
+/// member `Tube` requires tube-component ∧ both ends ∧ distance² ≥ 1 mm² ∧
+/// connected ∧ spec; owner `Head` requires both ends ∧ connected ∧
+/// distance² ≥ 1 mm² ∧ spec.
 pub fn segment_holds_by_the_conjunction(
     facts: &super::branch::SegmentFacts,
 ) -> Option<Result<(), super::branch::SegmentFailure>> {
-    let Some(ends) = facts.ends_mm else {
-        return Some(Err(super::branch::SegmentFailure::EndMissing));
-    };
     if facts.kind == super::branch::EntryKind::Tube && !facts.tube_component {
         return Some(Err(super::branch::SegmentFailure::NotTubeComponent));
     }
+    let Some(ends) = facts.ends_mm else {
+        return Some(Err(super::branch::SegmentFailure::EndMissing));
+    };
     let delta = [ends[1][0] - ends[0][0], ends[1][1] - ends[0][1], ends[1][2] - ends[0][2]];
     let distance2 = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
-    if distance2 < 1.0 {
-        return Some(Err(super::branch::SegmentFailure::TooShort { distance2_mm2: distance2 }));
-    }
-    if !facts.has_spec {
-        return Some(Err(super::branch::SegmentFailure::NoSpec));
+    match facts.kind {
+        super::branch::EntryKind::Tube => {
+            if distance2 < 1.0 {
+                return Some(Err(super::branch::SegmentFailure::TooShort { distance2_mm2: distance2 }));
+            }
+            if !facts.connected {
+                return Some(Err(super::branch::SegmentFailure::NotConnected));
+            }
+            if !facts.has_spec {
+                return Some(Err(super::branch::SegmentFailure::NoSpec));
+            }
+        }
+        super::branch::EntryKind::Head => {
+            if !facts.connected {
+                return Some(Err(super::branch::SegmentFailure::NotConnected));
+            }
+            if distance2 < 1.0 {
+                return Some(Err(super::branch::SegmentFailure::TooShort { distance2_mm2: distance2 }));
+            }
+            if !facts.has_spec {
+                return Some(Err(super::branch::SegmentFailure::NoSpec));
+            }
+        }
+        super::branch::EntryKind::Member => return None,
     }
     Some(Ok(()))
 }
 
 // --- spamap.branch.connect ----------------------------------------------------------
 
-/// `LIMPOK`'s six quantities: a nominal-bore match, a normalisable segment,
-/// two direction sines below 0.001, two perpendicular offsets below 1 mm, the
-/// two ends facing each other, and a valid spec
-/// (`docs/evidence/2026-11-04-spamap-branch-tube.md`, `spamap.branch.connect`).
-///
-/// The spec and the run-time tolerances are not in a `PPoint`, so this
-/// candidate covers only the geometric half: a segment of non-zero length whose
-/// two directions are within the default tolerance of it and face each other.
-pub fn connects_by_limpoks_quantities(previous: &super::branch::PPoint, this: &super::branch::PPoint) -> Option<bool> {
+/// `build/LIMPOK` @ `0x1025B49F` (`docs/evidence/2026-11-04-spamap-branch-tube.md`,
+/// `spamap.branch.connect`): four position/orientation flags, bore match within
+/// 0.005 mm (or identical spec), non-degenerate segment, two direction sines
+/// below 0.001, two perpendicular offsets below 1.0 mm, and facing directions.
+pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> Option<bool> {
+    if !(inputs.this_pos_ok
+        && inputs.previous_pos_ok
+        && inputs.this_ori_ok
+        && inputs.previous_ori_ok)
+    {
+        return Some(false);
+    }
+    let bore_ok = (inputs.this.bore_mm - inputs.previous.bore_mm).abs() < 0.005;
+    let spec_ok = inputs.this_spec.is_some() && inputs.this_spec == inputs.previous_spec;
+    if !(bore_ok || spec_ok) {
+        return Some(false);
+    }
+    let previous = &inputs.previous;
+    let this = &inputs.this;
     let segment = [
         previous.position_mm[0] - this.position_mm[0],
         previous.position_mm[1] - this.position_mm[1],
@@ -464,7 +673,9 @@ pub fn connects_by_limpoks_quantities(previous: &super::branch::PPoint, this: &s
         ];
         (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt()
     };
-    let dot = |direction: [f64; 3]| unit[0] * direction[0] + unit[1] * direction[1] + unit[2] * direction[2];
+    let dot = |direction: [f64; 3]| {
+        unit[0] * direction[0] + unit[1] * direction[1] + unit[2] * direction[2]
+    };
     const ANGLE_TOLERANCE: f64 = 0.001;
     const DISTANCE_TOLERANCE_MM: f64 = 1.0;
     let s1 = cross_length(this.direction);
@@ -483,14 +694,18 @@ pub fn connects_by_limpoks_quantities(previous: &super::branch::PPoint, this: &s
 
 // --- spamap.branch.atta_break -------------------------------------------------------
 
-/// An ATTA is a break point when its own `SPKBRK` is set, given the session's
-/// break mode is the default (`spamap.branch.atta_break`). The mode is a
-/// Core_IDB global no database holds, so this candidate reads the attribute.
-pub fn atta_breaks_by_its_spkbrk(atta: RefNo, state: &dyn SpatialState) -> Result<Option<bool>, UndecodableAttr> {
+/// `dbgenlib/SPKBRK` @ `0x53A0DB8` (`spamap.branch.atta_break`): under the
+/// default session break mode (`-1` or `0`), an `ATTA` is a break point iff its
+/// own `SPKBRK` (167983192) is truthy.
+pub fn atta_breaks_by_its_spkbrk(
+    atta: RefNo,
+    state: &dyn SpatialState,
+) -> Result<Option<bool>, UndecodableAttr> {
     if state.noun(atta) != Some(db1_hash("ATTA")) {
         return Ok(None);
     }
     Ok(match state.attr(atta, db1_hash("SPKBRK"))? {
+        Some(DescriptorValue::Bool(flag)) => Some(flag),
         Some(DescriptorValue::Word { raw, .. }) => Some(raw != 0),
         Some(DescriptorValue::Int(value)) => Some(value != 0),
         _ => Some(false),
@@ -499,22 +714,25 @@ pub fn atta_breaks_by_its_spkbrk(atta: RefNo, state: &dyn SpatialState) -> Resul
 
 // --- spamap.branch.flags ------------------------------------------------------------
 
-/// Bits 0 and 1 from the geometry primitive's `OBST`, bit 2 from the insulation
-/// context (`spamap.branch.flags`, points five and six); `MGTUBE` packs all
-/// three into the flags word it hands on, which is `TubeSpec::flags`. For a
-/// member's k = 0 the one covered sub-case is the invalid-box one, where the
-/// flags array stays zero (point five). A member's catalogue-box flags need the
-/// geometry primitive's `OBST`, which a `MemberGeometry` does not carry, so that
-/// case is `None` — not covered, which counts as the rule pending.
-pub fn flags_by_the_three_bits(
-    kind: super::branch::EntryKind,
-    member: Option<&super::branch::MemberGeometry>,
-    spec: Option<&super::branch::TubeSpec>,
-) -> Option<u32> {
-    match (kind, member) {
-        (super::branch::EntryKind::Member, Some(super::branch::MemberGeometry::Point(_))) => Some(0),
-        (super::branch::EntryKind::Member, _) => None,
-        _ => spec.map(|spec| spec.flags),
+/// `maplib/MAPINS` + `mapboxlib/MBXGO` (`spamap.branch.flags`): cleared to 0
+/// when the owner chain does not enable flags; otherwise 0 for an `MBXPOI`
+/// point box, the catalogue `OBST` + insulation bits for a member box, and
+/// `TubeSpec::flags` for a `Tube` / `Head` segment.
+pub fn flags_by_the_three_bits(inputs: &super::branch::FlagInputs) -> Option<u32> {
+    if !inputs.enabled {
+        return Some(0);
+    }
+    match inputs.kind {
+        super::branch::EntryKind::Member => {
+            if inputs.member_point_box {
+                Some(0)
+            } else {
+                inputs.member_raw_flags
+            }
+        }
+        super::branch::EntryKind::Tube | super::branch::EntryKind::Head => {
+            inputs.spec.map(|spec| spec.flags)
+        }
     }
 }
 

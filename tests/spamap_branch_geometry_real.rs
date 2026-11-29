@@ -498,14 +498,169 @@ fn the_k1_entries_e3d_wrote_are_counted_and_the_reader_refuses_to_guess() {
     let candidates = RuleSet::candidates(&pick);
     let candidate_reader = BranchGeometry::new(&candidates, &source, &composer);
 
-    let mut refused = 0usize;
-    for owner in owners() {
-        for reader in [&reader, &candidate_reader] {
-            match reader.segments(&state, owner) {
-                Err(BranchGeometryError::NeedsUnconfirmed(_)) => refused += 1,
-                other => panic!("{owner}: unexpected answer {other:?}"),
+    if confirmed.state(e3d_io::core_rules::RuleId::SpamapBranchTubeCondition)
+        == e3d_io::core_rules::SlotState::Pending
+    {
+        let mut refused = 0usize;
+        for owner in owners() {
+            for reader in [&reader, &candidate_reader] {
+                match reader.segments(&state, owner) {
+                    Err(BranchGeometryError::NeedsUnconfirmed(_)) => refused += 1,
+                    other => panic!("{owner}: unexpected answer {other:?}"),
+                }
+            }
+        }
+        assert!(refused > 0, "the corpus has trees to refuse");
+    }
+}
+
+// Feature: write-path-phase-4-branch-spamap, Property 5: 段成立与否与 Corpus 中的 k = 1 条目一一对应
+#[test]
+fn holding_segments_correspond_one_to_one_with_k1_entries_on_disk() {
+    use common::corpus::{AMS251142, AMS7999, AMS8000, SPAMAP_BASELINE, SPAMAP_BASELINE_SESSION, TES023};
+    use common::spamap_session::Session;
+    use e3d_io::core_rules::{RuleId, SlotState};
+    use e3d_io::session::SessionSelector;
+
+    let at = |path: &str| {
+        common::write_fixture::copy_source(path)
+            .to_string_lossy()
+            .into_owned()
+    };
+    let libraries = [
+        (at(AMS8000), SessionSelector::Latest),
+        (at(AMS7999), SessionSelector::Latest),
+        (at(AMS251142), SessionSelector::Latest),
+        (at(TES023), SessionSelector::Latest),
+        (at(SPAMAP_BASELINE), SessionSelector::Exact(SPAMAP_BASELINE_SESSION)),
+    ];
+    let borrowed: Vec<&str> = libraries.iter().map(|(p, _)| p.as_str()).collect();
+    if common::missing(&borrowed) || common::missing(&[common::ATTLIB, common::DESVIR]) {
+        return;
+    }
+    let Some(source) = catalogue::source() else {
+        return;
+    };
+
+    let pick = e3d_io::spatial::candidates::pick();
+    let candidate_rules = RuleSet::candidates(&pick);
+    let confirmed = RuleSet::confirmed();
+    let seg_rules = [
+        RuleId::SpamapBranchWalk,
+        RuleId::SpamapBranchMemberBox,
+        RuleId::SpamapBranchTubeSpec,
+        RuleId::SpamapBranchTubeBox,
+        RuleId::SpamapBranchTubeCondition,
+        RuleId::SpamapBranchConnect,
+        RuleId::SpamapBranchAttaBreak,
+        RuleId::SpamapBranchHngtVariants,
+    ];
+    let active_rules: &RuleSet = if seg_rules
+        .iter()
+        .all(|id| confirmed.state(*id) == SlotState::Confirmed)
+    {
+        confirmed
+    } else {
+        &candidate_rules
+    };
+    let composer = ChainComposer::new(active_rules);
+    let reader = BranchGeometry::new(active_rules, &source, &composer);
+    let spamap_codec = e3d_io::spatial::codec::SpamapCodec::new(active_rules);
+
+    let mut trees_checked = 0usize;
+    let mut holding_checked = 0usize;
+    let mut non_holding_checked = 0usize;
+    let mut unreachable_trees = 0usize;
+
+    for (path, selector) in &libraries {
+        let Some(session) = Session::open(path, *selector) else {
+            continue;
+        };
+        let mut k1_by_element: BTreeMap<RefNo, e3d_io::index::SpamapEntry> = BTreeMap::new();
+        for entry in &session.table {
+            if entry.k() == 1 {
+                k1_by_element.insert(entry.refno(), *entry);
+            }
+        }
+        let owners: Vec<RefNo> = session
+            .elements()
+            .into_iter()
+            .filter(|&r| {
+                session.authors.e3d_wrote(&session.state, r)
+                    && session
+                        .state
+                        .noun(r)
+                        .is_some_and(e3d_io::spatial::rules::records_its_members)
+            })
+            .collect();
+
+        for owner in owners {
+            let segments = match reader.segments(&session.state, owner) {
+                Ok(segments) => segments,
+                Err(BranchGeometryError::Catalogue(_)) => {
+                    unreachable_trees += 1;
+                    continue;
+                }
+                Err(other) => panic!("{path} {owner}: unexpected segments error {other}"),
+            };
+            trees_checked += 1;
+            for segment in segments {
+                if !session.authors.e3d_wrote(&session.state, segment.element) {
+                    continue;
+                }
+                let disk_k1 = k1_by_element.get(&segment.element);
+                match segment.holds {
+                    Ok(()) => {
+                        let Some(entry) = disk_k1 else {
+                            panic!(
+                                "{path} session {} {}: segment holds ({:?}), but disk has no k = 1 entry",
+                                session.sesno, segment.element, segment.kind
+                            );
+                        };
+                        let ends = segment.ends_mm.expect("a holding segment has both ends");
+                        let words = spamap_codec
+                            .decode_words(&entry.aabb_words())
+                            .expect("coordinate words decode");
+                        let min_mm = [
+                            words[0] as f64 / 10.0,
+                            words[1] as f64 / 10.0,
+                            words[2] as f64 / 10.0,
+                        ];
+                        let max_mm = [
+                            words[3] as f64 / 10.0,
+                            words[4] as f64 / 10.0,
+                            words[5] as f64 / 10.0,
+                        ];
+                        for end in &ends {
+                            for axis in 0..3 {
+                                assert!(
+                                    end[axis] >= min_mm[axis] - 0.1 && end[axis] <= max_mm[axis] + 0.1,
+                                    "{path} {}: end {end:?} axis {axis} outside [{}, {}]",
+                                    segment.element,
+                                    min_mm[axis],
+                                    max_mm[axis]
+                                );
+                            }
+                        }
+                        holding_checked += 1;
+                    }
+                    Err(_) => {
+                        assert!(
+                            disk_k1.is_none(),
+                            "{path} session {} {}: segment failed ({:?}), yet disk has k = 1 {disk_k1:?}",
+                            session.sesno,
+                            segment.element,
+                            segment.holds
+                        );
+                        non_holding_checked += 1;
+                    }
+                }
             }
         }
     }
-    assert!(refused > 0, "the corpus has trees to refuse");
+    eprintln!(
+        "Property 5: checked {trees_checked} reachable trees ({unreachable_trees} with unmounted catalogue): \
+         {holding_checked} holding segments, {non_holding_checked} non-holding segments"
+    );
+    assert!(trees_checked > 0 && holding_checked > 0);
 }

@@ -27,7 +27,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{BranchGeometryError, CatalogueUnreachable, EntryKind, PartialSegment, TubeSpec};
+use super::{BranchGeometryError, CatalogueUnreachable, EntryKind, PartialSegment};
 use crate::core_rules::{RuleId, RuleSet};
 use crate::index::SpamapEntry;
 use crate::refno::RefNo;
@@ -35,7 +35,9 @@ use crate::spatial::aabb::FrameComposer;
 use crate::spatial::branch::catalogue::CatalogueSource;
 use crate::spatial::branch::geometry::BranchGeometry;
 use crate::spatial::branch::member_box::{member_box, MemberBox as BoxAnswer};
-use crate::spatial::branch::{MemberGeometry, MemberInputs, SegmentEnds, SegmentFailure};
+use crate::spatial::branch::{
+    FlagInputs, MemberInputs, SegmentEnds, SegmentFailure,
+};
 use crate::spatial::codec::{CodecError, SpamapCodec};
 use crate::spatial::{SpatialState, Walk, WorldAabb};
 
@@ -196,8 +198,11 @@ impl<'r> BranchCodec<'r> {
         // that agrees is `relied_on`; a candidate that disagrees is a rule the
         // codec cannot answer from, and every element of the tree names it.
         let walk_pending = self.walk_rule_disagrees(state, owner, &order);
+        let flags_enabled = crate::spatial::rules::flags_enabled(owner, state)
+            .map_err(CodecError::Undecodable)?
+            .unwrap_or(true);
         for segment in &partial {
-            let mut fact = self.element_facts(state, segment, given)?;
+            let mut fact = self.element_facts(state, owner, flags_enabled, segment, given)?;
             if walk_pending {
                 fact.needs_unconfirmed.push(RuleId::SpamapBranchWalk);
                 fact.needs_unconfirmed.sort();
@@ -240,19 +245,25 @@ impl<'r> BranchCodec<'r> {
             let Some(BranchMissing::Catalogue(unreachable)) = facts[index].missing.as_ref() else {
                 continue;
             };
-            let Some(heir) = order
-                .get(position + 1)
-                .and_then(|next| by_element.get(next))
-            else {
-                continue;
-            };
-            if *heir == index {
+            // A break on the leave/head tube spec (`LSTU` / `LSRO` / `HSTU` /
+            // `HSRO`), or on a non-break ATTA (`NotTubeComponent`), does not
+            // affect any downstream element's `previous` P_Point.
+            if matches!(unreachable.attr, "LSTU" | "LSRO" | "HSTU" | "HSRO")
+                || matches!(facts[index].holds, Some(Err(SegmentFailure::NotTubeComponent)))
+            {
                 continue;
             }
-            inherited.push((*heir, BranchMissing::Catalogue(unreachable.clone())));
+            let heir = order[(position + 1)..]
+                .iter()
+                .filter_map(|next| by_element.get(next).copied())
+                .find(|&i| i != index && !matches!(facts[i].holds, Some(Err(SegmentFailure::NotTubeComponent))));
+            let Some(heir) = heir else {
+                continue;
+            };
+            inherited.push((heir, BranchMissing::Catalogue(unreachable.clone())));
         }
         for (index, missing) in inherited {
-            if facts[index].missing.is_none() {
+            if !matches!(facts[index].missing, Some(BranchMissing::Catalogue(_))) {
                 facts[index].missing = Some(missing);
             }
         }
@@ -286,6 +297,8 @@ impl<'r> BranchCodec<'r> {
     fn element_facts(
         &self,
         state: &dyn SpatialState,
+        _owner: RefNo,
+        flags_enabled: bool,
         segment: &PartialSegment,
         given: &dyn Fn(RefNo) -> Option<WorldAabb>,
     ) -> Result<ElementFacts, BranchCodecError> {
@@ -307,18 +320,37 @@ impl<'r> BranchCodec<'r> {
         // is one of the three answers rather than a short entry list.
         match &segment.outcome {
             Ok(tube) => {
+                for id in [
+                    RuleId::SpamapBranchWalk,
+                    RuleId::SpamapBranchMemberBox,
+                    RuleId::SpamapBranchTubeSpec,
+                    RuleId::SpamapBranchTubeCondition,
+                    RuleId::SpamapBranchConnect,
+                    RuleId::SpamapBranchAttaBreak,
+                    RuleId::SpamapBranchHngtVariants,
+                ] {
+                    if self.rules.state(id) == crate::core_rules::SlotState::Candidate
+                        && !walk.relied_on.contains(&id)
+                    {
+                        walk.relied_on.push(id);
+                    }
+                }
                 facts.holds = Some(tube.holds);
                 facts.segment_box_mm = self.segment_box(&mut walk, tube);
-                facts.segment_flags = self.flags(&mut walk, tube.kind, None, tube.spec.as_ref());
+                if matches!(tube.holds, Ok(())) {
+                    facts.segment_flags = self.flags(
+                        &mut walk,
+                        FlagInputs {
+                            kind: tube.kind,
+                            enabled: flags_enabled,
+                            member_raw_flags: None,
+                            member_point_box: false,
+                            spec: tube.spec,
+                        },
+                    );
+                }
             }
             Err(BranchGeometryError::NeedsUnconfirmed(ids)) => {
-                // The segment half waits on a rule, but whether a member's
-                // catalogue reference resolves is not a rule's question
-                // (requirement 2.5), and requirement 3.9 puts that answer
-                // first. Asking it here is what makes Property 9's one-hop
-                // scope observable while the segment rules are still pending.
-                // A Branch_Owner's own catalogue stays a rule's question: which
-                // two points its head tube takes is `spamap.branch.walk`'s.
                 if segment.kind != EntryKind::Head {
                     if let Err(BranchGeometryError::Catalogue(unreachable)) =
                         self.geometry.catalogue_reach(state, segment.element)
@@ -343,13 +375,35 @@ impl<'r> BranchCodec<'r> {
                 .world_origin(state, segment.element)
                 .ok()
                 .flatten();
+            let (has_catalogue_box, raw_flags) = match self.geometry.inspect_member_box(state, segment.element) {
+                Ok((has_box, flags)) => (has_box, Some(flags)),
+                Err(BranchGeometryError::Catalogue(unreachable)) => {
+                    if facts.missing.is_none() {
+                        facts.missing = Some(BranchMissing::Catalogue(unreachable));
+                    }
+                    (false, None)
+                }
+                Err(other) => {
+                    if facts.missing.is_none() {
+                        facts.missing = Some(BranchMissing::Unreadable(other.to_string()));
+                    }
+                    (false, None)
+                }
+            };
             let inputs = MemberInputs {
                 member: segment.element,
                 noun: state.noun(segment.element).unwrap_or(0),
                 state,
                 origin_mm,
+                has_catalogue_box,
             };
             let given_box = given(segment.element);
+            if self.rules.state(RuleId::SpamapBranchMemberBox)
+                == crate::core_rules::SlotState::Candidate
+                && !walk.relied_on.contains(&RuleId::SpamapBranchMemberBox)
+            {
+                walk.relied_on.push(RuleId::SpamapBranchMemberBox);
+            }
             match member_box(self.rules, &inputs, given_box.as_ref()) {
                 BoxAnswer::Given(aabb) => {
                     facts.member_box = Some(BoxAnswer::Given(aabb));
@@ -361,9 +415,6 @@ impl<'r> BranchCodec<'r> {
                     facts.member_box = Some(BoxAnswer::PointBox(origin));
                 }
                 BoxAnswer::NeedsCaller => {
-                    // A catalogue break already recorded is the more specific
-                    // answer: the box is missing because the catalogue is, and
-                    // requirement 3.9 asks for that one (Property 9's scope).
                     if facts.missing.is_none() {
                         facts.missing = Some(BranchMissing::MemberBoxNeeded);
                     }
@@ -372,27 +423,19 @@ impl<'r> BranchCodec<'r> {
                     facts.needs_unconfirmed.extend(ids);
                 }
             }
-            let geometry = facts.member_box.as_ref().and_then(|answer| match answer {
-                BoxAnswer::Given(aabb) => Some(MemberGeometry::Box([
-                    aabb.min_mm()[0],
-                    aabb.min_mm()[1],
-                    aabb.min_mm()[2],
-                    aabb.max_mm()[0],
-                    aabb.max_mm()[1],
-                    aabb.max_mm()[2],
-                ])),
-                BoxAnswer::BuiltIn(aabb, _) => Some(MemberGeometry::Box([
-                    aabb.min_mm()[0],
-                    aabb.min_mm()[1],
-                    aabb.min_mm()[2],
-                    aabb.max_mm()[0],
-                    aabb.max_mm()[1],
-                    aabb.max_mm()[2],
-                ])),
-                BoxAnswer::PointBox(origin) => Some(MemberGeometry::Point(*origin)),
-                _ => None,
-            });
-            facts.member_flags = self.flags(&mut walk, EntryKind::Member, geometry.as_ref(), None);
+            let member_point_box = matches!(facts.member_box, Some(BoxAnswer::PointBox(_)));
+            if facts.member_box.is_some() {
+                facts.member_flags = self.flags(
+                    &mut walk,
+                    FlagInputs {
+                        kind: EntryKind::Member,
+                        enabled: flags_enabled,
+                        member_raw_flags: raw_flags,
+                        member_point_box,
+                        spec: None,
+                    },
+                );
+            }
         }
 
         facts.needs_unconfirmed.extend(walk.pending.iter().copied());
@@ -403,16 +446,11 @@ impl<'r> BranchCodec<'r> {
     }
 
     /// A k = 1 box from the segment's ends and spec, through `tube_box`.
-    ///
-    /// A candidate that does not cover this segment is no rule at all: the
-    /// element waits on `spamap.branch.tube_box` rather than getting an entry
-    /// with no box, which is what `Walk::take` alone would leave (requirement
-    /// 3.8).
     fn segment_box(&self, walk: &mut Walk, tube: &super::TubeSegment) -> Option<[f64; 6]> {
         let ends = tube.ends_mm?;
         let spec = tube.spec?;
         let function = walk.take(RuleId::SpamapBranchTubeBox, &self.rules.branch_tube_box)?;
-        match function(&SegmentEnds { ends_mm: ends }, &spec) {
+        match function(&SegmentEnds { ends_mm: ends, duct: None }, &spec) {
             Some(box_mm) => Some(box_mm),
             None => {
                 walk.need(RuleId::SpamapBranchTubeBox);
@@ -422,15 +460,9 @@ impl<'r> BranchCodec<'r> {
     }
 
     /// An entry's Spatial_Flags, through `branch_flags`.
-    fn flags(
-        &self,
-        walk: &mut Walk,
-        kind: EntryKind,
-        member: Option<&MemberGeometry>,
-        spec: Option<&TubeSpec>,
-    ) -> u32 {
+    fn flags(&self, walk: &mut Walk, inputs: FlagInputs) -> u32 {
         match walk.take(RuleId::SpamapBranchFlags, &self.rules.branch_flags) {
-            Some(function) => match function(kind, member, spec) {
+            Some(function) => match function(&inputs) {
                 Some(flags) => flags,
                 None => {
                     walk.need(RuleId::SpamapBranchFlags);
@@ -553,6 +585,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::spatial::branch::TubeSpec;
     use crate::spatial::Axis;
 
     fn refno(word1: u32) -> RefNo {

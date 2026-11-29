@@ -128,6 +128,25 @@ fn render_payload(payload: &[u32]) -> Option<String> {
 /// [`ParamEnv::parameter`]. `Pn` — an axis pointing at another P point — needs
 /// the whole point set rather than one attribute, so it is declined here and
 /// left to a caller that has the set.
+/// When `words` names another P point (`Pn` or `-Pn`), returns `(n, negated)`.
+pub fn point_reference(words: &[u32]) -> Option<(i32, bool)> {
+    let payload = match words {
+        [count, rest @ ..] if *count as usize == rest.len() && !rest.is_empty() => rest,
+        other => other,
+    };
+    match payload {
+        [KIND_POINT, value] if *value >= NEGATED_POINT_BASE => {
+            let n = i32::try_from(*value - NEGATED_POINT_BASE).ok()?;
+            (n > 0).then_some((n, true))
+        }
+        [KIND_POINT, value] => {
+            let n = i32::try_from(*value).ok()?;
+            (n > 0).then_some((n, false))
+        }
+        _ => None,
+    }
+}
+
 pub fn direction(words: &[u32], env: &dyn ParamEnv) -> Option<[f64; 3]> {
     direction_payload(words, env).or_else(|| match words.split_first() {
         Some((count, rest)) if *count as usize == rest.len() => direction_payload(rest, env),

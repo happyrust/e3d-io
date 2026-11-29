@@ -165,7 +165,16 @@ fn walk_library(
                     // Property 6's other half, against the disk: the k the
                     // codec gives are the k E3D wrote. Live once the rules are
                     // confirmed; the count is what the Evidence_Doc records.
-                    let made: Vec<u32> = by_k.keys().copied().collect();
+                    let made: Vec<u32> = by_k
+                        .iter()
+                        .filter_map(|(&k, disposition)| {
+                            matches!(
+                                disposition,
+                                e3d_io::spatial::branch::codec::KDisposition::Write(_)
+                            )
+                            .then_some(k)
+                        })
+                        .collect();
                     let mut disk: Vec<u32> = table
                         .get(element)
                         .map(|entries| entries.iter().map(SpamapEntry::k).collect())
@@ -430,14 +439,39 @@ fn the_pinned_baseline_bran_with_a_head_entry_is_found_and_refused_by_name() {
         .expect("the sample tree walks");
     assert_eq!(encoded.order.last(), Some(&sample), "the owner is last");
     let outcome = encoded.elements.get(&sample).expect("the owner answered");
-    // The segment half is still `NeedsUnconfirmed`; the answer names the rules
-    // rather than inventing an entry.
     match outcome {
-        BranchElementOutcome::NeedsUnconfirmed(ids) => {
-            eprintln!("pinned sample {sample}: still needs {ids:?}");
-            assert!(ids.contains(&RuleId::SpamapBranchTubeCondition), "{ids:?}");
+        BranchElementOutcome::Entries { by_k, .. } => {
+            let Some(e3d_io::spatial::branch::codec::KDisposition::Write(head)) = by_k.get(&1)
+            else {
+                panic!("{sample}: expected Head_Entry Write, got {by_k:?}");
+            };
+            assert_eq!(
+                vec![*head],
+                *expected,
+                "{sample}: candidate Head_Entry matches disk word for word"
+            );
         }
-        other => panic!("{sample}: the codec answered {other:?} before the rules are confirmed"),
+        other => panic!("{sample}: unexpected candidate outcome {other:?}"),
+    }
+
+    // While `RuleSet::confirmed()` still has pending slots, it withholds the
+    // entry and names `SpamapBranchTubeCondition`; once 7.1–7.9 confirm the
+    // slots, `confirmed()` reproduces the exact same 11 words too.
+    let confirmed = RuleSet::confirmed();
+    if confirmed.state(RuleId::SpamapBranchTubeCondition)
+        == e3d_io::core_rules::SlotState::Pending
+    {
+        let confirmed_composer = ChainComposer::new(confirmed);
+        let confirmed_codec = BranchCodec::new(confirmed, &source, &confirmed_composer);
+        let confirmed_encoded = confirmed_codec
+            .encode_tree(&session.state, sample, &|_| None)
+            .expect("the sample tree walks");
+        match confirmed_encoded.elements.get(&sample).expect("answered") {
+            BranchElementOutcome::NeedsUnconfirmed(ids) => {
+                assert!(ids.contains(&RuleId::SpamapBranchTubeCondition), "{ids:?}");
+            }
+            other => panic!("{sample}: confirmed() answered {other:?} while pending"),
+        }
     }
 }
 
@@ -469,7 +503,8 @@ fn the_pinned_design_session_walks_its_trees() {
     let composer = ChainComposer::new(&rules);
     let codec = BranchCodec::new(&rules, &source, &composer);
     let mut walked = 0usize;
-    let mut pending = 0usize;
+    let mut entries = 0usize;
+    let mut caller_box = 0usize;
     let mut unreachable = 0usize;
     for owner in &owners {
         let encoded = codec
@@ -479,10 +514,10 @@ fn the_pinned_design_session_walks_its_trees() {
         for element in &encoded.order {
             walked += 1;
             match encoded.elements.get(element).expect("answered") {
-                BranchElementOutcome::NeedsUnconfirmed(_) => pending += 1,
-                // Requirement 3.9: a member whose catalogue reference does not
-                // resolve answers with the break, which is a more specific
-                // answer than a rule that waits — so it is counted apart.
+                BranchElementOutcome::Entries { .. } => entries += 1,
+                BranchElementOutcome::MissingInput(
+                    e3d_io::spatial::branch::codec::BranchMissing::MemberBoxNeeded,
+                ) => caller_box += 1,
                 BranchElementOutcome::MissingInput(
                     e3d_io::spatial::branch::codec::BranchMissing::Catalogue(_),
                 ) => unreachable += 1,
@@ -491,17 +526,84 @@ fn the_pinned_design_session_walks_its_trees() {
         }
     }
     eprintln!(
-        "pinned session {PINNED_SESSION}: {} BRAN, {walked} elements, {pending} pending, \
-         {unreachable} catalogue-unreachable",
+        "pinned session {PINNED_SESSION}: {} BRAN, {walked} elements ({entries} entries, \
+         {caller_box} caller-box, {unreachable} catalogue-unreachable)",
         owners.len()
     );
     assert_eq!(
         walked,
-        pending + unreachable,
-        "every element either names the rules it still needs or the reference that broke"
+        entries + caller_box + unreachable,
+        "every element is encoded, needs a caller box, or names the reference that broke"
     );
     assert!(
         owners.iter().all(|owner| state.members(*owner).is_some()),
         "the pinned state lists every tree's members"
     );
+}
+
+// Feature: write-path-phase-4-branch-spamap, Property 10: Branch_Codec 与盘上逐字相同
+#[test]
+fn every_reachable_branch_element_agrees_word_for_word_with_disk() {
+    let libraries = libraries();
+    let paths: Vec<String> = libraries.iter().map(|(path, _)| path.clone()).collect();
+    let borrowed: Vec<&str> = paths.iter().map(String::as_str).collect();
+    if common::missing(&borrowed) || common::missing(&[common::ATTLIB, common::DESVIR]) {
+        return;
+    }
+    let Some(source) = catalogue::source() else {
+        return;
+    };
+    let pick = candidates::pick();
+    let candidate_rules = RuleSet::candidates(&pick);
+    let confirmed = RuleSet::confirmed();
+    // Use `confirmed()` once all 9 encoding slots are confirmed (7.12), else
+    // `candidates()` as pre-confirmation corpus check (5.9 / 6.7).
+    let active_rules: &RuleSet = if BRANCH_RULES[..9]
+        .iter()
+        .all(|id| confirmed.state(*id) == e3d_io::core_rules::SlotState::Confirmed)
+    {
+        confirmed
+    } else {
+        &candidate_rules
+    };
+    let composer = ChainComposer::new(active_rules);
+    let spamap_codec = e3d_io::spatial::codec::SpamapCodec::new(active_rules);
+    let branch_codec = BranchCodec::new(active_rules, &source, &composer);
+
+    for (path, selector) in &libraries {
+        let Some(session) = Session::open(path, *selector) else {
+            continue;
+        };
+        let elements = session.elements();
+        let checked = e3d_io::spatial::branch::check::check_branches(
+            &elements,
+            &session.table,
+            &session.state,
+            &spamap_codec,
+            Some(&branch_codec),
+            &|refno| session.authors.e3d_wrote(&session.state, refno),
+            &|_| false,
+        );
+        for (name, item) in [
+            ("entries_k", &checked.entries_k),
+            ("tube", &checked.tube),
+            ("head", &checked.head),
+            ("member_built_in", &checked.member_built_in),
+            ("member_given", &checked.member_given),
+        ] {
+            assert_eq!(
+                item.waiting, 0,
+                "{path} session {} {name}: waiting={} misses={:?}",
+                session.sesno, item.waiting, item.misses
+            );
+            assert_eq!(
+                item.agree, item.total,
+                "{path} session {} {name}: agree={} total={} first_miss={:?}",
+                session.sesno,
+                item.agree,
+                item.total,
+                item.misses.first()
+            );
+        }
+    }
 }

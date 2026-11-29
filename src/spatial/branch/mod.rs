@@ -286,6 +286,9 @@ pub struct MemberInputs<'s> {
     /// The member's world origin, when the caller could work it out: what
     /// `MBXPOI` turns into a point box (requirement 3.1).
     pub origin_mm: Option<[f64; 3]>,
+    /// Whether `MBXCOM` produced a valid catalogue / GML box (`*a12 != 0`).
+    /// `MBXPOI` runs only when this is `false`.
+    pub has_catalogue_box: bool,
 }
 
 impl std::fmt::Debug for MemberInputs<'_> {
@@ -294,6 +297,7 @@ impl std::fmt::Debug for MemberInputs<'_> {
             .field("member", &self.member)
             .field("noun", &self.noun)
             .field("origin_mm", &self.origin_mm)
+            .field("has_catalogue_box", &self.has_catalogue_box)
             .finish_non_exhaustive()
     }
 }
@@ -314,12 +318,27 @@ pub enum MemberGeometry {
 pub struct SpecInputs<'s> {
     pub spec: RefNo,
     pub state: &'s dyn super::SpatialState,
+    pub design_element: RefNo,
+    pub catalogue: Option<&'s catalogue::CatalogueSource>,
+    pub templates: Option<&'s std::cell::RefCell<crate::record::template::TemplateProvider>>,
 }
 
 impl std::fmt::Debug for SpecInputs<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SpecInputs").field("spec", &self.spec).finish_non_exhaustive()
+        f.debug_struct("SpecInputs")
+            .field("spec", &self.spec)
+            .field("design_element", &self.design_element)
+            .finish_non_exhaustive()
     }
+}
+
+/// An oriented rectangular duct section (`MBXDUC`, non-TUBE tube spec).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DuctSection {
+    pub section2_mm: f64,
+    pub offset_mm: [f64; 2],
+    pub world_rotation: [[f64; 3]; 3],
 }
 
 /// The two ends of a segment as a candidate for `spamap.branch.tube_box`
@@ -328,6 +347,22 @@ impl std::fmt::Debug for SpecInputs<'_> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SegmentEnds {
     pub ends_mm: [[f64; 3]; 2],
+    pub duct: Option<DuctSection>,
+}
+
+/// Endpoint pair and validity flags handed to `build/LIMPOK`
+/// (`spamap.branch.connect`).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConnectInputs {
+    pub previous: PPoint,
+    pub previous_pos_ok: bool,
+    pub previous_ori_ok: bool,
+    pub previous_spec: Option<RefNo>,
+    pub this: PPoint,
+    pub this_pos_ok: bool,
+    pub this_ori_ok: bool,
+    pub this_spec: Option<RefNo>,
 }
 
 /// Everything a candidate for `spamap.branch.tube_condition` judges.
@@ -336,8 +371,20 @@ pub struct SegmentEnds {
 pub struct SegmentFacts {
     pub kind: EntryKind,
     pub ends_mm: Option<[[f64; 3]; 2]>,
+    pub connected: bool,
     pub has_spec: bool,
     pub tube_component: bool,
+}
+
+/// Inputs to `spamap.branch.flags` (`MAPINS` + `MBXGO` enable gate).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlagInputs {
+    pub kind: EntryKind,
+    pub enabled: bool,
+    pub member_raw_flags: Option<u32>,
+    pub member_point_box: bool,
+    pub spec: Option<TubeSpec>,
 }
 
 /// The attributes a candidate for `spamap.branch.hngt_variants` names for one

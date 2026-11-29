@@ -172,7 +172,12 @@ pub fn count_element(
     let disk = disk.to_vec();
     match outcome {
         BranchElementOutcome::Entries { by_k, member_box, .. } => {
-            let made: Vec<u32> = by_k.keys().copied().collect();
+            let made: Vec<u32> = by_k
+                .iter()
+                .filter_map(|(&k, disposition)| {
+                    matches!(disposition, KDisposition::Write(_)).then_some(k)
+                })
+                .collect();
             let mut on_disk: Vec<u32> = disk.iter().map(SpamapEntry::k).collect();
             on_disk.sort_unstable();
             checked.entries_k.count(Some(noun), Ok((made == on_disk, made)), || disk.clone());

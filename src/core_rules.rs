@@ -539,8 +539,8 @@ pub mod candidate {
     use crate::record::descriptor::DescriptorValue;
     use crate::spatial::aabb::{Link, WorldFrame};
     use crate::spatial::branch::{
-        BranchAttrs, EntryKind, MemberGeometry, MemberInputs, PPoint, SegmentEnds, SegmentFacts,
-        SegmentFailure, SpecInputs, TubeSpec, WalkPlan,
+        BranchAttrs, ConnectInputs, FlagInputs, MemberGeometry, MemberInputs, SegmentEnds,
+        SegmentFacts, SegmentFailure, SpecInputs, TubeSpec, WalkPlan,
     };
 
     /// `spamap.rounding`: one axis' millimetre range as 0.1 mm integers.
@@ -645,7 +645,7 @@ pub mod candidate {
     pub type BranchTubeBox = fn(segment: &SegmentEnds, spec: &TubeSpec) -> Option<[f64; 6]>;
 
     /// `spamap.branch.connect`: whether two P points connect.
-    pub type BranchConnect = fn(previous: &PPoint, this: &PPoint) -> Option<bool>;
+    pub type BranchConnect = fn(inputs: &ConnectInputs) -> Option<bool>;
 
     /// `spamap.branch.atta_break`: whether an ATTA is a break point.
     pub type BranchAttaBreak =
@@ -655,8 +655,7 @@ pub mod candidate {
     pub type BranchTubeCondition = fn(facts: &SegmentFacts) -> Option<Result<(), SegmentFailure>>;
 
     /// `spamap.branch.flags`: an entry's Spatial_Flags.
-    pub type BranchFlags =
-        fn(kind: EntryKind, member: Option<&MemberGeometry>, spec: Option<&TubeSpec>) -> Option<u32>;
+    pub type BranchFlags = fn(inputs: &FlagInputs) -> Option<u32>;
 
     /// `spamap.branch.hngt_variants`: the spec attributes of a Branch_Owner
     /// noun.
