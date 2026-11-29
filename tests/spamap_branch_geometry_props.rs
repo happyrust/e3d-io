@@ -27,6 +27,7 @@ mod common;
 use std::cell::RefCell;
 
 use e3d_io::core_rules::{CandidatePick, RuleId, RuleSet};
+use e3d_io::record::descriptor::DescriptorValue;
 use e3d_io::record::template::TemplateProvider;
 use e3d_io::refno::RefNo;
 use e3d_io::spatial::aabb::{ChainComposer, FrameComposer};
@@ -542,15 +543,19 @@ fn a_point_whose_bore_formula_does_not_resolve_is_a_refusal_and_not_a_zero() {
 /// design element's `LSTU` or `COMPRE` to a catalogue component. When the walk
 /// breaks, `POD` answers 0 and the environment keeps the miss. That 0 is E3D's
 /// own answer for a catalogue outside the MDB. A design side that reads one
-/// database cannot make the walk at all, so here the 0 would be this reader's
-/// reach passed off as E3D's value, and the point would land on the member's
-/// origin.
+/// database cannot follow the `LSTU` out of it, so here the 0 would be this
+/// reader's reach passed off as E3D's value, and the point would land on the
+/// member's origin.
 ///
 /// The component is the corpus' own: `SCOM /AN02-12.300` (`15512/4390`) of the
 /// MDS support catalogue `acp7320_0001`, where 2 604 point formulas name
 /// `RPRO PLOD`. Its point 10 (`15512/23009`) is
 /// `PDIS = ( 0.5 * ATTRIB RPRO PLOD )`; its point 1 (`15512/23005`) is
 /// `PDIS = 0` with `PBOR = PARAM 1`, and asks for no tube.
+///
+/// The member's `LSTU` is the one thing the design side has to hold, and the
+/// tree is synthetic, so the test gives it one: a reference into a catalogue
+/// database, which is where every real member's leave tube lives.
 #[test]
 fn a_point_that_needs_an_unreachable_tube_is_a_refusal_and_not_a_stand_in() {
     const ACP7320: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7320_0001";
@@ -570,13 +575,32 @@ fn a_point_that_needs_an_unreachable_tube_is_a_refusal_and_not_a_stand_in() {
 
     let component = RefNo::new(15_512, 4_390);
     let needs_the_tube = RefNo::new(15_512, 23_009);
-    let tree = tree_with_members(1, component, Pose::ORIGIN, Pose::ORIGIN, Pose::ORIGIN);
+    let leave_tube = RefNo::new(13_244, 48_289);
+    let bare = tree_with_members(1, component, Pose::ORIGIN, Pose::ORIGIN, Pose::ORIGIN);
+    let tree = bare
+        .clone()
+        .with_attribute(MEMBERS[0], "LSTU", DescriptorValue::RefNo(leave_tube));
 
     match reader.p_point(&tree, MEMBERS[0], 10) {
         Err(BranchGeometryError::Unevaluable { at, attr, text }) => {
             assert_eq!(at, needs_the_tube, "the refusal names the point element");
             assert_eq!(attr, "PDIS", "the refusal names the attribute");
-            assert!(text.contains("POD"), "the refusal says what could not be read: {text}");
+            assert!(
+                text.contains("POD") && text.contains("LSTU") && text.contains(&leave_tube.to_string()),
+                "the refusal says what could not be read and where the walk stopped: {text}"
+            );
+        }
+        other => panic!("a point that needs the tube answered {other:?}"),
+    }
+
+    // A member with no leave tube at all is refused as well. That miss is
+    // decided inside the design database, but the stand-in for it is E3D's
+    // answer only for the nouns `db_param_env` has measured, and a branch
+    // holds others.
+    match reader.p_point(&bare, MEMBERS[0], 10) {
+        Err(BranchGeometryError::Unevaluable { at, attr, text }) => {
+            assert_eq!((at, attr.as_str()), (needs_the_tube, "PDIS"));
+            assert!(text.contains("POD"), "{text}");
         }
         other => panic!("a point that needs the tube answered {other:?}"),
     }

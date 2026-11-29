@@ -629,11 +629,14 @@ impl<'r> BranchGeometry<'r> {
         env: &DesignHostParamEnv<'_>,
     ) -> Result<[f64; 3], BranchGeometryError> {
         let words = self.words(point, attr)?;
-        axis_spec::direction(&words, env).ok_or_else(|| BranchGeometryError::Unevaluable {
-            at: point.refno(),
-            attr: attr.to_string(),
-            text: format!("{words:?}"),
-        })
+        let direction =
+            axis_spec::direction(&words, env).ok_or_else(|| BranchGeometryError::Unevaluable {
+                at: point.refno(),
+                attr: attr.to_string(),
+                text: format!("{words:?}"),
+            })?;
+        Self::refuse_tube_stand_in(env, point.refno(), attr)?;
+        Ok(direction)
     }
 
     /// A direction specification as a unit vector.
@@ -644,11 +647,15 @@ impl<'r> BranchGeometry<'r> {
         env: &DesignHostParamEnv<'_>,
     ) -> Result<[f64; 3], BranchGeometryError> {
         let words = self.words(point, attr)?;
-        direction_spec::direction(&words, env).ok_or_else(|| BranchGeometryError::Unevaluable {
-            at: point.refno(),
-            attr: attr.to_string(),
-            text: direction_spec::render(&words).unwrap_or_else(|| format!("{words:?}")),
-        })
+        let direction = direction_spec::direction(&words, env).ok_or_else(|| {
+            BranchGeometryError::Unevaluable {
+                at: point.refno(),
+                attr: attr.to_string(),
+                text: direction_spec::render(&words).unwrap_or_else(|| format!("{words:?}")),
+            }
+        })?;
+        Self::refuse_tube_stand_in(env, point.refno(), attr)?;
+        Ok(direction)
     }
 
     /// A stored word group, the shape both specification readers take.
@@ -691,15 +698,53 @@ impl<'r> BranchGeometry<'r> {
             attr: attr.to_string(),
             text,
         };
-        match point.get_number(attr, env) {
-            Ok(AttributeNumber::Stored(value)) => Ok(value),
-            Ok(AttributeNumber::Evaluated { value, .. }) => Ok(value),
-            Ok(AttributeNumber::Unresolved { text, .. }) => Err(unevaluable(
-                text.unwrap_or_else(|| "unresolved".to_string()),
-            )),
-            Ok(AttributeNumber::Unset) => Err(unevaluable("unset".to_string())),
-            Ok(AttributeNumber::NotNumeric) => Err(unevaluable("not a number".to_string())),
-            Err(error) => Err(unevaluable(error.to_string())),
+        let value = match point.get_number(attr, env) {
+            Ok(AttributeNumber::Stored(value)) => value,
+            Ok(AttributeNumber::Evaluated { value, .. }) => value,
+            Ok(AttributeNumber::Unresolved { text, .. }) => {
+                return Err(unevaluable(text.unwrap_or_else(|| "unresolved".to_string())))
+            }
+            Ok(AttributeNumber::Unset) => return Err(unevaluable("unset".to_string())),
+            Ok(AttributeNumber::NotNumeric) => return Err(unevaluable("not a number".to_string())),
+            Err(error) => return Err(unevaluable(error.to_string())),
+        };
+        Self::refuse_tube_stand_in(env, point.refno(), attr)?;
+        Ok(value)
+    }
+
+    /// Refuses a value that was worked out with a stand-in for the tube's
+    /// outside diameter.
+    ///
+    /// A catalogue reaches the leave tube's outside diameter as `ATTRIB RPRO
+    /// PLOD`, whose design-table row is `( ATTRIB POD )`; the MDS support
+    /// catalogue places P points with it. `POD` walks the design element's
+    /// `LSTU`, or its `COMPRE`, to the tube's catalogue component. When the
+    /// walk breaks it answers 0, or a support's leave bore, and the environment
+    /// keeps the miss: that is what E3D answers when the tube's catalogue is
+    /// outside the MDB.
+    ///
+    /// The design side here reads one database, so the walk breaks at the first
+    /// reference that leaves it, whether or not E3D could follow that
+    /// reference. The stand-in is then this reader's reach and not E3D's value,
+    /// and a P point placed with it is a guess that looks like a reading.
+    /// Requirements 2.5 and 2.6 both make a miss the error.
+    ///
+    /// Every miss is refused, the ones decided inside the design database (no
+    /// `LSTU` and a null `COMPRE`) included: `db_param_env` has E3D's answer
+    /// for those for supports and pipe members only, and a branch holds other
+    /// nouns.
+    fn refuse_tube_stand_in(
+        env: &DesignHostParamEnv<'_>,
+        at: RefNo,
+        attr: &str,
+    ) -> Result<(), BranchGeometryError> {
+        match env.pipe_outside_diameter_miss() {
+            None => Ok(()),
+            Some(miss) => Err(BranchGeometryError::Unevaluable {
+                at,
+                attr: attr.to_string(),
+                text: miss.to_string(),
+            }),
         }
     }
 
