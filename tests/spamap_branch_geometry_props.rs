@@ -477,6 +477,62 @@ fn a_point_the_set_does_not_hold_is_a_refusal_and_not_a_guess() {
     }
 }
 
+/// A point whose `PBOR` is a formula this environment cannot work out is a
+/// refusal, not a P point with a zero bore (requirement 2.6).
+///
+/// The corpus writes the bore as `PARAM 1` (`src/db_param_env.rs`'s header
+/// measures 115 of them), and `PARAM n` asks the catalogue component's `PARA`.
+/// A component with no `PARA` therefore cannot answer, and the point it defines
+/// used to come back as a whole P point whose `bore_mm` was 0 — a diameter a
+/// writer would have handed to a TubeSpec. The component here is a real one
+/// from `ams5052_0001` (`13244/51037`, a `CATE` with no `PARA`) whose `PTAX`
+/// point carries exactly that formula, so the input is the corpus' own.
+#[test]
+fn a_point_whose_bore_formula_does_not_resolve_is_a_refusal_and_not_a_zero() {
+    let Some(source) = catalogue::source() else {
+        return;
+    };
+    let templates = catalogue::templates();
+    let rules = RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let reader = pinned_reader(rules, &source, &composer, &templates);
+
+    // `CATE 13244/51037` in `ams5052_0001`: a point set of `PTAX#1` and
+    // `PTCA#30`, no `PARA`, and `PBOR = PARAM 1` on the `PTAX`.
+    let spec = RefNo::new(13_244, 51_037);
+    let boreless = RefNo::new(13_244, 51_050);
+    let tree = tree_with_members(1, spec, Pose::ORIGIN, Pose::ORIGIN, Pose::ORIGIN);
+
+    match reader.p_point(&tree, MEMBERS[0], 1) {
+        Err(BranchGeometryError::Unevaluable { at, attr, text }) => {
+            assert_eq!(at, boreless, "the refusal names the point element");
+            assert_eq!(attr, "PBOR", "the refusal names the attribute");
+            assert!(
+                text.contains("PARAM 1"),
+                "the refusal prints the formula E3D would: {text}"
+            );
+        }
+        other => panic!("a bore formula that does not resolve answered {other:?}"),
+    }
+
+    // The whole set refuses too: one unresolvable point is not dropped from a
+    // partial answer.
+    assert!(
+        matches!(
+            reader.p_points(&tree, MEMBERS[0]),
+            Err(BranchGeometryError::Unevaluable { attr, .. }) if attr == "PBOR"
+        ),
+        "the whole point set refuses with the same attribute"
+    );
+
+    // A point of the same component whose bore *does* resolve still answers,
+    // so the refusal is about the formula and not about the component.
+    let point = reader
+        .p_point(&tree, MEMBERS[0], 30)
+        .expect("the PTCA point of the same set resolves");
+    assert_eq!(point.bore_mm.to_bits(), 0.0f64.to_bits());
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 
