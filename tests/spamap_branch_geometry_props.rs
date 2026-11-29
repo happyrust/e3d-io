@@ -533,6 +533,62 @@ fn a_point_whose_bore_formula_does_not_resolve_is_a_refusal_and_not_a_zero() {
     assert_eq!(point.bore_mm.to_bits(), 0.0f64.to_bits());
 }
 
+/// A point whose position needs the tube's outside diameter is a refusal when
+/// the design side cannot reach the tube, not a point placed with a stand-in
+/// (requirement 2.6).
+///
+/// `ATTRIB RPRO PLOD` reads the design table's `PLOD` row, and that row is
+/// `( ATTRIB POD )`: the leave tube's outside diameter, found by walking the
+/// design element's `LSTU` or `COMPRE` to a catalogue component. When the walk
+/// breaks, `POD` answers 0 and the environment keeps the miss. That 0 is E3D's
+/// own answer for a catalogue outside the MDB. A design side that reads one
+/// database cannot make the walk at all, so here the 0 would be this reader's
+/// reach passed off as E3D's value, and the point would land on the member's
+/// origin.
+///
+/// The component is the corpus' own: `SCOM /AN02-12.300` (`15512/4390`) of the
+/// MDS support catalogue `acp7320_0001`, where 2 604 point formulas name
+/// `RPRO PLOD`. Its point 10 (`15512/23009`) is
+/// `PDIS = ( 0.5 * ATTRIB RPRO PLOD )`; its point 1 (`15512/23005`) is
+/// `PDIS = 0` with `PBOR = PARAM 1`, and asks for no tube.
+#[test]
+fn a_point_that_needs_an_unreachable_tube_is_a_refusal_and_not_a_stand_in() {
+    const ACP7320: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7320_0001";
+    if common::missing(&[ACP7320, common::ATTLIB, common::DESVIR]) {
+        return;
+    }
+    let schema = e3d_io::schema::SchemaPack::open_version(e3d_io::schema::bundled_schema_root(), "e3d31")
+        .expect("the shipped schema pack opens");
+    let mut source = CatalogueSource::new(&schema).expect("the source opens");
+    source
+        .mount(std::path::Path::new(ACP7320))
+        .expect("the MDS support catalogue mounts");
+    let templates = catalogue::templates();
+    let rules = RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let reader = pinned_reader(rules, &source, &composer, &templates);
+
+    let component = RefNo::new(15_512, 4_390);
+    let needs_the_tube = RefNo::new(15_512, 23_009);
+    let tree = tree_with_members(1, component, Pose::ORIGIN, Pose::ORIGIN, Pose::ORIGIN);
+
+    match reader.p_point(&tree, MEMBERS[0], 10) {
+        Err(BranchGeometryError::Unevaluable { at, attr, text }) => {
+            assert_eq!(at, needs_the_tube, "the refusal names the point element");
+            assert_eq!(attr, "PDIS", "the refusal names the attribute");
+            assert!(text.contains("POD"), "the refusal says what could not be read: {text}");
+        }
+        other => panic!("a point that needs the tube answered {other:?}"),
+    }
+
+    // A point of the same set that asks for no tube still answers, so the
+    // refusal is about the formula and not about the component.
+    let point = reader
+        .p_point(&tree, MEMBERS[0], 1)
+        .expect("point 1 asks for no tube");
+    assert_eq!(point.bore_mm.to_bits(), 300.0f64.to_bits(), "PBOR = PARAM 1 of PARA [300, 324, ...]");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 
