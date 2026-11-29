@@ -337,12 +337,12 @@
   - [x] 10.2 扩展原因类型（`src/spatial/mod.rs`）
     - `MissingReason` 加 `NoCatalogue`、`CatalogueUnreachable { attr, value, cause }`、`MemberBoxNeeded`；`RecomputeCause` 加 `Branch { change, at, kinds }`；两者本期起标 `#[non_exhaustive]`
     - _Requirements: 5.10, 6.7, 6.8, 7.5_
-  - [ ] 10.3 实现 `branch_recompute`（`src/write/spamap/plan.rs`）
+  - [x] 10.3 实现 `branch_recompute`（`src/write/spamap/plan.rs`）
     - 由 `end.drafts()` 与重排检测把本批改动归类为 `BranchChange`；插入与改动在 `EndState` 中找 Branch_Tree，删除与换出在上一会话中找
     - 查 `branch_recompute_row` 展开 `Scope`（`HeadwardNeighbour` 按所用状态的成员表与 `spamap.branch.walk` 的方向），`Unconfirmed` 按触发；与 ①–⑦ 合并（①–⑦ 中的 Branch_Element 补齐全部条目种类），结果为 `BTreeMap<RefNo, BTreeSet<EntryKind>>`，同一 `(refno, kind)` 只出现一次
     - 不读 Catalogue_Source（D4）
     - _Requirements: 5.6, 5.7_
-  - [ ] 10.4 写 Recompute_Set ⑧ 模型测试（`plan.rs` 模块内，256 例）
+  - [x] 10.4 写 Recompute_Set ⑧ 模型测试（`plan.rs` 模块内，256 例）
     - 合成 1–4 棵 Branch_Tree 与全部 `BranchChange` 种类，随机指定每行「触发 + 范围」/「不触发」/「未坐实」，对照按需求 5 第 6 条直译的参考实现
     - **Property 13: Recompute_Set ⑧ 模型**
     - **Validates: Requirements 5.6**

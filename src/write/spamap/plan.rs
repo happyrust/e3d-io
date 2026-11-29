@@ -1,8 +1,9 @@
 use super::{EndState, SpatialStage};
-use crate::core_rules::{self, DescendantKind, RuleSet, Trigger};
+use crate::core_rules::{self, BranchChange, BranchRow, DescendantKind, RuleSet, Scope, Trigger};
 use crate::index::SpamapEntry;
 use crate::refno::RefNo;
 use crate::spatial::aabb::{AabbOutcome, BuiltInAabb, ChainComposer};
+use crate::spatial::branch::EntryKind;
 use crate::spatial::codec::{Encoded, SpamapCodec};
 use crate::spatial::{
     AabbSource, ElementSpatial, MissingAabb, MissingReason, RecomputeCause, SpatialError,
@@ -136,6 +137,311 @@ fn first_non3(state: &dyn SpatialState, r: RefNo) -> Option<RefNo> {
 pub(crate) fn recompute_set(end: &EndState<'_, '_>) -> BTreeMap<RefNo, Vec<RecomputeCause>> {
     collect_recompute_set(end)
 }
+
+#[allow(dead_code)]
+pub(crate) fn branch_recompute(
+    end: &EndState<'_, '_>,
+    base_set: &mut BTreeMap<RefNo, Vec<RecomputeCause>>,
+) -> BTreeMap<RefNo, BTreeSet<EntryKind>> {
+    collect_branch_recompute(end, base_set, core_rules::branch_recompute_row)
+}
+
+fn is_branch_owner(state: &dyn SpatialState, r: RefNo) -> bool {
+    state
+        .noun(r)
+        .is_some_and(crate::spatial::rules::records_its_members)
+}
+
+fn is_non_break_atta(state: &dyn SpatialState, r: RefNo) -> bool {
+    if state.noun(r) != Some(e3d_attlib::db1_hash("ATTA")) {
+        return false;
+    }
+    matches!(
+        crate::spatial::rules::atta_breaks_by_its_spkbrk(r, state),
+        Ok(Some(false))
+    )
+}
+
+/// Headward neighbour along `state.members(owner)`: `MPBXBR` walks tail-to-head
+/// (`members.iter().rev()`), so `members[0]` is nearest the head and
+/// `members[idx - 1 ..= 0]` are headward of `members[idx]`. Skips non-break
+/// `ATTA`s per requirement 5.1 (W-Q2-A).
+fn headward_chain_neighbour(state: &dyn SpatialState, owner: RefNo, at: RefNo) -> Option<RefNo> {
+    let members = state.members(owner)?;
+    let idx = members.iter().position(|&m| m == at)?;
+    members[..idx]
+        .iter()
+        .rev()
+        .copied()
+        .find(|&m| !is_non_break_atta(state, m))
+}
+
+fn detect_reordered(end: &impl RecomputeView) -> BTreeSet<RefNo> {
+    let mut reordered = BTreeSet::new();
+    for (&r, draft) in end.drafts() {
+        if let (Some(draft), Some(old)) = (draft, end.old_record(r)) {
+            let members: HashSet<_> = draft.members().iter().copied().collect();
+            let shared: HashSet<_> = old
+                .members()
+                .iter()
+                .copied()
+                .filter(|m| members.contains(m))
+                .collect();
+            let before: Vec<_> = old
+                .members()
+                .iter()
+                .filter(|m| shared.contains(m))
+                .copied()
+                .collect();
+            let after: Vec<_> = draft
+                .members()
+                .iter()
+                .filter(|m| shared.contains(m))
+                .copied()
+                .collect();
+            for (a, b) in before.iter().zip(&after) {
+                if a != b {
+                    reordered.insert(*a);
+                    reordered.insert(*b);
+                }
+            }
+        }
+    }
+    reordered
+}
+
+fn collect_branch_owners_below(end: &impl RecomputeView, ancestor: RefNo) -> Vec<RefNo> {
+    if !end
+        .noun(ancestor)
+        .is_some_and(crate::spatial::rules::mpbox_walks_below)
+    {
+        return Vec::new();
+    }
+    let mut owners = Vec::new();
+    let mut stack: Vec<RefNo> = end.children(ancestor, false);
+    let mut seen = HashSet::from([ancestor]);
+    while let Some(r) = stack.pop() {
+        if !seen.insert(r) {
+            continue;
+        }
+        if is_branch_owner(end, r) {
+            owners.push(r);
+        } else if end
+            .noun(r)
+            .is_some_and(crate::spatial::rules::mpbox_walks_below)
+        {
+            stack.extend(end.children(r, false));
+        }
+    }
+    owners.sort();
+    owners
+}
+
+/// Clause ⑧ of `Recompute_Set` (requirement 5.6): classifies batch edits into
+/// [`BranchChange`]s, expands [`BranchRow`] scopes (treating `Unconfirmed` as
+/// `Triggers` per D7), and merges surviving `Branch_Element`s already in
+/// `base_set` (clauses ①–⑦) with their full [`EntryKind`] set.
+fn collect_branch_recompute(
+    end: &impl RecomputeView,
+    base_set: &mut BTreeMap<RefNo, Vec<RecomputeCause>>,
+    row_of: impl Fn(u32, BranchChange) -> BranchRow,
+) -> BTreeMap<RefNo, BTreeSet<EntryKind>> {
+    let reordered = detect_reordered(end);
+    let touched: BTreeSet<RefNo> = end
+        .drafts()
+        .keys()
+        .chain(reordered.iter())
+        .copied()
+        .collect();
+
+    let pos_hash = e3d_attlib::db1_hash("POS");
+    let ori_hash = e3d_attlib::db1_hash("ORI");
+    // `(owner, at, change, in_previous_state)`
+    let mut events: Vec<(RefNo, RefNo, BranchChange, bool)> = Vec::new();
+
+    for r in touched {
+        let old = end.old_record(r);
+        let new = end.final_record(r);
+        let deleted = end.drafts().get(&r).is_some_and(Option::is_none) || new.is_none();
+        let inserted = end.inserted(r);
+        let old_owner = old.as_ref().map(|d| d.owner).filter(|o| o.is_valid());
+        let new_owner = new.as_ref().map(|d| d.owner).filter(|o| o.is_valid());
+        let moved = !inserted && !deleted && old_owner != new_owner;
+        let noun = new
+            .as_ref()
+            .or(old.as_ref())
+            .map(|d| d.noun_hash)
+            .unwrap_or(0);
+        let raw_changed: Vec<u32> = old
+            .as_ref()
+            .zip(new.as_ref())
+            .map(|(a, b)| end.changed_attrs(a, b))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|h| core_rules::recompute_row(noun, *h) != Trigger::DoesNotTrigger)
+            .collect();
+
+        // Deletions and moves out are resolved in `previous_state` (requirement 5.6).
+        if deleted {
+            if let Some(prev_owner) = old_owner.filter(|&o| is_branch_owner(end.previous_state(), o))
+            {
+                events.push((prev_owner, r, BranchChange::MemberDeleted, true));
+            }
+            continue;
+        }
+        if moved {
+            if let Some(prev_owner) = old_owner.filter(|&o| is_branch_owner(end.previous_state(), o))
+            {
+                events.push((prev_owner, r, BranchChange::MovedOut, true));
+            }
+        }
+
+        // Insertions, moves in, reorders and attribute changes are resolved in `end`.
+        if is_branch_owner(end, r) {
+            if inserted || moved || raw_changed.contains(&pos_hash) || raw_changed.contains(&ori_hash)
+            {
+                events.push((r, r, BranchChange::OwnerPose, false));
+            }
+            for &attr in &raw_changed {
+                if attr != pos_hash && attr != ori_hash {
+                    events.push((r, r, BranchChange::OwnerAttr { attr }, false));
+                }
+            }
+        } else if let Some(owner) = new_owner.filter(|&o| is_branch_owner(end, o)) {
+            if inserted {
+                events.push((owner, r, BranchChange::MemberInserted, false));
+            } else if moved {
+                events.push((owner, r, BranchChange::MovedIn, false));
+            }
+            if reordered.contains(&r) {
+                events.push((owner, r, BranchChange::MemberReordered, false));
+            }
+            if !inserted {
+                for &attr in &raw_changed {
+                    events.push((owner, r, BranchChange::MemberAttr { attr }, false));
+                }
+            }
+        } else if moved || raw_changed.contains(&pos_hash) || raw_changed.contains(&ori_hash) {
+            for branch_owner in collect_branch_owners_below(end, r) {
+                events.push((branch_owner, r, BranchChange::AncestorPose, false));
+            }
+        }
+    }
+
+    let mut branch_set: BTreeMap<RefNo, BTreeSet<EntryKind>> = BTreeMap::new();
+    // `(target_refno, change, at)` -> `BTreeSet<EntryKind>` for `RecomputeCause::Branch`
+    let mut cause_kinds: BTreeMap<(RefNo, usize), (BranchChange, RefNo, BTreeSet<EntryKind>)> =
+        BTreeMap::new();
+
+    for (event_idx, (owner, at, change, in_prev)) in events.into_iter().enumerate() {
+        // If the `Branch_Owner` itself was deleted in this batch, its members
+        // go through the deleted-subtree path rather than branch recomputation.
+        if !is_branch_owner(end, owner) {
+            continue;
+        }
+        let Some(owner_noun) = end.noun(owner) else {
+            continue;
+        };
+        let row = row_of(owner_noun, change);
+        let state_for_neighbour: &dyn SpatialState = if in_prev {
+            end.previous_state()
+        } else {
+            end
+        };
+
+        let mut record_target = |target: RefNo, kind: EntryKind| {
+            // Only surviving elements still belonging to `owner` (or `owner` itself)
+            // receive branch entries in `end`.
+            let valid_in_end = match kind {
+                EntryKind::Head => target == owner && is_branch_owner(end, target),
+                EntryKind::Member | EntryKind::Tube => end.owner(target) == Some(owner),
+            };
+            if !valid_in_end {
+                return;
+            }
+            branch_set.entry(target).or_default().insert(kind);
+            cause_kinds
+                .entry((target, event_idx))
+                .or_insert_with(|| (change, at, BTreeSet::new()))
+                .2
+                .insert(kind);
+        };
+
+        for (kind, (trigger, scopes)) in [
+            (EntryKind::Member, row.member),
+            (EntryKind::Tube, row.tube),
+            (EntryKind::Head, row.head),
+        ] {
+            if trigger == Trigger::DoesNotTrigger {
+                continue;
+            }
+            for scope in scopes {
+                match scope {
+                    Scope::Itself => {
+                        if kind == EntryKind::Head {
+                            if at == owner {
+                                record_target(owner, EntryKind::Head);
+                            }
+                        } else if !in_prev && at != owner {
+                            record_target(at, kind);
+                        }
+                    }
+                    Scope::HeadwardNeighbour => {
+                        if kind != EntryKind::Head {
+                            if let Some(neighbour) =
+                                headward_chain_neighbour(state_for_neighbour, owner, at)
+                            {
+                                record_target(neighbour, kind);
+                            }
+                        }
+                    }
+                    Scope::OwnerHead => {
+                        if kind == EntryKind::Head {
+                            record_target(owner, EntryKind::Head);
+                        }
+                    }
+                    Scope::WholeTree => {
+                        if kind == EntryKind::Head {
+                            record_target(owner, EntryKind::Head);
+                        } else if let Some(members) = end.members(owner) {
+                            for m in members {
+                                record_target(m, kind);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Merge clauses ①–⑦ (`base_set` before clause ⑧ causes are appended): any
+    // surviving `Branch_Element` already in `base_set` gets its full `EntryKind`
+    // set (`Head` for owner, `Member + Tube` for member).
+    let existing_keys: Vec<RefNo> = base_set.keys().copied().collect();
+    for r in existing_keys {
+        if is_branch_owner(end, r) {
+            branch_set.entry(r).or_default().insert(EntryKind::Head);
+        } else if end.owner(r).is_some_and(|o| is_branch_owner(end, o)) {
+            let entry = branch_set.entry(r).or_default();
+            entry.insert(EntryKind::Member);
+            entry.insert(EntryKind::Tube);
+        }
+    }
+
+    for ((target, _), (change, at, kinds)) in cause_kinds {
+        add(
+            base_set,
+            target,
+            RecomputeCause::Branch {
+                change,
+                at,
+                kinds: kinds.into_iter().collect(),
+            },
+        );
+    }
+
+    branch_set
+}
 fn collect_recompute_set(end: &impl RecomputeView) -> BTreeMap<RefNo, Vec<RecomputeCause>> {
     let mut set = BTreeMap::new();
     // Reordered children need not have a draft themselves.
@@ -209,7 +515,13 @@ fn collect_recompute_set(end: &impl RecomputeView) -> BTreeMap<RefNo, Vec<Recomp
             .collect();
         let order =
             reordered.contains(&r) && core_rules::member_order_row(noun) != Trigger::DoesNotTrigger;
-        if geometric(noun) {
+        let in_branch_tree = is_branch_owner(end, r)
+            || new
+                .as_ref()
+                .map(|d| d.owner)
+                .filter(|o| o.is_valid())
+                .is_some_and(|o| is_branch_owner(end, o));
+        if !in_branch_tree && geometric(noun) {
             if inserted {
                 add(&mut set, r, RecomputeCause::Inserted);
             }
@@ -635,7 +947,14 @@ mod tests {
             }
         }
         for (&id, new) in &model.final_tree.0 {
-            if geometric(new.noun_hash)
+            let in_branch = crate::spatial::rules::records_its_members(new.noun_hash)
+                || model
+                    .final_tree
+                    .0
+                    .get(&new.owner)
+                    .is_some_and(|o| crate::spatial::rules::records_its_members(o.noun_hash));
+            if !in_branch
+                && geometric(new.noun_hash)
                 && (id == model.inserted
                     || attrs.contains(&id)
                     || order.contains(&id)
@@ -757,6 +1076,422 @@ mod tests {
             edits.insert(inserted,Some(final_tree.0[&inserted].clone()));
             let model=Model { old,final_tree,edits,inserted };
             prop_assert_eq!(collect_recompute_set(&model).into_keys().collect::<BTreeSet<_>>(),reference(&model));
+        }
+    }
+
+    // --- Property 13: Recompute_Set ⑧ model (256 cases) ---
+
+    struct BranchModel {
+        old: Tree,
+        final_tree: Tree,
+        edits: BTreeMap<RefNo, Option<RecordDraft>>,
+        inserted: BTreeSet<RefNo>,
+        changed_by_ref: BTreeMap<RefNo, Vec<u32>>,
+        spkbrk_true: BTreeSet<RefNo>,
+    }
+
+    impl SpatialState for BranchModel {
+        fn noun(&self, r: RefNo) -> Option<u32> {
+            self.final_tree.noun(r)
+        }
+        fn owner(&self, r: RefNo) -> Option<RefNo> {
+            self.final_tree.owner(r)
+        }
+        fn members(&self, r: RefNo) -> Option<Vec<RefNo>> {
+            self.final_tree.members(r)
+        }
+        fn attr(&self, r: RefNo, hash: u32) -> Result<Option<DescriptorValue>, UndecodableAttr> {
+            if hash == e3d_attlib::db1_hash("SPKBRK") {
+                return Ok(Some(DescriptorValue::Bool(self.spkbrk_true.contains(&r))));
+            }
+            Ok(None)
+        }
+    }
+
+    struct OldBranchView<'a> {
+        tree: &'a Tree,
+        spkbrk_true: &'a BTreeSet<RefNo>,
+    }
+
+    impl SpatialState for OldBranchView<'_> {
+        fn noun(&self, r: RefNo) -> Option<u32> {
+            self.tree.noun(r)
+        }
+        fn owner(&self, r: RefNo) -> Option<RefNo> {
+            self.tree.owner(r)
+        }
+        fn members(&self, r: RefNo) -> Option<Vec<RefNo>> {
+            self.tree.members(r)
+        }
+        fn attr(&self, r: RefNo, hash: u32) -> Result<Option<DescriptorValue>, UndecodableAttr> {
+            if hash == e3d_attlib::db1_hash("SPKBRK") {
+                return Ok(Some(DescriptorValue::Bool(self.spkbrk_true.contains(&r))));
+            }
+            Ok(None)
+        }
+    }
+
+    struct BranchModelWrapper<'a>(&'a BranchModel, OldBranchView<'a>);
+
+    impl SpatialState for BranchModelWrapper<'_> {
+        fn noun(&self, r: RefNo) -> Option<u32> {
+            self.0.noun(r)
+        }
+        fn owner(&self, r: RefNo) -> Option<RefNo> {
+            self.0.owner(r)
+        }
+        fn members(&self, r: RefNo) -> Option<Vec<RefNo>> {
+            self.0.members(r)
+        }
+        fn attr(&self, r: RefNo, hash: u32) -> Result<Option<DescriptorValue>, UndecodableAttr> {
+            self.0.attr(r, hash)
+        }
+    }
+
+    impl RecomputeView for BranchModelWrapper<'_> {
+        fn previous_state(&self) -> &dyn SpatialState {
+            &self.1
+        }
+        fn drafts(&self) -> &BTreeMap<RefNo, Option<RecordDraft>> {
+            &self.0.edits
+        }
+        fn inserted(&self, r: RefNo) -> bool {
+            self.0.inserted.contains(&r)
+        }
+        fn old_record(&self, r: RefNo) -> Option<RecordDraft> {
+            self.0.old.0.get(&r).cloned()
+        }
+        fn final_record(&self, r: RefNo) -> Option<RecordDraft> {
+            self.0.final_tree.0.get(&r).cloned()
+        }
+        fn changed_attrs(&self, _a: &RecordDraft, b: &RecordDraft) -> Vec<u32> {
+            self.0.changed_by_ref.get(&b.refno).cloned().unwrap_or_default()
+        }
+        fn children(&self, r: RefNo, deleted: bool) -> Vec<RefNo> {
+            let mut out: Vec<RefNo> = self
+                .0
+                .final_tree
+                .0
+                .iter()
+                .filter(|(_, d)| d.owner == r)
+                .map(|(id, _)| *id)
+                .collect();
+            if deleted {
+                out.extend(
+                    self.0
+                        .old
+                        .0
+                        .iter()
+                        .filter(|(id, d)| !self.0.final_tree.0.contains_key(id) && d.owner == r)
+                        .map(|(id, _)| *id),
+                );
+            }
+            out
+        }
+    }
+
+    fn decode_cell(code: u8) -> (Trigger, Vec<Scope>) {
+        match code % 7 {
+            0 => (Trigger::DoesNotTrigger, vec![]),
+            1 => (Trigger::Triggers, vec![Scope::Itself]),
+            2 => (Trigger::Triggers, vec![Scope::HeadwardNeighbour]),
+            3 => (Trigger::Triggers, vec![Scope::Itself, Scope::HeadwardNeighbour]),
+            4 => (Trigger::Triggers, vec![Scope::OwnerHead]),
+            5 => (Trigger::Triggers, vec![Scope::WholeTree]),
+            _ => (Trigger::Unconfirmed, vec![Scope::WholeTree]),
+        }
+    }
+
+    fn change_slot(change: BranchChange) -> usize {
+        match change {
+            BranchChange::MemberAttr { .. } => 0,
+            BranchChange::OwnerAttr { .. } => 1,
+            BranchChange::MemberInserted => 2,
+            BranchChange::MemberDeleted => 3,
+            BranchChange::MemberReordered => 4,
+            BranchChange::MovedIn => 5,
+            BranchChange::MovedOut => 6,
+            BranchChange::OwnerPose => 7,
+            BranchChange::AncestorPose => 8,
+        }
+    }
+
+    // Feature: write-path-phase-4-branch-spamap, Property 13: Recompute_Set ⑧ 模型
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn branch_recompute_matches_direct_requirement_5_6_reference(
+            tree_specs in prop::collection::vec(
+                (0usize..5, prop::collection::vec((0usize..4, any::<bool>()), 1..=5)),
+                1..=4,
+            ),
+            op_kind in 0u8..9,
+            target_tree in 0usize..4,
+            target_member in 0usize..5,
+            row_codes in prop::collection::vec((0u8..7, 0u8..7, 0u8..7), 9),
+        ) {
+            let owner_nouns = ["BRAN", "HANG", "LUG", "SUPC", "TRUNNI"];
+            let member_nouns = ["FTUB", "ELBO", "ATTA", "PCLA"];
+
+            let mut old = Tree::default();
+            let mut spkbrk_true = BTreeSet::new();
+            let world = r(0);
+            let zone = r(1);
+            let other_zone = r(2);
+            old.0.insert(world, draft(0, "WORL", RefNo::new(0, 0)));
+            old.0.insert(zone, draft(1, "ZONE", world));
+            old.0.insert(other_zone, draft(2, "ZONE", world));
+
+            let mut next_id = 3usize;
+            let mut owners = Vec::new();
+            let mut members_per_tree: Vec<Vec<RefNo>> = Vec::new();
+            for (o_kind, m_specs) in &tree_specs {
+                let o_ref = r(next_id);
+                old.0.insert(o_ref, draft(next_id, owner_nouns[*o_kind], zone));
+                next_id += 1;
+                let mut m_refs = Vec::new();
+                for &(m_kind, is_break) in m_specs {
+                    let m_ref = r(next_id);
+                    old.0.insert(m_ref, draft(next_id, member_nouns[m_kind], o_ref));
+                    if is_break {
+                        spkbrk_true.insert(m_ref);
+                    }
+                    m_refs.push(m_ref);
+                    next_id += 1;
+                }
+                owners.push(o_ref);
+                members_per_tree.push(m_refs);
+            }
+            let loose_member = r(next_id);
+            old.0.insert(loose_member, draft(next_id, "ELBO", other_zone));
+            next_id += 1;
+            thread_members(&mut old, false);
+
+            let mut final_tree = Tree(old.0.clone());
+            let mut edits: BTreeMap<RefNo, Option<RecordDraft>> = BTreeMap::new();
+            let mut inserted = BTreeSet::new();
+            let mut changed_by_ref: BTreeMap<RefNo, Vec<u32>> = BTreeMap::new();
+
+            let t_idx = target_tree % owners.len();
+            let owner = owners[t_idx];
+            let m_list = &members_per_tree[t_idx];
+            let m_idx = target_member % m_list.len();
+            let member = m_list[m_idx];
+
+            match op_kind {
+                // 0: MemberAttr (`SPRE` — does not make non-geometric ATTA trigger ①–⑦, or `LSTU`)
+                0 => {
+                    let d = final_tree.0.get(&member).unwrap().clone();
+                    edits.insert(member, Some(d));
+                    changed_by_ref.insert(member, vec![e3d_attlib::db1_hash("SPRE")]);
+                }
+                // 1: OwnerAttr (`HPOS`)
+                1 => {
+                    let d = final_tree.0.get(&owner).unwrap().clone();
+                    edits.insert(owner, Some(d));
+                    changed_by_ref.insert(owner, vec![e3d_attlib::db1_hash("HPOS")]);
+                }
+                // 2: MemberInserted
+                2 => {
+                    let new_m = r(next_id);
+                    let d = draft(next_id, "ELBO", owner);
+                    final_tree.0.insert(new_m, d.clone());
+                    final_tree.0.get_mut(&owner).unwrap().push_member(new_m);
+                    inserted.insert(new_m);
+                    edits.insert(new_m, Some(d));
+                    edits.insert(owner, Some(final_tree.0[&owner].clone()));
+                }
+                // 3: MemberDeleted
+                3 => {
+                    final_tree.0.remove(&member);
+                    final_tree.0.get_mut(&owner).unwrap().remove_member(member);
+                    edits.insert(member, None);
+                    edits.insert(owner, Some(final_tree.0[&owner].clone()));
+                }
+                // 4: MemberReordered (reverse owner's member list when >= 2)
+                4 => {
+                    let cur: Vec<RefNo> = final_tree.0[&owner].members().to_vec();
+                    let d = final_tree.0.get_mut(&owner).unwrap();
+                    for &m in &cur {
+                        d.remove_member(m);
+                    }
+                    for &m in cur.iter().rev() {
+                        d.push_member(m);
+                    }
+                    edits.insert(owner, Some(d.clone()));
+                }
+                // 5: MovedIn (`loose_member` moved from `other_zone` into `owner`)
+                5 => {
+                    final_tree.0.get_mut(&other_zone).unwrap().remove_member(loose_member);
+                    final_tree.0.get_mut(&loose_member).unwrap().owner = owner;
+                    final_tree.0.get_mut(&owner).unwrap().push_member(loose_member);
+                    edits.insert(other_zone, Some(final_tree.0[&other_zone].clone()));
+                    edits.insert(loose_member, Some(final_tree.0[&loose_member].clone()));
+                    edits.insert(owner, Some(final_tree.0[&owner].clone()));
+                }
+                // 6: MovedOut (`member` moved from `owner` to `other_zone`)
+                6 => {
+                    final_tree.0.get_mut(&owner).unwrap().remove_member(member);
+                    final_tree.0.get_mut(&member).unwrap().owner = other_zone;
+                    final_tree.0.get_mut(&other_zone).unwrap().push_member(member);
+                    edits.insert(owner, Some(final_tree.0[&owner].clone()));
+                    edits.insert(member, Some(final_tree.0[&member].clone()));
+                    edits.insert(other_zone, Some(final_tree.0[&other_zone].clone()));
+                }
+                // 7: OwnerPose (`POS` on `owner`)
+                7 => {
+                    let d = final_tree.0.get(&owner).unwrap().clone();
+                    edits.insert(owner, Some(d));
+                    changed_by_ref.insert(owner, vec![e3d_attlib::db1_hash("POS")]);
+                }
+                // 8: AncestorPose (`POS` on `zone`)
+                _ => {
+                    let d = final_tree.0.get(&zone).unwrap().clone();
+                    edits.insert(zone, Some(d));
+                    changed_by_ref.insert(zone, vec![e3d_attlib::db1_hash("POS")]);
+                }
+            }
+
+            let row_fn = |_owner_noun: u32, change: BranchChange| -> BranchRow {
+                let (m, t, h) = row_codes[change_slot(change)];
+                BranchRow {
+                    member: decode_cell(m),
+                    tube: decode_cell(t),
+                    head: decode_cell(h),
+                }
+            };
+
+            let bm = BranchModel {
+                old,
+                final_tree,
+                edits,
+                inserted,
+                changed_by_ref,
+                spkbrk_true,
+            };
+            let wrapper = BranchModelWrapper(
+                &bm,
+                OldBranchView {
+                    tree: &bm.old,
+                    spkbrk_true: &bm.spkbrk_true,
+                },
+            );
+            let mut base_set = collect_recompute_set(&wrapper);
+            let base_keys: BTreeSet<RefNo> = base_set.keys().copied().collect();
+            let got = collect_branch_recompute(&wrapper, &mut base_set, row_fn);
+
+            // Direct reference translation of Requirement 5.6:
+            let mut expected: BTreeMap<RefNo, BTreeSet<EntryKind>> = BTreeMap::new();
+            let add_ref = |map: &mut BTreeMap<RefNo, BTreeSet<EntryKind>>, o: RefNo, target: RefNo, kind: EntryKind| {
+                let ok = match kind {
+                    EntryKind::Head => target == o && is_branch_owner(&wrapper, target),
+                    EntryKind::Member | EntryKind::Tube => wrapper.owner(target) == Some(o),
+                };
+                if ok {
+                    map.entry(target).or_default().insert(kind);
+                }
+            };
+            let expand_ref = |map: &mut BTreeMap<RefNo, BTreeSet<EntryKind>>,
+                              o: RefNo,
+                              at: RefNo,
+                              change: BranchChange,
+                              in_prev: bool| {
+                let Some(o_noun) = wrapper.noun(o) else { return };
+                let row = row_fn(o_noun, change);
+                let neigh_state: &dyn SpatialState = if in_prev { wrapper.previous_state() } else { &wrapper };
+                for (kind, (trig, scopes)) in [
+                    (EntryKind::Member, row.member),
+                    (EntryKind::Tube, row.tube),
+                    (EntryKind::Head, row.head),
+                ] {
+                    if trig == Trigger::DoesNotTrigger {
+                        continue;
+                    }
+                    for sc in scopes {
+                        match sc {
+                            Scope::Itself => {
+                                if kind == EntryKind::Head && at == o {
+                                    add_ref(map, o, o, EntryKind::Head);
+                                } else if kind != EntryKind::Head && !in_prev && at != o {
+                                    add_ref(map, o, at, kind);
+                                }
+                            }
+                            Scope::HeadwardNeighbour => {
+                                if kind != EntryKind::Head {
+                                    if let Some(mems) = neigh_state.members(o) {
+                                        if let Some(pos) = mems.iter().position(|&x| x == at) {
+                                            if let Some(&nb) = mems[..pos]
+                                                .iter()
+                                                .rev()
+                                                .find(|&&x| {
+                                                    !(neigh_state.noun(x) == Some(e3d_attlib::db1_hash("ATTA"))
+                                                        && !bm.spkbrk_true.contains(&x))
+                                                })
+                                            {
+                                                add_ref(map, o, nb, kind);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Scope::OwnerHead => {
+                                if kind == EntryKind::Head {
+                                    add_ref(map, o, o, EntryKind::Head);
+                                }
+                            }
+                            Scope::WholeTree => {
+                                if kind == EntryKind::Head {
+                                    add_ref(map, o, o, EntryKind::Head);
+                                } else if let Some(mems) = wrapper.members(o) {
+                                    for m in mems {
+                                        add_ref(map, o, m, kind);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+
+            match op_kind {
+                0 => expand_ref(&mut expected, owner, member, BranchChange::MemberAttr { attr: e3d_attlib::db1_hash("SPRE") }, false),
+                1 => expand_ref(&mut expected, owner, owner, BranchChange::OwnerAttr { attr: e3d_attlib::db1_hash("HPOS") }, false),
+                2 => {
+                    let new_m = *bm.inserted.iter().next().unwrap();
+                    expand_ref(&mut expected, owner, new_m, BranchChange::MemberInserted, false);
+                }
+                3 => expand_ref(&mut expected, owner, member, BranchChange::MemberDeleted, true),
+                4 => {
+                    let cur = bm.old.0[&owner].members();
+                    if cur.len() >= 2 {
+                        for (i, &m) in cur.iter().enumerate() {
+                            if cur[cur.len() - 1 - i] != m {
+                                expand_ref(&mut expected, owner, m, BranchChange::MemberReordered, false);
+                            }
+                        }
+                    }
+                }
+                5 => expand_ref(&mut expected, owner, loose_member, BranchChange::MovedIn, false),
+                6 => expand_ref(&mut expected, owner, member, BranchChange::MovedOut, true),
+                7 => expand_ref(&mut expected, owner, owner, BranchChange::OwnerPose, false),
+                _ => {
+                    for &o in &owners {
+                        expand_ref(&mut expected, o, zone, BranchChange::AncestorPose, false);
+                    }
+                }
+            }
+            for r_id in base_keys {
+                if is_branch_owner(&wrapper, r_id) {
+                    expected.entry(r_id).or_default().insert(EntryKind::Head);
+                } else if wrapper.owner(r_id).is_some_and(|o| is_branch_owner(&wrapper, o)) {
+                    let e = expected.entry(r_id).or_default();
+                    e.insert(EntryKind::Member);
+                    e.insert(EntryKind::Tube);
+                }
+            }
+
+            prop_assert_eq!(got, expected);
         }
     }
 }
