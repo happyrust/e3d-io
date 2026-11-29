@@ -355,7 +355,7 @@
   - [x] 10.6 合并、重铸与 `Moved` 下的分支树（`src/write/spamap/plan.rs`、`end_state.rs`）
     - Merge_Commit 以 Merge_Latest 的 SPAMAP 表为起点，按 Merged_State 求 Branch_Tree 与相邻关系；重铸映射按新号编键；`Moved` 重 stage 时 ⑧ 与 Branch_Codec 随整个 stage 重算、`CatalogueSource` 与会话号不变；SPAMAP 差异不算撞车
     - _Requirements: 7.8_
-  - [ ] 10.7 写分支树提交模型测试：`tests/write_stage11_branch_model.rs`
+  - [x] 10.7 写分支树提交模型测试：`tests/write_stage11_branch_model.rs`
     - 库副本 proptest（`DbCopy::of`，默认 16 例、full 100 例），每批 1–20 个操作覆盖 insert / set / move_to / reorder / delete 与「要求」「跳过」；只用读侧读回新会话表；dry run 先断言设计库与目录库 SHA-256、长度不变，再提交比对
     - **Property 17: 分支树的提交模型**
     - **Validates: Requirements 5.8, 7.1, 7.2**
@@ -363,7 +363,7 @@
     - **Validates: Requirements 7.3, 7.4, 7.11, 7.12**
     - **Property 21: dry run 与提交一致**
     - **Validates: Requirements 7.9, 8.5**
-  - [ ] 10.8 写拒写与跳过测试：`tests/write_stage11_branch_refuse.rs`
+  - [x] 10.8 写拒写与跳过测试：`tests/write_stage11_branch_refuse.rs`
     - 库副本 proptest，注入未挂目录、目录不可达、成员框须调用方给出、未坐实规则的组合；拒写后设计库与目录库 SHA-256、长度不变
     - **Property 19: 缺值拒写与跳过**
     - **Validates: Requirements 5.10, 6.2, 6.7, 6.8, 7.5, 7.6, 8.7**
