@@ -614,7 +614,9 @@ fn the_largest_sample_range_streams_every_record_on_both_sides() {
 
 /// The value-level reading on a real edit: the CODEX sessions of
 /// `ams8000_0001` move one FTUB up 500 mm and back. Found by session comment
-/// rather than by number, because the file keeps growing.
+/// rather than by number, because the file keeps growing. Later sessions move
+/// an EQUI, a PIPE and a BRAN head "up 500mm" too, so the comment has to name
+/// the FTUBE as well: the newest of those is what the chain offers first.
 #[test]
 fn a_moved_ftub_reads_as_a_500mm_change_in_pos() {
     if common::missing(&[AMS8000, DESVIR, ATTLIB]) {
@@ -629,10 +631,10 @@ fn a_moved_ftub_reads_as_a_500mm_change_in_pos() {
     let chain = view.walk_sessions().unwrap();
     let Some(up) = chain
         .iter()
-        .find(|s| s.comment.contains("up 500mm"))
+        .find(|s| s.comment.contains("FTUBE") && s.comment.contains("up 500mm"))
         .cloned()
     else {
-        println!("{AMS8000}: no 'up 500mm' session on the chain; nothing to check");
+        println!("{AMS8000}: no 'FTUBE ... up 500mm' session on the chain; nothing to check");
         return;
     };
     let Some(before) = up
