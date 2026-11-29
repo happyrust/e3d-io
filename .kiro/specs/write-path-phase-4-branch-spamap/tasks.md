@@ -514,6 +514,27 @@
 | 本节不做 | 九段回归（`regression.ps1`/`regression-nine.ps1`）与真 E3D 门禁（`write_gate.ps1`/`alternate_write_gate.ps1`/`format0_gate.ps1`）。按用户 2026-11-05「先完成代码部分」的第二次裁决，移交 `gate-closeout` 的 `baseline-regression-rerun-db448d8`（回归重跑）与 `full-regression-green`（完整回归全绿） |
 | 暂存方式 | 本节改动用 `git apply --cached` 暂存到 `.kiro/specs/write-path-phase-4-branch-spamap/tasks.md`，不触碰另一会话遗留的 2.x/3.1 勾选与 `docs/evidence/2026-11-04-spamap-branch-member.md`、`ib_tmp.txt` 的工作区改动 |
 
+### 2026-11-29 合进 main 与 Off 金样重录（`main` 上 `docs/plans/2026-11-29-write-path-audit-and-next-plan.md` 的 P3.2、P3.5）
+
+「基线数字（1.1）」「1.2 入库与失败测试修复」「Golden 剔除键（1.2）」三节记的是 `db448d8` 上的首录，没有改写。本节记合并之后的现状。
+
+| 项 | 值 |
+|---|---|
+| 合并 | `96e02e7`，父提交 `8823c6b`（`write-path`）与 `f0b37be`（`main`，自 `db448d8` 起 43 个提交），merge 不 rebase。四个文件冲突：`CHANGELOG.md`、`src/bin/e3d-descriptor.rs`、`tests/session_diff_real.rs` 两边都留；`src/db_param_env.rs` 8 处，以 `main` 的版本为底重做 `9dbaa87` 的改造 |
+| `src/db_param_env.rs` 的重做 | 设计侧的读法全部经 `DesignHost`；`main` 新增的 `LOHE`、`POD`、找属主截面几段一并改写。设计表的行留作 `DbElement`：行来自目录件，`main` 在这里调的 `get_number_full` 在 trait 上没有，`9dbaa87` 把行装箱成 `DesignHost` 的做法没有照搬。为 `POD` 那一问先加了 `DesignHost::element_exists`（`8823c6b`）：`DbElement` 是索引查询；`StateDesignHost` 有记录的是在，同一本库里没有记录的是悬空，别的库报 `DbNotRegistered` |
+| 合并前后的测试 | 合并前 `write-path`（`e49f6e3`）**894 / 83 / 35**，跳过 15：83 条失败里 82 条是金样报样本漂移，1 条是 `session_diff_real`（存档 `D:\e3dio-regression\20261129-194613-644db23d`）。`main`（`8c3cf6c`）**916 / 0 / 35**，跳过 9。合并提交 `96e02e7` **944 / 88 / 35**，88 条全部出自 `off_compat_phase4.json` |
+| Off 金样为什么要重录 | 原金样录在 `db448d8` 与 `CD926F69…` 的 `ams8000_0001` 上。`D:\e3dio-fixtures\phase3` 整个目录丢过一次，2026-11-29 按 `main` 的金样恢复：`ams8000_0001` 现在是 53 764 096 B、`53C66B32185743937ACF0F03CA9B723B260A58907D638B146C41614598182182`（`main` 的五份金样在 11 月改录到这份样本上），另外三个样本的哈希与首录时相同。`main` 还改过会话尾的写法，所以另外三个样本上的条目也对不上。同一个副本要同时过两份金样，70 个键两边都有 |
+| Off 金样重录 | `54f1ff7`。录制用没有本期代码的一侧：临时工作树停在 `f0b37be`，只多一个未跟踪的 `tests/write_stage11_off_compat.rs`，与首录时一样。`record.ps1` 按首录的同一份 33 个目标跑两遍（`PROPTEST_CASES` 未设，工具链自带的 cargo），两遍全过，**保留 117、剔除 165**，与首录的两个数相同。按「Golden 剔除键」末行的规则手工删去 `write_stage10_bucket::property_27_holds_on_the_four_corpus_databases#17`，入库 **116 条**，键集合与原金样逐个相同（ams8000 107、ams5100 5、ams251142 2、TES023 2）。`recorded_on=f0b37bee419bd1f392c3cc34e6998b3c37b1cdc4`。日志在 `D:\work\plant-code\e3d-io-backup-20261129\logs\p3.5-golden\run33\`，临时工作树已删 |
+| 重录的旁证 | 先用 34 个目标录过一次（多 `main` 新加的 `write_stage11_groups`，126 条），两次录制共有的 116 个键逐条相同；与 `main` 四份金样重叠的 70 个键，哈希、长度、源样本逐条相同；`unmounted` 与 `mounted_control` 两条仍与 `requirement_6_17_box_registers_its_exact_world_bounds#0` 同一个哈希 |
+| 未纳入金样 | `write_stage11_groups` 的 8 条。它复制的 `aps250218_0001` 不在 `tools/golden/snapshot.ps1` 的清单里，`DbCopy::of` 取的是装机目录的文件，录进金样会让金样跟着装机文件漂。「夹具清单核查（1.2 前置）」的结论（写侧测试的样本全在清单里）对 `main` 新加的这个目标不成立 |
+| 合并后的回归 | `d11c9d8`，工作树干净，`tools/e3d/regression.ps1 -OfflineOnly`：**offline_passed**，存档 `D:\e3dio-regression\20261129-211135-5f6cad61`。tests **1038 / 0 / 35**，158 行 `test result`，跳过提示 9；clippy 62；doc 24；`q13` / `q14` / `q15` 离线自检通过；`ams` / `tes` / `golden` 前后 `unchanged`。cargo 是 `D:\Rust\.rustup\toolchains\nightly-x86_64-pc-windows-msvc\bin\cargo.exe`（`D:\Rust\.cargo\bin\cargo.exe` 的 `cargo doc` 会卡住，见 `main` 上的 `docs/evidence/2026-11-29-baseline-restore.md`）。`write` / `alternate` / `format0` 三段没有跑 |
+| 跳过提示 9 条 | 与「skip 清单」的 9 条不是同一批：`evidence/` 下的两份 `sample.tsv` 现在有了（从主工作树复制到本工作树，目录被 git 忽略，不入库），那 6 条不再跳过；新的 6 条是 DRAFT 图片测试读的 `D:\ida_scratch\draft31\` 下 6 个文件现在不在（1.1 时还在）。另外 3 条不变：`E3D_CORPUS_ROOTS` 未设 ×2、`D:\e3dio-fixtures\phase3\spamap-4-20\ams8000_0001` 不在 |
+| 核出并已处理：保温选件链 | `9dbaa87` 把 `insulation_type_branch`、`select_range_child`、`selected_insulation_component` 里的 `element_type()?` 改成了 `noun_name()`，成员的记录读不出时不再报错，而是被当成「不是 `TEXT` 的成员」，`IPARAM 1` 答成 0。这与 `iparam` 文档写的约定相反，也不是「`DbElement` 一侧语义不变」。先落失败的测试 `f617773`，修复 `64738d8` |
+| 核出并已处理：下游兼容 | `9dbaa87` 给 `DbElementParamEnv` 加的生命周期参数对下游是破坏性改动：e3d-model `main` 3 处、gen-model `refactor` 6 处（结构体字段与返回类型）编译不过。「下游检查」四行没有查过这个名字。`d11c9d8`：带生命周期的结构体改名 `DesignHostParamEnv<'d>`，`DbElementParamEnv` 留作它 `'static` 的别名，`tests/param_env_source_compat.rs` 钉住下游的四种写法。e3d-model 在 `vendor` 下的三个检出以 paths 覆盖指向本工作树，`cargo check --offline --locked` 通过。用户对这一项的确认：2026-11-29 问过，收到的是无人值守的自动回复，按推荐项做的，**待用户本人确认** |
+| 核出、未处理：`POD` 在状态宿主下 | 状态宿主只读一本库。管的目录件在目录库里时，`LSTU` 那条链在第一跳就出了状态，`ATTRIB POD` 按 `main` 的口径答顶替值（管件 0，支撑件是离开点口径）并留一笔 `pipe_outside_diameter_miss()`。`BranchGeometry` 不看这一笔。合并前 `POD` 不认识，这种公式是 `Unevaluable`；合并后可能带着顶替值算出一个 P 点。P 点公式是否引用 `POD` / `RPRO PLOD` 还没有在 Corpus 上普查。同一个限制对 `IPARAM`（`ISPE` 非空）与 `APAR` / `OPAR` 取目录件 `PARA` 也在，那两处是答不上，不是顶替值。状态宿主这几条路径的现状由 `f74f4dc` 的三条测试钉住 |
+| 其他提交 | `b641fe8` 把 PBOR 那条 CHANGELOG 从 0.5.0 一节挪到 Unreleased；`4dfb5a5` 清掉本期文件里的两条 clippy 警告（合并后 64 条，上限 63，现在 62） |
+| 没有做 | 真 E3D 的三段门禁；1.3 检查点；`ams7999_0001` 重钉（「ams7999_0001 钉板」一节钉下的 `F5EFB619…` 已不在；装机文件现在是 61 270 016 B、`3C5A8BFA…`，2026-11-23 写过）；`spamap-4-20\ams8000_0001` 的恢复；`tools/mission/sample-freeze.json` 没有重录，`check-samples.ps1` 没有跑（样本来源要先按计划的 Q3 定）；计划 P3.4 的台账校正（3.2、5.8、6.6 补勾，3.3、3.5）；没有推送 |
+
 ### 基线数字（1.1）
 
 | 项 | 值 |
