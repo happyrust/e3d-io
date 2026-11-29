@@ -1,6 +1,6 @@
 # 计划：写路径现状审核与下一步开发
 
-状态：**评审通过**（2026-11-29 17:40，Plannotator 门 `approved`，无批注 → Q1–Q5、Q7 全按推荐项；Q6 待用户回答；Q7 的推送在执行前再向用户确认一次）→ P0 完成（P0.4 留到 E3D 时段，§5）；P3.1、P3.3 已做；P1 未开始
+状态：**评审通过**（2026-11-29 17:40，Plannotator 门 `approved`，无批注 → Q1–Q5、Q7 全按推荐项；Q6 待用户回答；Q7 的推送在执行前再向用户确认一次）→ P0 完成（P0.4 留到 E3D 时段，§5）；P1.1、P1.2、P1.4 完成，P1.3 待 E3D 时段与 `l3_suite.exe`；P3.1、P3.3 已做
 日期：2026-11-29
 分支 / worktree：`main` @ `D:\work\plant-code\old\vendor\e3d-io`，HEAD `19283af`，工作区有未提交改动（§1.2 F3）；`write-path` @ `14ce4b5`，没有 worktree（`e3d-io-write` 已于 11-19 清理）；`wip/worktree-archive-20261119/write` @ `c3f34ca`。`Cargo.toml` 0.5.0。
 依据：`main` 上 `.kiro/specs/` 的 `write-path-phase-3`、`write-path-commit-parity`、`write-path-uda-set-merge` 三份 tasks.md；`write-path` 上的 `.kiro/specs/write-path-phase-4-branch-spamap/tasks.md`；`docs/plans/2026-10-07-write-path-phase-3-closeout-and-next-plan.md`；gen-model 仓库的 `docs/plans/2026-11-08-gpwl-gpset-group-nodes.md`；本次审核的检查（§1.3）。
@@ -137,6 +137,7 @@ P1.1 不依赖 P0。P1.2 在 P0.5 与 P1.1 之后。`main` 的推送在 P1.2 之
 - **Q5 发版。** A（推荐）P0、P1.2 之后发 0.6.0：Unreleased 里有新增接口；B 不发版，只推送。
 - **Q6 `vendor\e3d-studio` 的去向（F10）。** 需要用户回答。如果它没有远端又被清掉了，要另议。
 - **Q7 推送（需用户）。** A（推荐）现在就推 `write-path` 与存档分支，`main` 等 P0、P1.2 之后；B 全部等 P1.2 之后一起推；C 暂不推送。
+- **Q8 回归用哪个 cargo（2026-11-29 执行中新增）。** `D:\Rust\.cargo\bin\cargo.exe`（huacnlee/cargo 0.103.0-1，2026-11-16）跑 `cargo doc` 会在可执行目标上卡住，工具链自带的 cargo 不会，见 `docs/evidence/2026-11-29-baseline-restore.md`。A（推荐）`regression.ps1` 不改，跑回归时把工具链的 `bin` 目录放在 PATH 最前面；B 改 `regression.ps1`，让它直接用 rustup 工具链里的 cargo；C 由用户换掉或升级 `D:\Rust\.cargo\bin\cargo.exe`。
 
 ## 4. 不做
 
@@ -160,3 +161,7 @@ P1.1 不依赖 P0。P1.2 在 P0.5 与 P1.1 之后。`main` 的推送在 P1.2 之
 - 2026-11-29 **P3.1 完成。** `git worktree add ..\e3d-io-write write-path`，工作树在 `14ce4b5`，干净。动手前在这个提交上跑了 `spamap_branch_geometry_props`：11 过 / 0 败。
 - 2026-11-29 **P3.3 完成。** `write-path` 上两笔：`ee215f1` 先落失败的回归测试，在 `14ce4b5` 的实现上失败（点 `13244/51050` 返回了 `bore_mm` 为 0.0 的整个 P 点）；`e49f6e3` 是修复。都原样取自 `c3f34ca`，没有取其中的 `tasks.md` 和 `ib_tmp.txt`。验证：回归测试由失败变为通过；`spamap_branch_geometry_props` 12 过；相邻的 `geometry_real` 7、`codec_real` 4、`design_host_real` 5、`check_props` 5、`check_cli` 6，与修复前相同；`cargo test --lib spatial::branch` 40 过。同类写法两处没动，还没有失败用例：`geometry.rs` 590 行的点号、`codec.rs` 348 行的 noun。日志在备份目录 `logs\demo-0*.log`，决策日志在工作树的 `.audit\phase4-pickup.tsv`（已写进 `.git/info/exclude`，不入库）。
 - 2026-11-29 构建目录的观察：`main` 工作区和 `e3d-io-write` 的测试产物都落在 `D:\Rust\.cargo\targets\e3d-io-4cdf8b52` 下。两边同时构建会不会互相等锁没有试过；P3.2 起在工作树里构建时设单独的 `CARGO_TARGET_DIR`。
+- 2026-11-29 **P1.1、P1.4 完成。** `D:\e3dio-fixtures\phase3` 已恢复，四个样本加 `MANIFEST.tsv`，哈希见 `docs/evidence/2026-11-29-baseline-restore.md`；压缩副本在备份目录。另外恢复了 `D:\work\plant-code\plant-io\test-file` 的两个夹具，取自 `pdms-io-fork.bundle`。这一项计划里没有列，是第一次回归跳过 43 条时查出来的：原来的 `plant-io` 检出已经不在，34 处测试因此跳过。
+- 2026-11-29 **P1.2 完成。** 第三次运行 `offline_passed`（`8c3cf6c`，存档 `D:\e3dio-regression\20261129-192007-b95895a7`）：tests 916 过 / 0 败 / 35 忽略，跳过 9；clippy 62；doc 24；q13、q14、q15 离线自检通过；AMS、TES、golden 前后不变；没有重录金样。为此在 `main` 上提交了两笔：`4cd6dd0` 把 `a_moved_ftub_reads_as_a_500mm_change_in_pos` 的选择条件收紧到 FTUBE（10-24 之后样本里又有别的「up 500mm」会话，测试取错了会话）；`8c3cf6c` 修掉 11 月新增的 5 条文档链接警告（29 条降到 24 条，上限 26）。三次运行的经过和原因都在证据文档里。
+- 2026-11-29 回归用的 cargo：`D:\Rust\.cargo\bin\cargo.exe` 跑 `cargo doc` 会在可执行目标上卡住，第二次运行卡了 14 分钟，按进程号结束的是我自己启动的那个进程。第三次运行改用工具链自带的 cargo，脚本没有改。见 Q8。
+- 2026-11-29 **P1.3 做不了。** `l3_suite.exe` 在三个预期位置都不存在，要先从 gen-model 编出来，还要一个 E3D 时段。
