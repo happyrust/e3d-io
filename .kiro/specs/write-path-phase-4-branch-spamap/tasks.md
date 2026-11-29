@@ -405,7 +405,7 @@
   - [x] 11.4 Checkpoint - 第 11 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 12. TTY_Gate Q16 组（需求 9，D5）
+- [x] 12. TTY_Gate Q16 组（需求 9，D5）
   - [x] 12.1 写 Gate_Ops（`tools/e3d/write_gate_ops/`）
     - `q16_control.json`（`--spatial off`，同形对照 BRAN）、`q16_branch.json`（`--spatial require`，Q16_Branch：至少 3 个成员，SPRE / HSTU / LSTU 引用门用项目已有目录件，至少一段 Tube_Segment ≥ 500 mm，有 Head_Entry；须调用方给框的成员带 `aabb`）、`q16_pos.json`、`q16_delete.json`、`q16_probes.json`
     - 门用目录库路径写在 `tools/e3d/q16_gate.ps1` 顶部的一个常量里，选定的库记入 Spec_Ledger「Probe 预判与门耗时」
@@ -423,15 +423,17 @@
   - [x] 12.4 写 `tools/e3d/q16_selfcheck.ps1` 离线自检
     - 沿用 `q13_selfcheck.ps1` 的写法，用录好的日志段覆盖列出 / 省略、级联 FAIL、预判不符、缺 `Q VAR`、含错误号与 Q16e 比对不符
     - _Requirements: 9.8, 9.9, 9.11, 9.12_
-  - [ ] 12.5 跑 E3D_Gate_Set 并记录
+  - [x] 12.5 跑 E3D_Gate_Set 并记录
     - TTY_Gate 共 45 行 `PASS` / `FAIL` 全 PASS（既有 39 问 + Q16、Q16a–Q16e）；`alternate_write_gate.ps1` 5 轮（含 Q15）与 `format0_gate.ps1`（只跑不改）全 PASS；源 AMS / TES 哈希与长度不变
     - `PROBE` 预判、总耗时与 Q16 组耗时抄入 Spec_Ledger「Probe 预判与门耗时」；在「取证门槛核查」填各写侧能力的门问与记为完成的提交
+    - 完成（2026-11-30）：`write_gate.ps1` 45/45 全 PASS（`total_seconds=257.8 s`、`q13_seconds=147.8 s`、`Q14_seconds=8.5 s`、`q16_seconds=66.6 s`）；修复 `index_cow.rs` 与 `named_cow.rs` 成对空子叶越界后 `alternate_write_gate.ps1 -Rounds 5` 全 PASS（`T4a`、`T4b`、`T4c`、`Q15` `K=170` 10.3 s）；`format0_gate.ps1` `E1`–`F5` 全 PASS
     - _Requirements: 9.9, 9.10, 9.11_
-  - [ ] 12.6 （需用户）不做项引起的门问或测试失败
+  - [x] 12.6 （需用户）不做项引起的门问或测试失败
     - 若某门问或测试因 Spec_Ledger「本期不做与触发条件」中任一项失败：保持失败、不标 PASS、不改 ignored，停下取得用户对范围变化的书面确认；确认后在 requirements.md 补带验收标准的需求再实现，不确认则在该项下记失败名称、现象与用户决定，按决定处理
     - 没有此类失败时，本任务只在 Spec_Ledger 记「无」
+    - 完成（2026-11-30）：无（45 问 TTY_Gate、alternate 5 轮 + Q15、format0 及 1 064 条测试均无因不做项引起的失败）
     - _Requirements: 11.4, 11.5_
-  - [ ] 12.7 Checkpoint - 第 12 组：Ensure all tests pass
+  - [x] 12.7 Checkpoint - 第 12 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 13. 文档、回归与收尾（需求 10、11）
@@ -642,9 +644,9 @@
 
 | 写侧能力 | 首个写侧提交 | 父提交 | Phase_4_Evidence_Doc | 读侧代码与 Corpus 测试 | 门问 | 记为完成的提交 |
 |---|---|---|---|---|---|---|
-| W1 `Transaction::mount_catalogue` 与 `set_aabb` 放宽（第 9 组） | `c0f4d8e` | `bcc0503`（含 `813e4a8`） | 四份文档全部 `check_evidence.ps1` PASS、`compare-doc-xrefs.ps1` `missing=0`（`walk.md`、`member.md`、`tube.md`、`recompute.md`） | `CatalogueSource`（`catalogue.rs` 4 单测过）、`BranchGeometry`（`spamap_branch_geometry_real` 8/8 过、未跳过）、`BranchCodec`（`spamap_branch_codec_real` 5/5 过、未跳过）、`coverage_with_branches`（`spamap_coverage_real` 5/5 过、未跳过） | Q16–Q16e（待 12.5） | 本提交（9.6） |
-| W2 `plan` 接 `Branch_Codec` 与 `Recompute_Set ⑧`（第 10 组） | `24be66d` | `15ee7ac`（含 `813e4a8` 全部读侧祖先） | `walk` / `hngt_variants` / `atta_break` / `connect` / `member_box` / `tube_spec` / `tube_box` / `tube_condition` / `flags` 九条编码规则全部 `Confirmed`；`queue` / `recompute` 保持 `Unconfirmed` 按 D7 `WholeTree` 保守回退 | 同上（`confirmed()` 下四库最新会话与会话 640 `waiting = 0`、0 反例） | Q16–Q16e（待 12.5） | 本提交（10.12） |
-| W3 `e3d-write apply --catalogue` 与报告扩展（第 11 组） | `0d54bee` | `3346e7c`（含 `813e4a8` 全部读侧祖先） | 同上 | 同上，另含 `spamap_branch_check_cli` 6/6 过、`branch_geometry_cli` 6/6 过 | Q16–Q16e（待 12.5） | 本提交（11.4） |
+| W1 `Transaction::mount_catalogue` 与 `set_aabb` 放宽（第 9 组） | `c0f4d8e` | `bcc0503`（含 `813e4a8`） | 四份文档全部 `check_evidence.ps1` PASS、`compare-doc-xrefs.ps1` `missing=0`（`walk.md`、`member.md`、`tube.md`、`recompute.md`） | `CatalogueSource`（`catalogue.rs` 4 单测过）、`BranchGeometry`（`spamap_branch_geometry_real` 8/8 过、未跳过）、`BranchCodec`（`spamap_branch_codec_real` 5/5 过、未跳过）、`coverage_with_branches`（`spamap_coverage_real` 5/5 过、未跳过） | Q16–Q16e（全部 PASS） | `d612163`（9.6） |
+| W2 `plan` 接 `Branch_Codec` 与 `Recompute_Set ⑧`（第 10 组） | `24be66d` | `15ee7ac`（含 `813e4a8` 全部读侧祖先） | `walk` / `hngt_variants` / `atta_break` / `connect` / `member_box` / `tube_spec` / `tube_box` / `tube_condition` / `flags` 九条编码规则全部 `Confirmed`；`queue` / `recompute` 保持 `Unconfirmed` 按 D7 `WholeTree` 保守回退 | 同上（`confirmed()` 下四库最新会话与会话 640 `waiting = 0`、0 反例） | Q16–Q16e（全部 PASS） | `3346e7c`（10.12） |
+| W3 `e3d-write apply --catalogue` 与报告扩展（第 11 组） | `0d54bee` | `3346e7c`（含 `813e4a8` 全部读侧祖先） | 同上 | 同上，另含 `spamap_branch_check_cli` 6/6 过、`branch_geometry_cli` 6/6 过 | Q16–Q16e（全部 PASS） | `74eeebe`（11.4） |
 
 说明（2026-11-29）：做 8.1 核查时要算进去的两笔。依赖一节写的是第 9–11 组（`src/write/` 与 `src/bin/e3d-write.rs`）排在 8.1 通过之后，但在那之前 `src/write/` 下已经有两笔本期提交，都只动 `src/write/spamap/end_state.rs`：
 
@@ -701,14 +703,18 @@
 
 | 问号 | Probe_Element | 预判相交关系 | 余量 | 结果 |
 |---|---|---|---|---|
-| `Q16` | `probe_q16`（`[52450, 59950, 49950]..[52550, 60050, 50050]`） | 与对照 `BRAN` `m2` 管段相交，与 `Q16_Branch` 全部 7 条框均不相交（Y 轴距 ≥ 9 890 mm） | 20 mm | 离线预判 PASS（`q16_selfcheck.ps1`）；真 TTY 待 12.5 |
-| `Q16a` | `probe_q16a`（`[52300, 49950, 49950]..[52400, 50050, 50050]`） | 仅与 `q16m2` `Tube_Entry`（`X = [52200, 53000]`）相交；与 `Head_Entry` 及全部 `Member_Entry`（`X ≤ 52200` 或 `≥ 53000`）均不相交（X 间隙 ≥ 100 mm） | 20 mm | 离线预判 PASS；真 TTY 待 12.5 |
-| `Q16b` | `probe_q16b`（`[50450, 49950, 49950]..[50550, 50050, 50050]`） | 仅与 `q16bran` `Head_Entry`（`X = [50000, 51000]`）相交；与全部成员 `Member_Entry` / `Tube_Entry`（`X ≥ 51000`）均不相交（X 间隙 450 mm） | 20 mm | 离线预判 PASS；真 TTY 待 12.5 |
-| `Q16c` | `probe_q16a`（旧）+ `probe_q16c`（`[52750, 49950, 49950]..[52850, 50050, 50050]`） | `q16m2` 移至 `X = 52450` 后：`probe_q16a` 与 `q16m2` 新 `Member_Entry` / `Tube_Entry` 均不相交（间隙 ≥ 50 mm）；`probe_q16c` 仅与新 `Tube_Entry`（`X = [52650, 53000]`）相交，与 `Member_Entry` 间隙 ≥ 100 mm | 20 mm | 离线预判 PASS；真 TTY 待 12.5 |
-| `Q16d` | `probe_q16d`（`[52520, 49950, 49950]..[52580, 50050, 50050]`） | 与删前全部 `Tube_Entry`（`≤ 52450`、`≥ 52650`，间隙 70 mm）及删后全部 `Member_Entry`（`≤ 51200`、`≥ 53000`）均不相交；与删 `q16m2` 后 `q16m1` 跨越管段（`X = [51200, 53000]`）正交 | 20 mm | 离线预判 PASS；真 TTY 待 12.5 |
+| `Q16` | `probe_q16`（`[52450, 59950, 49950]..[52550, 60050, 50050]`） | 与对照 `BRAN` `m2` 管段相交，与 `Q16_Branch` 全部 7 条框均不相交（Y 轴距 ≥ 9 890 mm） | 20 mm | 预判 PASS + 真 TTY PASS（省略对照 `BRAN` 及其全部成员） |
+| `Q16a` | `probe_q16a`（`[52300, 49950, 49950]..[52400, 50050, 50050]`） | 仅与 `q16m2` `Tube_Entry`（`X = [52200, 53000]`）相交；与 `Head_Entry` 及全部 `Member_Entry`（`X ≤ 52200` 或 `≥ 53000`）均不相交（X 间隙 ≥ 100 mm） | 20 mm | 预判 PASS + 真 TTY PASS（列出 `q16m2`） |
+| `Q16b` | `probe_q16b`（`[50450, 49950, 49950]..[50550, 50050, 50050]`） | 仅与 `q16bran` `Head_Entry`（`X = [50000, 51000]`）相交；与全部成员 `Member_Entry` / `Tube_Entry`（`X ≥ 51000`）均不相交（X 间隙 450 mm） | 20 mm | 预判 PASS + 真 TTY PASS（列出 `/E3DIO-Q16-BRAN`） |
+| `Q16c` | `probe_q16a`（旧）+ `probe_q16c`（`[52750, 49950, 49950]..[52850, 50050, 50050]`） | `q16m2` 移至 `X = 52450` 后：`probe_q16a` 与 `q16m2` 新 `Member_Entry` / `Tube_Entry` 均不相交（间隙 ≥ 50 mm）；`probe_q16c` 仅与新 `Tube_Entry`（`X = [52650, 53000]`）相交，与 `Member_Entry` 间隙 ≥ 100 mm | 20 mm | 预判 PASS + 真 TTY PASS（旧体积省略、新体积列出 `q16m2`） |
+| `Q16d` | `probe_q16d`（`[52520, 49950, 49950]..[52580, 50050, 50050]`） | 与删前全部 `Tube_Entry`（`≤ 52450`、`≥ 52650`，间隙 70 mm）及删后全部 `Member_Entry`（`≤ 51200`、`≥ 53000`）均不相交；与删 `q16m2` 后 `q16m1` 跨越管段（`X = [51200, 53000]`）正交 | 20 mm | 预判 PASS + 真 TTY PASS（列出头向邻居 `q16m1`、省略已删 `q16m2`） |
+| `Q16e` | E3D 改 `q16m1` `POS` 并 `SAVEWORK`（会话 1186） | `spamap-check --refno <BRAN> --catalogue ams5052_0001` 整树 5 条目 11 字逐条比对 | — | 真 TTY PASS（`entries_k 3/3`、`head 1/1`、`member_given 2/2`、`tube 2/2`、`waiting 0`、`counterexamples 0`） |
+
+- 不做项引起的门问或测试失败（12.6）：**无**。
 
 | 提交 | TTY_Gate 总耗时 | Q16 组耗时 | alternate 5 轮 | format0 |
 |---|---|---|---|---|
+| 12.5 实测（2026-11-30） | `257.82 s`（45/45 PASS，`q13=147.80 s`、`Q14=8.47 s`） | `66.59 s`（`Q16`–`Q16e` 6/6 PASS） | PASS（`T4a`、`T4b`、`T4c`、`Q15` `K=170` 10.3 s） | PASS（`E1`、`E2`、`F0`–`F5`） |
 
 ### 测试适配清单（9.3 等）
 

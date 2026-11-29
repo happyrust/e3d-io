@@ -4,7 +4,7 @@ $qclock = [Diagnostics.Stopwatch]::StartNew()
 $qr = @{}
 $qids = @{}
 [IO.File]::WriteAllText((Join-Path $logDir 'q13-probes.jsonl'), '')
-$descriptor = 'D:\Rust\target\debug\e3d-descriptor.exe'
+$descriptor = Join-Path $targetDir 'debug\e3d-descriptor.exe'
 $qschema = Join-Path $crate 'schema\e3d31'
 function Get-Q13Frame([string]$ref, [int]$session = 0) {
     $args13 = @('world-frame','--db',$copyDb,'--refno',$ref,'--schema',$qschema,'--rules','confirmed')

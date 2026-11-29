@@ -2417,6 +2417,7 @@ impl SpamapCheck<'_> {
         use e3d_io::spatial::check::{
             check, check_coverage, check_coverage_with_branches, check_with_branches, Authors,
         };
+        use e3d_io::spatial::SpatialState;
         let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
         let mut view = DbView::open_at(path, at).map_err(|e| format!("open: {e}"))?;
         let sesno = view.selected_session();
@@ -2430,12 +2431,36 @@ impl SpamapCheck<'_> {
             TemplateProvider::open(self.desvir, Some(DESIGN_TEMPLATE_TYPE)).map_err(|e| format!("templates: {e}"))?;
         let state = e3d_io::spatial::state::ReadState::open(path, sesno, attlib, templates)
             .map_err(|e| format!("open the element state: {e}"))?;
-        let entries: Vec<SpamapEntry> = match self.only {
-            Some(refno) => table.for_refno(refno).copied().collect(),
+        let target_refs: Option<Vec<RefNo>> = self.only.map(|refno| {
+            let mut refs = vec![refno];
+            if state
+                .noun(refno)
+                .is_some_and(e3d_io::spatial::rules::records_its_members)
+            {
+                if let Some(members) = state.members(refno) {
+                    refs.extend(members);
+                }
+            }
+            refs
+        });
+        let entries: Vec<SpamapEntry> = match &target_refs {
+            Some(refs) => {
+                let mut collected = Vec::new();
+                for &r in refs {
+                    collected.extend(table.for_refno(r).copied());
+                }
+                collected.sort_unstable();
+                collected
+            }
             None => table.entries().to_vec(),
         };
         let database = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let authored = |refno: RefNo| authors.e3d_wrote(&state, refno);
+        let authored = |refno: RefNo| {
+            authors.e3d_wrote(&state, refno)
+                || target_refs
+                    .as_ref()
+                    .is_some_and(|refs| refs.contains(&refno))
+        };
         let excluded = |refno: RefNo| self.exclusions.iter().any(|(db, excluded, _)| *db == database && *excluded == refno);
         let codec = e3d_io::spatial::codec::SpamapCodec::new(self.rules);
         let composer = e3d_io::spatial::aabb::ChainComposer::new(self.rules);
@@ -2447,8 +2472,8 @@ impl SpamapCheck<'_> {
             Some(branch) => check_with_branches(&entries, &state, &codec, &built_in, branch, &authored, &excluded),
             None => check(&entries, &state, &codec, &built_in, &authored, &excluded),
         };
-        let elements: Vec<RefNo> = match self.only {
-            Some(refno) => vec![refno],
+        let elements: Vec<RefNo> = match &target_refs {
+            Some(refs) => refs.clone(),
             None => {
                 let mut engine = ReadOnlyEngine::open_at(path, sesno).map_err(|e| format!("open the engine: {e}"))?;
                 let scan = engine.scan_elements(ScanTier::Header).map_err(|e| format!("walk the refno index: {e}"))?;

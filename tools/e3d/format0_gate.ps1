@@ -213,6 +213,7 @@ Set-Content -Path $wrapper -Encoding ASCII -Value @(
     'QUIT')
 $driverEnv = [ordered]@{
     L3_E3D_PROJECTS_DIR    = $Scratch
+    L3_E3D_PROJECT_NAME    = $leaf
     L3_E3D_PROJECT_EVAR    = (Join-Path $copy $evars)
     L3_E3D_PROJECT         = $ProjectCode
     L3_E3D_LOGIN           = $Login

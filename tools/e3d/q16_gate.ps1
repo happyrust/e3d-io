@@ -11,6 +11,9 @@ $q16Ids = @{}
 $q16BranchReportOk = $false
 [IO.File]::WriteAllText((Join-Path $logDir 'q16-probes.jsonl'), '')
 $q16Schema = Join-Path $crate 'schema\e3d31'
+if (-not $descriptor -or -not (Test-Path $descriptor)) {
+    $descriptor = Join-Path $targetDir 'debug\e3d-descriptor.exe'
+}
 
 function Get-Q16Frame([string]$ref, [int]$session = 0) {
     $args16 = @('world-frame', '--db', $copyDb, '--refno', $ref, '--schema', $q16Schema, '--rules', 'confirmed')
