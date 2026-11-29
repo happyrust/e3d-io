@@ -47,7 +47,7 @@ pub fn pick() -> CandidatePick {
         branch_tube_box: Some(tube_box_by_the_two_routines),
         branch_tube_condition: Some(segment_holds_by_the_conjunction),
         branch_connect: Some(connects_by_limpoks_quantities),
-        branch_atta_break: Some(atta_breaks_by_its_spkbrk),
+        branch_atta_break: Some(super::rules::atta_breaks_by_its_spkbrk),
         branch_flags: Some(flags_by_the_three_bits),
         branch_hngt_variants: Some(super::rules::hngt_attributes_by_owner_noun),
     }
@@ -676,25 +676,9 @@ pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> 
     )
 }
 
-// --- spamap.branch.atta_break -------------------------------------------------------
+// --- spamap.branch.atta_break (confirmed in rules.rs) ------------------------------
 
-/// `dbgenlib/SPKBRK` @ `0x53A0DB8` (`spamap.branch.atta_break`): under the
-/// default session break mode (`-1` or `0`), an `ATTA` is a break point iff its
-/// own `SPKBRK` (167983192) is truthy.
-pub fn atta_breaks_by_its_spkbrk(
-    atta: RefNo,
-    state: &dyn SpatialState,
-) -> Result<Option<bool>, UndecodableAttr> {
-    if state.noun(atta) != Some(db1_hash("ATTA")) {
-        return Ok(None);
-    }
-    Ok(match state.attr(atta, db1_hash("SPKBRK"))? {
-        Some(DescriptorValue::Bool(flag)) => Some(flag),
-        Some(DescriptorValue::Word { raw, .. }) => Some(raw != 0),
-        Some(DescriptorValue::Int(value)) => Some(value != 0),
-        _ => Some(false),
-    })
-}
+pub use super::rules::atta_breaks_by_its_spkbrk;
 
 // --- spamap.branch.flags ------------------------------------------------------------
 

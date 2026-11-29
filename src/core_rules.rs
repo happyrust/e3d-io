@@ -422,13 +422,7 @@ pub const RULES: &[Rule] = &[
         id: RuleId::SpamapBranchAttaBreak,
         name: "spamap.branch.atta_break",
         governs: "the ATTA break condition, and what a non-break ATTA does to the previous point",
-        status: unconfirmed(
-            "the ATTA break test as the atta_break section reads it, and the effect of a non-break ATTA on the previous \
-             point, hold for every tree; one term is a session-level Core_IDB global, so Corpus can only corroborate it \
-             indirectly",
-            "every Branch_Member carrying an ATTA, and the previous point of the segment that follows it",
-            "docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.atta_break",
-        ),
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.atta_break"),
     },
     Rule {
         id: RuleId::SpamapBranchFlags,
@@ -1041,7 +1035,18 @@ pub enum BranchConnect {}
 
 /// `spamap.branch.atta_break`: the ATTA break condition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BranchAttaBreak {}
+pub enum BranchAttaBreak {
+    /// [`crate::spatial::rules::atta_breaks_by_its_spkbrk`].
+    BySpkbrk,
+}
+
+impl Implementation<candidate::BranchAttaBreak> for BranchAttaBreak {
+    fn function(&self) -> candidate::BranchAttaBreak {
+        match self {
+            BranchAttaBreak::BySpkbrk => crate::spatial::rules::atta_breaks_by_its_spkbrk,
+        }
+    }
+}
 
 /// `spamap.branch.flags`: the source of each Spatial_Flags bit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1085,7 +1090,6 @@ branch_candidate_impl!(BranchTubeSpec, candidate::BranchTubeSpec);
 branch_candidate_impl!(BranchTubeBox, candidate::BranchTubeBox);
 branch_candidate_impl!(BranchTubeCondition, candidate::BranchTubeCondition);
 branch_candidate_impl!(BranchConnect, candidate::BranchConnect);
-branch_candidate_impl!(BranchAttaBreak, candidate::BranchAttaBreak);
 branch_candidate_impl!(BranchFlags, candidate::BranchFlags);
 
 /// `spamap.branch.recompute`: which change recomputes which entry kind.
@@ -1180,7 +1184,7 @@ const CONFIRMED: RuleSet = RuleSet {
     branch_tube_box: Slot::Pending,
     branch_tube_condition: Slot::Pending,
     branch_connect: Slot::Pending,
-    branch_atta_break: Slot::Pending,
+    branch_atta_break: Slot::Confirmed(BranchAttaBreak::BySpkbrk),
     branch_flags: Slot::Pending,
     branch_hngt_variants: Slot::Confirmed(BranchHngtVariants::ByOwnerNoun),
     branch_queue: Slot::Pending,

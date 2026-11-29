@@ -237,7 +237,7 @@
 
 ### `spamap.branch.atta_break`
 
-- 状态：源码已读完。ATTA 断点判定的每个比较量（名称与 hash、运算符、阈值、且 / 或）与非断点 ATTA 对「上一点」的影响都可下结论；最终坐实 / 未坐实待 6.7 Corpus 核对回填（需求 1 第 13 条）。判定含一项不存于库内的会话级模式（Core_IDB 全局 `dword_6BCA6A0`），Corpus 只能间接核对，所作假设见本节末。
+- 状态：坐实（`dbgenlib/SPKBRK` @ `0x53A0DB8`、`IQGSPB` @ `0x55BD7E4`、`MPBXBR` @ `0x102FC293` `pseudocode.n` = 84–90、138–224；默认会话模式下由 ATTA 自身 `SPKBRK` 167983192 布尔属性决定，Corpus 可达 ATTA 最新会话 1 089 / 1 089、会话 640 43 / 43，0 反例）。ATTA 断点判定的每个比较量（名称与 hash、运算符、阈值、且 / 或）与非断点 ATTA 对「上一点」的影响均已坐实。
 - 例程：Core3D_IDB 的 `SPKBRK` @ `0x108E98FA` 是 6 字节导入跳板（`jmp ds:__imp_SPKBRK`，导入槽 `0x10AE77FC`，模块 core）；实现为 Core_IDB 导出的 `SPKBRK`（MTRENT 串 `dbgenlib/SPKBRK`，导出序号 0x4B10）@ `0x53A0DB8`，范围 `0x53A0DB8`–`0x53A0E73`。它调 `IQGSPB` @ `0x55BD7E4` 读模式全局 `dword_6BCA6A0` @ `0x6BCA6A0`，调 `DGETL` @ `0x5AB0390`（内部经 `sub_5AC8B60` @ `0x5AC8B60`）读属性，调 `DCLERR` @ `0x5AAF9B0`（经 `sub_5ABC1D0` @ `0x5ABC1D0` 调 `sub_5AEDE80` @ `0x5AEDE80`）清 DB 错误码。模式全局的唯一写者是 Core_IDB 导出的 `IGSPBK` @ `0x55F5C5C`。SPAMAP 中的调用点有两处：`MPBXBR`（`sub_102FC293`）n = 89（指令 @ `0x102FC47D`）与队列模式的 `MBXPAR`（`sub_102FE99B`）n = 71（指令 @ `0x102FEBAF`）。Core3D 的 `SPKBRK` 跳板共 15 处调用，其余 13 处在 MPBXBR、MBXPAR 以外的例程里（本轮复现命令第 10 条列出），本节不展开。
 - 行号对应：任务所列 MPBXBR n = 85–91 出自第三期文档，本轮 `pseudo.ps1` 对应 n = 84–90（整体前移 1 行）。下文 MPBXBR、MBXCOM、MBXPAR、PARRIV、PLEAVE、POFLG、ATTABK、GATWPO 的行号为本轮 Core3D_IDB 的 `pseudocode.n`，`SPKBRK`、`IQGSPB`、`DGETL`、`DCLERR`、`IGSPBK`、`ATTOPE` 等为 Core_IDB 各函数的 `pseudocode.n`。
 

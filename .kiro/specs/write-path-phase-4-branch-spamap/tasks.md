@@ -261,7 +261,7 @@
     - _Requirements: 1.8, 1.14_
   - [x] 7.2 坐实 `spamap.branch.hngt_variants`
     - _Requirements: 1.7, 1.14_
-  - [ ] 7.3 坐实 `spamap.branch.atta_break`
+  - [x] 7.3 坐实 `spamap.branch.atta_break`
     - _Requirements: 1.5, 1.14_
   - [ ] 7.4 坐实 `spamap.branch.connect`
     - _Requirements: 1.4, 1.14_

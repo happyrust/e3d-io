@@ -815,6 +815,24 @@ pub fn hngt_attributes_by_owner_noun(noun: u32) -> Option<super::branch::BranchA
     }
 }
 
+/// `dbgenlib/SPKBRK` @ `0x53A0DB8` (`docs/evidence/2026-11-04-spamap-branch-walk.md`,
+/// `spamap.branch.atta_break`): under the default session break mode (`-1` or
+/// `0`), an `ATTA` is a break point iff its own `SPKBRK` (167983192) is truthy.
+pub fn atta_breaks_by_its_spkbrk(
+    atta: RefNo,
+    state: &dyn SpatialState,
+) -> Result<Option<bool>, UndecodableAttr> {
+    if state.noun(atta) != Some(db1_hash("ATTA")) {
+        return Ok(None);
+    }
+    Ok(match state.attr(atta, db1_hash("SPKBRK"))? {
+        Some(DescriptorValue::Bool(flag)) => Some(flag),
+        Some(DescriptorValue::Word { raw, .. }) => Some(raw != 0),
+        Some(DescriptorValue::Int(value)) => Some(value != 0),
+        _ => Some(false),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
