@@ -385,12 +385,7 @@ pub const RULES: &[Rule] = &[
         id: RuleId::SpamapBranchTubeCondition,
         name: "spamap.branch.tube_condition",
         governs: "the full conjunction that makes a segment hold, and the head condition",
-        status: unconfirmed(
-            "the member segment's and the head segment's conjunctions as the tube_condition section reads them hold for \
-             every tree; the Corpus cross-check (6.7) is not filled in",
-            "every Branch_Member's k = 1 entry and every Branch_Owner's Head_Entry",
-            "docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.tube_condition",
-        ),
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.tube_condition"),
     },
     Rule {
         id: RuleId::SpamapBranchConnect,
@@ -1040,7 +1035,18 @@ impl Implementation<candidate::BranchTubeBox> for BranchTubeBox {
 
 /// `spamap.branch.tube_condition`: the conjunction that makes a segment hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BranchTubeCondition {}
+pub enum BranchTubeCondition {
+    /// [`crate::spatial::rules::segment_holds_by_the_conjunction`].
+    ByMpbxbrConjunction,
+}
+
+impl Implementation<candidate::BranchTubeCondition> for BranchTubeCondition {
+    fn function(&self) -> candidate::BranchTubeCondition {
+        match self {
+            BranchTubeCondition::ByMpbxbrConjunction => crate::spatial::rules::segment_holds_by_the_conjunction,
+        }
+    }
+}
 
 /// `spamap.branch.connect`: LIMPOK's test that two endpoints connect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1109,7 +1115,6 @@ macro_rules! branch_candidate_impl {
     };
 }
 
-branch_candidate_impl!(BranchTubeCondition, candidate::BranchTubeCondition);
 branch_candidate_impl!(BranchFlags, candidate::BranchFlags);
 
 /// `spamap.branch.recompute`: which change recomputes which entry kind.
@@ -1202,7 +1207,7 @@ const CONFIRMED: RuleSet = RuleSet {
     branch_member_box: Slot::Confirmed(BranchMemberBox::MbxcomOrPointBox),
     branch_tube_spec: Slot::Confirmed(BranchTubeSpec::ByMgtube),
     branch_tube_box: Slot::Confirmed(BranchTubeBox::ByMbxcy2AndMbxduc),
-    branch_tube_condition: Slot::Pending,
+    branch_tube_condition: Slot::Confirmed(BranchTubeCondition::ByMpbxbrConjunction),
     branch_connect: Slot::Confirmed(BranchConnect::ByLimpok),
     branch_atta_break: Slot::Confirmed(BranchAttaBreak::BySpkbrk),
     branch_flags: Slot::Pending,

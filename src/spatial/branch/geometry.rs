@@ -247,7 +247,11 @@ impl<'r> BranchGeometry<'r> {
         let partial = self.segments_partial(state, owner)?;
         let mut out = Vec::with_capacity(partial.len());
         for segment in partial {
-            out.push(segment.outcome?);
+            let tube = segment.outcome?;
+            if matches!(tube.holds, Err(super::SegmentFailure::NotTubeComponent)) {
+                self.catalogue_reach(state, tube.element)?;
+            }
+            out.push(tube);
         }
         Ok(out)
     }

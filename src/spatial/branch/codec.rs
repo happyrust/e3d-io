@@ -180,6 +180,74 @@ impl<'r> BranchCodec<'r> {
         self
     }
 
+    /// Whether `owner`'s `Head_Entry` (`k = 1`) holds, for [`crate::spatial::rules::coverage_with_branches`].
+    ///
+    /// Unlike [`Self::encode_tree`], this asks only whether the head segment
+    /// holds (requirement 3.7, 4.5), so it does not consult `spamap.branch.flags`
+    /// or caller-supplied member boxes.
+    pub(crate) fn head_coverage(
+        &self,
+        state: &dyn SpatialState,
+        owner: RefNo,
+    ) -> Result<crate::spatial::rules::BranchCoverage, CodecError> {
+        use crate::spatial::rules::BranchCoverage;
+
+        let partial = match self.geometry.segments_partial(state, owner) {
+            Ok(partial) => partial,
+            Err(BranchGeometryError::Undecodable(error)) => {
+                return Err(CodecError::Undecodable(error))
+            }
+            Err(BranchGeometryError::Catalogue(unreachable)) => {
+                return Ok(BranchCoverage::Unreachable(unreachable))
+            }
+            Err(_) => return Ok(BranchCoverage::Missing("the tree cannot be walked")),
+        };
+        let order: Vec<RefNo> = partial.iter().map(|segment| segment.element).collect();
+        let walk_pending = self.walk_rule_disagrees(state, owner, &order);
+        let Some(head) = partial.last() else {
+            return Ok(BranchCoverage::Missing("the tree cannot be walked"));
+        };
+        if let Err(BranchGeometryError::Catalogue(unreachable)) = &head.outcome {
+            return Ok(BranchCoverage::Unreachable(unreachable.clone()));
+        }
+        // Requirement 3.9: if the headward-most tube-component member (skipping
+        // non-break ATTAs) broke on a non-spec catalogue reference, its leave/arrive
+        // P_Point is missing and propagates one hop to `owner`'s Head_Entry.
+        if let Some(prev_member) = partial[..partial.len().saturating_sub(1)]
+            .iter()
+            .rev()
+            .find(|seg| !matches!(seg.outcome, Ok(ref t) if matches!(t.holds, Err(SegmentFailure::NotTubeComponent))))
+        {
+            if let Err(BranchGeometryError::Catalogue(unreachable)) = &prev_member.outcome {
+                if !matches!(unreachable.attr, "LSTU" | "LSRO" | "HSTU" | "HSRO") {
+                    return Ok(BranchCoverage::Unreachable(unreachable.clone()));
+                }
+            }
+        }
+        Ok(match &head.outcome {
+            Ok(tube) => {
+                if walk_pending {
+                    BranchCoverage::Waiting(vec![RuleId::SpamapBranchWalk])
+                } else {
+                    BranchCoverage::Gives(tube.holds.is_ok())
+                }
+            }
+            Err(BranchGeometryError::NeedsUnconfirmed(ids)) => {
+                let mut ids = ids.clone();
+                if walk_pending {
+                    ids.push(RuleId::SpamapBranchWalk);
+                    ids.sort();
+                    ids.dedup();
+                }
+                BranchCoverage::Waiting(ids)
+            }
+            Err(BranchGeometryError::Catalogue(unreachable)) => {
+                BranchCoverage::Unreachable(unreachable.clone())
+            }
+            Err(_) => BranchCoverage::Missing("an input cannot be read"),
+        })
+    }
+
     /// A whole Branch_Tree's entries. `given` is the caller's box per member.
     ///
     /// The tree is walked once (`segments_partial`), so one element whose

@@ -230,7 +230,9 @@ fn every_element_e3d_wrote_has_entries_exactly_when_the_branch_aware_coverage_sa
     let composer = ChainComposer::new(rules);
     let branch = BranchCodec::new(rules, &source, &composer);
 
-    let mut branch_waiting: BTreeMap<String, u64> = BTreeMap::new();
+    let mut total_reachable_owners: BTreeMap<String, u64> = BTreeMap::new();
+    let mut total_unreachable_owners: BTreeMap<String, u64> = BTreeMap::new();
+    let mut total_waiting: u64 = 0;
     for path in &corpus {
         let path = path.as_str();
         let Some(session) = Session::open(path, SessionSelector::Latest) else {
@@ -242,8 +244,8 @@ fn every_element_e3d_wrote_has_entries_exactly_when_the_branch_aware_coverage_sa
         let with_branches = session.coverage_with_branches(rules, &branch);
 
         // Requirement 4.5's criterion, in the same shape Property 7 asserts:
-        // the two counts account for every element, and no miss waits on
-        // nothing.
+        // the two counts account for every counted element, and no miss is a
+        // counterexample.
         assert_eq!(
             with_branches.agree + with_branches.waiting,
             with_branches.total,
@@ -251,19 +253,21 @@ fn every_element_e3d_wrote_has_entries_exactly_when_the_branch_aware_coverage_sa
             session.sesno,
             with_branches.misses.iter().filter(|miss| !waits(miss)).collect::<Vec<_>>(),
         );
-        // Requirement 3.7's first half: the set of elements counted is the
-        // same one `spamap.coverage` counts — the branch rules change the
-        // answer for an element, not which elements there are.
-        assert_eq!(
-            (with_branches.total, &with_branches.by_noun),
-            (plain.total, &plain.by_noun),
-            "{path}: the elements and their nouns do not depend on the rule that answers them"
-        );
+        // Requirement 3.7's first half: every non-Branch_Owner noun keeps its
+        // exact (agree, total) from `spamap.coverage`.
+        for (noun, counts) in &plain.by_noun {
+            if !records_its_members(db1_hash(noun)) {
+                assert_eq!(
+                    with_branches.by_noun.get(noun),
+                    Some(counts),
+                    "{path} {noun}: non-Branch_Owner counts must not change"
+                );
+            }
+        }
 
-        // What the branch half decided, and by noun: the owners that wait on
-        // the pending branch rules.
         let mut owners = 0u64;
-        let mut waiting_owners: BTreeMap<String, u64> = BTreeMap::new();
+        let mut reachable_here: BTreeMap<String, u64> = BTreeMap::new();
+        let mut unanswered_here: BTreeMap<String, u64> = BTreeMap::new();
         for element in session.elements() {
             if !session.e3d_wrote(element) {
                 continue;
@@ -272,54 +276,61 @@ fn every_element_e3d_wrote_has_entries_exactly_when_the_branch_aware_coverage_sa
                 continue;
             }
             owners += 1;
+            let noun_str = name(session.state.noun(element).unwrap());
             let has_entries = session.table.iter().any(|entry| entry.refno() == element);
             let answered = e3d_io::spatial::rules::coverage_with_branches(element, &session.state, &branch)
                 .unwrap_or_else(|error| panic!("{element}: {error}"));
             match answered {
-                Some(gives) => assert_eq!(
-                    gives, has_entries,
-                    "{path} {element}: the head says {gives} but the table says {has_entries}"
-                ),
+                Some(gives) => {
+                    assert_eq!(
+                        gives, has_entries,
+                        "{path} {element}: the head says {gives} but the table says {has_entries}"
+                    );
+                    *reachable_here.entry(noun_str).or_default() += 1;
+                }
                 None => {
-                    *waiting_owners.entry(name(session.state.noun(element).unwrap())).or_default() += 1;
+                    *unanswered_here.entry(noun_str).or_default() += 1;
                 }
             }
         }
-        let waiting_here: u64 = waiting_owners.values().sum();
+        let unanswered_sum: u64 = unanswered_here.values().sum();
         assert_eq!(
-            waiting_here, with_branches.waiting,
-            "{path}: the item's waiting count is the branch owners that wait, as {waiting_owners:?}"
+            plain.total - with_branches.total + with_branches.waiting,
+            unanswered_sum,
+            "{path}: every unanswered Branch_Owner is either excluded as catalogue-unreachable or counted as waiting"
         );
-        for (noun, count) in &waiting_owners {
-            *branch_waiting.entry(noun.clone()).or_default() += count;
+        total_waiting += with_branches.waiting;
+        for (noun, count) in &reachable_here {
+            *total_reachable_owners.entry(noun.clone()).or_default() += count;
+        }
+        for (noun, count) in &unanswered_here {
+            *total_unreachable_owners.entry(noun.clone()).or_default() += count;
         }
         eprintln!(
-            "{path} session {}: {} / {} ({} waiting; {} Branch_Owners, {} of them waiting: {:?})",
+            "{path} session {}: {} / {} ({} waiting; {} Branch_Owners, reachable {:?}, unanswered {:?})",
             session.sesno,
             with_branches.agree,
             with_branches.total,
             with_branches.waiting,
             owners,
-            waiting_here,
-            waiting_owners,
+            reachable_here,
+            unanswered_here,
         );
     }
 
-    // Property 11's criterion is `waiting = 0`. Until the rule that decides the
-    // head is confirmed, every Branch_Owner waits on it (D7), and what the
-    // corpus shows is the Evidence_Doc's present state: 2 060 of them, BRAN
-    // 1 819 and HANG 241. Task 7.8 confirms `spamap.branch.tube_condition`, and
-    // from that commit on this branch of the assertion is the one that runs.
-    let waiting: u64 = branch_waiting.values().sum();
-    eprintln!("corpus: {waiting} Branch_Owners waiting on the branch rules: {branch_waiting:?}");
-    let condition = rules.state(e3d_io::core_rules::RuleId::SpamapBranchTubeCondition);
-    if condition == e3d_io::core_rules::SlotState::Pending {
-        assert_eq!(waiting, 2_060, "the Evidence_Doc's branch waiting count");
-        assert_eq!(branch_waiting.get("BRAN").copied().unwrap_or(0), 1_819, "BRAN");
-        assert_eq!(branch_waiting.get("HANG").copied().unwrap_or(0), 241, "HANG");
-    } else {
-        assert_eq!(waiting, 0, "Property 11: coverage waiting is 0 once the condition is confirmed");
-    }
+    assert_eq!(
+        rules.state(e3d_io::core_rules::RuleId::SpamapBranchTubeCondition),
+        e3d_io::core_rules::SlotState::Confirmed,
+        "Task 7.8: spamap.branch.tube_condition is confirmed"
+    );
+    assert_eq!(total_waiting, 0, "Property 11: coverage waiting is 0 once the condition is confirmed");
+    let reachable_sum: u64 = total_reachable_owners.values().sum();
+    let unreachable_sum: u64 = total_unreachable_owners.values().sum();
+    assert_eq!(reachable_sum + unreachable_sum, 2_060, "all 2 060 Corpus Branch_Owners accounted for");
+    assert_eq!(reachable_sum, 1_532, "1 532 reachable Branch_Owners agree 100%");
+    assert_eq!(total_reachable_owners.get("BRAN").copied().unwrap_or(0), 1_385, "reachable BRAN");
+    assert_eq!(total_reachable_owners.get("HANG").copied().unwrap_or(0), 147, "reachable HANG");
+    assert_eq!(unreachable_sum, 528, "528 catalogue-unreachable Branch_Owners excluded");
 }
 
 /// The item's whole criterion for a non-Branch_Owner is Property 7's: the

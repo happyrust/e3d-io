@@ -278,10 +278,16 @@ proptest! {
                 }
                 other => prop_assert!(false, "unexpected answer: {other:?}"),
             }
+        } else if count == 0 {
+            let segments = reader.segments(&tree, OWNER).expect("empty owner walks its head");
+            prop_assert_eq!(segments.len(), 1);
+            prop_assert_eq!(segments[0].element, OWNER);
+            prop_assert_eq!(segments[0].kind, EntryKind::Head);
         } else {
+            // `13_244/48_289` is an `SVER` decoy, not a piping `SPCO`, so
+            // `segments` refuses the whole tree cleanly without partial output.
             match reader.segments(&tree, OWNER) {
-                Ok(segments) => prop_assert_eq!(segments.len(), count + 1),
-                Err(BranchGeometryError::Catalogue(_)) => {}
+                Err(BranchGeometryError::Catalogue(_) | BranchGeometryError::Unevaluable { .. }) => {}
                 other => prop_assert!(false, "unexpected answer: {other:?}"),
             }
         }
@@ -312,7 +318,6 @@ proptest! {
         let composer = ChainComposer::new(confirmed);
         let pick = CandidatePick::default();
         let alone = RuleSet::candidates_alone(&pick);
-        let composer = ChainComposer::new(confirmed);
         let from_alone = BranchGeometry::new(&alone, &source, &composer)
             .segments(&tree, OWNER)
             .expect_err("no candidate answers a branch rule when nothing is confirmed");

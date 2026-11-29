@@ -542,8 +542,6 @@ fn holding_segments_correspond_one_to_one_with_k1_entries_on_disk() {
         return;
     };
 
-    let pick = e3d_io::spatial::candidates::pick();
-    let candidate_rules = RuleSet::candidates(&pick);
     let confirmed = RuleSet::confirmed();
     let seg_rules = [
         RuleId::SpamapBranchWalk,
@@ -555,17 +553,17 @@ fn holding_segments_correspond_one_to_one_with_k1_entries_on_disk() {
         RuleId::SpamapBranchAttaBreak,
         RuleId::SpamapBranchHngtVariants,
     ];
-    let active_rules: &RuleSet = if seg_rules
-        .iter()
-        .all(|id| confirmed.state(*id) == SlotState::Confirmed)
-    {
-        confirmed
-    } else {
-        &candidate_rules
-    };
-    let composer = ChainComposer::new(active_rules);
-    let reader = BranchGeometry::new(active_rules, &source, &composer);
-    let spamap_codec = e3d_io::spatial::codec::SpamapCodec::new(active_rules);
+    for id in seg_rules {
+        assert_eq!(
+            confirmed.state(id),
+            SlotState::Confirmed,
+            "Property 5 runs on RuleSet::confirmed() once 7.1–7.8 are confirmed: {}",
+            id.name()
+        );
+    }
+    let composer = ChainComposer::new(confirmed);
+    let reader = BranchGeometry::new(confirmed, &source, &composer);
+    let spamap_codec = e3d_io::spatial::codec::SpamapCodec::new(confirmed);
 
     let mut trees_checked = 0usize;
     let mut holding_checked = 0usize;

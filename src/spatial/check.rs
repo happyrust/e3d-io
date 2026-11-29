@@ -288,7 +288,15 @@ fn reconcile_coverage(
         }
         let entries = stored.get(&refno);
         let made = match branch.filter(|_| state.noun(refno).is_some_and(records_its_members)) {
-            Some(branch) => branch_coverage(refno, state, branch, entries.is_some()),
+            Some(branch) => match branch_owner_coverage(refno, state, branch) {
+                Ok(BranchCoverage::Gives(gives)) => Ok((gives == entries.is_some(), vec![u32::from(gives)])),
+                Ok(BranchCoverage::Waiting(ids)) => Err(Unmade::Pending(ids)),
+                // Requirements 4.5 and 4.9: catalogue-unreachable elements are
+                // excluded from agree, total, waiting and counterexamples.
+                Ok(BranchCoverage::Unreachable(_)) => continue,
+                Ok(BranchCoverage::Missing(why)) => Err(Unmade::Missing(why.to_owned())),
+                Err(error) => Err(Unmade::Other(error.to_string())),
+            },
             None => {
                 let mut walk = Walk::default();
                 match walk.take(RuleId::SpamapCoverage, &rules.coverage) {
@@ -308,27 +316,6 @@ fn reconcile_coverage(
         item.count(Some(&noun), made, || entries.cloned().unwrap_or_default());
     }
     item
-}
-
-/// What the branch rules make of one Branch_Owner, in the shape an item counts.
-fn branch_coverage(
-    refno: RefNo,
-    state: &dyn SpatialState,
-    branch: &BranchCodec<'_>,
-    has_entries: bool,
-) -> Result<(bool, Vec<u32>), Unmade> {
-    match branch_owner_coverage(refno, state, branch) {
-        Ok(BranchCoverage::Gives(gives)) => Ok((gives == has_entries, vec![u32::from(gives)])),
-        Ok(BranchCoverage::Waiting(ids)) => Err(Unmade::Pending(ids)),
-        // Requirement 3.9's element is the one this item cannot judge: its
-        // catalogue is unreachable, so neither answer is E3D's. Waiting is D7's
-        // fallback for it, and the branch item (requirement 4.9) excludes it.
-        Ok(BranchCoverage::Unreachable(_)) => {
-            Err(Unmade::Missing("the tree's catalogue is unreachable".to_owned()))
-        }
-        Ok(BranchCoverage::Missing(why)) => Err(Unmade::Missing(why.to_owned())),
-        Err(error) => Err(Unmade::Other(error.to_string())),
-    }
 }
 
 /// The k of each entry the codec gives `refno` for the box of `first`, in

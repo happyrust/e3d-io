@@ -23,8 +23,8 @@ use super::{Axis, EntryBoxes, SpatialState, UndecodableAttr};
 use crate::core_rules::{candidate, RuleId};
 use crate::record::descriptor::DescriptorValue;
 use crate::refno::RefNo;
-use crate::spatial::branch::codec::{BranchCodec, BranchCodecError, BranchElementOutcome, BranchMissing, KDisposition};
-use crate::spatial::branch::{BranchGeometryError, CatalogueUnreachable};
+use crate::spatial::branch::codec::BranchCodec;
+use crate::spatial::branch::CatalogueUnreachable;
 use crate::spatial::codec::CodecError;
 
 // --- spamap.rounding ---------------------------------------------------------------
@@ -533,35 +533,7 @@ pub(crate) fn branch_owner_coverage(
     state: &dyn SpatialState,
     branch: &BranchCodec<'_>,
 ) -> Result<BranchCoverage, CodecError> {
-    let encoded = match branch.encode_tree(state, refno, &|_| None) {
-        Ok(encoded) => encoded,
-        Err(BranchCodecError::Codec(error)) => return Err(error),
-        Err(BranchCodecError::Geometry(BranchGeometryError::Undecodable(error))) => {
-            return Err(CodecError::Undecodable(error))
-        }
-        // A tree whose order cannot be walked, or whose owner has no world
-        // frame, says nothing about the owner: the third value again, not an
-        // encoding failure.
-        Err(BranchCodecError::Geometry(BranchGeometryError::Catalogue(unreachable))) => {
-            return Ok(BranchCoverage::Unreachable(unreachable))
-        }
-        Err(_) => return Ok(BranchCoverage::Missing("the tree cannot be walked")),
-    };
-    Ok(match encoded.elements.get(&refno) {
-        Some(BranchElementOutcome::Entries { by_k, .. }) => {
-            BranchCoverage::Gives(matches!(by_k.get(&1), Some(KDisposition::Write(_))))
-        }
-        Some(BranchElementOutcome::NeedsUnconfirmed(ids)) => BranchCoverage::Waiting(ids.clone()),
-        Some(BranchElementOutcome::MissingInput(missing)) => match missing {
-            BranchMissing::Catalogue(unreachable) => BranchCoverage::Unreachable(unreachable.clone()),
-            BranchMissing::MemberBoxNeeded => BranchCoverage::Missing("the member box must come from the caller"),
-            BranchMissing::NoCatalogue => BranchCoverage::Missing("no catalogue is mounted"),
-            BranchMissing::Unreadable(_) => BranchCoverage::Missing("an input cannot be read"),
-        },
-        // `BranchElementOutcome` is `#[non_exhaustive]`: a variant added later
-        // is a new answer, not one of these three.
-        _ => BranchCoverage::Missing("the codec answered in a way this rule does not know"),
-    })
+    branch.head_coverage(state, refno)
 }
 
 /// The `IMAP` `UDSOFT` and `ATNINT` read for the element, or `None` when its
@@ -1148,6 +1120,50 @@ pub fn tube_box_by_the_two_routines(
     }
 }
 
+/// `MPBXBR` segment conjunctions (`docs/evidence/2026-11-04-spamap-branch-walk.md`,
+/// `spamap.branch.tube_condition`):
+/// member `Tube` requires tube-component ∧ both ends ∧ distance² ≥ 1 mm² ∧
+/// connected ∧ spec; owner `Head` requires both ends ∧ connected ∧
+/// distance² ≥ 1 mm² ∧ spec.
+pub fn segment_holds_by_the_conjunction(
+    facts: &super::branch::SegmentFacts,
+) -> Option<Result<(), super::branch::SegmentFailure>> {
+    if facts.kind == super::branch::EntryKind::Tube && !facts.tube_component {
+        return Some(Err(super::branch::SegmentFailure::NotTubeComponent));
+    }
+    let Some(ends) = facts.ends_mm else {
+        return Some(Err(super::branch::SegmentFailure::EndMissing));
+    };
+    let delta = [ends[1][0] - ends[0][0], ends[1][1] - ends[0][1], ends[1][2] - ends[0][2]];
+    let distance2 = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+    match facts.kind {
+        super::branch::EntryKind::Tube => {
+            if distance2 < 1.0 {
+                return Some(Err(super::branch::SegmentFailure::TooShort { distance2_mm2: distance2 }));
+            }
+            if !facts.connected {
+                return Some(Err(super::branch::SegmentFailure::NotConnected));
+            }
+            if !facts.has_spec {
+                return Some(Err(super::branch::SegmentFailure::NoSpec));
+            }
+        }
+        super::branch::EntryKind::Head => {
+            if !facts.connected {
+                return Some(Err(super::branch::SegmentFailure::NotConnected));
+            }
+            if distance2 < 1.0 {
+                return Some(Err(super::branch::SegmentFailure::TooShort { distance2_mm2: distance2 }));
+            }
+            if !facts.has_spec {
+                return Some(Err(super::branch::SegmentFailure::NoSpec));
+            }
+        }
+        super::branch::EntryKind::Member => return None,
+    }
+    Some(Ok(()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1399,10 +1415,15 @@ mod tests {
     /// not a missing input: Codec_Check counts the two differently.
     #[test]
     fn a_pending_condition_is_what_leaves_an_owner_unsaid() {
-        let rules = crate::core_rules::RuleSet::confirmed();
-        let composer = crate::spatial::aabb::ChainComposer::new(rules);
-        let branch = crate::spatial::branch::codec::BranchCodec::new(rules, empty_source(), &composer);
-        let tree = Tree::default().with(OWNER, db1_hash("BRAN"), None, &[]);
+        let mut pick = crate::spatial::candidates::pick();
+        pick.branch_tube_condition = None;
+        let pending_rules = crate::core_rules::RuleSet::candidates_alone(&pick);
+        let composer = crate::spatial::aabb::ChainComposer::new(crate::core_rules::RuleSet::confirmed());
+        let branch = crate::spatial::branch::codec::BranchCodec::new(&pending_rules, empty_source(), &composer);
+        let world = RefNo { word0: 24_384, word1: 99 };
+        let tree = Tree::default()
+            .with(world, db1_hash("WORL"), None, &[])
+            .with(OWNER, db1_hash("BRAN"), Some(world), &[]);
         match branch_owner_coverage(OWNER, &tree, &branch).expect("no codec error") {
             BranchCoverage::Waiting(ids) => {
                 assert!(ids.contains(&RuleId::SpamapBranchTubeCondition), "{ids:?}");
@@ -1412,5 +1433,18 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+
+        // Under the confirmed rules, an empty BRAN without HPOS / TPOS does not
+        // hold a head tube (`Gives(false)`).
+        let confirmed = crate::core_rules::RuleSet::confirmed();
+        let confirmed_branch = crate::spatial::branch::codec::BranchCodec::new(confirmed, empty_source(), &composer);
+        assert_eq!(
+            branch_owner_coverage(OWNER, &tree, &confirmed_branch).expect("no codec error"),
+            BranchCoverage::Gives(false)
+        );
+        assert_eq!(
+            coverage_with_branches(OWNER, &tree, &confirmed_branch).unwrap(),
+            Some(false)
+        );
     }
 }

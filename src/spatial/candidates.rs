@@ -45,7 +45,7 @@ pub fn pick() -> CandidatePick {
         branch_member_box: Some(super::rules::member_box_from_catalogue),
         branch_tube_spec: Some(super::rules::tube_spec_from_the_catalogue),
         branch_tube_box: Some(super::rules::tube_box_by_the_two_routines),
-        branch_tube_condition: Some(segment_holds_by_the_conjunction),
+        branch_tube_condition: Some(super::rules::segment_holds_by_the_conjunction),
         branch_connect: Some(super::rules::connects_by_limpoks_quantities),
         branch_atta_break: Some(super::rules::atta_breaks_by_its_spkbrk),
         branch_flags: Some(flags_by_the_three_bits),
@@ -321,50 +321,9 @@ pub use super::rules::tube_spec_from_the_catalogue;
 
 pub use super::rules::tube_box_by_the_two_routines;
 
-// --- spamap.branch.tube_condition ---------------------------------------------------
+// --- spamap.branch.tube_condition (confirmed in rules.rs) --------------------------
 
-/// `MPBXBR` segment conjunctions (`spamap.branch.tube_condition`):
-/// member `Tube` requires tube-component ∧ both ends ∧ distance² ≥ 1 mm² ∧
-/// connected ∧ spec; owner `Head` requires both ends ∧ connected ∧
-/// distance² ≥ 1 mm² ∧ spec.
-pub fn segment_holds_by_the_conjunction(
-    facts: &super::branch::SegmentFacts,
-) -> Option<Result<(), super::branch::SegmentFailure>> {
-    if facts.kind == super::branch::EntryKind::Tube && !facts.tube_component {
-        return Some(Err(super::branch::SegmentFailure::NotTubeComponent));
-    }
-    let Some(ends) = facts.ends_mm else {
-        return Some(Err(super::branch::SegmentFailure::EndMissing));
-    };
-    let delta = [ends[1][0] - ends[0][0], ends[1][1] - ends[0][1], ends[1][2] - ends[0][2]];
-    let distance2 = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
-    match facts.kind {
-        super::branch::EntryKind::Tube => {
-            if distance2 < 1.0 {
-                return Some(Err(super::branch::SegmentFailure::TooShort { distance2_mm2: distance2 }));
-            }
-            if !facts.connected {
-                return Some(Err(super::branch::SegmentFailure::NotConnected));
-            }
-            if !facts.has_spec {
-                return Some(Err(super::branch::SegmentFailure::NoSpec));
-            }
-        }
-        super::branch::EntryKind::Head => {
-            if !facts.connected {
-                return Some(Err(super::branch::SegmentFailure::NotConnected));
-            }
-            if distance2 < 1.0 {
-                return Some(Err(super::branch::SegmentFailure::TooShort { distance2_mm2: distance2 }));
-            }
-            if !facts.has_spec {
-                return Some(Err(super::branch::SegmentFailure::NoSpec));
-            }
-        }
-        super::branch::EntryKind::Member => return None,
-    }
-    Some(Ok(()))
-}
+pub use super::rules::segment_holds_by_the_conjunction;
 
 // --- spamap.branch.connect (confirmed in rules.rs) ---------------------------------
 

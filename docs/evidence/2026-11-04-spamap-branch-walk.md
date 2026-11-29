@@ -383,7 +383,7 @@ MPBXBR n = 84–90（指令见复现命令）：
 
 ### `spamap.branch.tube_condition`
 
-- 状态：源码已读完。成员段（Tube_Entry，k = 1）与头管段（Head_Entry）各自的写 / 删完整合取都可下结论；最终坐实 / 未坐实待 6.7 Corpus 核对回填（需求 1 第 13 条）。两段合取同构（连通、距离、规格三项相同形状），差一个「算管件」前置项（只在成员段出现）。
+- 状态：坐实（`mapboxlib/MPBXBR` @ `0x102FC293` `pseudocode.n` = 105–202、227–292，`build/LIMPOK` @ `0x1025B49F`、`mapboxlib/MGTUBE` @ `0x102FD9D7`、`mapboxlib/MBXCOM` @ `0x102FD2BC`；Corpus 四库最新会话 `tube` 7 076 / 7 076、`head` 1 532 / 1 532，会话 640 `tube` 2 309 / 2 309、`head` 559 / 559，Property 5 1 724 棵完整可达树 92 段成立与 9 784 段不成立一一对应，Property 11 覆盖对账 42 092 / 42 092、waiting 0，0 反例）。两段合取同构（连通、距离、规格三项相同形状），差一个「算管件」前置项（只在成员段出现）。
 - 例程：`sub_102FC293`（`mapboxlib/MPBXBR`）@ `0x102FC293`，`pseudocode.n` = 105–202（成员段）、227–292（头管段）；所依 `sub_1025B49F`（连通，`pseudocode.n` 整段，Core3D_IDB）@ `0x1025B49F`（2.10 `spamap.branch.connect`）、`sub_102FD9D7`（规格，MGTUBE）@ `0x102FD9D7`（2.7 `spamap.branch.tube_spec`）、`sub_102FD2BC`（MBXCOM，两端点与算管件标志的消费方）@ `0x102FD2BC`（2.6 `spamap.branch.member_box`）。全部地址已在 2.1/2.2/2.6/2.7/2.10 轮核过 xref，本节不新增 `check_xrefs.ps1` 条目。行号为本轮 `MPBXBR` 的 `pseudocode.n`。
 
 **成员段（Tube_Entry，k = 1）写 / 删完整合取**（`pseudocode.n` = 105–202）：
