@@ -8,7 +8,7 @@
   `write_gate.ps1` already covers GPWL, but its member container is a GROU -- a
   reference-list noun reached through `add_reference_member`. A GPSET is not that: its
   members are GPITEMs whose GPREF names the real element
-  (docs/plans/2026-11-08-gpwl-gpset-m5-write-side.md §2: "搞混的后果是成员链上出现真身
+  (gen-model's docs/plans/2026-11-08-gpwl-gpset-m5-write-side.md §2: "搞混的后果是成员链上出现真身
   refno，而 E3D 展开时找不到 GPITEM，分组变空").
 
   What it writes, into `AvevaPlantSample` (the project that actually has GPWL/GPSET --

@@ -5,7 +5,8 @@
 //! 建 `GPITEM`、拿它的 refno、把 `GPREF` 写成目标、同组去重。散在调用方就各写各的，
 //! 而这四步里错任何一步的后果都不是报错，是**读侧静默空组**——所以收在这里。
 //!
-//! 语义照真库样本（`docs/plans/2026-11-08-gpwl-gpset-group-nodes.md` §0）：
+//! 语义照真库样本（gen-model 仓库的 `docs/plans/2026-11-08-gpwl-gpset-group-nodes.md` §0；
+//! 本仓库的取证见 `docs/evidence/2026-11-29-group-write.md`）：
 //!
 //! ```text
 //! WORL ──members──▶ GPWL ──members──▶ GPSET ──members──▶ GPITEM ──GPREF──▶ 设计元素(可跨库)
