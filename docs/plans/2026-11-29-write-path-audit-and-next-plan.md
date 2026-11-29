@@ -1,0 +1,158 @@
+# 计划：写路径现状审核与下一步开发
+
+状态：**评审通过**（2026-11-29 17:40，Plannotator 门 `approved`，无批注 → Q1–Q5、Q7 全按推荐项；Q6 待用户回答；Q7 的推送在执行前再向用户确认一次）→ P0 完成（P0.4 留到 E3D 时段，§5）；P1 执行中
+日期：2026-11-29
+分支 / worktree：`main` @ `D:\work\plant-code\old\vendor\e3d-io`，HEAD `19283af`，工作区有未提交改动（§1.2 F3）；`write-path` @ `14ce4b5`，没有 worktree（`e3d-io-write` 已于 11-19 清理）；`wip/worktree-archive-20261119/write` @ `c3f34ca`。`Cargo.toml` 0.5.0。
+依据：`main` 上 `.kiro/specs/` 的 `write-path-phase-3`、`write-path-commit-parity`、`write-path-uda-set-merge` 三份 tasks.md；`write-path` 上的 `.kiro/specs/write-path-phase-4-branch-spamap/tasks.md`；`docs/plans/2026-10-07-write-path-phase-3-closeout-and-next-plan.md`；gen-model 仓库的 `docs/plans/2026-11-08-gpwl-gpset-group-nodes.md`；本次审核的检查（§1.3）。
+
+## 0. 结论
+
+1. 前三期、提交期对齐、UDASTB 集合合并和分组容器写入都已在 `main`。没做完的只有第四期（BRAN 与四个 HNGT noun 的分支树 SPAMAP）：停在 11-07，叶子任务 38/104 打勾，只存在于本机的 `write-path`。
+2. 现在不能直接接着做第四期，有四件事要先收拾：`main` 工作区的在途改动（F3、F4），回归基线（F2），未推送的提交（F1、F9），`write-path` 与 `main` 的分叉（F5）。
+3. 建议顺序：P0 收拾 `main` 工作区并提交 GPRFTY；P1 恢复回归基线；P2 推送；P3 重建 `e3d-io-write` 并把 `main` 合进 `write-path`；P4 第四期读侧收口并回 `main`；P5 第四期写侧与 Q16 门。P0 到 P2 不取决于第四期的去留，P3 起按 Q2 的选择走。
+
+## 1. 审核
+
+### 1.1 进度
+
+| 阶段 | 状态 | 依据 |
+|---|---|---|
+| 第一至三期 | 完成，在 `main`（0.5.0，10-19 收口） | 第三期 tasks 118/118；10-17 全量回归 tests 855 / 0 / 35，TTY 全段 PASS；10-18 图形门 |
+| 提交期对齐（`write-path-commit-parity`） | 完成，在 `main`（11-17） | tasks 25/25；`parity_gate.ps1` 真机对比 PASS |
+| UDASTB 集合合并（`write-path-uda-set-merge`） | 代码完成，在 `main`（11-17）；没有 E3D 侧对照 | tasks 17/17，其中 1.5、3.4 记的是「不可行，降级未坐实」 |
+| 分组容器写入（GPWL / GPSET / GPITEM） | 在 `main`（`f456aed`、`c51cc0a`、`3987a08`、`aef171a`）；GPRFTY 一笔未提交 | TTY 读回门 `group_gate.ps1`；计划文档在 gen-model 仓库 |
+| 第四期 分支树 SPAMAP（`write-path-phase-4-branch-spamap`） | 停在 11-07，只在 `write-path` | 叶子任务 38/104，13 个检查点 0 个通过 |
+| E3D Studio M1 | 计划文档记 10-17 收口（spec 58/58） | `vendor\e3d-studio` 不在原处（F10） |
+
+第四期各组，已勾 / 叶子任务数：
+
+| 组 | 内容 | 已勾 |
+|---|---|---|
+| 1 | 基线与 Off 金样 | 2/3 |
+| 2 | E0 取证 | 12/14 |
+| 3 | R0 规则注册 | 1/6 |
+| 4 | R1 目录、设计侧、几何读取 | 8/11 |
+| 5 | R2 编码、成员框、覆盖 | 8/10 |
+| 6 | R3 核对 `--catalogue` | 5/8 |
+| 7 | 规则坐实与 Corpus 归零 | 0/14 |
+| 8 | G1 取证门槛 | 0/2 |
+| 9–11 | 写侧 W1–W3 | 2/22，勾的两项是下游搜索 |
+| 12 | TTY 门 Q16 | 0/7 |
+| 13 | 文档、回归、收尾 | 0/7 |
+
+11 条 `spamap.branch.*` 规则在 `src/core_rules.rs` 里全是 `Slot::Pending`，「规则坐实状态总表」与「取证门槛核查」两张表是空的。本期目标是 waiting 归零；11-05 台账的数没有变：`entries_k` 的 Corpus waiting 14,350，`spamap.coverage` 2,060。台账记的停因：安装目录的样本被 `aios-database.exe` 续写，样本重冻两次中止；2.13、4.10 需要真 E3D 会话。
+
+### 1.2 发现
+
+- **F1 第四期成果只有本机一份。** `github/write-path` 停在 `db448d8`（10-19），11-29 用 `git ls-remote` 核对过；`write-path` 之后的 52 个提交没有推送。清理 `e3d-io-write` 时存下的未提交改动在 `wip/worktree-archive-20261119/write`（`c3f34ca`），其中有一处修复不在 `write-path` 上：`BranchGeometry::p_point` 在 PBOR 求不出时拒绝，不再折成 0（需求 2.6），带一条测试和一行 CHANGELOG。同一提交里的 `tasks.md` 是过期的工作区副本，整份取用会把 15 项已勾任务改回未勾，并删掉 Spec_Ledger 的两节。
+- **F2 写侧回归现在跑不绿。** 固定样本目录 `D:\e3dio-fixtures\phase3` 不在了，也没有设 `E3DIO_WRITE_FIXTURES`，`DbCopy::of` 会回落到安装目录的样本。`tests/golden/` 5 个文件的 80 条记录都录在 SHA-256 `53C66B32…2182` 的 `ams8000_0001` 上；安装目录那份现在是 `6BC6E7D5…`（11-23 16:13 被写过），这 80 处会报 sample drift。`D:\e3dio-parity\project\ams000\ams8000_0001` 与录制时逐字节相同。`ams5100_0001`、`ams251142_0001`、`TES023` 的安装原件与 11-06 台账的哈希一致。两份找不到副本：`spamap-4-20\ams8000_0001`（`F2BB27BD…`）和第四期钉的 `ams7999_0001`（`F5EFB619…`）。台账引用的 `D:\e3dio-regression`、`D:\e3dio-gui-gate`、`D:\e3dio-downstream-results-20261008`、`D:\Rust\target-phase4` 也不在了，第三期收口那轮回归的原始存档现在打不开。
+- **F3 `main` 工作区有 103 个未提交文件（+12,422 / −3,062），其中 100 个只是一次 `cargo fmt`。** 把 HEAD 的版本用 rustfmt（1.12.0-nightly，`--edition 2021`）格式化后，这 100 个与工作区逐字节相同；它们的修改时间集中在 11-23 19:09:33–35。仓库没有 rustfmt 配置，已提交的代码也不按 rustfmt 排版。真实改动在 3 个文件，合计 +111 / −5：`src/write/group.rs` 新增 `insert_gpset_member_with_gprfty`（`gprfty` 非 0 时给新 GPITEM 写显式整数 GPRFTY）；`src/write/transaction.rs` 把 `noun_of` 由 `pub(crate)` 改为 `pub`；`tests/write_stage11_groups.rs` 新增一条用例。最后一次修改是 11-24 01:24。
+- **F4 GPRFTY 是跨仓的在途改动，`main` 工作区是许多工作树共用的依赖。** gen-model 主工作树（`refactor` 分支）的 `src/data_interface/group_exec.rs` 已经在调 `insert_gpset_member_with_gprfty` 和 `Transaction::noun_of`，那边也没有提交。gen-model 约 30 个工作树的 `../vendor/e3d-io`，以及 e3d-model 各工作树和 e3d-sdk 的 `../e3d-io`，指的都是这一个 `main` 工作区，这里的改动会立刻进它们的构建。
+- **F5 `write-path` 与 `main` 分叉 52 / 36。** 用 `git merge-tree` 模拟合并，3 个文件冲突：`CHANGELOG.md` 1 处；`src/bin/e3d-descriptor.rs` 2 处，两边各自加了子命令和 usage 行；`src/db_param_env.rs` 8 处。最后一个是难点：第四期的 `9dbaa87` 给 `DbElementParamEnv` 加了生命周期参数，把设计侧的辅助函数由收 `&DbElement` 改为收 `&dyn DesignHost`（+152 / −83）；`main` 分叉后在同一文件上有 11 个提交（+1310 / −61，e3d-model #45–#80 的修复）。`main` 工作区那次格式化如果被提交，冲突面还会扩大到两边都改过的其他文件。
+- **F6 第四期的勾选与代码不一致。** 3.2、5.8、6.6 的代码已在分支上但没勾。3.3 只做了一部分：11 条规则已注册（`RuleId::ALL` 为 41 项），`BranchChange`、`BranchRow`、`branch_recompute_row` 还没有，所以 3.5 无从做起。`9dbaa87`、`14ce4b5` 改了 `src/write/spamap/end_state.rs`，给 `SpatialState` 的两个实现各加了 `expression_words`、`explicit_value` 两个只读方法；计划写的是过了 G1 门槛才动 `src/write/`，这一笔应记进 8.1 的核查表。
+- **F7 `main` 上有两项「已勾」带保留条件，完整的 TTY 门在 11 月的写侧改动之后没有运行记录。** commit-parity 6.2 的全量回归当时有失败，归因为金样样本漂移，随后 6.3 重录了金样。UDASTB 合并没有 E3D 侧对照：装机 1002 个库里没有一个有值的 UDASTB，条目存储序取的是假设，按键的索引写入（`sub_5B01340`）没有实现。10-17 那轮全量回归之后，写侧又改过提交期页 0 计数器、会话尾字、类型 18 合并和分组写入；11-16、11-18 两份证据文档和这两份规格里没有 `regression.ps1` 全模式或 `write_gate.ps1` 的运行记录。
+- **F8 分组容器写入缺文档。** `CHANGELOG.md` 没有条目，`docs/evidence/` 没有对应文档；`src/write/group.rs` 和 `tests/common/write_fixture.rs` 引用的 `docs/plans/2026-11-08-gpwl-gpset-group-nodes.md` 在 gen-model 仓库，不在本仓库的任何分支上。
+- **F9 `main` 有 8 个提交没有推送。** `a14d6a6` 到 `19283af`，提交期对齐、UDASTB 合并、分组修复都在其中；`github/main` 停在 `718511b`。
+- **F10 `vendor\e3d-studio` 不在原处。** M1 计划的执行记录写它是 `vendor/e3d-studio` 下本地 `git init` 的仓库，11-05 的台账还提到它。现在该目录不存在，D:\work、E:\work、D:\source、E:\source 和用户目录三层内也没有找到。
+
+### 1.3 本次审核做了什么
+
+只读检查：`git status`、`log`、`branch`、`merge-base`、`rev-list --left-right`、`diff --stat`、`ls-remote`；读上列 tasks.md 与计划文档、`~/.plannotator/feedback/e3d-io-write/index.jsonl`；`git merge-tree` 模拟合并；把 HEAD 的 103 个文件拷到系统临时目录用 rustfmt 格式化后与工作区逐字节比较，临时目录已删；对金样的样本和几份候选副本算 SHA-256；在 `vendor` 与 gen-model 里搜下游对相关接口的引用。
+
+新增的只有备份目录 `D:\work\plant-code\e3d-io-backup-20261129\`（§5）和本文件。
+
+**没有编译，没有跑 cargo 测试，没有起 E3D。** 文中的测试数字都取自台账和证据文档，没有复跑。
+
+## 2. 计划
+
+标「需用户」的步骤要用户本人确认，标「需真 E3D」的步骤要一个 E3D 时段，其余步骤代理可以直接做。
+
+### P0 收拾 `main` 工作区，提交 GPRFTY
+
+- P0.1 还原只被格式化的 100 个文件（按 Q1）。另外 3 个文件逐个换成「HEAD 加真实改动」的版本，补丁是备份目录里的 `main-real-changes-on-HEAD.patch`。顺序是先还原 100 个，再逐个替换 3 个，全程不出现缺少 `insert_gpset_member_with_gprfty` 的中间状态（F4）。
+  - 验收：`git status --porcelain` 只剩这 3 个文件；`git diff --shortstat` 为 3 files, +111 / −5；这 3 个文件经 rustfmt 后与备份里 `real-changes\working-copy\` 的对应文件逐字节相同。
+- P0.2 测 GPRFTY：`cargo test --lib write::group` 与 `cargo test --test write_stage11_groups`。分组用例读 `aps250218_0001` 的安装原件，没有金样记录，不受 F2 影响。
+  - 验收：0 失败，没有样本缺失的跳过提示；`gprfty_is_stored_only_when_the_caller_passes_a_nonzero_noun_hash` 在通过的用例里。
+- P0.3 补证据与文档（F8）：
+  - 新写 `docs/evidence/2026-11-29-group-write.md`，按 `tools/ida/EVIDENCE_TEMPLATE.md`：GPREF 走隐式槽；GPRFTY 是显式整数，只在目标 noun 是 TUBI 时写；`DB_PseudoGroupSITEM::putAtt`（`Core3D.dll` `0x108BAB50`）与 `getAtt`（`0x108B4700`）的结论；11-08 与 11-23 两次 TTY 读回门的结果（存档 `D:\e3dio-parity\gp-gate-verify`）。IDA 结论经 `tools/ida/ib.ps1` 重新读一遍再写，不照抄代码注释。
+  - `CHANGELOG.md` 的 Unreleased 加分组容器写入一条：`insert_gpwl`、`insert_gpset`、`insert_gpset_member`、`insert_gpset_member_with_gprfty`、`set_gpset_rules`、`Transaction::noun_of` 公开、`e3d-group-gate`、`tools/e3d/group_gate.ps1`。`README.md` 的写侧 API 表同步。
+  - 代码里对 `docs/plans/2026-11-08-gpwl-gpset-group-nodes.md` 的两处引用写明它在 gen-model 仓库。
+- P0.4 （需真 E3D，可后置）GPRFTY 的 E3D 侧读回：在 scratch 副本上给一个 TUBI 目标写 GPRFTY，`group_gate.ps1` 加一问读回。E3D 不可达时在证据文档里记「未坐实」，不挡 P0.5。
+- P0.5 提交两笔：代码与测试一笔，证据与文档一笔。只 `git add` 明确路径。gen-model 那一半由它自己的会话提交。
+
+### P1 恢复回归基线
+
+- P1.1 恢复固定样本目录：建 `D:\e3dio-fixtures\phase3`，把 `D:\e3dio-parity\project\ams000\ams8000_0001` 拷进去，再跑 `tools/golden/snapshot.ps1`（不带 `-Refresh`）钉其余三个并重写 `MANIFEST.tsv`。
+  - 验收：`MANIFEST.tsv` 四行；`ams8000_0001` 的 SHA-256 与 `tests/golden/*.json` 的 `source_sha256` 相同；另三个与 11-06 台账的哈希相同（`E333695C…`、`57F5076B…`、`CDB87F44…`）。
+  - `spamap-4-20\ams8000_0001` 先按缺失处理：重做要真 E3D 会话和 `3CAB5D7D…` 那份原件，`regression.ps1` 的 skip 上限 9 已经含它。
+- P1.2 离线回归：`pwsh -NoProfile -File tools/e3d/regression.ps1 -OfflineOnly`，用单独的 `CARGO_TARGET_DIR`，不与别的会话的构建抢同一个目录。
+  - 验收：tests 0 失败、ignored ≤ 35、skip 提示 ≤ 9；clippy ≤ 63；doc ≤ 26；Q13、Q14、Q15 离线判定 PASS。数字记入 `docs/evidence/2026-11-xx-baseline-restore.md`。
+  - 有失败时先分清是样本漂移还是代码（金样的两种报错不同），不重录金样。
+- P1.3 （需真 E3D）全量回归一轮：`regression.ps1` 全模式加 `regression_verify.ps1 -RequireTTY`（F7）。
+  - 验收：全段 PASS，存档目录写进证据文档。
+- P1.4 防再丢：固定样本目录和回归存档这次是整目录消失的。固定样本在 `D:\work\plant-code\` 下留一份压缩副本，`MANIFEST.tsv` 的内容抄进证据文档。目录放哪里按 Q4。
+
+### P2 推送（需用户）
+
+- 推 `main`、`write-path`、`wip/worktree-archive-20261119/write` 到 `github`，按 Q7。`write-path` 与存档分支是纯备份性质，可以先推；`main` 在 P0、P1.2 之后推。
+- 发版按 Q5。
+
+### P3 第四期复工准备（Q2 选 A 或 B 才做）
+
+- P3.1 重建 worktree：`git worktree add ..\e3d-io-write write-path`，路径与原来相同。第四期的全部工作在这里做，不在 `main` 工作区切分支（F4）。
+- P3.2 把 `main` 合进 `write-path`，merge，不 rebase。冲突 3 个文件（F5）：
+  - `CHANGELOG.md`：两边条目并存。
+  - `src/bin/e3d-descriptor.rs`：两边的子命令和 usage 行并存。
+  - `src/db_param_env.rs`：以 `main` 的版本为底，重做 `9dbaa87` 的改造。`main` 分叉后新加的函数里走设计侧的要一并改造；`main` 每一笔修复的语义不动。
+  - 验收：两边各自原有的测试全部通过，0 失败；`tests/spamap_branch_design_host_real.rs` 通过；e3d-model 主 crate 与各工作树以 path 覆盖指向本 worktree 后 `cargo check --offline` 通过。`DbElementParamEnv` 多了生命周期参数，e3d-model 的 `src` 里有 75 处引用它。
+- P3.3 捡回存档里的修复（F1）：只取 `c3f34ca` 的 `src/spatial/branch/geometry.rs`、`src/spatial/branch/mod.rs`、`tests/spamap_branch_geometry_props.rs` 和 CHANGELOG 那一行。不取 `tasks.md` 和 `ib_tmp.txt`。
+- P3.4 台账校正（F6）：3.2、5.8、6.6 核对后补勾并写提交号；3.3 补 `BranchChange`、`BranchRow`、`branch_recompute_row`，3.5 写回退单测；`end_state.rs` 那一笔记入「取证门槛核查」表的说明。
+- P3.5 重做基线：在合并后的提交上重跑 1.1 的 Build_Checks 与回归，重录 1.2 的 Off 金样（原金样录在旧的固定样本上），重钉 `ams7999_0001`，过 1.3 检查点。
+- P3.6 样本来源按 Q3 处理后，再跑漂移守卫 `tools/mission/check-samples.ps1`。
+
+### P4 第四期读侧收口并回 `main`（Q2 选 A）
+
+- 不需 E3D 的部分：4.9、6.6 的 Corpus 测试；6.7 用候选在 Corpus 上核对并回填证据；7.1–7.11 逐条坐实，每条一次提交完成四件事；7.12 在 `--rules confirmed` 下核对 waiting 归零；8.1 门槛核查。
+- 需真 E3D 的部分集中成一个时段：2.13 分支重算实测，4.10 P 点位置核对。可以与 P0.4、P1.3 排在同一个时段。
+- 需用户：7.13 目录不可达元素确认；6.7 的 D1 改选。
+- 期间 `main` 上 `src/db_param_env.rs` 每有新提交就合进 `write-path` 一次，不攒。
+- 验收：按 tasks 7.12 与 8.1 的判据；第 1–8 组检查点全勾；「规则坐实状态总表」11 行填齐。
+- 回 `main`：读侧不改 `src/write/` 的写行为，坐实并过 8.1 后就合回 `main`，不等写侧。合并前跑 P1.2 的离线回归和下游 `cargo check`。
+
+### P5 第四期写侧、Q16 门与收尾
+
+- 第 9–11 组（`Transaction::mount_catalogue`、plan 与 Recompute_Set ⑧、`e3d-write apply --catalogue`），第 12 组 Q16 TTY 门，第 13 组文档回归收尾，按 tasks.md 原顺序。
+- 开工条件：P4 完成。8.1 通过。Q2 选 A 时另起计划细化并过 Plannotator；选 B 时接着 P4 做，整期完成后再合回 `main`。
+
+### 依赖
+
+P1.1 不依赖 P0。P1.2 在 P0.5 与 P1.1 之后。`main` 的推送在 P1.2 之后。P3 依赖 P1.2 与 Q2，P4 依赖 P3，P5 依赖 P4。P0.4、P1.3 与 P4 的 E3D 部分可以排在同一个 E3D 时段。
+
+## 3. 待定问题（每题第一项为推荐）
+
+- **Q1 `main` 工作区那次 `cargo fmt`。** A（推荐）还原，仓库维持现在的排版；B 采纳 rustfmt：现在仍先还原，等 `write-path` 合并完成后单独一个提交全仓格式化，加 `rustfmt.toml` 和 `.git-blame-ignore-revs`。
+- **Q2 第四期。** A（推荐）复工，分两段：先做读侧收口并回 `main`（P3、P4），写侧（P5）另起细化；B 复工，照原计划在 `write-path` 上整期做完再合并；C 挂起：只做 P0–P2，`write-path` 推送留档，在 tasks.md 的 Spec_Ledger 记暂停点。
+- **Q3 测试样本来源。** A（推荐）读侧 Corpus 也改读冻结副本：加一个环境变量把样本根从安装目录换到冻结副本（`D:\e3dio-parity\project\ams000` 是 11-11 的整目录拷贝，452 个文件），安装目录不再作测试输入；B 维持读安装目录，每次重冻前由用户停掉 `aios-database.exe`。
+- **Q4 固定样本与回归存档放哪里。** A（推荐）原位置不变（`D:\e3dio-fixtures\phase3`、`D:\e3dio-regression`），另在 `D:\work\plant-code\` 下留副本；B 改到 `D:\work\plant-code\` 下，测试用 `E3DIO_WRITE_FIXTURES` 指过去。请同时说明这几个目录是被什么清掉的。
+- **Q5 发版。** A（推荐）P0、P1.2 之后发 0.6.0：Unreleased 里有新增接口；B 不发版，只推送。
+- **Q6 `vendor\e3d-studio` 的去向（F10）。** 需要用户回答。如果它没有远端又被清掉了，要另议。
+- **Q7 推送（需用户）。** A（推荐）现在就推 `write-path` 与存档分支，`main` 等 P0、P1.2 之后；B 全部等 P1.2 之后一起推；C 暂不推送。
+
+## 4. 不做
+
+- 不重录金样：P1 用与录制时相同的样本恢复。
+- 不清 clippy / doc 警告基线，不改第四期的 D1–D5，不改下游源码。
+- 不在源 AMS / TES / APS 项目上写入或起图形会话；不结束不是自己启动的进程（`aios-database.exe`、`des.exe`）。
+- 不在 `main` 工作区切分支。
+- UDASTB 合并的未坐实项（条目存储序、`sub_5B01340` 索引写入）本计划不处理：装机语料没有有值的 UDASTB，等出现真实样本再开。
+- gen-model 那一半的分组改动不在本计划内。
+
+## 5. 执行记录
+
+- 2026-11-29：审核与备份。备份在 `D:\work\plant-code\e3d-io-backup-20261129\`：`e3d-io-refs.bundle`（`main`、`write-path`、存档分支的完整历史，`git bundle verify` 通过）；`main-worktree-full.patch`（工作区全部未提交改动，对工作区反向套用与对 HEAD 正向套用的检查都通过）；`main-real-changes-on-HEAD.patch`（只含 GPRFTY 的真实改动，能套在 HEAD 上，套上后经 rustfmt 与工作区这 3 个文件经 rustfmt 的结果逐字节相同）；`README.txt`。没有编译，没有跑测试。
+- 2026-11-29 **P0.1 完成。** 先复核：工作区相对 HEAD 的差异与备份补丁逐字节相同，100 个文件仍只是格式化。`git restore --worktree` 还原这 100 个（清单 `fmt-only-files.txt` 在备份目录）；另 3 个文件换成「HEAD 加 `main-real-changes-on-HEAD.patch`」的内容。验收：`git status --porcelain` 只剩 3 个文件；`git diff --shortstat` 为 3 files, +111 / −5；3 个文件经 rustfmt 后与备份的工作区副本逐字节相同。
+- 2026-11-29 **P0.2 完成。** `cargo test --offline --lib write::group` 2 过 / 0 败；`cargo test --offline --test write_stage11_groups` 8 过 / 0 败，含 `gprfty_is_stored_only_when_the_caller_passes_a_nonzero_noun_hash`；没有样本缺失的跳过提示。日志在备份目录 `logs\`。
+- 2026-11-29 **P0.3 完成。** `docs/evidence/2026-11-29-group-write.md`，`tools/ida/check_evidence.ps1` PASS。经 `tools/ida/ib.ps1` 重读了 putAtt（`0x108BAB50`）、getAtt（`0x108B4700`）和 `DB_Element::hashValue`（core.dll `0x593DD00`），用 `e3d-descriptor describe` 读了 GPITEM 模板。Core_IDB 没有实例开着，按脚本提示起了一个 idalib 实例，取证后关掉；两个 IDB 的 SHA-256 首尾相同。CHANGELOG、README 补了条目，三处对 gen-model 计划文档的引用写明了仓库。重读时读出两点代码注释里没有的内容，都在证据文档里记为未坐实：
+  - putAtt 有两处拒绝（消息 (2, 856) 与环引用），e3d-io 没有照做。
+  - E3D 判断隐含管身问的是元素句柄的类型（`DB_Element::type(target) == NOUN_TUBI`）。隐含管身没有自己的记录，按 refno 读记录头的 noun 读不出 TUBI。gen-model `group_exec.rs` 的 `implied_tube_noun` 是按记录头的 noun 判断的，需要 gen-model 那边确认它的目标是怎么指向隐含管身的。
+- 2026-11-29 **P0.5 完成。** `b73ddf8`（代码与测试）、`371f057`（证据与文档）。P0.4（E3D 侧读回 `GPRFTY`）没做，留到 E3D 时段。
