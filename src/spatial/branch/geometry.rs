@@ -574,10 +574,14 @@ impl<'r> BranchGeometry<'r> {
                 })
             }
         };
-        let bore_mm = match point.get_number("PBOR", &env) {
-            Ok(number) => number.value().unwrap_or(0.0),
-            Err(_) => 0.0,
-        };
+        // `PBOR` is a bore, and the corpus stores it as a formula rather than a
+        // number: `src/db_param_env.rs`'s header measures `PTAX.PBOR = PARAM 1`
+        // at 115 places, and `PARAM n` asks the catalogue component's `PARA`.
+        // A component without one therefore cannot answer, and the 0.0 this
+        // used to fold every miss into is not "no bore" — it is a diameter a
+        // caller hands to a TubeSpec. Requirement 2.6 makes the miss the error,
+        // through the same reader every other number here goes through.
+        let bore_mm = self.number(point, "PBOR", &env)?;
         let direction = unit(direction).ok_or_else(|| BranchGeometryError::Unevaluable {
             at,
             attr: "direction".to_string(),

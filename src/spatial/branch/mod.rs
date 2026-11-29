@@ -96,6 +96,13 @@ pub struct PPoint {
     pub position_mm: [f64; 3],
     /// A unit vector: `|length − 1| ≤ 1e-6`.
     pub direction: [f64; 3],
+    /// The point's `PBOR`, in millimetres.
+    ///
+    /// It is the bore the catalogue's own formula works out to — a stored
+    /// number, a tuple or a PML program. A formula this environment cannot
+    /// answer makes the whole P point `Unevaluable` (requirement 2.6) rather
+    /// than a point whose bore reads zero, because a zero here is a diameter
+    /// a `TubeSpec` would take.
     pub bore_mm: f64,
 }
 
