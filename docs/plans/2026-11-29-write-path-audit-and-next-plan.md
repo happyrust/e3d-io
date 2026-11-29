@@ -1,6 +1,6 @@
 # 计划：写路径现状审核与下一步开发
 
-状态：**评审通过**（2026-11-29 17:40，Plannotator 门 `approved`，无批注 → Q1–Q5、Q7 全按推荐项；Q6 待用户回答；Q7 的推送在执行前再向用户确认一次）→ P0 完成（P0.4 留到 E3D 时段，§5）；P1.1、P1.2、P1.4 完成，P1.3 待 E3D 时段与 `l3_suite.exe`；P3.1、P3.3 已做
+状态：**评审通过**（2026-11-29 17:40，Plannotator 门 `approved`，无批注 → Q1–Q5、Q7 全按推荐项；Q6 待用户回答；Q7 的推送在执行前再向用户确认一次）→ P0 完成（P0.4 留到 E3D 时段，§5）；P1.1、P1.2、P1.4 完成，P1.3 待 E3D 时段与 `l3_suite.exe`；P3.1、P3.2、P3.3 已做，P3.5 做了 Off 金样重录与离线回归，P3.4、P3.6 未做；Q9–Q11 是合并时新增的，Q11 已按推荐项做、待用户确认
 日期：2026-11-29
 分支 / worktree：`main` @ `D:\work\plant-code\old\vendor\e3d-io`，HEAD `19283af`，工作区有未提交改动（§1.2 F3）；`write-path` @ `14ce4b5`，没有 worktree（`e3d-io-write` 已于 11-19 清理）；`wip/worktree-archive-20261119/write` @ `c3f34ca`。`Cargo.toml` 0.5.0。
 依据：`main` 上 `.kiro/specs/` 的 `write-path-phase-3`、`write-path-commit-parity`、`write-path-uda-set-merge` 三份 tasks.md；`write-path` 上的 `.kiro/specs/write-path-phase-4-branch-spamap/tasks.md`；`docs/plans/2026-10-07-write-path-phase-3-closeout-and-next-plan.md`；gen-model 仓库的 `docs/plans/2026-11-08-gpwl-gpset-group-nodes.md`；本次审核的检查（§1.3）。
@@ -138,6 +138,9 @@ P1.1 不依赖 P0。P1.2 在 P0.5 与 P1.1 之后。`main` 的推送在 P1.2 之
 - **Q6 `vendor\e3d-studio` 的去向（F10）。** 需要用户回答。如果它没有远端又被清掉了，要另议。
 - **Q7 推送（需用户）。** A（推荐）现在就推 `write-path` 与存档分支，`main` 等 P0、P1.2 之后；B 全部等 P1.2 之后一起推；C 暂不推送。
 - **Q8 回归用哪个 cargo（2026-11-29 执行中新增）。** `D:\Rust\.cargo\bin\cargo.exe`（huacnlee/cargo 0.103.0-1，2026-11-16）跑 `cargo doc` 会在可执行目标上卡住，工具链自带的 cargo 不会，见 `docs/evidence/2026-11-29-baseline-restore.md`。A（推荐）`regression.ps1` 不改，跑回归时把工具链的 `bin` 目录放在 PATH 最前面；B 改 `regression.ps1`，让它直接用 rustup 工具链里的 cargo；C 由用户换掉或升级 `D:\Rust\.cargo\bin\cargo.exe`。
+- **Q9 `POD` 取不到时第四期读侧怎么办（2026-11-29 合并时新增）。** 状态宿主只读一本库，管的目录件在目录库里时 `ATTRIB POD` 取不到；按 `main` 的口径它答顶替值并留一笔 `pipe_outside_diameter_miss()`，`BranchGeometry` 不看这一笔。合并前这种公式是拒绝。A（推荐）先在 Corpus 上普查 P 点公式有没有引用 `POD` / `RPRO PLOD`：有，就让 `BranchGeometry` 在留了这一笔时拒绝；没有，只在台账记下；B 让状态宿主能换到目录库的元素上（`host_for` 接上 `CatalogueSource`），`POD`、`IPARAM`、`APAR` 在写侧一并能答，这是改设计；C 维持现状。
+- **Q10 分组测试的样本没有钉住（2026-11-29 合并时新增）。** `tests/write_stage11_groups.rs` 复制 `aps250218_0001`，它不在 `tools/golden/snapshot.ps1` 的清单里，取的是装机目录的文件。A（推荐）把它加进清单并钉进 `phase3`，然后把这 8 条补进 Off 金样；B 维持现状，分组批次不进金样。
+- **Q11 `DbElementParamEnv` 的生命周期参数（2026-11-29 合并时新增，已按 A 做，待用户确认）。** `9dbaa87` 加的这个参数让 e3d-model 3 处、gen-model 6 处编译不过。A（推荐）在 e3d-io 里保住旧名字：带生命周期的结构体改名 `DesignHostParamEnv`，`DbElementParamEnv` 是它 `'static` 的别名，下游不用改（`write-path` 上的 `d11c9d8`）；B 保持带参数，合回 `main` 时由下游各处补写；C 不动，只记台账。当天问过用户，收到的是无人值守的自动回复，按 A 做了；用户不同意可以整笔撤掉。
 
 ## 4. 不做
 
@@ -165,3 +168,15 @@ P1.1 不依赖 P0。P1.2 在 P0.5 与 P1.1 之后。`main` 的推送在 P1.2 之
 - 2026-11-29 **P1.2 完成。** 第三次运行 `offline_passed`（`8c3cf6c`，存档 `D:\e3dio-regression\20261129-192007-b95895a7`）：tests 916 过 / 0 败 / 35 忽略，跳过 9；clippy 62；doc 24；q13、q14、q15 离线自检通过；AMS、TES、golden 前后不变；没有重录金样。为此在 `main` 上提交了两笔：`4cd6dd0` 把 `a_moved_ftub_reads_as_a_500mm_change_in_pos` 的选择条件收紧到 FTUBE（10-24 之后样本里又有别的「up 500mm」会话，测试取错了会话）；`8c3cf6c` 修掉 11 月新增的 5 条文档链接警告（29 条降到 24 条，上限 26）。三次运行的经过和原因都在证据文档里。
 - 2026-11-29 回归用的 cargo：`D:\Rust\.cargo\bin\cargo.exe` 跑 `cargo doc` 会在可执行目标上卡住，第二次运行卡了 14 分钟，按进程号结束的是我自己启动的那个进程。第三次运行改用工具链自带的 cargo，脚本没有改。见 Q8。
 - 2026-11-29 **P1.3 做不了。** `l3_suite.exe` 在三个预期位置都不存在，要先从 gen-model 编出来，还要一个 E3D 时段。
+- 2026-11-29 **P3.2 完成。** `main`（`f0b37be`）合进 `write-path`，合并提交 `96e02e7`，在 `e3d-io-write` 工作树里做，构建用工具链自带的 cargo 和工作树自己的 `target`。冲突是四个文件，比 F5 多一个 `tests/session_diff_real.rs`：我在 `4cd6dd0` 修的那条测试，`write-path` 早在 `f5febe0` 用另一种办法修过（改读钉住的快照），两样都留。`src/db_param_env.rs` 以 `main` 为底重做 `9dbaa87`；为 `POD` 问目标在不在那一步，先在 `8823c6b` 给 `DesignHost` 加了 `element_exists`。设计表的行留作 `DbElement`，没有照 `9dbaa87` 装箱。
+- 2026-11-29 **合并撞出 Off 金样，P3.5 的这一项提前做了。** `tests/golden/off_compat_phase4.json` 录在 `db448d8` 与旧样本 `CD926F69…` 上；`main` 的五份金样已在 `53C66B32…` 上重录，会话尾的写法也改过。同一个副本要同时过两份金样，合并提交上 88 个测试因此失败，git 不报这种冲突。处理：在停在 `f0b37be` 的临时工作树里（没有第四期代码，只多一个未跟踪的 `tests/write_stage11_off_compat.rs`）用 `record.ps1` 按首录的 33 个目标重录，保留 117、剔除 165，与首录的两个数相同；按台账的规则手工删去 1 条偶然保留的随机用例，入库 116 条（`54f1ff7`），键集合与原金样相同。合并后的代码逐条比对通过，即第四期的代码没有改变这 33 个目标写出的字节。临时工作树已删。
+- 2026-11-29 **合并后的回归。** `write-path` `d11c9d8`，工作树干净，`tools/e3d/regression.ps1 -OfflineOnly`：`offline_passed`，存档 `D:\e3dio-regression\20261129-211135-5f6cad61`。tests 1038 过 / 0 败 / 35 忽略，跳过 9（与 `main` 的 9 条是同一批）；clippy 62；doc 24；q13、q14、q15 离线自检通过；AMS、TES、golden 前后不变。对照：合并前 `write-path`（`e49f6e3`）894 / 83 / 35，`main` 916 / 0 / 35，合并提交 `96e02e7` 944 / 88 / 35。真 E3D 的三段门禁没有跑。
+- 2026-11-29 **合并时核出的四件事。**
+  - `9dbaa87` 的改造在 `DbElement` 一侧并不是语义不变：保温选件链上某个成员的记录读不出时，原来 `IPARAM` 答不上，改造后答成 0，与 `iparam` 文档写的约定相反。先落失败的测试（`f617773`），再恢复原来的行为（`64738d8`）。
+  - `DbElementParamEnv` 多出的生命周期参数让下游编译不过，见 Q11。已按 A 做（`d11c9d8`）：e3d-model 在 `vendor` 下的三个检出（`main` `88be3a7`、`e3d-model-wt-hnut`、`wt-e3d-model-a11-opaque`）以 paths 覆盖指向 `e3d-io-write`，`cargo check --offline --locked` 通过，构建产物在 `D:\e3dio-tmp\downstream-check\`，没有改它们的文件。P3.2 验收里写的「各工作树」没有做全：另外七个 e3d-model 工作树在别的 `vendor` 目录下，没有检查；gen-model 只做了搜索，没有跑 `cargo check`。第四期台账记着用户 2026-11-05 的裁决：13.5 不对下游跑 `cargo check`；这次只对 e3d-model 做了，在新的构建目录里一次约三分钟。
+  - `POD` 在第四期读侧取不到时拿顶替值，见 Q9。没有处理，现状由 `f74f4dc` 的三条测试钉住。
+  - `main` 的分组测试复制的样本没有钉住，见 Q10。Off 金样因此没有纳入它的 8 条。
+- 2026-11-29 合并后还有两笔小改动。`4dfb5a5`：合并后 clippy 是 64 条，超过上限 63，多出的 2 条在第四期自己的文件里，清掉后回到 62。§4 说不清 clippy 基线，这两条不在基线里。`b641fe8`：PBOR 那条 CHANGELOG 从 0.5.0 一节挪到 Unreleased；`e49f6e3` 从存档提交取这一行时连位置一起取了，这是我在 P3.3 没有核对到的。
+- 2026-11-29 `e3d-io-write` 工作树里没有被 git 忽略的 `evidence/`，6 条测试因此跳过。从主工作树复制了两个 TTY 采样目录过去（不入库），跳过提示回到 9 条。
+- 2026-11-29 合回 `main` 之前要确认的一件事：`src/db_param_env.rs` 的注释说 e3d-model 有一个读取集合的护栏按这个文件的文本扫描读点。它怎么认读点我没有看。`DesignHost` 改造把 `get_element("CREF")` 这类调用换成了 `reference("CREF")`，要在 e3d-model 那边跑一次护栏。
+- 2026-11-29 **没有做。** P3.4 台账校正；P3.5 里的重钉 `ams7999_0001`（装机文件 11-23 又写过，现在是 `3C5A8BFA…`，台账钉下的 `F5EFB619…` 已不在）、1.1 的真 E3D 部分与 1.3 检查点；P3.6。`spamap-4-20\ams8000_0001` 仍然缺。`write-path` 比 `github/write-path` 多 107 个提交，没有推送。这一段的分支备份是备份目录里的 `e3d-io-refs-after-p3.2-p3.5.bundle`。
