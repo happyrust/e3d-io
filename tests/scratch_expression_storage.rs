@@ -23,7 +23,7 @@ use e3d_io::ReadOnlyEngine;
 mod common;
 
 const SHADOW: &str = common::SCHEMA_BINARIES;
-const AMS: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000";
+const AMS: &str = common::AMS000_DIR;
 
 /// Every sampled element whose TTY output holds a PML expression.
 const TARGETS: &[(&str, u32, u32)] = &[

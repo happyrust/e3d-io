@@ -25,7 +25,7 @@ use e3d_io::record::template::TemplateProvider;
 
 use e3d_io::ReadOnlyEngine;
 
-const AMS: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000";
+const AMS: &str = common::AMS000_DIR;
 mod common;
 
 const SHADOW: &str = common::SCHEMA_BINARIES;
@@ -267,9 +267,9 @@ const AXIS_NOUNS: &[&str] = &[
 /// `acp7008_0001` and `ams7997_0001` were scanned too and hold no `PAXI` at
 /// all, so they are not worth the minute they cost.
 const AXIS_SCAN_DBS: &[&str] = &[
-    r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5052_0001",
-    r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5053_0001",
-    r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7000_0001",
+    common::ams000!("ams5052_0001"),
+    common::ams000!("ams5053_0001"),
+    common::ams000!("ams7000_0001"),
 ];
 
 const AXIS_MANIFEST_OUT: &str =

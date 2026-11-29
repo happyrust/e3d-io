@@ -40,24 +40,24 @@ pub fn copy_source(source: &str) -> PathBuf {
 /// The main write fixture: the E3D 3.1 Marine sample design database. Its
 /// session number and page count are read at test time, never hard-coded —
 /// the sample is live and E3D keeps writing to it.
-pub const AMS8000: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001";
+pub const AMS8000: &str = super::ams000!("ams8000_0001");
 
 /// A small database from the same sample, for the quick path: a dictionary
 /// (`DICT`, 238 elements, templates in `dicvir.dat`), not a design database.
-pub const AMS5100: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5100_0001";
+pub const AMS5100: &str = super::ams000!("ams5100_0001");
 
 /// A cable-tray design database of the Marine sample (305 KB), one of the 24
 /// installed databases with type-17 reference arrays set (`HCREF` / `TCREF`
 /// on `CWBRAN`, `CTWALL`, …) and the `HCREF` / `TCREF` / `CONNRE` tables that
 /// file them, one edge per array entry.
-pub const AMS251142: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams251142_0001";
+pub const AMS251142: &str = super::ams000!("ams251142_0001");
 
 /// A `FORMAT 0` design database of the local `TES000` project (288 KB, 320
 /// elements, 14 nouns): text is stored in the escaped project code page, and
 /// E3D itself named its `SITE` `/锅炉岛设备`, keyed in the `NAME` table as
 /// `/&~9xB/5:Ih18 &` — the one E3D-written escaped name in a database small
 /// enough to copy per test.
-pub const TES023: &str = r"D:\AVEVA\Projects\E3D3.1\TEST\TES000\TES023";
+pub const TES023: &str = super::tes000!("TES023");
 
 /// The Plant sample's group database: 305 KB, the one that holds `GPITEM`
 /// explicit groups (gen-model's `docs/plans/2026-11-08-gpwl-gpset-group-nodes.md` §0).

@@ -20,7 +20,7 @@ use e3d_io::record::catalogue_eval::{AttribRef, ParamEnv};
 use e3d_io::refno::RefNo;
 
 const APS250110: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaPlantSample\aps000\aps250110_0001";
-const AMS251183: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams251183_0001";
+const AMS251183: &str = common::ams000!("ams251183_0001");
 
 fn open(design: &str) -> Arc<DbSet> {
     let set = DbSet::with_attlib_file(common::ATTLIB).expect("attlib parses");

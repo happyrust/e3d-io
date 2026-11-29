@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use e3d_io::refno::RefNo;
 use e3d_io::ReadOnlyEngine;
 
-const DEFAULT_PROJECT: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000";
+const DEFAULT_PROJECT: &str = common::AMS000_DIR;
 const EXTENT_STRIDE: u32 = 0x2000;
 
 mod common;

@@ -17,8 +17,8 @@ use e3d_io::db_element::{template_file_for, DbElementError, DbFilePin, DbFileRes
 use e3d_io::record::descriptor::DescriptorValue;
 use e3d_io::{ReadOnlyEngine, ScanTier};
 
-const AMS8000: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001";
-const AMS5052: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5052_0001";
+const AMS8000: &str = common::ams000!("ams8000_0001");
+const AMS5052: &str = common::ams000!("ams5052_0001");
 const ATTLIB: &str = common::ATTLIB;
 const DESVIR: &str = common::DESVIR;
 const CATVIR: &str = common::CATVIR;

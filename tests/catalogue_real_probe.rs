@@ -21,12 +21,12 @@ use e3d_io::{ReadOnlyEngine, ScanTier};
 
 mod common;
 
-const AMS1112: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams1112_0001";
+const AMS1112: &str = common::ams000!("ams1112_0001");
 const ATTLIB: &str = common::ATTLIB;
 const DESVIR: &str = common::DESVIR;
 const CATVIR: &str = common::CATVIR;
 
-const AMS_DIR: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000";
+const AMS_DIR: &str = common::AMS000_DIR;
 const ACP_DIR: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000";
 
 const CATALOG_NOUNS: [&str; 4] = ["FITT", "SBFI", "FIXING", "PFIT"];

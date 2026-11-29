@@ -6,6 +6,8 @@
 //! the installed E3D 2.1/3.1 projects. Synthetic cases and exact `read_stats`
 //! deltas live in `world_refno_synthetic.rs`.
 
+mod common;
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -13,7 +15,7 @@ use e3d_attlib::db1_hash;
 use e3d_io::{E3dReaderError, ReadOnlyEngine, ScanTier};
 
 const E3D21_AMS: &str = r"D:\AVEVA\Projects\E3D2.1\AvevaMarineSample\ams000\ams8000_0001";
-const E3D31_AMS: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001";
+const E3D31_AMS: &str = common::ams000!("ams8000_0001");
 const CHECKED_IN_TEST_DB: &str = r"D:\work\plant-code\plant-io\test-file\ams1112_0001";
 const CORPUS_ROOTS_ENV: &str = "E3D_CORPUS_ROOTS";
 

@@ -26,7 +26,7 @@ use e3d_io::record::element::ParsedElement;
 use e3d_io::record::template::TemplateProvider;
 use e3d_io::{ReadOnlyEngine, RefNo};
 
-const AMS: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000";
+const AMS: &str = common::AMS000_DIR;
 mod common;
 
 const SHADOW: &str = common::SCHEMA_BINARIES;

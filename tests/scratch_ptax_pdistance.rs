@@ -12,13 +12,15 @@
 //! Run with:
 //! `cargo test --test scratch_ptax_pdistance -- --ignored --nocapture`
 
+mod common;
+
 use e3d_attlib::{db1_dehash, db1_hash, system_names};
 use e3d_io::record::element::ParsedElement;
 use e3d_io::record::explicit::ExplicitValue;
 use e3d_io::refno::RefNo;
 use e3d_io::ReadOnlyEngine;
 
-const AMS: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000";
+const AMS: &str = common::AMS000_DIR;
 
 /// `(database, refno, what E3D prints for Pdistance)`.
 const CASES: &[(&str, (u32, u32), &str)] = &[

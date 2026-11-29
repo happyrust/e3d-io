@@ -4,13 +4,15 @@
 //! that file's descriptor. A mismatch is a stop condition for replacing the
 //! legacy Ref0 affiliation scan.
 
+mod common;
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use e3d_io::{ReadOnlyEngine, ScanTier};
 
 const E3D21_AMS: &str = r"D:\AVEVA\Projects\E3D2.1\AvevaMarineSample\ams000\ams8000_0001";
-const E3D31_AMS: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001";
+const E3D31_AMS: &str = common::ams000!("ams8000_0001");
 const CHECKED_IN_TEST_DB: &str = r"D:\work\plant-code\plant-io\test-file\ams1112_0001";
 
 /// Corpus roots for the full gate, `;`-separated directories. Unset means the

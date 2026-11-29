@@ -3,22 +3,22 @@ use std::process::Command;
 
 mod common;
 
-const DESIGN_DB: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7999_0001";
-const CATA_DB: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7351_0001";
-const SYST_DB: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\amssys";
-const REFERENCE_DB: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5053_0001";
+const DESIGN_DB: &str = common::ams000!("ams7999_0001");
+const CATA_DB: &str = common::ams000!("ams7351_0001");
+const SYST_DB: &str = common::ams000!("amssys");
+const REFERENCE_DB: &str = common::ams000!("ams5053_0001");
 const DICTIONARY_DBS: &[&str] = &[
-    r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5100_0001",
+    common::ams000!("ams5100_0001"),
     r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7006_0001",
     r"D:\AVEVA\Projects\E3D3.1\SCB\scb000\scb6002_0001",
 ];
 const ALL_DICTIONARY_DBS: &[&str] = &[
     r"D:\AVEVA\Projects\E3D3.1\SCB\scb000\scb6002_0001",
-    r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5100_0001",
+    common::ams000!("ams5100_0001"),
     r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7043_0001",
     r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7006_0001",
     r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7323_0001",
-    r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5101_0001",
+    common::ams000!("ams5101_0001"),
 ];
 const DESVIR: &str = common::DESVIR;
 const CATVIR: &str = common::CATVIR;
@@ -135,11 +135,11 @@ fn all_plant_udas_match_the_e3d_tty_weld_capture() {
 fn cata_binary_and_dictionary_attributes_match_the_e3d_tty_capture() {
     const CATA_DICTIONARY_DBS: &[&str] = &[
         r"D:\AVEVA\Projects\E3D3.1\SCB\scb000\scb6002_0001",
-        r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5100_0001",
+        common::ams000!("ams5100_0001"),
         r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7043_0001",
         r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7006_0001",
         r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7323_0001",
-        r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5101_0001",
+        common::ams000!("ams5101_0001"),
     ];
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let tty = manifest.join("tests/fixtures/cate_23735_3_attlist_tty.log");

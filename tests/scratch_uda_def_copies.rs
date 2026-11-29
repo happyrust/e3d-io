@@ -9,7 +9,7 @@ use e3d_io::record::element::ParsedElement;
 use e3d_io::refno::RefNo;
 use e3d_io::ReadOnlyEngine;
 
-const AMS: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000";
+const AMS: &str = common::AMS000_DIR;
 
 mod common;
 

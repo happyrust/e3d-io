@@ -21,12 +21,12 @@ use e3d_io::session::{DbView, TableRoot};
 
 mod common;
 
-const AMS_DIR: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000";
-const AMS8000: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001";
+const AMS_DIR: &str = common::AMS000_DIR;
+const AMS8000: &str = common::ams000!("ams8000_0001");
 /// The largest catalogue database installed: 1.2 GB, 3.3 M index keys — and,
 /// as [`a_database_can_state_no_reference_table_at_all`] pins, not one
 /// reference table.
-const AMS7351: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7351_0001";
+const AMS7351: &str = common::ams000!("ams7351_0001");
 const ACP_DIR: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000";
 const ZDJ_DIR: &str = r"D:\AVEVA\Projects\E3D3.1\ZDJ\ZDJ000";
 /// The largest reference table in the installed corpus: `CATR` of the AVEVA

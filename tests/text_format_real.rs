@@ -23,9 +23,9 @@ use e3d_io::ReadOnlyEngine;
 
 mod common;
 
-const E3D31_AMS8000: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001";
+const E3D31_AMS8000: &str = common::ams000!("ams8000_0001");
 const E3D31_ACW5001: &str = r"D:\AVEVA\Projects\E3D3.1\YCYK-E3D\acw000\acw5001_0001";
-const E3D31_TES1000: &str = r"D:\AVEVA\Projects\E3D3.1\TEST\TES000\TES1000_0001";
+const E3D31_TES1000: &str = common::tes000!("TES1000_0001");
 
 /// Elements compared per database. `ams1112_0001` indexes far more than this
 /// and the comparison is linear in pages read; the cap keeps the test in

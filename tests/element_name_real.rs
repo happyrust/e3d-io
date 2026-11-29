@@ -18,8 +18,8 @@ use e3d_io::element_name::noun_full_name;
 use e3d_io::refno::RefNo;
 use e3d_io::ElementName;
 
-const AMS7999: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7999_0001";
-const AMS8000: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001";
+const AMS7999: &str = common::ams000!("ams7999_0001");
+const AMS8000: &str = common::ams000!("ams8000_0001");
 
 fn open(file: &str) -> (Arc<DbSet>, u32) {
     let set = DbSet::with_attlib_file(common::ATTLIB).expect("attlib parses");

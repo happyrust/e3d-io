@@ -26,12 +26,12 @@ use e3d_io::ReadOnlyEngine;
 
 mod common;
 
-const AMS: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000";
-const AMS8000: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001";
-const AMS7329: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7329_0001";
-const AMS5100: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5100_0001";
-const AMS7000: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7000_0001";
-const AMS5052: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5052_0001";
+const AMS: &str = common::AMS000_DIR;
+const AMS8000: &str = common::ams000!("ams8000_0001");
+const AMS7329: &str = common::ams000!("ams7329_0001");
+const AMS5100: &str = common::ams000!("ams5100_0001");
+const AMS7000: &str = common::ams000!("ams7000_0001");
+const AMS5052: &str = common::ams000!("ams5052_0001");
 const DESVIR: &str = r"E:\reverse\e3d\shadow_e3d31_aps_all\desvir.dat";
 const ATTLIB: &str = r"E:\reverse\e3d\shadow_e3d31_aps_all\attlib.dat";
 const DESIGN_TEMPLATE_TYPE: u32 = 0x000B_0692;

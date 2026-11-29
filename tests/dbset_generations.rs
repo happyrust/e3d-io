@@ -1,4 +1,7 @@
 //! Deterministic immutable-view and first-open regression, no installed E3D needed.
+
+mod common;
+
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{
@@ -190,7 +193,7 @@ fn concurrent_open_and_dbnum_generation_forks_preserve_frozen_readers() {
 #[ignore = "requires AMS source databases"]
 fn ams_fork_retains_catalogue_extraction_and_reloads_only_design_db() {
     let schema = e3d_io::bundled_schema_root().join("e3d31/binaries");
-    let project = Path::new("D:/AVEVA/Projects/E3D3.1/AvevaMarineSample/ams000");
+    let project = Path::new(common::AMS000_DIR);
     let design = DbFilePin {
         file: project.join("ams8000_0001"),
         template: schema.join("desvir.dat"),

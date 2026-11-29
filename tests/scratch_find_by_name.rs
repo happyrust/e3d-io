@@ -4,6 +4,8 @@
 //! Run with:
 //! `cargo test --test scratch_find_by_name -- --ignored --nocapture`
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -12,7 +14,7 @@ use e3d_io::record::element::ParsedElement;
 use e3d_io::record::explicit::ExplicitValue;
 use e3d_io::ReadOnlyEngine;
 
-const AMS: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000";
+const AMS: &str = common::AMS000_DIR;
 const DB: &str = "ams7999_0001";
 const WANTED: &[&str] = &["/R332.001-BRAN-02", "/1RCV0102A"];
 

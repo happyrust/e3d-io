@@ -8,7 +8,7 @@ use e3d_io::record::template::{StorageLayout, TemplateProvider};
 use e3d_io::refno::RefNo;
 use e3d_io::ReadOnlyEngine;
 
-const DEFAULT_DB: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001";
+const DEFAULT_DB: &str = common::ams000!("ams8000_0001");
 const DEFAULT_DESVIR: &str = common::DESVIR;
 const DEFAULT_ATTLIB: &str = common::ATTLIB;
 const DESIGN_TEMPLATE_TYPE: u32 = 0x000B_0692;

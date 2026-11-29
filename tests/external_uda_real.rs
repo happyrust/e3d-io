@@ -3,7 +3,7 @@ use e3d_io::refno::RefNo;
 use e3d_io::ReadOnlyEngine;
 
 const ACP7323: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7323_0001";
-const AMS5100: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5100_0001";
+const AMS5100: &str = common::ams000!("ams5100_0001");
 
 mod common;
 

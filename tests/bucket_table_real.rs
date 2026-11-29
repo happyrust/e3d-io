@@ -15,7 +15,7 @@ use e3d_io::ReadOnlyEngine;
 
 /// A `TES000` design database, `FORMAT 0`, whose secondary extent 17419 has a
 /// counter (331) above its live max (315).
-const TES023: &str = r"D:\AVEVA\Projects\E3D3.1\TEST\TES000\TES023";
+const TES023: &str = common::tes000!("TES023");
 
 /// Physical page 1 of `path` (2048-byte pages on these samples).
 fn page_one(path: &str) -> Vec<u8> {

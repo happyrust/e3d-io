@@ -13,11 +13,14 @@
 
 pub mod corpus;
 pub mod golden;
+pub mod sample_roots;
 pub mod spamap_pages;
 pub mod spamap_session;
 pub mod write_fixture;
 
 use std::path::Path;
+
+pub use sample_roots::{AMS000_DIR, TES000_DIR};
 
 use e3d_io::engine::ScanTier;
 use e3d_io::refno::RefNo;
@@ -50,6 +53,39 @@ pub const ATTLIB: &str = pack_binary!("attlib.dat");
 pub const CATVIR: &str = pack_binary!("catvir.dat");
 pub const DICVIR: &str = pack_binary!("dicvir.dat");
 
+/// `file` under a sample root, as a constant.
+///
+/// The root is a `const` that may come from the environment at compile time
+/// ([`sample_roots`]), which `concat!` cannot take, so the two halves are
+/// joined by a `const fn` instead.
+macro_rules! sample {
+    ($root:expr, $file:literal) => {{
+        const LEN: usize = $root.len() + 1 + $file.len();
+        const BYTES: [u8; LEN] = $crate::common::sample_roots::joined::<LEN>($root, $file);
+        match ::core::str::from_utf8(&BYTES) {
+            Ok(path) => path,
+            Err(_) => panic!("a sample path is not UTF-8"),
+        }
+    }};
+}
+pub(crate) use sample;
+
+/// A database of the Marine sample project: `file` in [`AMS000_DIR`].
+macro_rules! ams000 {
+    ($file:literal) => {
+        $crate::common::sample!($crate::common::AMS000_DIR, $file)
+    };
+}
+pub(crate) use ams000;
+
+/// A database of the local `TEST` project: `file` in [`TES000_DIR`].
+macro_rules! tes000 {
+    ($file:literal) => {
+        $crate::common::sample!($crate::common::TES000_DIR, $file)
+    };
+}
+pub(crate) use tes000;
+
 /// The sample DESIGN database and the `attlib.dat` that belongs beside it, in
 /// the sibling `plant-io` checkout.
 ///
@@ -75,7 +111,7 @@ pub const NXTR_HASH: u32 = 0x000DBF71;
 pub const PLANT_PIC_DIR: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaPlantSample\apspic";
 pub const MARINE_PIC_DIR: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\amspic";
 pub const PLANT_PADD_DIR: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaPlantSample\aps000";
-pub const MARINE_PADD_DIR: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000";
+pub const MARINE_PADD_DIR: &str = AMS000_DIR;
 
 /// The 30 Plant sheet thumbnails `draft31\gw\thumbs.py` pulled out of the
 /// PADD databases (`<sheet name with / → _>.png`, plus `thumbs.tsv`: db,

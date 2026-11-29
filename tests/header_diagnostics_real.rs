@@ -10,7 +10,7 @@ use e3d_io::{database_header_diagnostics, ReadOnlyEngine};
 mod common;
 
 const E3D21: &str = r"D:\AVEVA\Projects\E3D2.1\AvevaMarineSample\ams000";
-const E3D31: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000";
+const E3D31: &str = common::AMS000_DIR;
 
 fn paired(name: &str) -> (String, String) {
     (format!(r"{E3D21}\{name}"), format!(r"{E3D31}\{name}"))
