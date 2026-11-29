@@ -145,7 +145,7 @@
 
 ### `spamap.branch.tube_box`
 
-- 状态：源码已读完，两个框函数由 Tube_Segment 得框的算术全部读出、可下结论；最终坐实 / 未坐实待 6.7 Corpus 核对回填（需求 1 第 13 条）。本节只坐实框函数如何用输入成框；输入本身（两端点、管径、类型、偏移）的取法见 2.6（`sub_102FD2BC`）、2.7（`sub_102FD9D7`）。
+- 状态：坐实（`mapboxlib/MBXCY2` @ `0x102FECE3`、`mapboxlib/MBXDUC` @ `0x102FE6A2`、`boxlib/MBXCIR` @ `0x55FB004`、`boxlib/MBXBOX` @ `0x55FACE8`；Corpus 四库最新会话 `tube` 7 076 / 7 076、`head` 1 532 / 1 532，会话 640 `tube` 2 309 / 2 309、`head` 559 / 559，0 反例）。本节坐实两个框函数如何由 Tube_Segment 得框；输入本身（两端点、管径、类型、偏移）的取法见 2.6（`sub_102FD2BC`）、2.7（`sub_102FD9D7`）。
 - 例程：`sub_102FECE3`（`mapboxlib/MBXCY2`，TUBE 圆管框）@ `0x102FECE3`、`sub_102FE6A2`（`mapboxlib/MBXDUC`，非 TUBE 框）@ `0x102FE6A2`，均在 Core3D_IDB；两者把框算术转交 core.dll（Core_IDB）的 `boxlib/MBXCIR` @ `0x55FB004`、`boxlib/MBXBOX` @ `0x55FACE8` 及 `mathlib` 的 `VDIFF` @ `0x526B824`、`ORIMAT` @ `0x526D674`、`MVMULT` @ `0x526B724`、`MMULT` @ `0x526BC90`、`MUNIT` @ `0x526C5B8`、`CONCAT` @ `0x526C67C`、`VCOPY` @ `0x5263998`、`VNORM` @ `0x526C17C`、`VCROSS` @ `0x526D458`、`VUNIT` @ `0x526AF24`、`VLEN` @ `0x526D390`（Core3D 中经同名 `__imp_` 跳板转调，如 `MBXCIR` 跳板 `0x108EB16E`、`MBXBOX` 跳板 `0x108EB168`）。
 
 **入口与分派（`MPBXBR` @ `0x102FC293`）**：成员管段 `pseudocode.n` = 180–189，头管 n = 269–278。类型 `v30`（`sub_102FD9D7` 取出，2.7）等于 631901（TUBE）时走 `sub_102FECE3`，否则走 `sub_102FE6A2`；反编译原文 `v30 == 631901`，指令 `cmp eax, 0x9A45D`（0x9A45D = 631901），n = 180、269。圆管半径 `v45 = v40 * 0.5`（n = 182；头管 `v42 = v40 * 0.5`，n = 271），`v40` 为管径（`sub_102FD9D7` 取出）。两函数都不回写元素属性，只填输出框。

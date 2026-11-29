@@ -44,7 +44,7 @@ pub fn pick() -> CandidatePick {
         branch_walk: Some(super::rules::walk_tail_first_then_the_head),
         branch_member_box: Some(super::rules::member_box_from_catalogue),
         branch_tube_spec: Some(super::rules::tube_spec_from_the_catalogue),
-        branch_tube_box: Some(tube_box_by_the_two_routines),
+        branch_tube_box: Some(super::rules::tube_box_by_the_two_routines),
         branch_tube_condition: Some(segment_holds_by_the_conjunction),
         branch_connect: Some(super::rules::connects_by_limpoks_quantities),
         branch_atta_break: Some(super::rules::atta_breaks_by_its_spkbrk),
@@ -317,70 +317,9 @@ pub use super::rules::member_box_from_catalogue;
 
 pub use super::rules::tube_spec_from_the_catalogue;
 
-// --- spamap.branch.tube_box ---------------------------------------------------------
+// --- spamap.branch.tube_box (confirmed in rules.rs) -------------------------------
 
-/// The two box routines (`spamap.branch.tube_box`): a TUBE's box (`MBXCY2` →
-/// `MBXCIR`) is the union of its two end circles' projections, half-extent
-/// `radius · √(1 − u_i²)` per world axis; a non-TUBE segment with duct section
-/// data (`MBXDUC` → `MBXBOX`) is the oriented box about the shifted midpoint
-/// with half-lengths `(diameter, length, section2) / 2`.
-pub fn tube_box_by_the_two_routines(
-    segment: &super::branch::SegmentEnds,
-    spec: &super::branch::TubeSpec,
-) -> Option<[f64; 6]> {
-    let [first, second] = segment.ends_mm;
-    let delta = [second[0] - first[0], second[1] - first[1], second[2] - first[2]];
-    let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
-    if length <= 0.0 || !length.is_finite() {
-        return None;
-    }
-    if spec.type_word == 631_901 {
-        let axis = [delta[0] / length, delta[1] / length, delta[2] / length];
-        let radius = spec.diameter_mm.abs() * 0.5;
-        let mut aabb = [0.0; 6];
-        for i in 0..3 {
-            let sq = 1.0 - axis[i] * axis[i];
-            let reach = if sq >= 0.0 { radius * sq.sqrt() } else { 0.0 };
-            let (low, high) = if first[i] <= second[i] {
-                (first[i], second[i])
-            } else {
-                (second[i], first[i])
-            };
-            aabb[i] = low - reach;
-            aabb[i + 3] = high + reach;
-        }
-        Some(aabb)
-    } else if let Some(duct) = &segment.duct {
-        let mid = [
-            (first[0] + second[0]) * 0.5,
-            (first[1] + second[1]) * 0.5,
-            (first[2] + second[2]) * 0.5,
-        ];
-        let off = [duct.offset_mm[0], 0.0, duct.offset_mm[1]];
-        let rot = duct.world_rotation;
-        let centre = [
-            mid[0] + rot[0][0] * off[0] + rot[0][1] * off[1] + rot[0][2] * off[2],
-            mid[1] + rot[1][0] * off[0] + rot[1][1] * off[1] + rot[1][2] * off[2],
-            mid[2] + rot[2][0] * off[0] + rot[2][1] * off[1] + rot[2][2] * off[2],
-        ];
-        let half = [
-            spec.diameter_mm.abs() * 0.5,
-            length * 0.5,
-            duct.section2_mm.abs() * 0.5,
-        ];
-        let mut aabb = [0.0; 6];
-        for i in 0..3 {
-            let reach = rot[i][0].abs() * half[0]
-                + rot[i][1].abs() * half[1]
-                + rot[i][2].abs() * half[2];
-            aabb[i] = centre[i] - reach;
-            aabb[i + 3] = centre[i] + reach;
-        }
-        Some(aabb)
-    } else {
-        None
-    }
-}
+pub use super::rules::tube_box_by_the_two_routines;
 
 // --- spamap.branch.tube_condition ---------------------------------------------------
 
