@@ -307,7 +307,7 @@
     - 搜 `SpatialError` / `TransactionError` 的穷尽 `match`、`SpatialReport` 的结构体字面量，以及对 BRAN / HNGT 上 `set_aabb` 返回 `NotGeometric` 的依赖；结果记入 Spec_Ledger「下游检查」
     - 搜到即停下，把清单交用户确认后再做 9.2、9.3
     - _Requirements: 10.3, 10.7_
-  - [ ] 9.2 实现目录挂载 API（`src/write/transaction.rs`、`src/write/spamap/mod.rs`、`src/spatial/mod.rs`）
+  - [x] 9.2 实现目录挂载 API（`src/write/transaction.rs`、`src/write/spamap/mod.rs`、`src/spatial/mod.rs`）
     - `Transaction::mount_catalogue(path, schema)`：检查路径存在、能作为 E3D 3.1 库打开、规范化后与 `self.path` 不同（`SameAsDesign`）；失败时 `CatalogueSource` 与 Transaction 其余状态不变；首次调用建 `CatalogueSource`
     - `Transaction::catalogues()`；`SpatialStage.catalogue: Option<Rc<CatalogueSource>>`；`SpatialReport.catalogues`；`SpatialError::Catalogue(CatalogueMountError)`
     - `stage_batch` 把 `CatalogueSource` 交给 `SpatialStage`；`commit_observed` 遇 `Moved` 重 stage 时沿用同一个、会话号不变；本提交不改写出字节

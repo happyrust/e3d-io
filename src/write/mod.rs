@@ -81,7 +81,9 @@ pub use attr::{set_attribute, AttributeWriteError};
 // Error types are part of [`WriteError`], so they stay public; the edit and
 // key types are the mechanics `plan_side_tables` and `place_record` use
 // internally.
-pub use crate::spatial::{SpatialError, SpatialPolicy, SpatialReport, WorldAabb};
+pub use crate::spatial::{
+    CatalogueMount, CatalogueMountError, SpatialError, SpatialPolicy, SpatialReport, WorldAabb,
+};
 pub use claim_cow::ClaimCowError;
 pub use dictionary::{Dictionary, DictionaryEntry, DictionaryError, DictionaryLoadError};
 pub use index_cow::IndexCowError;

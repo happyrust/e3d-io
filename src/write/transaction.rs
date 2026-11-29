@@ -96,6 +96,8 @@ use super::named_cow::{NamedEdit, NamedEditKind};
 use super::record::{RecordDraft, RecordEncodeError};
 use super::value::{parse_value, ValueParseError};
 use super::{CommitReport, ElementWrite, SessionRequest, StagedSession, WriteError};
+use crate::schema::SchemaPack;
+use crate::spatial::branch::catalogue::{CatalogueMount, CatalogueMountError, CatalogueSource};
 use crate::spatial::{
     SpatialError, SpatialPolicy, SpatialReport, WorldAabb,
 };
@@ -280,6 +282,7 @@ pub struct Transaction<'a> {
     on_clash: OnClash,
     spatial_policy: SpatialPolicy,
     spatial_given: std::collections::HashMap<RefNo, WorldAabb>,
+    catalogue: Option<std::rc::Rc<CatalogueSource>>,
 }
 
 impl<'a> Transaction<'a> {
@@ -325,6 +328,7 @@ impl<'a> Transaction<'a> {
             on_clash: OnClash::Refuse,
             spatial_policy: SpatialPolicy::Require,
             spatial_given: std::collections::HashMap::new(),
+            catalogue: None,
         })
     }
 
@@ -353,6 +357,69 @@ impl<'a> Transaction<'a> {
     pub fn with_spatial(mut self, policy: SpatialPolicy) -> Self {
         self.spatial_policy = policy;
         self
+    }
+
+    /// Mount one read-only catalogue database for branch SPAMAP planning
+    /// (requirements 6.1, 6.4, 6.6).
+    ///
+    /// Canonicalized duplicates return the existing mount without reopening the
+    /// file. Any failure (`NotFound`, `NotOpenable`, `SameAsDesign`) leaves the
+    /// mounted catalogue set and the rest of the transaction untouched.
+    pub fn mount_catalogue(
+        &mut self,
+        path: impl AsRef<Path>,
+        schema: &SchemaPack,
+    ) -> Result<&CatalogueMount, TransactionError> {
+        let path = path.as_ref();
+        if !path.exists() {
+            return Err(SpatialError::Catalogue(CatalogueMountError::NotFound {
+                path: path.to_path_buf(),
+            })
+            .into());
+        }
+        let canonical = std::fs::canonicalize(path).map_err(|error| {
+            SpatialError::Catalogue(CatalogueMountError::NotOpenable {
+                path: path.to_path_buf(),
+                detail: error.to_string(),
+            })
+        })?;
+        let design_canonical = std::fs::canonicalize(&self.path).map_err(|error| {
+            SpatialError::Catalogue(CatalogueMountError::NotOpenable {
+                path: self.path.clone(),
+                detail: error.to_string(),
+            })
+        })?;
+        if canonical == design_canonical {
+            return Err(SpatialError::Catalogue(CatalogueMountError::SameAsDesign {
+                path: path.to_path_buf(),
+            })
+            .into());
+        }
+        if self.catalogue.is_none() {
+            let mut source =
+                CatalogueSource::new(schema).map_err(SpatialError::Catalogue)?;
+            source.mount(path).map_err(SpatialError::Catalogue)?;
+            self.catalogue = Some(std::rc::Rc::new(source));
+        } else {
+            let source = std::rc::Rc::get_mut(
+                self.catalogue.as_mut().expect("catalogue initialized"),
+            )
+            .expect("Transaction owns its CatalogueSource uniquely before staging");
+            source.mount(path).map_err(SpatialError::Catalogue)?;
+        }
+        let mounts = self.catalogues();
+        let index = mounts
+            .iter()
+            .position(|mount| mount.canonical == canonical)
+            .expect("successful mount is present in mounts");
+        Ok(&mounts[index])
+    }
+
+    /// The mounted catalogue databases, in mount order.
+    pub fn catalogues(&self) -> &[CatalogueMount] {
+        self.catalogue
+            .as_deref()
+            .map_or(&[], CatalogueSource::mounts)
     }
 
     /// Provide or replace the World_AABB used for `refno` during spatial planning.
@@ -918,6 +985,7 @@ impl<'a> Transaction<'a> {
             on_clash,
             spatial_policy,
             spatial_given,
+            catalogue,
             ..
         } = self;
         let mut elements: Vec<ElementWrite> = order
@@ -938,6 +1006,7 @@ impl<'a> Transaction<'a> {
             on_clash,
             spatial_policy,
             &spatial_given,
+            &catalogue,
             templates,
             request,
             &mut elements,
@@ -987,6 +1056,7 @@ impl<'a> Transaction<'a> {
             on_clash,
             spatial_policy,
             spatial_given,
+            catalogue,
             ..
         } = self;
         let mut elements: Vec<ElementWrite> = order
@@ -1014,6 +1084,7 @@ impl<'a> Transaction<'a> {
                 on_clash,
                 spatial_policy,
                 &spatial_given,
+                &catalogue,
                 &mut *templates,
                 request,
                 &mut elements,
@@ -1058,6 +1129,7 @@ impl<'a> Transaction<'a> {
         on_clash: OnClash,
         spatial_policy: SpatialPolicy,
         spatial_given: &std::collections::HashMap<RefNo, WorldAabb>,
+        catalogue: &Option<std::rc::Rc<CatalogueSource>>,
         templates: &mut TemplateProvider,
         request: &SessionRequest<'_>,
         elements: &mut Vec<ElementWrite>,
@@ -1103,7 +1175,11 @@ impl<'a> Transaction<'a> {
             None => None,
         };
         let spatial_stage = super::spamap::SpatialStage {
-            policy: spatial_policy, given: spatial_given.clone(), reminted: reminted.clone(), base_sesno,
+            policy: spatial_policy,
+            given: spatial_given.clone(),
+            reminted: reminted.clone(),
+            base_sesno,
+            catalogue: catalogue.clone(),
         };
         Ok(super::stage_session_locked(path, request, &rebased, names,
             (latest != base_sesno).then_some(base_sesno), Some(templates),

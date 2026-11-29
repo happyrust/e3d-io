@@ -23,6 +23,8 @@ use crate::index::{SpamapEntry, SpamapReadError};
 use crate::record::descriptor::DescriptorValue;
 use crate::refno::RefNo;
 
+pub use branch::catalogue::{CatalogueMount, CatalogueMountError};
+
 /// A world axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Axis {
@@ -183,6 +185,7 @@ pub struct SpatialReport {
     pub skipped: Vec<MissingAabb>,
     pub unused_aabb: Vec<RefNo>,
     pub unreachable: Vec<(RefNo, RefNo)>,
+    pub catalogues: Vec<CatalogueMount>,
 }
 
 /// Errors raised while planning or writing spatial state.
@@ -212,6 +215,8 @@ pub enum SpatialError {
     MalformedTable(SpamapReadError),
     #[error("SPAMAP table directory is full ({count} entries, {room} free)")]
     DirectoryFull { count: u32, room: u32 },
+    #[error(transparent)]
+    Catalogue(#[from] CatalogueMountError),
 }
 
 /// Element state as of one session, or as of the end of one batch.

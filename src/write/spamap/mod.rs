@@ -8,8 +8,10 @@ pub(crate) use end_state::Snapshot;
 pub(crate) use plan::SpamapPlan;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::refno::RefNo;
+use crate::spatial::branch::catalogue::CatalogueSource;
 use crate::spatial::{SpatialPolicy, SpatialReport, WorldAabb};
 
 /// Input-only spatial state carried by a Transaction between edits and stage.
@@ -19,6 +21,7 @@ pub(crate) struct SpatialStage {
     pub(crate) given: HashMap<RefNo, WorldAabb>,
     pub(crate) reminted: Vec<(RefNo, RefNo)>,
     pub(crate) base_sesno: u32,
+    pub(crate) catalogue: Option<Rc<CatalogueSource>>,
 }
 
 impl SpatialStage {
@@ -154,6 +157,10 @@ impl SpatialStage {
     pub(crate) fn report(&self) -> SpatialReport {
         SpatialReport {
             policy: self.policy,
+            catalogues: self
+                .catalogue
+                .as_deref()
+                .map_or_else(Vec::new, |source| source.mounts().to_vec()),
             ..SpatialReport::default()
         }
     }
