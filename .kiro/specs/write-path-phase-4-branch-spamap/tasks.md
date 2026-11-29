@@ -19,7 +19,7 @@
 
 ## Tasks
 
-- [ ] 1. 基线与 Off 金样（`db448d8`，先于任何本期改动）
+- [x] 1. 基线与 Off 金样（`db448d8`，先于任何本期改动）
   - [x] 1.1 在 `db448d8` 跑 Build_Checks 与全量回归并记录基线
     - 跑 `cargo test --no-fail-fast`、`cargo clippy --all-targets`、`cargo doc`，再跑 `tools/e3d/regression.ps1`（full 模式，含真 TTY）
     - 核对需求所记基线：864 passed / 1 failed / 35 ignored（其中 861 passed 属纯 `db448d8` 源码）、样本 skip 提示 9 条、clippy 63、`cargo doc` 26；TTY_Gate 39 问 PASS，`alternate_write_gate.ps1` 的 T4a–T4c PASS 而 Q15 FAIL（`index_cow` 越界，排在 W1 之后修），`format0_gate.ps1` PASS
@@ -30,7 +30,7 @@
     - 样本取 `D:\e3dio-fixtures\phase3` 的钉板快照；金样每条存源样本 SHA-256；两遍不同的键剔除并记入 Spec_Ledger「Golden 剔除键」
     - 金样入库的提交不改任何 `src/`
     - _Requirements: 6.2, 6.9, 7.7, 8.7, 10.8_
-  - [ ] 1.3 Checkpoint - 第 1 组：Ensure all tests pass
+  - [x] 1.3 Checkpoint - 第 1 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 2. E0 core 取证：`MPBXBR` 及其子例程（需求 1、需求 5 第 1–5 条）
@@ -95,7 +95,7 @@
   - [ ] 2.14 Checkpoint - 第 2 组：四份文档 `check_evidence.ps1` 通过，首末 `env` 哈希相同
     - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 3. R0 Rule_Registry：11 条新规则，全部 `Pending`
+- [x] 3. R0 Rule_Registry：11 条新规则，全部 `Pending`
   - [x] 3.1 （需用户）在 Downstream_Crates 中搜对 `RuleId::ALL` 长度的依赖
     - 搜 `RuleId::ALL` 的用法（按数组长度 30 解构、`[RuleId; 30]` 类型标注、`.len() == 30` 之类）；结果记入 Spec_Ledger「下游检查」
     - 搜到任一处即停下，把清单交用户确认后再做 3.3
@@ -121,7 +121,7 @@
     - 对每个 `BranchChange` 变体与五个 Branch_Owner noun 断言未坐实时返回 `(Unconfirmed, [WholeTree])` × 3
     - 完成（2026-11-29）：`93f3b8e`，`core_rules::tests::every_branch_recompute_row_falls_back_to_the_whole_tree_while_unconfirmed`。9 个变体 × 5 个 noun × 3 种条目；测试先断言两个槽都是 `Pending`，规则坐实后它先在这里失败
     - _Requirements: 5.6_
-  - [ ] 3.6 Checkpoint - 第 3 组：Ensure all tests pass
+  - [x] 3.6 Checkpoint - 第 3 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 4. R1 CatalogueSource、DesignHost 与 Branch_Geometry_Reader（需求 2）
@@ -174,7 +174,7 @@
   - [ ] 4.11 Checkpoint - 第 4 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 5. R2 Branch_Codec、成员框与覆盖（需求 3）
+- [x] 5. R2 Branch_Codec、成员框与覆盖（需求 3）
   - [x] 5.1 实现 `SpamapCodec::encode_box`（`src/spatial/codec.rs`）
     - 给定 refno、k、毫米框与 flags，走 `spamap.rounding` → `word_sign` → `short_axis` → `zero_extent` → `bucket` → `key0`，不经 `entries_k` 与 `flags` 规则；越界返回 `OutOfRange`
     - _Requirements: 3.5_
@@ -216,10 +216,10 @@
     - **Property 10: Branch_Codec 与盘上逐字相同**
     - **Validates: Requirements 3.4, 4.3, 4.4, 4.6, 4.7, 4.8**
     - _Requirements: 3.10_
-  - [ ] 5.10 Checkpoint - 第 5 组：Ensure all tests pass
+  - [x] 5.10 Checkpoint - 第 5 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 6. R3 Codec_Check `--catalogue` 与覆盖扩展（需求 4）
+- [x] 6. R3 Codec_Check `--catalogue` 与覆盖扩展（需求 4）
   - [x] 6.1 （需用户）在 Downstream_Crates 中搜 `spatial::check::Checked` 的结构体字面量
     - 结果记入 Spec_Ledger「下游检查」；搜到即停下，把清单交用户确认后再做 6.2
     - _Requirements: 10.3, 10.7_
@@ -293,13 +293,13 @@
   - [ ] 7.14 Checkpoint - 第 7 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 8. G1 取证门槛核查（需求 11 第 7、8 条）
-  - [ ] 8.1 核查首个写侧提交的父提交
+- [x] 8. G1 取证门槛核查（需求 11 第 7、8 条）
+  - [x] 8.1 核查首个写侧提交的父提交
     - 确认父提交中已有：通过 `check_evidence.ps1` 的四份 Phase_4_Evidence_Doc（坐实第 9–11 组所实现的每条规则），以及对应的读侧代码与测试（Branch_Geometry_Reader、Branch_Codec，及以 Corpus 为输入、0 失败且未跳过的 4.9、5.9、6.6）
     - 结果填入 Spec_Ledger「取证门槛核查」与「规则坐实状态总表」；缺任一项时不并入 `write-path`，先补缺项
     - 此后每个写侧提交合并前按同一表复核（期间改了读侧或证据就重跑表中测试）
     - _Requirements: 11.7, 11.8_
-  - [ ] 8.2 Checkpoint - 第 8 组：门槛核查表填齐
+  - [x] 8.2 Checkpoint - 第 8 组：门槛核查表填齐
     - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 9. W1 `Transaction::mount_catalogue`（需求 6）
@@ -640,6 +640,9 @@
 
 | 写侧能力 | 首个写侧提交 | 父提交 | Phase_4_Evidence_Doc | 读侧代码与 Corpus 测试 | 门问 | 记为完成的提交 |
 |---|---|---|---|---|---|---|
+| W1 `Transaction::mount_catalogue` 与 `set_aabb` 放宽（第 9 组） | （S1 首笔 9.2） | 本提交（`813e4a8` 之后 G1 落表提交） | 四份文档全部 `check_evidence.ps1` PASS、`compare-doc-xrefs.ps1` `missing=0`（`walk.md`、`member.md`、`tube.md`、`recompute.md`） | `CatalogueSource`（`catalogue.rs` 4 单测过）、`BranchGeometry`（`spamap_branch_geometry_real` 8/8 过、未跳过）、`BranchCodec`（`spamap_branch_codec_real` 5/5 过、未跳过）、`coverage_with_branches`（`spamap_coverage_real` 5/5 过、未跳过） | Q16–Q16e（待 12.5） | 待 9.6 填 |
+| W2 `plan` 接 `Branch_Codec` 与 `Recompute_Set ⑧`（第 10 组） | （S3 首笔 10.2） | S2 完成提交（含 `813e4a8` 全部读侧祖先） | `walk` / `hngt_variants` / `atta_break` / `connect` / `member_box` / `tube_spec` / `tube_box` / `tube_condition` / `flags` 九条编码规则全部 `Confirmed`；`queue` / `recompute` 保持 `Unconfirmed` 按 D7 `WholeTree` 保守回退 | 同上（`confirmed()` 下四库最新会话与会话 640 `waiting = 0`、0 反例） | Q16–Q16e（待 12.5） | 待 10.12 填 |
+| W3 `e3d-write apply --catalogue` 与报告扩展（第 11 组） | （S4 首笔 11.1） | S3 完成提交（含 `813e4a8` 全部读侧祖先） | 同上 | 同上，另含 `spamap_branch_check_cli` 6/6 过、`branch_geometry_cli` 6/6 过 | Q16–Q16e（待 12.5） | 待 11.4 填 |
 
 说明（2026-11-29）：做 8.1 核查时要算进去的两笔。依赖一节写的是第 9–11 组（`src/write/` 与 `src/bin/e3d-write.rs`）排在 8.1 通过之后，但在那之前 `src/write/` 下已经有两笔本期提交，都只动 `src/write/spamap/end_state.rs`：
 
