@@ -1,0 +1,24 @@
+# session-diff exemption table for the commit-parity gate (tools/e3d/parity_gate.ps1,
+# spec .kiro/specs/write-path-commit-parity). One line per word: scope<TAB>word<TAB>reason.
+# 'session' = the 512-word session page, 'page0' = the 512-word database descriptor page.
+# Every line must be justified here; a word is exempt ONLY when E3D and e3d-io are both
+# correct yet provably cannot produce the same value (timestamps, engine tag, E3D's
+# writer/bucket number). The initial list was fixed by the 2026-11-16 corpus census +
+# old-vs-new probe; grow it only through T1-class evidence, never to silence a real diff.
+session	13	DATE word 1 (year): wall-clock, differs between the two runs
+session	14	DATE word 2 (month)
+session	15	DATE word 3 (day*24+hour)
+session	16	DATE word 4 (minute*60+second)
+session	26	UDATE word 1 (year)
+session	27	UDATE word 2 (month)
+session	28	UDATE word 3 (day*24+hour)
+session	29	UDATE word 4 (milliseconds)
+session	503	DBVRSN engine tag bytes 0..3: e3d-io writes 'e3dio001', E3D writes its own tag
+session	504	DBVRSN engine tag bytes 4..7
+session	505	RUNUM: E3D writes its 2GNE writer/bucket number (dword_6453DF0); e3d-io has no bucket allocation and writes 0 (decision D2)
+session	5	LASTSP: page number of the session's last written page. E3D numbers its session page first and the claim pages after it; e3d-io writes the claim pages first and the session page last — both self-consistent, the absolute numbers can never agree across different-sized appends
+session	9	CLAIM root page number: same page-ordering reason as LASTSP — E3D's claim tree sits above its session page, e3d-io's below; the trees themselves verify identical
+page0	10	LSPGNO: E3D appends a 'Saving Meta Data.' (reason 15) session on exit after the measured SAVEWORK, so its latest-session pointer moves past session 1156; e3d-io writes no exit-meta session. The measured sessions' own pages are what the session-scope diff checks
+page0	94	CLCCNT: E3D's exit meta-session bumps it once more after the measured SAVEWORK (measured 1156 → 1, then 1157-meta → 2). e3d-io's value (1) matches the SAVEWORK-era value exactly
+page0	95	EXPNG: the expunge counter — a plain SAVEWORK does not touch it (BOX probe: 2667 unchanged) but E3D's exit meta-session bumps +1 (measured 2667 → 2668). e3d-io preserves the stored value
+page0	96	HCCNT: the exit meta-session's out-of-plan allocations bump +1 (measured 0 → 1). e3d-io's planned append has none — stays 0 like the SAVEWORK-era value

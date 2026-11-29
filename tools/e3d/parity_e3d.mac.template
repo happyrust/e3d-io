@@ -1,0 +1,38 @@
+-- e3d-io commit-parity gate, E3D half (.kiro/specs/write-path-commit-parity T5).
+-- Run by tools/e3d/parity_gate.ps1 against a scratch copy of the AMS project whose
+-- ams8000_0001 is byte-identical to the copy e3d-write just appended a session to.
+-- This macro navigates to the sample's first ZONE and issues the same edit as
+-- tools/e3d/parity_ops.json gives e3d-write (NEW EQUI /E3DIO-PARITY) before
+-- SAVEWORKing -- a bare SAVEWORK writes no session when nothing changed (measured
+-- 2026-11-16: "Last saved session number" stayed at the old meta session). Q SESSION
+-- prints the session E3D produced. The gate diffs that session page word-by-word
+-- against e3d-io's (tools/e3d/parity_exempt.tsv lists the words allowed to differ:
+-- timestamps, the DBVRSN engine tag, and RUNUM).
+-- Rendered: {{LOGDIR}}, {{MACROLOG}}, {{OWNER}} (=name of the owner ZONE).
+
+ALPHA LOG "{{LOGDIR}}/parity_e3d.log" OVER
+$P PARITY-E3D-BEGIN
+={{OWNER}}
+handle any
+  $P PARITY-E3D-NAV-ERROR $!!error.text
+elsehandle none
+  NEW EQUI /E3DIO-PARITY
+  handle any
+    $P PARITY-E3D-NEW-ERROR $!!error.text
+  elsehandle none
+    SAVEWORK
+    handle any
+      $P PARITY-E3D-SAVE-ERROR $!!error.text
+    elsehandle none
+      $P PARITY-E3D-SAVED
+      Q SESSION
+    endhandle
+  endhandle
+endhandle
+$P PARITY-E3D-END
+ALPHA LOG END
+
+-- The driver reads <macro>.log as the scenario log: a summary marker.
+ALPHA LOG "{{MACROLOG}}" OVER
+$P E3DIO-GATE-DONE parity E3D save, see {{LOGDIR}}/parity_e3d.log
+ALPHA LOG END

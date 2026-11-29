@@ -67,6 +67,15 @@ use crate::uda_catalog::UdaCatalog;
 const PROGRAM_MARKER: i32 = 1;
 const OP_PUSH_NUMBER: i32 = 101;
 const OP_ATTRIBUTE: i32 = 106;
+/// A pseudo-attribute read without qualifier: `112 4 2 20 <name> 1701`.
+///
+/// The MDS ancillary catalogue writes the `PPRO` of every `PLOD` row this way
+/// (acp7320 `/ST59-DATA`, `/GT85-DATA`, `/GT86A-DATA`; ams7355 the same
+/// 1206 rows), always naming `POD`. Only that exact six-word shape is read; the
+/// longer `112 5 7 …` forms beside it in acp7320 are still declined.
+const OP_PSEUDO_ATTRIBUTE: i32 = 112;
+const PSEUDO_ATTRIBUTE_SHAPE: [i32; 3] = [4, 2, 20];
+const PSEUDO_ATTRIBUTE_WORDS: usize = 6;
 const OP_PUSH_TEXT: i32 = 118;
 /// The constant `PI`, an operand that takes no words of its own (0x6F; the
 /// earlier `parse-pdms-db` reader spelt the same code `PI`).
@@ -108,24 +117,32 @@ const OP_TAN: i32 = 903;
 const OP_ASIN: i32 = 904;
 /// Unary arctangent, used by SQRD PTCA.PTCD (P7 through P10).
 const OP_ATAN: i32 = 906;
-/// Two-argument arctangent. `PTCA.Ptcdirection` turns through one.
+/// Two-argument arctangent, `ATANT ( ordinate , abscissa )` in degrees — see
+/// [`binary_number`]. `PTCA.Ptcdirection` turns through one.
 const OP_ATANT: i32 = 907;
 /// E3D SQRT, captured in LSNO /SQRD-BODY1 POFF (=15194/4150).
 const OP_SQRT: i32 = 1001;
 /// Native /CFLEX-BODY and /CFLEX-AEXT3 programs, verified by E3D TTY.
 const OP_POW: i32 = 1002;
-/// Absolute value. AMS cable-tray rung programs use it while distributing
-/// rungs over a variable straight length.
-const OP_ABS: i32 = 1005;
-/// The other `ABS` Core writes. CADC HVAC `/RBREECH-NGAP` and `NLPYRAMID 2 of
-/// /RBREECH-BODY1` store `PCTP = ( ATTRIB DESP[42 ] + ABS ( ATTRIB DESP[11 ] ) )`
-/// as `… 106 [DESP 11] 1007 802`, and E3D's own `Q PCTP` prints that 1007 as
+/// Truncation toward zero (`INT ( x )`).
+///
+/// `core.dll`'s printer emits `"INT ( "` for `1005` (`0x3ED`) and its evaluator
+/// runs `cvttsd2si` (`n.trunc()`); `1006` is `NINT` and `1007` (`0x3EF`) is
+/// [`OP_ABS_REAL`]. Cable-tray rung/slot programs (`/SW5/SL3/STRAIGHT-VAR-GMSE`,
+/// `/VANTRUNK-CT-CATA`, `/CABLOFIL-CF*`) and support/hanger count formulas use
+/// `1005` to truncate quotients like `HEIG / PARA[12]`. Previously misread as
+/// `ABS`, which left fractional quotients un-truncated and shifted non-multiple
+/// cable-tray rungs by `50–250 mm`.
+const OP_INT: i32 = 1005;
+/// `ABS ( x )`. `core.dll` opcode `1007` (`0x3EF`); CADC HVAC `/RBREECH-NGAP`
+/// and `NLPYRAMID 2 of /RBREECH-BODY1` store
+/// `PCTP = ( ATTRIB DESP[42 ] + ABS ( ATTRIB DESP[11 ] ) )` as
+/// `… 106 [DESP 11] 1007 802`, and E3D's own `Q PCTP` prints that 1007 as
 /// `ABS` (2026-09-19, ams7997 `THREEWAY 1 of BRANCH /-CUP-S-3-M-1405`, seg15 §26.12).
-/// 1005 was only ever seen with integer literals underneath; 1007 sits on a real
-/// attribute — the two typed arms of the same function. Unread, the whole program
-/// is unreadable and the two V-notch cutters of the breeches piece were dropped
-/// ("skipped by Core-style local failure"), leaving the notch unfilled or, with
-/// the filler `GAP` inverted, cut to the filler's outline instead of the cutter's.
+/// Unread, the whole program is unreadable and the two V-notch cutters of the
+/// breeches piece were dropped ("skipped by Core-style local failure"), leaving
+/// the notch unfilled or, with the filler `GAP` inverted, cut to the filler's
+/// outline instead of the cutter's.
 const OP_ABS_REAL: i32 = 1007;
 /// Maximum. The same rung programs clamp repeated spacing calculations with
 /// it; Core's function-name table places MAX immediately before MIN.
@@ -148,6 +165,32 @@ const OP_UNSET_REAL: i32 = 1802;
 /// pushes true when either side is true with a clear error; otherwise
 /// `exprlib/EXDEF` merges the errors. The printer at `0x51C19E4` spells ` OR `.
 const OP_OR: i32 = 301;
+/// `REAL ( x )`, the single-argument real cast. It is the last word of the
+/// hang-rod catalogue's `PTDI` programs: acp7320 `/MDS-PSL-HANG-CAT/G-226`
+/// (`23704/67846`) writes `PTDI = REAL ( ATTRIB HEIG )` as
+/// `106 2 675926 1 1 0 1601 1701 1011`, and the second cylinder of the same
+/// GMSE `23704/67847` writes `PTDI = REAL ( ATTRIB HEIG + 2 ATTRIB DESP )`
+/// as `… 106 2 675926 … 101 6 32768 0 1 0 6 106 2 860359 -1 -1 … 802 1011`.
+/// `core.dll`'s printer spells it `REAL ( . )` (`0xbaf400`, beside
+/// `SQRT ( . )` / `NINT ( . )`), and its function-name table at `0xe5c480`
+/// lists `REAL` in the same block as `SQRT` / `INT` / `NINT`.
+///
+/// Unread, both `PTDI`s are unresolved and E3D's three-cylinder HROD builds as
+/// the bare 16 mm threaded stub alone: 7326 `23710/69` draws cylinders 800 /
+/// 32 / 16 long centred at z = 400 / 816 / −8, while the generated one kept
+/// only the 16 mm stub. That is the whole of the HROD `off` family in the
+/// 2026-10-30 AMS comparison, 10 104 pieces across 7326 and 7327, every one
+/// `kind_match=true` and only the sizes wrong.
+const OP_REAL: i32 = 1011;
+/// The other `REAL`. Opcode 1012's printer case (core.dll `0x55A41`) emits
+/// `REAL ( ` … ` )` from the format at `0xBB04F8`, one argument, and the
+/// evaluator calls `exprlib/EXPORE` (`0x61C4D`), which pops one double and
+/// copies it unchanged. On a number that is the same cast as [`OP_REAL`].
+/// acp7320's eight `PTCA.PY` programs (`23704/839136`–`839139`) are the only
+/// geometry consumers; the short form is
+/// `( ATTRIB DESP[3 ] - REAL ( ATTRIB RPRO PLOD ) / 2.8 ) / TAN ( ATTRIB DESP[5 ] )`.
+const OP_REAL_EXPORE: i32 = 1012;
+
 /// `IFTRUE ( cond , a , b )` over reals. The `case 1822` arm of the same
 /// interpreter pops `b`, then `a`, then a **logical**, and pushes `a` when
 /// the logical is true and `b` when it is false. The sibling opcodes select the
@@ -167,22 +210,23 @@ const NUMBER_SHAPE: i32 = 6;
 /// PTCD programs use both forms (`... 0 6` for angles, `... 0 0` for DESP[n]).
 const NUMBER_ENDS: [i32; 2] = [0, NUMBER_SHAPE];
 const NUMBER_WORDS: usize = 7;
-/// A number stored with a unit: `101 9 <four words of number> 11 1 1 0`. The
+/// A number stored with a unit: `101 9 <four words of number> 11 <unit> 1 0`. The
 /// word after `101` counts the record from itself — 6 for the plain number, 9
 /// for this one — and the three extra words are the unit a literal typed as a
-/// distance carries. The value is the same four-word number, in millimetres.
+/// distance carries. The value is the same four-word number, in that unit.
 ///
 /// aps250110's column base plate SFIT `/F1_SQR_PFI_6H_003` sizes its plate as
 /// `OPAR[2]` plus one such 20 (`SBOX.PXLE`), and E3D's TTY RVM draws that plate
 /// 329.2 wide on a 309.2 column; the eaves haunch JOIN `/J2S4_EAV_PFI_PFI_003`
 /// extrudes its rafter cutter `PARA[1]` plus one such 1, the 16 mm the rafters
-/// end short of the column in the same RVM. Only the trailer seen there is read.
+/// end short of the column in the same RVM. Only the trailers seen are read:
+/// [`DIMENSION_DISTANCE`], one of the two units below it, then [`UNIT_ONCE`].
 const NUMBER_WITH_UNIT_SHAPE: i32 = 9;
 const NUMBER_WITH_UNIT_WORDS: usize = 10;
-const DISTANCE_UNIT: [i32; 3] = [11, 1, 1];
-/// A typed number without the unit words: `101 7 <four words of number> 11 1`. The
-/// same four-word payload, the same `11 1` the distance form opens its trailer with,
-/// and nothing after it — the count word says 7, so the record ends there.
+/// A typed number without the unit's last two words: `101 7 <four words of number>
+/// 11 <unit>`. The same four-word payload, the same `11 <unit>` the distance form
+/// opens its trailer with, and nothing after it — the count word says 7, so the
+/// record ends there.
 ///
 /// aps250110's door SFIT `/IS-SRO-NS/900x2045` (15193/25228) writes every whole-number
 /// literal of its jamb and head profiles this way: `SVER 15193/25272 PY` is
@@ -192,10 +236,49 @@ const DISTANCE_UNIT: [i32; 3] = [11, 1, 1];
 /// every one of those vertices fell back to the all-zero tuple and the 95 × 61 jamb with
 /// its 5 mm fillet built as the 35 × 10 door stop alone; E3D's TTY RVM draws
 /// `FITTING 1 of STWALL 5 of CWALL /B01_LEV01_INT_WALLS` with the full 61 (900 − 806 − 2
-/// halved, plus 15) and the arc from (56, −95) to (61, −90). Only this trailer is read.
+/// halved, plus 15) and the arc from (56, −95) to (61, −90). Only the trailers seen are
+/// read: [`DIMENSION_DISTANCE`] and one of the two units below it.
 const NUMBER_TYPED_SHAPE: i32 = 7;
 const NUMBER_TYPED_WORDS: usize = 8;
-const TYPED_TRAILER: [i32; 2] = [11, 1];
+/// What the words after the number's four mean, from the routine core.dll reads
+/// every `101` with: `vallib/VLVSTU` (`0x51F11CE`), which the fast path
+/// `exppdms/EXFAST` and the full evaluator both reach through `vallib/VLEVST`
+/// (`0x51F0F80`). The first is the number's dimension. 0 is none and so are 6 and
+/// 7 (0 and 6 are the [`NUMBER_ENDS`] pair); 11 is the row `uomlib/INDXDM`
+/// (`0x5279547`) names `DIST`. The next is the unit, a row of the table
+/// `uomlib/INDXUN` (`0x527BD0C`) searches. `VLVSTU` multiplies the number by the
+/// unit's size in metres (`uomlib/UNTOSI`, `0x527F863`) and by the dimension's own
+/// factor, 1000 for `DIST`: a distance is millimetres whatever unit it was typed in.
+const DIMENSION_DISTANCE: i32 = 11;
+/// The two words that close a [`NUMBER_WITH_UNIT_SHAPE`] record: the unit's power,
+/// then a power of ten on it. Every sampled distance has the unit once and
+/// unscaled; any other pair is a squared or prefixed unit, as the areas have
+/// (the `DPRO` of acp250700's DATA `2013287244/193100` closes `12 1 2 0`, square
+/// millimetres), and is not read. A [`NUMBER_TYPED_SHAPE`] record leaves the two
+/// out and `VLVSTU` supplies the same: the power a distance has in its own
+/// dimension, 1, and no power of ten.
+const UNIT_ONCE: [i32; 2] = [1, 0];
+/// Millimetres, the unit of every sample the two unit forms were first read from.
+/// `UNTOSI` has it as 0.001 m, so the number is its own value.
+const UNIT_MILLIMETRE: i32 = 1;
+/// Inches: 0.0254 m in `UNTOSI`'s table, and `in` in the table `uomlib/GTUNSI`
+/// (`0x527C56E`) names units from.
+///
+/// acp7320's geometry set `/MDS-GRINNEL-HANG-CAT/GMSE-ALL-TYPE-E-COUP` has two
+/// negative cylinders across its tube (NLCY `23704/270530` and `270531`), and each
+/// takes `PDIA` from `101 7 8192 0 -1 0 11 3`: an eighth of an inch. Unread, the
+/// diameter fell back to 0 and both cutters were skipped. E3D's RVM for ams7327 has
+/// the holes: `=23711/42757` is 66590.464 mm³ there, and came to 66726.254 without
+/// them, more by four walls, 4.7625 thick, of a 3.175 octagon (7.128 mm²). acp7047's
+/// PTCA `23431/35080` has the unit in a [`NUMBER_WITH_UNIT_SHAPE`] record: its `PY`
+/// is two and a half inches.
+///
+/// The same table holds ten more distance units (2 metres, 4 feet, 160 feet and
+/// inches, 161 centimetres, 162 miles, 163 yards, 164 microns, 165 thou, 166
+/// ångströms, 167 kilometres). None is read: no program of the 21 catalogue
+/// databases sampled stops on one.
+const UNIT_INCH: i32 = 3;
+const MILLIMETRES_PER_INCH: f64 = 25.4;
 /// `106` is followed by this word, a name, three words of qualifier and two
 /// closing words.
 const ATTRIBUTE_SHAPE: i32 = 2;
@@ -247,8 +330,11 @@ const SIGN_BIT: u32 = 0x4000_0000;
 /// `23040 0 6` from the 44.999401 it stores as `23039 22720 6`.
 const SCALED_SHIFT: i32 = 15;
 const SCALED_FRACTION: f64 = (1u32 << SCALED_SHIFT) as f64;
-/// Word 2 of a scaled number is a small binary exponent. A larger one is not a
-/// shape this recognises.
+/// Word 2 of a scaled number is a small binary exponent, of either sign. A
+/// larger one is not a shape this recognises. A negative one sets every high
+/// bit, [`DOUBLE_FLAG`] included: the 0.25 aps7200's pipe clamps (catalogue
+/// `15195`) scale their U-bolt sleeves by is `16384 0 -1`, and read as a double
+/// it came out NaN.
 const MAX_SCALED_EXPONENT: i32 = 64;
 
 /// Loosest first, so a child of the same precedence needs no brackets on the
@@ -297,6 +383,9 @@ impl Term {
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
     Number(f64),
+    /// A distance typed in inches, as written. One typed in millimetres is a
+    /// plain [`Step::Number`].
+    Inches(f64),
     Text(String),
     Attribute(Attribute),
     Operator(i32),
@@ -336,13 +425,14 @@ fn parse(words: &[i32]) -> Option<Vec<Step>> {
         let (step, consumed) = match program[cursor] {
             OP_PUSH_NUMBER => parse_number(&program[cursor..])?,
             OP_ATTRIBUTE => parse_attribute(&program[cursor..])?,
+            OP_PSEUDO_ATTRIBUTE => parse_pseudo_attribute(&program[cursor..])?,
             OP_PUSH_TEXT => parse_text(&program[cursor..])?,
             OP_PI => (Step::Operator(OP_PI), 1),
             OP_NEGATE | OP_ADD | OP_SUBTRACT | OP_MULTIPLY | OP_DIVIDE | OP_SIN | OP_COS
-            | OP_TAN | OP_ASIN | OP_ATAN | OP_ATANT | OP_SQRT | OP_POW | OP_ABS | OP_ABS_REAL
+            | OP_TAN | OP_ASIN | OP_ATAN | OP_ATANT | OP_SQRT | OP_POW | OP_INT | OP_ABS_REAL
             | OP_MAX | OP_MIN | OP_EQUAL | OP_GREATER_THAN | OP_LESS_THAN | OP_GREATER_EQUAL
             | OP_LESS_EQUAL | OP_MATCH | OP_TRIM | OP_LOGICAL_STRING | OP_UNSET_REAL | OP_OR
-            | OP_IF_REAL => (Step::Operator(program[cursor]), 1),
+            | OP_IF_REAL | OP_REAL | OP_REAL_EXPORE => (Step::Operator(program[cursor]), 1),
             // An opcode this has never seen used is a program it has not read.
             _ => return None,
         };
@@ -374,6 +464,14 @@ pub fn render_with_dictionary(words: &[i32], dictionary: Option<&UdaCatalog>) ->
                 precedence: PRECEDENCE_ATOM,
                 number: Some(value),
             }),
+            // Millimetres print bare here, so inches have to say what they are:
+            // the number, a blank and the unit's name, the way E3D's own printer
+            // (`vallib/VLRTXT`, `0x51F0514`) writes a distance.
+            Step::Inches(value) => stack.push(Term {
+                text: format!("{} in", format_number(value)),
+                precedence: PRECEDENCE_ATOM,
+                number: Some(value * MILLIMETRES_PER_INCH),
+            }),
             Step::Text(value) => stack.push(Term::atom(format!("'{value}'"))),
             Step::Attribute(mut attribute) => {
                 if let Some(name) = attribute
@@ -402,13 +500,15 @@ pub fn render_with_dictionary(words: &[i32], dictionary: Option<&UdaCatalog>) ->
             Step::Operator(OP_ATAN) => apply_function("ATAN", &mut stack)?,
             Step::Operator(OP_SQRT) => apply_function("SQRT", &mut stack)?,
             Step::Operator(OP_POW) => apply_binary_function("POW", &mut stack)?,
-            Step::Operator(OP_ABS | OP_ABS_REAL) => apply_function("ABS", &mut stack)?,
+            Step::Operator(OP_INT) => apply_function("INT", &mut stack)?,
+            Step::Operator(OP_ABS_REAL) => apply_function("ABS", &mut stack)?,
             Step::Operator(OP_MAX) => apply_binary_function("MAX", &mut stack)?,
             Step::Operator(OP_MIN) => apply_binary_function("MIN", &mut stack)?,
             Step::Operator(OP_MATCH) => apply_binary_function("MAT", &mut stack)?,
             Step::Operator(OP_TRIM) => apply_function("TRIM", &mut stack)?,
             Step::Operator(OP_LOGICAL_STRING) => apply_function("STR", &mut stack)?,
             Step::Operator(OP_UNSET_REAL) => apply_function("UNSET", &mut stack)?,
+            Step::Operator(OP_REAL | OP_REAL_EXPORE) => apply_function("REAL", &mut stack)?,
             Step::Operator(OP_ATANT) => apply_binary_function("ATANT", &mut stack)?,
             Step::Operator(OP_IF_REAL) => {
                 let otherwise = stack.pop()?;
@@ -443,7 +543,7 @@ pub fn render_with_dictionary(words: &[i32], dictionary: Option<&UdaCatalog>) ->
 /// attribute, when the program is one [`parse`] declines, when the stack does
 /// not end on exactly one value, and when the arithmetic leaves the reals (a
 /// division by an unset parameter is a degenerate to report, not an infinity to
-/// pass on). [`OP_ATANT`] declines too — see [`apply_numeric`].
+/// pass on).
 ///
 /// One reading is E3D's rather than a guess of ours: a program the fast path
 /// (`fast_path_eligible`) would take reads a parameter-array entry the instance
@@ -493,6 +593,7 @@ fn evaluate(words: &[i32], env: &dyn ParamEnv, fast_path: FastPath) -> Option<f6
     for step in steps {
         match step {
             Step::Number(value) => stack.push(Value::Number(value)),
+            Step::Inches(value) => stack.push(Value::Number(value * MILLIMETRES_PER_INCH)),
             Step::Text(value) => stack.push(Value::Text(value)),
             Step::Attribute(attribute) => {
                 let subscript = match attribute.subscript_from_stack {
@@ -641,7 +742,7 @@ fn fast_path_eligible(steps: &[Step]) -> bool {
     let mut depth = 0usize;
     for step in steps {
         match step {
-            Step::Number(_) => depth += 1,
+            Step::Number(_) | Step::Inches(_) => depth += 1,
             Step::Attribute(attribute) => {
                 // The owner-chain shape ends in `1602`, not `1601 1701`.
                 if !attribute.owners.is_empty() {
@@ -800,13 +901,6 @@ fn apply_value(operator: i32, stack: &mut Vec<Value>) -> Option<()> {
 }
 
 /// Apply one operator to the numeric stack.
-///
-/// `ATANT` is the one opcode with no numeric reading here. Its two arguments
-/// are an ordered pair and which one is the ordinate is not pinned against
-/// E3D; picking wrong does not fail, it returns the complementary angle, and
-/// a P point placed by it would sit at a plausible wrong spot. The census's
-/// `Pdistance` and `Px`/`Py`/`Pz` formulas never reach it, so declining costs
-/// nothing today and admits the gap.
 fn apply_numeric(operator: i32, stack: &mut Vec<Value>) -> Option<()> {
     let value = match operator {
         OP_PI => Value::Number(std::f64::consts::PI),
@@ -817,8 +911,13 @@ fn apply_numeric(operator: i32, stack: &mut Vec<Value>) -> Option<()> {
         OP_ASIN => unary_number(stack, |n| n.asin().to_degrees())?,
         OP_ATAN => unary_number(stack, |n| n.atan().to_degrees())?,
         OP_SQRT => unary_number(stack, |n| n.sqrt())?,
-        OP_ABS | OP_ABS_REAL => unary_number(stack, |n| n.abs())?,
-        OP_ATANT => return None,
+        // REAL is a cast, not arithmetic: on a stack that already holds a real
+        // it is the identity, and it neither clears nor converts a fault. A
+        // text operand is a program this has misread, which `unary_number`
+        // reports as `None`.
+        OP_REAL | OP_REAL_EXPORE => unary_number(stack, |n| n)?,
+        OP_INT => unary_number(stack, |n| n.trunc())?,
+        OP_ABS_REAL => unary_number(stack, |n| n.abs())?,
         _ => binary_number(operator, stack)?,
     };
     stack.push(value);
@@ -843,6 +942,20 @@ fn unary_number(stack: &mut Vec<Value>, op: impl FnOnce(f64) -> f64) -> Option<V
     })
 }
 
+/// `ATANT ( a , b )` is `atan2(a, b)` in degrees: the first argument is the
+/// ordinate, the second the abscissa, and the quadrant is kept. Pinned against
+/// E3D's TTY export of aps7200 `TRNS /HVAC2-B1/ITEM8` (acp7002 `/FORD`, a
+/// round-to-rectangular duct transition): its two offset snouts take `PBAX`
+/// from `P7` / `P8`, whose `PTCD` is `AXIS -Y ( ATANT ( ±DESP[10] - (DESP[4] -
+/// DESP[5]) / 2 , 0 - DESP[11] ) ) ∓X`. With `DESP[10] = 200`, `DESP[4] = 800`,
+/// `DESP[5] = 300`, `DESP[11] = 0` the angles are `atan2(-450, 0)` and
+/// `atan2(-50, 0)` = −90°, which turns `-Y` onto `+X` / `-X`: the snouts lean
+/// along the component's X axis (world −Y / +Y in the export), 450 and 50 mm.
+/// The other order gives 180° and leaves both on `-Y`; the template default
+/// `+Y` the failed evaluation used to fall back on put them 375 mm off. Read as
+/// `atan2(a, b)` both chains point at the stadium's half-circle centres
+/// `(DESP[10] ± (DESP[4] - DESP[5]) / 2, DESP[11])` for any offset, which is
+/// what the catalogue author wrote them for.
 fn binary_number(operator: i32, stack: &mut Vec<Value>) -> Option<Value> {
     let right = stack.pop()?;
     let left = stack.pop()?;
@@ -860,6 +973,7 @@ fn binary_number(operator: i32, stack: &mut Vec<Value>) -> Option<Value> {
         OP_POW if left != 0.0 || right > 0.0 => left.powf(right),
         OP_MAX => left.max(right),
         OP_MIN => left.min(right),
+        OP_ATANT => left.atan2(right).to_degrees(),
         _ => return None,
     };
     Some(finite_number(value))
@@ -970,8 +1084,9 @@ fn parse_text(words: &[i32]) -> Option<(Step, usize)> {
 }
 
 fn parse_number(words: &[i32]) -> Option<(Step, usize)> {
-    // The fourth word is zero throughout the sample. Reading a formula whose
-    // meaning turns on a word this has never seen used would be a guess.
+    // The fourth word is a power of ten on the number (`vallib/VLVSTU` multiplies
+    // by ten to it). Only zero is read: acp7021's PTCA `15213/768341` writes -15
+    // there, and nothing that E3D draws has yet been checked against such a number.
     match words {
         [OP_PUSH_NUMBER, NUMBER_SHAPE, first, second, third, 0, end, ..]
             if NUMBER_ENDS.contains(end) =>
@@ -979,27 +1094,50 @@ fn parse_number(words: &[i32]) -> Option<(Step, usize)> {
             let value = decode_number(*first, *second, *third)?;
             Some((Step::Number(value), NUMBER_WORDS))
         }
-        [OP_PUSH_NUMBER, NUMBER_WITH_UNIT_SHAPE, first, second, third, 0, unit @ ..]
-            if unit.len() >= 4 && unit[..3] == DISTANCE_UNIT && unit[3] == 0 =>
-        {
+        [OP_PUSH_NUMBER, NUMBER_WITH_UNIT_SHAPE, first, second, third, 0, trailer @ ..] => {
+            let [DIMENSION_DISTANCE, unit, power, scale, ..] = trailer else {
+                return None;
+            };
+            if [*power, *scale] != UNIT_ONCE {
+                return None;
+            }
             let value = decode_number(*first, *second, *third)?;
-            Some((Step::Number(value), NUMBER_WITH_UNIT_WORDS))
+            Some((distance(value, *unit)?, NUMBER_WITH_UNIT_WORDS))
         }
-        [OP_PUSH_NUMBER, NUMBER_TYPED_SHAPE, first, second, third, 0, trailer @ ..]
-            if trailer.len() >= 2 && trailer[..2] == TYPED_TRAILER =>
-        {
+        [OP_PUSH_NUMBER, NUMBER_TYPED_SHAPE, first, second, third, 0, trailer @ ..] => {
+            let [DIMENSION_DISTANCE, unit, ..] = trailer else {
+                return None;
+            };
             let value = decode_number(*first, *second, *third)?;
-            Some((Step::Number(value), NUMBER_TYPED_WORDS))
+            Some((distance(value, *unit)?, NUMBER_TYPED_WORDS))
         }
         _ => None,
     }
 }
 
+/// The step a distance of `value` typed in `unit` is, for the two units the corpus
+/// types distances in.
+fn distance(value: f64, unit: i32) -> Option<Step> {
+    match unit {
+        UNIT_MILLIMETRE => Some(Step::Number(value)),
+        UNIT_INCH => Some(Step::Inches(value)),
+        _ => None,
+    }
+}
+
 fn decode_number(first: i32, second: i32, third: i32) -> Option<f64> {
+    if third.unsigned_abs() < MAX_SCALED_EXPONENT.unsigned_abs() {
+        // Both words are signed: a negative value writes the sign into the
+        // fraction too. acp7320's PIHASA hanger `/MDS-PIHASA-HANG-CAT/G-2400-1A`
+        // (`23704/299829`) stores `0.2 * ATTRIB PARA[3 ]` as `13107 6560 -1`
+        // (both words positive, 0.2) and `3.6 * ATTRIB PARA[3 ]` as
+        // `-13107 -6560 0` — reading the second word unsigned turns that
+        // −0.4 into +3.6, which put the 7333 PCLA 2 900 mm up its Z axis.
+        let mantissa = f64::from(first) + f64::from(second) / SCALED_FRACTION;
+        return Some(mantissa * f64::from(third - SCALED_SHIFT).exp2());
+    }
     if third & DOUBLE_FLAG == 0 {
-        let mantissa = f64::from(first) + f64::from(second as u32) / SCALED_FRACTION;
-        return (third.abs() < MAX_SCALED_EXPONENT)
-            .then(|| mantissa * f64::from(third - SCALED_SHIFT).exp2());
+        return None;
     }
     let sign = u64::from((first as u32 & SIGN_BIT) != 0);
     let exponent = u64::from(third as u32 & EXPONENT_MASK);
@@ -1081,6 +1219,25 @@ fn parse_attribute(words: &[i32]) -> Option<(Step, usize)> {
         _ => return None,
     };
     Some((Step::Attribute(attribute), ATTRIBUTE_WORDS))
+}
+
+/// See [`OP_PSEUDO_ATTRIBUTE`].
+fn parse_pseudo_attribute(words: &[i32]) -> Option<(Step, usize)> {
+    let [OP_PSEUDO_ATTRIBUTE, a, b, c, name, ATTRIBUTE_TERMINATOR, ..] = words else {
+        return None;
+    };
+    if [*a, *b, *c] != PSEUDO_ATTRIBUTE_SHAPE {
+        return None;
+    }
+    let attribute = Attribute {
+        name: name_of(*name)?,
+        uda_key: None,
+        subscript_from_stack: false,
+        inline_subscript: None,
+        qualifier: None,
+        owners: Vec::new(),
+    };
+    Some((Step::Attribute(attribute), PSEUDO_ATTRIBUTE_WORDS))
 }
 
 /// An attribute reached through its owners: `ATTRIB NAMN OF PSPE OF PIPE `.
@@ -1289,6 +1446,17 @@ mod tests {
         assert!((value - 57.15).abs() < 1e-9, "{value}");
     }
 
+    /// acp7320 `/ST59-DATA` row `PLOD`: `PPRO` is the bare pseudo-attribute `POD`.
+    #[test]
+    fn the_plod_row_reads_the_pod_pseudo_attribute() {
+        let words = [8, 1, 112, 4, 2, 20, 534778, 1701];
+        assert_eq!(render(&words).as_deref(), Some("( ATTRIB POD )"));
+        let env = MapParamEnv::new().set_attribute("POD", 273.05);
+        assert_eq!(evaluate_words(&words, &env), Some(273.05));
+        // Any other qualifier words are a shape not read.
+        assert_eq!(render(&[8, 1, 112, 4, 2, 21, 534778, 1701]), None);
+    }
+
     /// `EQ` is not bit equality: `exprlib/EXRCTL` allows `1e-6 * max(|a|,|b|)`.
     #[test]
     fn equality_carries_exrctls_relative_slack() {
@@ -1336,6 +1504,34 @@ mod tests {
                 .set_attribute("DESP[15]", distance);
             assert_eq!(evaluate_words(&words, &env), Some(diameter));
         }
+    }
+
+    /// A scaled number with a negative exponent: aps7200's U-bolt clamp
+    /// (catalogue SCYL `15195/17376`) sizes its sleeve `0.25 * (…)`, the 0.25
+    /// stored as `16384 0 -1`. Its `-1` carries [`DOUBLE_FLAG`] like every
+    /// negative word, and read as a double the sleeve came out NaN and was not
+    /// drawn; E3D draws it.
+    #[test]
+    fn a_negative_scaled_exponent_is_not_a_double() {
+        let sleeve = [
+            81, 1, 101, 6, 16384, 0, -1, 0, 6, 101, 6, 16384, 0, 2, 0, 6, 101, 6, 18432, 0, 4, 0,
+            6, 106, 2, 564289, -1, -1, 0, 1601, 1701, 804, 101, 6, 16384, 0, 2, 0, 6, 101, 6,
+            24576, 0, 2, 0, 6, 106, 2, 564289, -1, -1, 0, 1601, 1701, 804, 803, 101, 6, 24576, 0,
+            2, 0, 6, 101, 6, 16384, 0, 2, 0, 6, 106, 2, 564289, -1, -1, 0, 1601, 1701, 804, 802,
+            804,
+        ];
+        assert_eq!(
+            render(&sleeve).as_deref(),
+            Some("( 0.25 * ( 2 * ATTRIB PARA[9 ] - 2 * ATTRIB PARA[3 ] + 3 * ATTRIB PARA[2 ] ) )")
+        );
+        let env = MapParamEnv::new()
+            .set_attribute("PARA[2]", 10.0)
+            .set_attribute("PARA[3]", 20.0)
+            .set_attribute("PARA[9]", 50.0);
+        assert_eq!(evaluate_words(&sleeve, &env), Some(22.5));
+        // The doubles keep their flag: 0.75 is `524288 0 1073742846`.
+        assert_eq!(decode_number(524288, 0, 1_073_742_846), Some(0.75));
+        assert_eq!(decode_number(16384, 0, -2), Some(0.125));
     }
 
     #[test]
@@ -1401,6 +1597,39 @@ mod tests {
         let mut other = fillet;
         other[9] = 2;
         assert_eq!(evaluate_words(&other, &env), None);
+    }
+
+    #[test]
+    fn a_distance_typed_in_inches_reads_in_millimetres() {
+        // acp7320 NLCY `23704/270530` PDIA (geometry set
+        // `/MDS-GRINNEL-HANG-CAT/GMSE-ALL-TYPE-E-COUP`): an eighth of an inch, the 3.175
+        // holes E3D's RVM has across the ams7327 tubes.
+        let drilling = [10, 1, 101, 7, 8192, 0, -1, 0, 11, 3];
+        assert_eq!(render(&drilling).as_deref(), Some("( 0.125 in )"));
+        let env = MapParamEnv::new();
+        assert_eq!(evaluate_words(&drilling, &env), Some(3.175));
+        assert_eq!(evaluate_words_full(&drilling, &env), Some(3.175));
+        // acp7047 PTCA `23431/35080` PY: the same unit in a `101 9` record.
+        let offset = [12, 1, 101, 9, 262144, 0, 1073742848, 0, 11, 3, 1, 0];
+        assert_eq!(render(&offset).as_deref(), Some("( 2.5 in )"));
+        assert_eq!(evaluate_words(&offset, &env), Some(63.5));
+        // Another distance unit stays unread: 4 is feet, which no sampled program
+        // stops on.
+        let mut feet = drilling;
+        feet[9] = 4;
+        assert_eq!(render(&feet), None);
+        assert_eq!(evaluate_words(&feet, &env), None);
+        // So does a unit that is not taken once: `11 3 2 0` has the inch squared.
+        let mut squared = offset;
+        squared[10] = 2;
+        assert_eq!(evaluate_words(&squared, &env), None);
+        // And a dimension that is not a distance. acp250700 PLIN `2013287244/192512` PX
+        // opens with 15 typed as an angle in degrees (`35 120 1 0`).
+        let angle = [
+            30, 1, 101, 9, 917504, 0, 1073742850, 0, 35, 120, 1, 0, 902, 106, 2, 840258, 1, 1,
+            703921, 1601, 1701, 804, 101, 6, 0, 0, 1073742848, 0, 0, 805,
+        ];
+        assert_eq!(render(&angle), None);
     }
 
     #[test]
@@ -1477,20 +1706,211 @@ mod tests {
     }
 
     #[test]
-    fn cable_tray_rung_programs_use_native_abs_and_max() {
-        // Core's built-in function table maps 1005=ABS and 1008=MAX. Both
-        // occur in AMS /SW5/SL3/STRAIGHT-VAR-GMSE rung PY programs.
-        let abs = [
+    fn cable_tray_rung_programs_use_native_int_and_max() {
+        // Core's built-in function table maps 1005=INT, 1007=ABS, and 1008=MAX.
+        // Cable-tray rung PY programs use 1005 (INT) and 1008 (MAX).
+        let int_sub = [
             18, 1, 101, 6, 0, 0, 1073742848, 0, 6, 101, 6, 1310720, 0, 1073742849, 0, 6, 803, 1005,
         ];
-        assert_eq!(render(&abs).as_deref(), Some("( ABS ( 2 - 5 ) )"));
-        assert_eq!(evaluate_words(&abs, &MapParamEnv::new()), Some(3.0));
+        assert_eq!(render(&int_sub).as_deref(), Some("( INT ( 2 - 5 ) )"));
+        assert_eq!(evaluate_words(&int_sub, &MapParamEnv::new()), Some(-3.0));
+
+        // Same subtraction fed to 1007 (ABS) yields +3.
+        let abs_sub = [
+            18, 1, 101, 6, 0, 0, 1073742848, 0, 6, 101, 6, 1310720, 0, 1073742849, 0, 6, 803, 1007,
+        ];
+        assert_eq!(render(&abs_sub).as_deref(), Some("( ABS ( 2 - 5 ) )"));
+        assert_eq!(evaluate_words(&abs_sub, &MapParamEnv::new()), Some(3.0));
+
+        // INT truncates toward zero for both positive and negative fractions:
+        // `INT ( DESP[1] / 2 )` with 5.8 -> 2.0, -5.8 -> -2.0.
+        let int_div = [
+            26, 1, 101, 6, 32768, 0, 0, 0, 6, 106, 2, 860359, -1, -1, 0, 1601, 1701, 101, 6, 0, 0,
+            1073742848, 0, 6, 805, 1005,
+        ];
+        assert_eq!(
+            render(&int_div).as_deref(),
+            Some("( INT ( ATTRIB DESP[1 ] / 2 ) )")
+        );
+        assert_eq!(
+            evaluate_words(&int_div, &MapParamEnv::new().set_attribute("DESP[1]", 5.8)),
+            Some(2.0)
+        );
+        assert_eq!(
+            evaluate_words(&int_div, &MapParamEnv::new().set_attribute("DESP[1]", -5.8)),
+            Some(-2.0)
+        );
+
+        // Real `/SW4/SL3/STRAIGHT-VAR-GMSE-RUNG1` PY (acp7021 15213/215132):
+        // non-300-multiple HEIG=1950 with PARA[12]=300, RPRO DISP=0 places rung 1
+        // at 300 mm (INT(6.5)=6), whereas ABS gave 150 mm.
+        let rung1_py = [
+            227, 1, 106, 2, 840258, 1, 1, 860467, 1601, 1701, 801, 101, 6, 524288, 0, 1073742850,
+            0, 0, 106, 2, 564289, -1, -1, 0, 1601, 1701, 101, 6, 0, 0, 1073742848, 0, 0, 805, 803,
+            106, 2, 675926, 1, 1, 0, 1601, 1701, 106, 2, 675926, 1, 1, 0, 1601, 1701, 101, 6,
+            524288, 0, 1073742850, 0, 0, 106, 2, 564289, -1, -1, 0, 1601, 1701, 805, 1005, 101, 6,
+            1048576, 0, 1073742847, 0, 0, 803, 101, 6, 0, 0, 1073741824, 0, 0, 1008, 101, 6,
+            524288, 0, 1073742850, 0, 0, 106, 2, 564289, -1, -1, 0, 1601, 1701, 804, 803, 106, 2,
+            675926, 1, 1, 0, 1601, 1701, 106, 2, 675926, 1, 1, 0, 1601, 1701, 101, 6, 524288, 0,
+            1073742850, 0, 0, 106, 2, 564289, -1, -1, 0, 1601, 1701, 805, 1005, 101, 6, 1048576,
+            0, 1073742847, 0, 0, 803, 101, 6, 0, 0, 1073741824, 0, 0, 1008, 101, 6, 524288, 0,
+            1073742850, 0, 0, 106, 2, 564289, -1, -1, 0, 1601, 1701, 804, 803, 106, 2, 675926, 1,
+            1, 0, 1601, 1701, 101, 6, 524288, 0, 1073742850, 0, 0, 106, 2, 564289, -1, -1, 0, 1601,
+            1701, 805, 1005, 101, 6, 1048576, 0, 1073742847, 0, 0, 803, 101, 6, 0, 0, 1073741824,
+            0, 0, 1008, 101, 6, 524288, 0, 1073742850, 0, 0, 106, 2, 564289, -1, -1, 0, 1601,
+            1701, 804, 802, 1009, 802,
+        ];
+        assert!(render(&rung1_py).unwrap().contains("INT ( ATTRIB HEIG / ATTRIB PARA[12 ] )"));
+        let env = MapParamEnv::new()
+            .set_attribute("HEIG", 1950.0)
+            .set_attribute("PARA[12]", 300.0)
+            .set_attribute("RPRO DISP", 0.0);
+        assert_eq!(evaluate_words(&rung1_py, &env), Some(300.0));
+
+        // Real `/XB-CSSH-C58H-A-EXPR-CHFB` (ams6890 23274/16076) pairs 1005=INT and 1007=ABS:
+        // `INT(VAFB / PARA[22]) - INT(ABS(VAFB / PARA[22] - 1))`.
+        let mixed = [
+            62, 1, 106, 2, 840258, 1, 1, 575230, 1601, 1701, 101, 6, 22528, 0, 5, 0, 6, 106, 2,
+            564289, -1, -1, 0, 1601, 1701, 805, 1005, 106, 2, 840258, 1, 1, 575230, 1601, 1701,
+            101, 6, 22528, 0, 5, 0, 6, 106, 2, 564289, -1, -1, 0, 1601, 1701, 805, 101, 6, 16384,
+            0, 1, 0, 6, 803, 1007, 1005, 803,
+        ];
+        assert_eq!(
+            render(&mixed).as_deref(),
+            Some("( INT ( ATTRIB RPRO VAFB / ATTRIB PARA[22 ] ) - INT ( ABS ( ATTRIB RPRO VAFB / ATTRIB PARA[22 ] - 1 ) ) )")
+        );
+        assert_eq!(
+            evaluate_words(
+                &mixed,
+                &MapParamEnv::new()
+                    .set_attribute("RPRO VAFB", 20.0)
+                    .set_attribute("PARA[22]", 100.0),
+            ),
+            Some(0.0)
+        );
+        assert_eq!(
+            evaluate_words(
+                &mixed,
+                &MapParamEnv::new()
+                    .set_attribute("RPRO VAFB", 250.0)
+                    .set_attribute("PARA[22]", 100.0),
+            ),
+            Some(1.0)
+        );
 
         let max = [
             17, 1, 101, 6, 0, 0, 1073742848, 0, 6, 101, 6, 1310720, 0, 1073742849, 0, 6, 1008,
         ];
         assert_eq!(render(&max).as_deref(), Some("( MAX ( 2 , 5 ) )"));
         assert_eq!(evaluate_words(&max, &MapParamEnv::new()), Some(5.0));
+    }
+
+    /// The hang-rod catalogue's `PTDI` programs, read back from acp7320 on
+    /// 2026-10-30. Both cylinders of a GMSE end with `REAL` (1011), and the
+    /// second one takes its `DESP` subscript off the stack.
+    ///
+    /// 7326 `23704/67846` (GMSE `/MDS-PSL-HANG-CAT/G-226`) with `HEIG = 800`
+    /// and `DESP = [16, 32]`: E3D's RVM draws that HROD as three cylinders
+    /// 800 / 32 / 16 long, so the first is `[0, 800]` and the second
+    /// `[800, 832]`.
+    #[test]
+    fn hang_rod_ptdi_programs_use_the_real_cast() {
+        // `PTDI = ( REAL ( ATTRIB HEIG ) )`, the whole of LCYL 23704/67846.
+        let plain = [
+            11, 1, 106, 2, 675926, 1, 1, 0, 1601, 1701, 1011,
+        ];
+        assert_eq!(render(&plain).as_deref(), Some("( REAL ( ATTRIB HEIG ) )"));
+        let env = MapParamEnv::new().set_attribute("HEIG", 800.0);
+        assert_eq!(evaluate_words(&plain, &env), Some(800.0));
+
+        // `PTDI = ( REAL ( ATTRIB HEIG + 2 ATTRIB DESP ) )` from 23704/67847:
+        // the `2` is the subscript of `DESP`, so this is `HEIG + DESP[2]`.
+        let stacked = [
+            27, 1, 106, 2, 675926, 1, 1, 0, 1601, 1701, 1011, 101, 6, 32768, 0, 1, 0, 6, 106, 2,
+            860359, -1, -1, 0, 1601, 1701, 802,
+        ];
+        assert_eq!(
+            render(&stacked).as_deref(),
+            Some("( REAL ( ATTRIB HEIG ) + ATTRIB DESP[2 ] )")
+        );
+        let env = MapParamEnv::new()
+            .set_attribute("HEIG", 800.0)
+            .set_attribute("DESP[2]", 32.0);
+        assert_eq!(evaluate_words(&stacked, &env), Some(832.0));
+
+        // `PBDI` of the same cylinder is the bare cast, and 7327's rods take
+        // their rod-end length from `DESP[2] = 15.875` the same way.
+        let env = MapParamEnv::new()
+            .set_attribute("HEIG", 800.0)
+            .set_attribute("DESP[2]", 15.875);
+        assert_eq!(evaluate_words(&stacked, &env), Some(815.875));
+    }
+
+    /// Opcode 1012 is `exprlib/EXPORE`, which the printer spells `REAL` and
+    /// which copies one double unchanged. acp7320 `PTCA.PY` `23704/839138`
+    /// (52 words) and `23704/839136` (60 words, the same formula times −1).
+    /// With `DESP[3] = 10`, `RPRO PLOD = 2.8`, `DESP[5] = 45` the short form
+    /// is `(10 - 2.8 / 2.8) / TAN(45)` and the long form negates it.
+    #[test]
+    fn ptca_py_real_is_the_expore_cast() {
+        let short = [
+            52, 1, 101, 6, 524288, 0, 1073742848, 0, 0, 106, 2, 860359, -1, -1, 0, 1601, 1701,
+            106, 2, 840258, 1, 1, 621448, 1601, 1701, 1012, 101, 6, 419430, 1717986918,
+            1073742848, 0, 0, 805, 803, 101, 6, 1310720, 0, 1073742849, 0, 0, 106, 2, 860359,
+            -1, -1, 0, 1601, 1701, 903, 805,
+        ];
+        assert_eq!(
+            render(&short).as_deref(),
+            Some(
+                "( ( ATTRIB DESP[3 ] - REAL ( ATTRIB RPRO PLOD ) / 2.8 ) / TAN ( ATTRIB DESP[5 ] ) )"
+            )
+        );
+        let long = [
+            60, 1, 101, 6, 1074790400, 0, 1073742847, 0, 0, 101, 6, 524288, 0, 1073742848, 0, 0,
+            106, 2, 860359, -1, -1, 0, 1601, 1701, 106, 2, 840258, 1, 1, 621448, 1601, 1701,
+            1012, 101, 6, 419430, 1717986918, 1073742848, 0, 0, 805, 803, 804, 101, 6, 1310720,
+            0, 1073742849, 0, 0, 106, 2, 860359, -1, -1, 0, 1601, 1701, 903, 805,
+        ];
+        assert_eq!(
+            render(&long).as_deref(),
+            Some(
+                "( -1 * ( ATTRIB DESP[3 ] - REAL ( ATTRIB RPRO PLOD ) / 2.8 ) / TAN ( ATTRIB DESP[5 ] ) )"
+            )
+        );
+        let env = MapParamEnv::new()
+            .set_attribute("DESP[3]", 10.0)
+            .set_attribute("RPRO PLOD", 2.8)
+            .set_attribute("DESP[5]", 45.0);
+        let tangent = 45.0_f64.to_radians().tan();
+        let short_value = (10.0 - 2.8 / 2.8) / tangent;
+        assert_eq!(evaluate_words(&short, &env), Some(short_value));
+        assert_eq!(evaluate_words(&long, &env), Some(-short_value));
+    }
+
+    /// A scaled number's fraction word is signed. acp7320's PIHASA hanger
+    /// `/MDS-PIHASA-HANG-CAT/G-2400-1A` (`23704/299829`) writes
+    /// `PZ = ( 3.6 * ATTRIB PARA[3 ] )` as `101 6 -13107 -6560 0 0 6` and the
+    /// neighbouring `PZLE = ( 0.2 * ATTRIB PARA[3 ] )` as `101 6 13107 6560 -1 0 6`.
+    /// Both are −0.4 and +0.2 of `PARA[3]`; reading the second word unsigned
+    /// made the first +1.8 instead, 2 900 mm up the 7333 clamp's Z axis.
+    #[test]
+    fn a_scaled_fraction_word_carries_the_sign() {
+        let words = |a: i32, b: i32, c: i32| [9, 1, 101, 6, a, b, c, 0, 6];
+        let value = |a: i32, b: i32, c: i32| evaluate_words(&words(a, b, c), &MapParamEnv::new()).unwrap();
+        // The stored fraction is exact to 2^-15, so compare to five places.
+        for (words, expected) in [
+            ((-13107, -6560, 0), -0.4),
+            ((13107, 6560, -1), 0.2),
+            ((13107, 6560, 0), 0.4),
+            ((-12288, 0, 0), -0.375),
+            ((12288, 0, 0), 0.375),
+        ] {
+            let got = value(words.0, words.1, words.2);
+            assert!(
+                (got - expected).abs() < 1e-6,
+                "{words:?} read as {got}, wanted {expected}"
+            );
+        }
     }
 
     #[test]
@@ -2193,10 +2613,42 @@ mod tests {
         ])));
     }
 
-    /// `ATANT`'s argument order is not pinned, so it declines rather than
-    /// returning the angle's complement half the time.
+    /// `ATANT ( a , b )` is `atan2(a, b)` in degrees — ordinate first, quadrant
+    /// kept. acp7002 `/FORD` P7 (`=15194/4232`) stores `( ATANT ( 0 - ATTRIB
+    /// DESP[10 ] - ( ATTRIB DESP[4 ] - ATTRIB DESP[5 ] ) / 2 , 0 - ATTRIB
+    /// DESP[11 ] ) )` word for word as below; on aps7200 `TRNS /HVAC2-B1/ITEM8`
+    /// (`DESP[10] = 200`, `[4] = 800`, `[5] = 300`, `[11] = 0`) E3D turns `-Y`
+    /// through it onto `+X`, so the angle is −90°, not the 180° of the other
+    /// order. Both arguments non-zero keeps the quadrant: an offset of (0, 250)
+    /// is `atan2(-250, -250)` = −135°.
     #[test]
-    fn the_two_argument_arctangent_declines() {
+    fn the_two_argument_arctangent_is_atan2_ordinate_first() {
+        let words = &[
+            89, 1, 101, 6, 0, 0, 0, 0, 6, 101, 6, 20480, 0, 4, 0, 6, 106, 2, 860359, -1, -1, 0,
+            1601, 1701, 803, 101, 6, 16384, 0, 3, 0, 6, 106, 2, 860359, -1, -1, 0, 1601, 1701, 101,
+            6, 20480, 0, 3, 0, 6, 106, 2, 860359, -1, -1, 0, 1601, 1701, 803, 101, 6, 16384, 0, 2,
+            0, 6, 805, 803, 101, 6, 0, 0, 0, 0, 6, 101, 6, 22528, 0, 4, 0, 6, 106, 2, 860359, -1,
+            -1, 0, 1601, 1701, 803, 907,
+        ];
+        assert_eq!(
+            render(words).as_deref(),
+            Some(
+                "( ATANT ( 0 - ATTRIB DESP[10 ] - ( ATTRIB DESP[4 ] - ATTRIB DESP[5 ] ) / 2 , 0 - ATTRIB DESP[11 ] ) )"
+            )
+        );
+        let item8 = MapParamEnv::new()
+            .set_attribute("DESP[10]", 200.0)
+            .set_attribute("DESP[4]", 800.0)
+            .set_attribute("DESP[5]", 300.0)
+            .set_attribute("DESP[11]", 0.0);
+        assert_eq!(evaluate_words_full(words, &item8), Some(-90.0));
+        let leaning = MapParamEnv::new()
+            .set_attribute("DESP[10]", 0.0)
+            .set_attribute("DESP[4]", 800.0)
+            .set_attribute("DESP[5]", 300.0)
+            .set_attribute("DESP[11]", 250.0);
+        assert_eq!(evaluate_words_full(words, &leaning), Some(-135.0));
+        // `ATANT ( ATTRIB PARA[4 ] , ATTRIB PARA[2 ] + ATTRIB PARA[7 ] )`: 3 over 9.
         let words = &[
             49, 1, 101, 6, 1048576, 0, 1073742849, 0, 6, 106, 2, 564289, -1, -1, 0, 1601, 1701,
             101, 6, 0, 0, 1073742848, 0, 6, 106, 2, 564289, -1, -1, 0, 1601, 1701, 101, 6, 1835008,
@@ -2206,8 +2658,8 @@ mod tests {
             .set_attribute("PARA[4]", 3.0)
             .set_attribute("PARA[2]", 4.0)
             .set_attribute("PARA[7]", 5.0);
-        assert!(render(words).is_some(), "it prints");
-        assert_eq!(evaluate_words(words, &env), None, "but it does not number");
+        let got = evaluate_words(words, &env).expect("numbers");
+        assert!((got - 3.0_f64.atan2(9.0).to_degrees()).abs() < 1e-12, "{got}");
     }
 
     /// Dividing by an unset parameter is a degenerate to report, not an

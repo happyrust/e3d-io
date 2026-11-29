@@ -1,0 +1,158 @@
+-- e3d-io group gate: read back a GPWL / GPSET / GPITEM chain that e3d-io wrote, in a
+-- real E3D 3.1 Design TTY session. Read-only: no SAVEWORK, no QUIT -- the l3_suite
+-- driver's wrapper owns the session.
+--
+-- Rendered by tools/e3d/group_gate.ps1 from this template; the refnos come from
+-- `e3d-group-gate`'s JSON on the project copy.
+--
+-- What each query verifies:
+--   - `Q MEM` on GPSET prints its stored physical children (`1 GPITEM 1 =<ref>`).
+--   - `Q SMEMB` and `Q SEXPND` on GPSET ask E3D's secondary-hierarchy pseudo-attributes
+--     (`DB_PseudoGroupSMEMB` / `DB_PseudoGroupSEXPND`) to dereference `GPREF` (same-db
+--     and cross-db) and evaluate `SCOSEL`, printing real design element names.
+--   - `Q ATT` on the rules GPSET confirms E3D renders the `Scosel` expression attribute.
+--
+-- One ALPHA LOG block per question: a block's log is written only at ALPHA LOG END, so an
+-- unhandled error loses that block's log and no other. Every navigation and every risky Q
+-- is followed by handle any.
+--
+-- The last block is the driver's own query log: `l3_suite --check-driver` reads
+-- `<macro name>.log` next to the macro, and reports the whole run as failed when that file
+-- is missing. It carries one line of summary, and it is written last so its presence also
+-- means every block above reached ALPHA LOG END.
+
+ALPHA LOG "{{LOGDIR}}/00_project.log" OVER
+$P GATE-00-BEGIN
+Q PROJ
+Q MDB
+$P GATE-00-END
+ALPHA LOG END
+
+ALPHA LOG "{{LOGDIR}}/10_gpwl.log" OVER
+$P GATE-10-BEGIN
+={{GPWL}}
+handle any
+  $P GATE-10-NAV-ERROR $!!error.text
+elsehandle none
+  Q REF
+  Q TYPE
+  Q OWNER
+  Q NAME
+  Q MEM
+endhandle
+$P GATE-10-END
+ALPHA LOG END
+
+ALPHA LOG "{{LOGDIR}}/20_gpset_items.log" OVER
+$P GATE-20-BEGIN
+={{GPSET_ITEMS}}
+handle any
+  $P GATE-20-NAV-ERROR $!!error.text
+elsehandle none
+  Q REF
+  Q TYPE
+  Q OWNER
+  Q NAME
+  $P GATE-20-MEM-BEGIN
+  Q MEM
+  $P GATE-20-MEM-END
+  $P GATE-20-SMEMB-BEGIN
+  Q SMEMB
+  handle any
+    $P GATE-20-SMEMB-ERROR $!!error.text
+  endhandle
+  $P GATE-20-SMEMB-END
+  $P GATE-20-SEXPND-BEGIN
+  Q SEXPND
+  handle any
+    $P GATE-20-SEXPND-ERROR $!!error.text
+  endhandle
+  $P GATE-20-SEXPND-END
+endhandle
+$P GATE-20-END
+ALPHA LOG END
+
+-- The GPITEM itself: what E3D thinks it is, and who owns it.
+--
+-- `Q GPREF` is NOT asked: measured on APS 250204, that question takes the whole session
+-- down (exit 0xC0000005) because GPREF is not in E3D's dictionary. `Q ATT` is the legal
+-- substitute; it prints Name/Type/Lock/Owner/Description/SItem, while the GPREF target
+-- itself is verified end-to-end by `Q SMEMB` / `Q SEXPND` in block 20 and block 40/45.
+ALPHA LOG "{{LOGDIR}}/30_gpitem.log" OVER
+$P GATE-30-BEGIN
+={{GPITEM_HERE}}
+handle any
+  $P GATE-30-NAV-ERROR $!!error.text
+elsehandle none
+  Q REF
+  Q TYPE
+  Q OWNER
+  Q ATT
+endhandle
+$P GATE-30-END
+ALPHA LOG END
+
+-- The real element the first GPITEM points at, so the gate can verify its exact E3D
+-- NAME appears in the GPSET's `Q SMEMB` and `Q SEXPND` expansion.
+ALPHA LOG "{{LOGDIR}}/40_target.log" OVER
+$P GATE-40-BEGIN
+={{TARGET_HERE}}
+handle any
+  $P GATE-40-NAV-ERROR $!!error.text
+elsehandle none
+  Q REF
+  Q TYPE
+  Q NAME
+  Q OWNER
+endhandle
+$P GATE-40-END
+ALPHA LOG END
+
+{{CROSS_TARGET_BLOCK}}
+
+-- The rules set: holds both an explicit GPITEM and a SCOSEL int-array hunk.
+-- `Q ATT` confirms E3D renders `Scosel`; `Q SMEMB` and `Q SEXPND` confirm E3D evaluates
+-- the rule and expands the explicit member.
+ALPHA LOG "{{LOGDIR}}/50_gpset_rules.log" OVER
+$P GATE-50-BEGIN
+={{GPSET_RULES}}
+handle any
+  $P GATE-50-NAV-ERROR $!!error.text
+elsehandle none
+  Q REF
+  Q TYPE
+  Q OWNER
+  Q NAME
+  $P GATE-50-MEM-BEGIN
+  Q MEM
+  $P GATE-50-MEM-END
+  $P GATE-50-ATT-BEGIN
+  Q ATT
+  handle any
+    $P GATE-50-ATT-ERROR $!!error.text
+  endhandle
+  $P GATE-50-ATT-END
+  $P GATE-50-SMEMB-BEGIN
+  Q SMEMB
+  handle any
+    $P GATE-50-SMEMB-ERROR $!!error.text
+  endhandle
+  $P GATE-50-SMEMB-END
+  $P GATE-50-SEXPND-BEGIN
+  Q SEXPND
+  handle any
+    $P GATE-50-SEXPND-ERROR $!!error.text
+  endhandle
+  $P GATE-50-SEXPND-END
+endhandle
+$P GATE-50-END
+ALPHA LOG END
+
+-- The driver's query log (see the note at the top): `<macro name>.log`, written last.
+ALPHA LOG "{{QUERYLOG}}" OVER
+$P GATE-SUMMARY-BEGIN
+$P GATE-SUMMARY all blocks reached ALPHA LOG END
+$P GATE-SUMMARY-END
+ALPHA LOG END
+
+$P GATE-DONE

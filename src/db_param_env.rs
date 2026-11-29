@@ -38,7 +38,7 @@
 //! ——ams7997 的 129 只 DAMP、43 只 MESH 此前全按 `PARAM 52` 去问一格长的 `PARA`，
 //! 体箱整只丢掉。两条读法互不矛盾：`PARAM n` 仍是 `PARA[n]`，只是 52 不是 `PARAM`。
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use crate::db_element::{DbElement, DbElementError};
 use crate::record::catalogue_eval::{AttribRef, AttributeNumber, ParamArray, ParamEnv};
@@ -97,10 +97,128 @@ const OWNER_DESIGN_PARAMS: &str = "ODES";
 /// `ATTRIB APAR[n]` / `ATTRIB ADES[n]`：**连接对象**（设计件 `CREF`）的参数。
 const ATTACHED_PARAMS: &str = "APAR";
 const ATTACHED_DESIGN_PARAMS: &str = "ADES";
+/// `ATTRIB POD`：构件离开端那根管的外径，MDS 附件目录 `PLOD` 行的 `PPRO`（E3D 里打出来是
+/// `( PL OD )`）。
+///
+/// 取设计件 `LSTU → [SPCO → CATR]* → SCOM` 的 `PARA[2]`（与隐式管断面同一口径）；支撑件
+/// 没有 `LSTU`，经 [`COMPONENT_REFERENCE`] 去被支撑的构件上取。
+///
+/// **管取不到时答什么，看设计件是什么**——Core3D `getattlib_des/DESPRE`（`0x10031CE0`）里
+/// 离开端外径（`LOD`）那一支：`pplib/XPLEAV`（`0x103BE774`）读设计件的 `LEAV` 得到离开 P 点的
+/// 编号，`desgetattlib/GTPBOR`（`0x100178CA`）取这只 P 点的口径，再交 `pplib/PPOD`
+/// （`0x103BEB30`）换成外径。目录里写的 `PL OD` 走的就是这一支，不是 E3D 自己那个也叫 `POD`、
+/// 要另给 P 点号的属性：夹在桥架托盘上的支撑件 `Q POD` 是 0，`Q LOD` 与 `Q PROP PLOD` 是 150
+/// （600 那一种规格三个量是 0 / 600 / 600）。
+/// `PPOD` 按 noun 分支：
+///
+/// - **支撑件（`ANCI`）**：读 `COMPRE`；读不出、是空引用、去不了（悬空）、目标身上取不到管的
+///   `PARA[2]`——四种都是**外径 = 口径**，即离开 P 点的 `PBOR`。APS 支撑区三处对得上：
+///   夹在桥架托盘上的 `RACK-REST-150mm` / `-600mm`，E3D 里 `Q PROP PLOD` 是 150 / 600
+///   （就是 `Q LBOR`）；`COMPRE` 清空或悬空的 `AN02-300mm`，E3D 导出的下沿按 300 摆
+///   （目录件 `PARA = [300, 324, …]`，P 点口径是 `PARAM 1`）；`GT06-100mm` 清空后整件沿 −Z
+///   挪 50，即 `0.5 × 100`。
+/// - **管件**：自己的管取不到是 **0**。23705/289 `/MDS-Standards-ST59-PS`（`ATTA`）的 `LSTU`
+///   落到 `/AAPA100VV`，它只在 acp7000 里，E3D 在 AMS 会话下打开的是 ams7000——导出的支架
+///   Web/flange 按 `PLOD = 0` 摆（z 到 200，而按同行 `DPRO = PARA[2]` 的 273 会到 336.5）。
+///
+/// `PPOD` 另有三支没有接：`SSREFE` 与 `ANCI` 同一支、只是先上到属主再读 `COMPRE`；风管件
+/// 外径 = 口径；到达点 / 别的 P 点去前一只 / `PCREF` 那头取。手上没有它们问 `POD` 的样本。
+/// 没取到的每一次都留一笔 [`PipeOutsideDiameterMiss`]，不让它在结果里和「取到了」长得一样。
+const PIPE_OUTSIDE_DIAMETER: &str = "POD";
+/// 支撑件：`PPOD` 里管取不到时拿离开 P 点口径顶上的那一类。
+const SUPPORT_ANCILLARY: &str = "ANCI";
+/// 设计件离开 P 点的编号。
+const LEAVE_POINT: &str = "LEAV";
+/// 目录件的点集，点自己的编号与口径（`pplib/SAPPOI`，`0x103BAFC8`：进 `PTRE`，找 `NUMB`
+/// 相等的那只点）。
+const POINT_SET_REFERENCE: &str = "PTRE";
+const POINT_NUMBER: &str = "NUMB";
+const POINT_BORE: &str = "PBOR";
+/// `ATTRIB LOHE`：属主面板那只环的高度，也就是板厚。
+///
+/// 也不是属性，是 Core3D 现算的伪属性（`getattlib_des/DESPRE@0x10031CE0` 的 `636105` 支）：
+///
+/// ```text
+/// CLIMB(PANE)                     从当前元素起沿属主链找面板；找不到 → 201
+/// DFINDI(FIRST, TYPE, PLOO)       面板名下第一只 PLOO；没有 → 201
+/// DGETR(HEIG)                     读它的 HEIG
+/// ```
+///
+/// `CLIMB`（core.dll `dbgenlib/CLIMB@0x53953CC`）每一级先 `DGETI(TYPE)`：当前元素的类型就是要找的
+/// 那个就停，所以先比的是当前元素自己；不是，而要找的类型又可能是它的祖先
+/// （`DB_Noun::isPossibleAncestor`），才 `CRETUR` 到属主接着比，否则报错。它比的 `TYPE` 是硬类型：
+/// 内核的类型记录里 `TYPE` 与 `SOFTYPE` 是分开的两格（`sub_5AB6020`），元素自己的 noun 在
+/// `SOFTYPE` 那一格（`DB_Element::setType@0x594DA20` 拿它建类型，`DB_Noun::hardType@0x58D9780`
+/// 再从 noun 定义里取硬类型）。所以楼板、墙、找平层名下的开孔件 `CLIMB(PANE)` 停在它们身上，
+/// 名单见 [`PANEL_HARD_NOUNS`]。
+///
+/// 语料：
+///
+/// - 面板开孔件 `/PEN/PFIT/PENH/FITT/RECT` 的正体只有一只 SBOX，`PZ = ( - ATTRIB LOHE )`——盒心
+///   相对开孔件原点退一个板厚。这一格答不上时 `PZ` 求不出，整只 PFIT 没有形状，而 E3D 是画的：
+///   ams251183 的 `PFIT 2013287727/2222` 挂在板厚 5 的面板上，E3D 导出的方框（166 × 91 × 100，
+///   通孔 150 × 75）盒心在开孔件自己的 Z 上 −5 处。
+/// - 楼板开孔件 `/HM-FIXI/TYPE-HR/SFIT` 给宿主开洞的 NSEX 高 `( ATTRIB RPRO PHEI )`，数据集里
+///   `DKEY PHEI` 那一行是 `PPRO ( ATTRIB LOHE )`、`DPRO ( 0 )`。这一格答不上时按 `GATCPR` 的次序
+///   退到 `DPRO`，刀高 0、建不出来，也不报错；E3D 导出的楼板上是切穿整厚的洞：aps250110 的
+///   `PFIT 2013286654/1059` 挂在板厚 20 的 FLOOR `2013286654/1058` 上，洞 400 × 200、四角 R25
+///   （e3d-model #80）。
+const PANEL_LOOP_HEIGHT: &str = "LOHE";
+/// 硬类型是 PANEL 的 noun：面板自己，和楼板、墙、找平层（E3D 3.1 的 noun 目录，
+/// `schema/e3d31/catalog/noun_layout.json` 的 `hard` 字段，一共这四个）。[`PANEL_LOOP_HEIGHT`]
+/// 找面板时认的是硬类型。AMS、APS 两个样例项目里读 `LOHE` 的件只挂在面板与楼板名下：墙名下的开孔件
+/// （AMS 149 只）用的目录件不读它，找平层一只都没有（普查是 e3d-model 的 `panel_fitting_census`）。
+const PANEL_HARD_NOUNS: [&str; 4] = ["PANE", "FLOOR", "GWALL", "SCREED"];
+/// 面板名下画轮廓的那只环（硬类型是 PLOOP 的 noun 只有它自己）。
+const PANEL_LOOP: &str = "PLOO";
+/// `COMPRE`：设计件指向自己那个**构件元素**的引用，`ANCI`（支撑件）这类没有 `LSTU`
+/// 的 noun 靠它接上目录件。
+///
+/// 两种形态（2026-11-10 在 `aps250104` / `aps250132` 上取证），**都支持**：
+///
+/// - **形态 A，目标自己有 `LSTU`**：`ANCI 2013286648/1256 → COMPRE = 2013286676/1759`，
+///   那只 `ELBO` 自己有 `LSTU = 15192/235104`，再走 `[SPCO → CATR]*` 到 `SCOM`。
+///   诊断里 `source` 是 `COMPRE.LSTU`。
+/// - **形态 B，目标是 `BRAN`，外径挂在 `HSTU` 上**：`ANCI 2013286648/1016 →
+///   COMPRE = 2013286676/1941` 是一只 `BRAN /300-A-42/B1`，它没有 `LSTU` /
+///   `SPRE` / `PARA`，`HBOR` / `TBOR` 都是 300.0（公称口径，不是外径）。实测链路：
+///
+///   ```text
+///   BRAN 2013286676/1941
+///     HSTU = 15192/229429
+///       → SPCO /A3B/PA300
+///         → CATR 15192/228639
+///           → SCOM /AAPA1A0WW  (GTYP = TUBE)
+///             PARA = [300.0, 323.85, 533486.0]
+///                             ↑ PARA[2] = 323.85 = DN300 外径
+///   ```
+///
+///   `0.5 × 323.85 = 161.925`，与实测 `dz = 161.92` 对得上；另一例
+///   `/PS-01-00217.4`（`COMPRE = 2013286676/1757`，`BRAN /100-A-18/B1`）的
+///   `dz = 57.15` 要的正是 `PARA[2] = 114.3`。诊断里 `source` 是 `COMPRE.HSTU`。
+///
+/// 两形态都走 [`walk_to_component`]：`HSTU → SPCO → CATR → SCOM` 与 `LSTU` 那条同构，
+/// 只是入口属性名不同。
+///
+/// 两形态都接不上的也有：目标是电缆桥架托盘（`ANCI 2013286648/629 → COMPRE =
+/// 2013286726/53`，`CTRAY`，`LSTU` / `HSTU` 都没有），或者 `COMPRE` 是空的、指着的元素被删了。
+/// 这时不是 0，见 [`PIPE_OUTSIDE_DIAMETER`]。
+const COMPONENT_REFERENCE: &str = "COMPRE";
+/// 管外径的合理上界（mm，与 `PARA` 的存储单位一致）。
+///
+/// `PARA[2]` 不总是尺寸。`aps250179` 的 `FTUB 2013286723/792` 走
+/// `LSTU = 15213/258024 → SCOM /SW5/SL3/150/V`，它的
+/// `PARA = [150, 726491, 150, 150, …]`——`726491` 落在「外径」这一格上，像是没解完的
+/// refno 编码，而不是 726 米的管子。只判 `> 0` 会把它当成合法外径放过去。
+///
+/// 10 m：E3D 的管径规格顶到 DN3000（3238.5 mm）就封顶，桥架 / 风管这类方形件的
+/// `PARA` 也只有几百到两千米，没有任何一个真实外径接近 10 m。定在这里能挡掉整类
+/// 「未解析编码恰好落进实数格」的垃圾，又离真实规格差三倍以上，不会误伤。
+const MAX_PIPE_OUTSIDE_DIAMETER: f64 = 10_000.0;
 /// 找属主截面时沿 owner 链最多爬几层。FIXING 到 GENSEC 是三层（PLDATU、JLDATU），
 /// 配件到 SCTN 是一两层；16 只是防环。
 const MAX_OWNER_CLIMB: usize = 16;
-/// 设计件 `SPRE` 到目录件最多跳几次（`SPCO`/`GPART`/`PRTELE` 跟 `CATR`、`TABITEM` 跟 `PRTREF`）。
+/// 设计件 `SPRE` 到目录件最多跳几次（`SPCO`/`GPART`/`PRTELE` 跟 `CATR`、`TABITE` 跟 `PRTREF`）。
 const MAX_COMPONENT_HOPS: usize = 8;
 /// `UNIPAR`: the per-entry unit/type words that go with `DESP`.
 const DESIGN_PARAM_UNITS: &str = "UNIPAR";
@@ -157,7 +275,11 @@ pub struct DbElementParamEnv<'d> {
     insulation: bool,
     /// 调用方现算好交进来的伪属性（[`Self::with_derived`]）。
     derived: Vec<(&'static str, f64)>,
+    /// 给宿主开孔时被切的那只宿主（[`Self::with_host_section`]）。
+    host_section: Option<DbElement>,
     depth: Cell<u32>,
+    /// 表达式问过 `POD`、管却没取到时留下的那一笔（[`Self::pipe_outside_diameter_miss`]）。
+    outside_diameter_miss: RefCell<Option<PipeOutsideDiameterMiss>>,
 }
 
 impl std::fmt::Debug for DbElementParamEnv<'_> {
@@ -165,6 +287,10 @@ impl std::fmt::Debug for DbElementParamEnv<'_> {
         f.debug_struct("DbElementParamEnv")
             .field("design", &self.design.as_ref().map(|design| design.refno()))
             .field("catalogue", &self.catalogue.as_ref().map(DbElement::refno))
+            .field(
+                "host_section",
+                &self.host_section.as_ref().map(DbElement::refno),
+            )
             .finish()
     }
 }
@@ -193,7 +319,9 @@ impl<'d> DbElementParamEnv<'d> {
             catalogue,
             insulation: true,
             derived: Vec::new(),
+            host_section: None,
             depth: Cell::new(0),
+            outside_diameter_miss: RefCell::new(None),
         }
     }
 
@@ -210,6 +338,19 @@ impl<'d> DbElementParamEnv<'d> {
     /// SPINE 路径，读库这一层都没有。算得出来的一方把值交进来；没交的名字照旧按存储读。
     pub fn with_derived(mut self, name: &'static str, value: f64) -> Self {
         self.derived.push((name, value));
+        self
+    }
+
+    /// 给宿主开孔时，`OPAR` / `ODES` 按 GTOREF 表爬不到属主截面，就改问被切的这只宿主。
+    ///
+    /// 只交给宿主开孔那一侧（e3d-model `catalogue_host_cuts`），正体不交：直墙 `STWALL` 名下的门
+    /// `FITT` 往上爬不到 `SCTN`，门框正体的 `SEXT` 读 `ODES[1]` 照旧答不上、被跳过（E3D 导出的门
+    /// 只有门扇，见 `fast_path_missing_parameter_is_zero`）；可同一只门目录件 `NGMR` 里的洞口
+    /// `NSBO`（`PZLE = ( ATTRIB ODES[1 ] )`）在 E3D 里切穿了墙——ams1112 `/1RS-WF04-W-C-R4405`、
+    /// ams7997 `/1RX-ARCHHB` 的直墙，E3D 基准的体积只对得上按宿主墙 `DESP` 求出的洞（e3d-model
+    /// #59）。爬得到属主截面的（SCTN 上的 `FITT`、GENSEC 上的 `FIXING`）照旧用爬到的那只。
+    pub fn with_host_section(mut self, host: DbElement) -> Self {
+        self.host_section = Some(host);
         self
     }
 
@@ -297,9 +438,10 @@ impl<'d> DbElementParamEnv<'d> {
         self.stored_design_parameter(index)
     }
 
-    /// Read an actually stored `DESP` slot. RPRO table selection reads this
-    /// directly: an absent design value selects the DATA row's `DPRO`
-    /// ([`Self::design_property_row`]), which is the one place `DPRO` has a say.
+    /// Read an actually stored `DESP` slot. An absent one is `None` here; what
+    /// that means is the caller's to say — 0 on the tuple path and the fast
+    /// path, a failed formula on the full path (which is what hands an RPRO
+    /// DATA row over to its `DPRO`, see [`Self::design_property_row`]).
     fn stored_design_parameter(&self, index: i32) -> Option<f64> {
         let slot = usize::try_from(index).ok()?.checked_sub(1)?;
         match self
@@ -507,7 +649,7 @@ impl<'d> DbElementParamEnv<'d> {
         self.nested(|| {
             let catalogue = self.catalogue.as_ref()?;
             let row = design_table_row(catalogue, key)?;
-            self.design_property_row(row.as_ref(), key)
+            self.design_property_row(&row, key)
         })
     }
 
@@ -520,43 +662,54 @@ impl<'d> DbElementParamEnv<'d> {
         let Some(row) = design_table_row(catalogue, key) else {
             return false;
         };
-        word_text(row.as_ref(), "PTYP").as_deref() == Some("DIST")
+        word_text(&row, "PTYP").as_deref() == Some("DIST")
     }
 
     /// 设计表里命中的那一行怎么读成数。
     ///
-    /// **先认 `PPRO`，再认 `PURP`，最后认 `DPRO`。** 这一行的 `PPRO` 往往把
-    /// `PURP` + `NUMB` 指的东西直接写成公式：`RADI` 行是 `PURP=DESP NUMB=1` 且
-    /// `PPRO = ( ATTRIB DESP[1 ] )`，`CTLF` 行是 `DESP` / `6` 且
-    /// `( ATTRIB DESP[6 ] )`，`APAR` 行是 `DATA` / `1` 且 `( ATTRIB PARA[1 ] )`
-    /// ——三行互相印证，也正是这三行让「`NUMB` 就是下标」这条读法立得住。既然
-    /// 目录自己写了公式，就用它的，别用我从三行样本里归纳出来的映射。
-    /// `PURP` 那条路留给 `PPRO` 是空的那些行（`HEIG` 行就是 `PURP=ATTR` 而
-    /// `PPRO` 空着）。声明的源都答不上时才轮到 `DPRO`，见 [`Self::row_default`]。
-    fn design_property_row(&self, row: &(dyn DesignHost<'_> + '_), key: &str) -> Option<f64> {
-        // `PPRO=(ATTRIB DESP[n])` is the interactive value expression for a
-        // DATA row.  If the instance does not actually store that slot, Core
-        // selects DPRO.  Do not let the generic expression rule (a declared
-        // numeric DESP hole evaluates to 0) turn an absent OUTA/OUTB into the
-        // opposite application flag before the row default can be considered.
-        if word_text(row, "PURP").as_deref() == Some(purpose::DESIGN_PARAM) {
-            let index = whole_number(row, "NUMB")?;
-            if self.stored_design_parameter(index).is_none() {
-                return self.row_default(row);
-            }
-        }
-        // `PPRO` 挂在这一行上，但要在**外层**环境里求：它写的 `PARA[1]` 是目录件
-        // 的参数、`DESP[1]` 是设计构件的参数，都不是这一行自己的。
-        let stated = self.row_formula(row, "PPRO");
-        if let Some(value) = stated {
-            return Some(value);
-        }
-        self.design_property_source(row, key)
-            .or_else(|| self.row_default(row))
+    /// **`PPRO` 写了公式就用它；它求不出，取 `DPRO`。** 这是 Core3D
+    /// `desgetattlib/GATCPR`（`0x1001A448`，`getattlib_cat/CATPRE` 的 `RPRO` 支调它）的次序：
+    ///
+    /// ```text
+    /// DGETIA(-PPRO)                    这一行有没有 PPRO 的公式词
+    ///   有 → DGOTO(设计件)，EXEVRD 求
+    ///        出错且错误码不是 208 → 回到这一行 DGETIA(-DPRO)，有就 EXEVRD 再求一遍
+    ///   无 → DGETIA(-DPRO)，EXEVRD 求
+    /// ```
+    ///
+    /// `GATCPR` 调的是全量求值器 `EXEVRD`，**不经** `pplib/YPARUN` 的 `EXFAST` 快路。快路里
+    /// 实例没有的参数读成 0 接着算（见 [`crate::record::catalogue_pml::evaluate_words`]）；
+    /// 在这里那是错，于是轮到 `DPRO`。两处取证都落在这条上：
+    ///
+    /// - ams8000 桥架的 `CTLF` / `OUTA` / `OUTB` 行（`PPRO = ( ATTRIB DESP[n ] )`）：设计件
+    ///   没存那一格 `DESP` 的，取同行的 `DPRO`（见 [`Self::row_default`]）。
+    /// - 垫板 `/End_Pad_for_Angle_75x10` 挂在没有接梁（`CREF` 为空）的主关节上：`XOFF` /
+    ///   `YOFF` 行 `PPRO = ( ATTRIB APAR[4 ] )` / `[5 ]`、`DPRO = ( 28.200001 )`，`MWID` 行
+    ///   `PPRO = ( ( ATTRIB PARA[1 ] - ATTRIB APAR[1 ] ) * 0.5 )`、`DPRO = ( ATTRIB PARA[3 ] )`。
+    ///   `APAR` 是连接对象的参数，这里没有；E3D 导出的垫板偏 (−28.2, +28.2)、边距 10，
+    ///   三行都是 `DPRO` 的值。按快路把 `APAR[n]` 当 0 算出来的是偏 0、边距 37.5。
+    ///
+    /// 这一行的 `PPRO` 往往把 `PURP` + `NUMB` 指的东西直接写成公式：`RADI` 行是
+    /// `PURP=DESP NUMB=1` 且 `PPRO = ( ATTRIB DESP[1 ] )`，键叫 `APAR` 的那一行是 `DATA` / `1`
+    /// 且 `( ATTRIB PARA[1 ] )`。`PURP` 那条路（[`Self::design_property_source`]）只留给 `PPRO`
+    /// **没有公式**的行（`HEIG` 行就是 `PURP=ATTR` 而 `PPRO` 空着），排在 `DPRO` 前面。
+    /// `GATCPR` 里没有读 `PURP` 的地方——这一步是从样本归纳的，没有拿反编译核过。
+    ///
+    /// 没有对应分支的两处：`GATCPR` 先看这一行的 `RUSE`，不是 1 直接报 223；`PPRO` 求值的
+    /// 错误码是 208 时不退 `DPRO`。前者在样例项目的回归语料里没有碰到过（走到的行 `RUSE`
+    /// 都是 1），后者是哪种情形没有查明。
+    fn design_property_row(&self, row: &DbElement, key: &str) -> Option<f64> {
+        design_property_value(
+            // `PPRO` 挂在这一行上，但要在**外层**环境里求：它写的 `PARA[1]` 是目录件
+            // 的参数、`DESP[1]` 是设计构件的参数，都不是这一行自己的。
+            self.row_formula(row, "PPRO"),
+            || self.design_property_source(row, key),
+            || self.row_default(row),
+        )
     }
 
     /// `PURP` 指定的取值源。
-    fn design_property_source(&self, row: &(dyn DesignHost<'_> + '_), key: &str) -> Option<f64> {
+    fn design_property_source(&self, row: &DbElement, key: &str) -> Option<f64> {
         match word_text(row, "PURP")?.as_str() {
             purpose::CATALOGUE_PARAM => self.param(whole_number(row, "NUMB")?),
             purpose::DESIGN_PARAM => self.design_parameter(whole_number(row, "NUMB")?),
@@ -569,7 +722,7 @@ impl<'d> DbElementParamEnv<'d> {
                     Err(_) => None,
                 })
             }
-            // 这一类行通常由 `PPRO` 定义，而它上面已经求过了。唯一已由真实
+            // 这一类行通常由 `PPRO` 定义，走不到这里。唯一已由真实
             // E3D/RVM 对拍钉住的空槽是 FTUB 的 TLEN：目录 BOARD 的
             // `PXLE := ATTRIB RPRO TLEN` 求得 1500，实例 HEIG 同为 1500。
             // Core 将它作为 FTUB 的派生 true length；这个映射必须同时受 noun
@@ -579,16 +732,26 @@ impl<'d> DbElementParamEnv<'d> {
         }
     }
 
-    /// 行上的一个公式属性（`PPRO` / `DPRO`），在**外层**环境里求。
-    fn row_formula(&self, row: &(dyn DesignHost<'_> + '_), name: &str) -> Option<f64> {
-        self.nested(|| match row.number(name, self) {
-            Ok(number) => number.value(),
-            Err(_) => None,
+    /// 行上的一个公式属性（`PPRO` / `DPRO`），在**外层**环境里用全量求值器求
+    /// （`GATCPR` 对两者调的都是 `EXEVRD`，见 [`Self::design_property_row`]）。
+    fn row_formula(&self, row: &DbElement, name: &str) -> RowFormula {
+        self.nested(|| {
+            Some(match row.get_number_full(name, self) {
+                Ok(AttributeNumber::Stored(value) | AttributeNumber::Evaluated { value, .. }) => {
+                    RowFormula::Value(value)
+                }
+                Ok(AttributeNumber::Unresolved { .. }) => RowFormula::Failed,
+                Ok(AttributeNumber::Unset | AttributeNumber::NotNumeric) | Err(_) => {
+                    RowFormula::Absent
+                }
+            })
         })
+        // 深度闸关上了：这一格答不上。
+        .unwrap_or(RowFormula::Failed)
     }
 
-    /// `DPRO`：这一行的默认值，声明的源（`PPRO` 公式、`PURP` 指的地方）都答不上
-    /// 时才用。
+    /// `DPRO`：这一行的默认值，`PPRO` 的公式求不出、或 `PPRO` 没有公式而 `PURP` 指的
+    /// 地方答不上时才用。
     ///
     /// 这一列不是猜的，是目录作者**专为「这台实例没给这个源」写的**。2026-08-31
     /// 在 ams8000 上把 PTCA 的 `PX`/`PY`/`PZ` 纳入普查后量出来的分界线严丝合缝：
@@ -599,13 +762,16 @@ impl<'d> DbElementParamEnv<'d> {
     /// `DPRO=( ATTRIB RPRO YA / 2 )` 还会再提 `RPRO`——所以与 `PPRO` 同一条求值
     /// 路、同一个深度闸。`DPRO` 自己也空或答不上，照旧 `None`。
     ///
-    /// `DPRO` 只替代 **RPRO DATA 行**里未存储的 `PURP=DESP` 值，不改变普通目录
-    /// 表达式的数值空槽语义。2026-09-06 的原生 E3D RVM/ATT 对拍显示，ams7999
-    /// `/1RCV071VP` 未存的 `DESP[1]/[2]` 在 PTRE 中按 0 求值，而不是取同行的
-    /// 230/184；而 AMS 8000 桥架的 OUTA/OUTB 在 RPRO 选择中必须回落到 DPRO=1。
-    /// 两条路径由 `stored_design_parameter` 与 `design_parameter` 明确分开。
-    fn row_default(&self, row: &(dyn DesignHost<'_> + '_)) -> Option<f64> {
-        self.row_formula(row, "DPRO")
+    /// `DPRO` 只在 **RPRO DATA 行**上有发言权，不改变普通目录表达式的数值空槽语义。
+    /// 2026-09-06 的原生 E3D RVM/ATT 对拍显示，ams7999 `/1RCV071VP` 未存的
+    /// `DESP[1]/[2]` 在 PTRE 中按 0 求值（那条公式直接写 `ATTRIB DESP[1 ]`，走
+    /// `YPARUN` 的快路），而不是取同行的 230/184；而 AMS 8000 桥架的 OUTA/OUTB 经
+    /// `ATTRIB RPRO` 取值，必须回落到 DPRO=1。
+    fn row_default(&self, row: &DbElement) -> Option<f64> {
+        match self.row_formula(row, "DPRO") {
+            RowFormula::Value(value) => Some(value),
+            RowFormula::Absent | RowFormula::Failed => None,
+        }
     }
 
     /// Core/E3D 的 FTUB 派生设计量 `RPRO TLEN`。
@@ -674,7 +840,8 @@ impl<'d> DbElementParamEnv<'d> {
     /// - `OPAR` / `ODES`：属主截面。设计件是 FIXING、它的属主是 `ENDATU` 时取那只 ENDATU 的
     ///   `OWNREF`；其余走 `desgetattlib/GTOREF@0x10018BC0` 的表——FIXING 沿 owner 链爬到
     ///   `GENSEC`，`SJOI` / `SCOJ` / `CMFI` / `FITT` / `SBFI` / `SNOD` 爬到 `SCTN`，`SUBJ` 取
-    ///   `OWNER`；表外的 noun 没有属主截面。
+    ///   `OWNER`；表外的 noun 没有属主截面。爬不到时，给宿主开孔的求值改问交进来的宿主
+    ///   （[`Self::with_host_section`]）。
     ///
     /// 语料：aps250110 柱底板 SFIT `/F1_SQR_PFI_6H_003` 的负体 NSBO 写
     /// `PXLE = ( ATTRIB OPAR[2 ] )`、`PZLE = ( ATTRIB OPAR[1 ] )`，FIXING 挂在柱 GENSEC 的
@@ -684,10 +851,233 @@ impl<'d> DbElementParamEnv<'d> {
         let design = self.design.as_deref()?;
         let target = match array {
             ParamArray::APar | ParamArray::ADes => design.reference("CREF").ok().flatten(),
-            ParamArray::OPar | ParamArray::ODes => owning_section(design),
+            ParamArray::OPar | ParamArray::ODes => {
+                let Some(section) = owning_section(design) else {
+                    // 交进来的宿主是调用方手上的句柄，不经设计侧去换。
+                    return self
+                        .host_section
+                        .clone()
+                        .map(|host| Box::new(host) as Box<dyn DesignHost<'d> + 'd>);
+                };
+                Some(section)
+            }
             ParamArray::Para | ParamArray::Desp | ParamArray::IPar => None,
         }?;
         design.host_for(target)
+    }
+
+    /// See [`PANEL_LOOP_HEIGHT`].
+    ///
+    /// 找不到面板、面板名下没有环，都是答不上（`DESPRE` 报 201）。环的 `HEIG` 没存也按答不上
+    /// 算：`DESPRE` 在那里不看 `DGETR` 的错，交出去的是什么没有取证，不拿 0 顶。
+    fn panel_loop_height(&self) -> Option<f64> {
+        let panel = nearest_of_types(self.design.as_deref()?, &PANEL_HARD_NOUNS)?;
+        let ring = panel
+            .members()
+            .ok()?
+            .into_iter()
+            .filter_map(|member| panel.host_for(member))
+            .find(|member| member.noun_name().as_deref() == Some(PANEL_LOOP))?;
+        stored_real(ring.as_ref(), "HEIG").ok().flatten()
+    }
+
+    /// 管的外径：[`Self::tube_component`] 落到的目录件的 `PARA[2]`。取不到是 `None`——
+    /// `ATTRIB POD` 那一格拿什么顶，见 [`Self::outside_diameter_answer`]。
+    ///
+    /// 只有测试调用它。**不要给它加测试条件属性**（那个属性写出来会在这条注释之前形成
+    /// 一个截断点）：读取集合的扫描器按「文件里第一次出现那个测试条件属性」截断
+    /// （`output/gen_read_set.py` 与 `model_impact` 的护栏逐字照抄这条规则），一旦在
+    /// 生产代码中间出现，文件后半截的读点（`CMPR`、`DKEY`）会被当成测试代码整段跳掉，
+    /// 护栏随即报「名字变了」。要压制未使用告警请用 `cfg_attr` 那类不改变截断语义的写法。
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn pipe_outside_diameter(&self) -> Option<f64> {
+        self.tube_outside_diameter(self.design.as_deref()?)
+            .ok()
+            .map(|trace| trace.value)
+    }
+
+    /// `POD` 这一格现在怎么答——诊断用，不记账（记账的是表达式真问到的那一次，见
+    /// [`Self::pipe_outside_diameter_miss`]）。
+    ///
+    /// 管取到了，给走的哪条链、落到哪个目录件、取的数；没取到，给断在哪一步、拿什么顶的。
+    /// 设计件都没有时回 `None`——那是「不在实例上下文里」，不是「`POD` 取不到」。
+    pub fn pipe_outside_diameter_diagnostic(&self) -> Option<PipeOutsideDiameterAnswer> {
+        let design = self.design.as_deref()?;
+        Some(match self.tube_outside_diameter(design) {
+            Ok(trace) => PipeOutsideDiameterAnswer::Tube(trace),
+            Err(broke_at) => PipeOutsideDiameterAnswer::Missed(self.stand_in(design, broke_at)),
+        })
+    }
+
+    /// 这只件的表达式问过 `POD`、管却没取到时留下的那一笔：断在哪一步，拿什么顶的。
+    ///
+    /// 没问过、或者问到了，都是 `None`。同一只件问多少次都是同一个答案，只留一笔。
+    pub fn pipe_outside_diameter_miss(&self) -> Option<PipeOutsideDiameterMiss> {
+        self.outside_diameter_miss.borrow().clone()
+    }
+
+    /// `ATTRIB POD` 答的数（见 [`PIPE_OUTSIDE_DIAMETER`]）。管没取到就记一笔。
+    fn outside_diameter_answer(&self) -> f64 {
+        let Some(design) = self.design.as_deref() else {
+            return 0.0;
+        };
+        match self.tube_outside_diameter(design) {
+            Ok(trace) => trace.value,
+            Err(broke_at) => {
+                let miss = self.stand_in(design, broke_at);
+                let value = miss.value;
+                self.outside_diameter_miss.replace(Some(miss));
+                value
+            }
+        }
+    }
+
+    /// 管没取到时拿什么顶：支撑件是离开 P 点的口径，别的是 0。
+    ///
+    /// 支撑件的离开点口径也答不上（没有 `LEAV`、目录件的点集里没有这只点、`PBOR` 求不出）时照旧
+    /// 是 0：`GTPBOR` 在那里报错、`POD` 整格没有值，表达式怎么收场没有样本，不改原来的做法。
+    fn stand_in(
+        &self,
+        design: &(dyn DesignHost<'_> + '_),
+        broke_at: PipeOutsideDiameterBreak,
+    ) -> PipeOutsideDiameterMiss {
+        let leave_bore = (design.noun_name().as_deref() == Some(SUPPORT_ANCILLARY))
+            .then(|| self.leave_point_bore(design))
+            .flatten();
+        match leave_bore {
+            Some((point, bore)) => PipeOutsideDiameterMiss {
+                broke_at,
+                stand_in: PipeOutsideDiameterStandIn::LeaveBore { point },
+                value: bore,
+            },
+            None => PipeOutsideDiameterMiss {
+                broke_at,
+                stand_in: PipeOutsideDiameterStandIn::Zero,
+                value: 0.0,
+            },
+        }
+    }
+
+    /// 设计件离开 P 点的编号与口径：目录件点集里 `NUMB` 等于设计件 `LEAV` 的那只点的 `PBOR`，
+    /// 在这只件的环境里求（`pplib/XSPPOI` → `SAPPOI`）。
+    fn leave_point_bore(&self, design: &(dyn DesignHost<'_> + '_)) -> Option<(u32, f64)> {
+        let number = whole_number(design, LEAVE_POINT)
+            .and_then(|number| u32::try_from(number).ok())
+            .filter(|number| *number > 0)?;
+        let points = self
+            .catalogue
+            .as_ref()?
+            .get_element(POINT_SET_REFERENCE)
+            .ok()??;
+        let point = points.members().ok()?.into_iter().find(|point| {
+            whole_number(point, POINT_NUMBER).and_then(|found| u32::try_from(found).ok())
+                == Some(number)
+        })?;
+        let bore = self.nested(|| point.get_number(POINT_BORE, self).ok()?.value())?;
+        Some((number, bore))
+    }
+
+    /// 管的目录件与它的 `PARA[2]`，或者断在哪一步。
+    fn tube_outside_diameter(
+        &self,
+        design: &(dyn DesignHost<'d> + 'd),
+    ) -> Result<PipeOutsideDiameterTrace, PipeOutsideDiameterBreak> {
+        let trace = self.tube_component(design)?;
+        let component = trace.component.refno();
+        let raw = real_array(trace.component.as_ref(), CATALOGUE_PARAM_ARRAY)
+            .and_then(|items| items.get(1).copied());
+        match raw {
+            None => Err(PipeOutsideDiameterBreak::NoSecondParameter { component }),
+            Some(raw) if !plausible_pipe_outside_diameter(raw) => {
+                Err(PipeOutsideDiameterBreak::Implausible { component, raw })
+            }
+            Some(value) => Ok(PipeOutsideDiameterTrace {
+                source: trace.source,
+                via: trace.via,
+                component,
+                value,
+            }),
+        }
+    }
+
+    /// 设计件 → 管的目录件：`LSTU` 优先，`COMPRE` 回退；`COMPRE` 那一跳再按
+    /// **形态 A（`LSTU`）→ 形态 B（`HSTU`）** 的顺序试。每一处接不上各有一个
+    /// [`PipeOutsideDiameterBreak`]。
+    ///
+    /// `LSTU` 必须排在最前：形态 A 已经靠它修好的那批设计件，`COMPRE` 目标上也可能
+    /// 同时挂着 `HSTU`，先试 `HSTU` 会换掉已通过的取值。两形态的链路见
+    /// [`COMPONENT_REFERENCE`]。
+    ///
+    /// 设计件自己的 `LSTU` 走不到目录件时还要看 `COMPRE`；两头都没接上，报的是先断的那一处
+    /// （`LSTU` 那条链），「什么引用都没有」只留给两格都没有的件。
+    fn tube_component(
+        &self,
+        design: &(dyn DesignHost<'d> + 'd),
+    ) -> Result<ComponentTrace<'d>, PipeOutsideDiameterBreak> {
+        let own = match spec_reference(design, "LSTU") {
+            Some(spec) => match walk_to_component(design, spec) {
+                Some(component) => {
+                    return Ok(ComponentTrace {
+                        source: "LSTU",
+                        via: "LSTU",
+                        component,
+                    });
+                }
+                None => Some(PipeOutsideDiameterBreak::ChainBroken {
+                    holder: design.refno(),
+                    attribute: "LSTU",
+                    spec,
+                }),
+            },
+            None => None,
+        };
+        let target_ref = match design.reference(COMPONENT_REFERENCE) {
+            Ok(Some(target)) => target,
+            Ok(None) => return Err(own.unwrap_or(PipeOutsideDiameterBreak::ReferenceNull)),
+            Err(_) => return Err(own.unwrap_or(PipeOutsideDiameterBreak::NoReference)),
+        };
+        // 形态 A：目标元素自己有 `LSTU`（`ELBO` 这类）；形态 B：目标是没有 `LSTU` 的 `BRAN`，
+        // 外径挂在 `HSTU` 上。
+        //
+        // 宿主换不到目标身上（状态只读一本库，目标在别的库里；或者目标悬空）时两种形态都无从试，
+        // 断在哪一种由下面那一问来分。
+        let target = design.host_for(target_ref);
+        let mut broken = None;
+        if let Some(target) = target.as_deref() {
+            for attribute in ["LSTU", "HSTU"] {
+                let Some(spec) = spec_reference(target, attribute) else {
+                    continue;
+                };
+                match walk_to_component(target, spec) {
+                    Some(component) => {
+                        return Ok(ComponentTrace {
+                            source: COMPONENT_REFERENCE,
+                            via: attribute,
+                            component,
+                        });
+                    }
+                    None => {
+                        broken.get_or_insert(PipeOutsideDiameterBreak::ChainBroken {
+                            holder: target_ref,
+                            attribute,
+                            spec,
+                        });
+                    }
+                }
+            }
+        }
+        // 两格都没接上，才问目标还在不在：接上了的不多读这一次索引。
+        Err(match design.element_exists(target_ref) {
+            Ok(true) => broken.unwrap_or_else(|| PipeOutsideDiameterBreak::TargetHasNoTube {
+                target: target_ref,
+                noun: target
+                    .as_deref()
+                    .and_then(|target| target.noun_name())
+                    .unwrap_or_default(),
+            }),
+            Ok(false) => PipeOutsideDiameterBreak::ReferenceDangling { target: target_ref },
+            Err(_) => PipeOutsideDiameterBreak::ReferenceOutOfSession { target: target_ref },
+        })
     }
 
     /// [`Self::related_element`] 那个元素的参数数组：`*PAR` 取 `PARA`，`*DES` 取 `DESP`。
@@ -726,14 +1116,19 @@ fn owning_section<'d>(design: &(dyn DesignHost<'d> + 'd)) -> Option<RefNo> {
         "SUBJ" => return design.owner().ok().flatten(),
         _ => return None,
     };
-    let mut cursor = design
+    owner_of_type(design, target)
+}
+
+/// 沿属主链往上，第一只 `noun` 类型的属主（不含元素自己）。
+fn owner_of_type<'d>(element: &(dyn DesignHost<'d> + 'd), noun: &str) -> Option<RefNo> {
+    let mut cursor = element
         .owner()
         .ok()
         .flatten()
-        .and_then(|refno| design.host_for(refno));
+        .and_then(|refno| element.host_for(refno));
     for _ in 0..MAX_OWNER_CLIMB {
         let current = cursor?;
-        if current.noun_name()?.as_str() == target {
+        if current.noun_name()?.as_str() == noun {
             return Some(current.refno());
         }
         cursor = current
@@ -745,24 +1140,192 @@ fn owning_section<'d>(design: &(dyn DesignHost<'d> + 'd)) -> Option<RefNo> {
     None
 }
 
+/// 元素自己、或者沿属主链往上，第一只 noun 在 `nouns` 里的——`CLIMB` 的次序：先比当前元素，
+/// 再往属主走（见 [`PANEL_LOOP_HEIGHT`]）。`CLIMB` 在要找的类型不可能是当前类型的祖先时提前
+/// 报错，这里一直爬到顶：库合乎 schema 时两者找到的是同一只，找不到时都是答不上。
+fn nearest_of_types<'d>(
+    element: &(dyn DesignHost<'d> + 'd),
+    nouns: &[&str],
+) -> Option<Box<dyn DesignHost<'d> + 'd>> {
+    let mut current = element.host_for(element.refno())?;
+    for _ in 0..=MAX_OWNER_CLIMB {
+        if nouns.contains(&current.noun_name()?.as_str()) {
+            return Some(current);
+        }
+        let owner = current.owner().ok()??;
+        current = current.host_for(owner)?;
+    }
+    None
+}
+
 /// 设计件的目录件：`catdblib/GATGOC@0x1035CFB0` 从 `SPRE` 起跳，落在 `SPCO` / `GPART` /
-/// `PRTELE` 上跟 `CATR`，落在 `TABITEM` 上跟 `PRTREF`，落在别的 noun 上就是它。
+/// `PRTELE` 上跟 `CATR`，落在 `TABITE` 上跟 `PRTREF`，落在别的 noun 上就是它。
 fn component_of<'d>(design: &(dyn DesignHost<'d> + 'd)) -> Option<Box<dyn DesignHost<'d> + 'd>> {
-    let mut cursor = design
-        .reference("SPRE")
-        .ok()
-        .flatten()
-        .and_then(|refno| design.host_for(refno))?;
+    walk_to_component(design, spec_reference(design, "SPRE")?)
+}
+
+/// 元素上一格规格引用指着的元素；模板里没有这一格、读不出、是空引用都是 `None`。
+fn spec_reference(element: &(dyn DesignHost<'_> + '_), name: &str) -> Option<RefNo> {
+    element.reference(name).ok()?
+}
+
+/// 从规格引用 `spec` 落到的那个元素起，一路走到目录件。每一步都经 `from` 那一侧的宿主去换，
+/// 换不到就是链断了。
+///
+/// noun 用的是库里的名字，最长六个字：表项是 `TABITE`（E3D 里打出来的全称是 `TABITEM`）。这一臂原来写的是
+/// 全称，从没命中过——链走到表项就停在表项上，把它当成了目录件。
+fn walk_to_component<'d>(
+    from: &(dyn DesignHost<'d> + 'd),
+    spec: RefNo,
+) -> Option<Box<dyn DesignHost<'d> + 'd>> {
+    let mut cursor = from.host_for(spec)?;
     for _ in 0..MAX_COMPONENT_HOPS {
         let via = match cursor.noun_name()?.as_str() {
             "SPCO" | "GPART" | "PRTELE" => "CATR",
-            "TABITEM" => "PRTREF",
+            "TABITE" => "PRTREF",
             _ => return Some(cursor),
         };
         let next = cursor.reference(via).ok().flatten()?;
         cursor = cursor.host_for(next)?;
     }
     None
+}
+
+/// `POD` 的一个候选值是否像一根管子的外径（见 [`MAX_PIPE_OUTSIDE_DIAMETER`]）。
+fn plausible_pipe_outside_diameter(value: f64) -> bool {
+    value.is_finite() && value > 0.0 && value < MAX_PIPE_OUTSIDE_DIAMETER
+}
+
+/// [`DbElementParamEnv::tube_component`] 的结果：走的是哪一格、哪条属性、
+/// 落到了哪个目录件。
+///
+/// `source` 与 `via` 分开记，是因为 `COMPRE` 那一跳有**两种形态**：形态 A 在目标
+/// 元素自己的 `LSTU` 上接住（`source = "COMPRE"`、`via = "LSTU"`），形态 B 在目标的
+/// `HSTU` 上接住（`source = "COMPRE"`、`via = "HSTU"`）。设计件自己就有 `LSTU` 时
+/// `source = via = "LSTU"`。只用一个字段会把「形态 A 与形态 B」压成一档，诊断时
+/// 分不出外径是从哪条属性读来的。
+struct ComponentTrace<'d> {
+    /// `"LSTU"` 或 `COMPONENT_REFERENCE`：设计件的哪一格接上的目录件。
+    source: &'static str,
+    /// `"LSTU"` 或 `"HSTU"`：真正落地的入口属性。见 [`COMPONENT_REFERENCE`]。
+    via: &'static str,
+    /// 目录件。
+    component: Box<dyn DesignHost<'d> + 'd>,
+}
+
+/// 管的外径取到了：走的哪条链、落到哪个目录件、取的数。
+///
+/// 槽位是目录件的 `PARA[2]`：`pplib/CGETOD`（`0x103BF7AC`）与 `PPOD` 的支撑件那一支问的都是
+/// `GATREA(…, TUBI, PARA, 2, 2)`。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PipeOutsideDiameterTrace {
+    /// `LSTU` 或 `COMPRE`：设计件的哪一格接上的目录件。
+    pub source: &'static str,
+    /// `LSTU` 或 `HSTU`：`COMPRE` 那一跳真正走的入口属性。设计件自己有 `LSTU` 时
+    /// 与 `source` 同为 `"LSTU"`；`COMPRE` 的形态 A / 形态 B 靠它区分。
+    pub via: &'static str,
+    /// 目录件的 RefNo（`PARA` 是从它身上读的）。
+    pub component: RefNo,
+    /// 目录件的 `PARA[2]`，也就是 `POD` 答的数。
+    pub value: f64,
+}
+
+/// 管的外径没取到时，链断在哪一步。
+///
+/// 每一种在 `POD` 的取值上都只是「没有」，原因却不同：有的 E3D 自己也取不到，有的是这里少接了
+/// 一条链。分开记，结果上才看得出来。
+#[derive(Debug, Clone, PartialEq)]
+pub enum PipeOutsideDiameterBreak {
+    /// 设计件上一格可走的引用都没有：没有 `LSTU`（或是空的），模板里也没有 `COMPRE`。
+    NoReference,
+    /// `COMPRE` 是空引用。
+    ReferenceNull,
+    /// `COMPRE` 指着的元素不在它那本库的索引里（悬空：被删了）。
+    ReferenceDangling { target: RefNo },
+    /// `COMPRE` 指着的元素所在的库读不了（不在这次打开的库里）。
+    ReferenceOutOfSession { target: RefNo },
+    /// `COMPRE` 的目标在，但它既没有 `LSTU` 也没有 `HSTU`（电缆桥架托盘就是）。
+    TargetHasNoTube { target: RefNo, noun: String },
+    /// 规格引用有，顺着它却走不到目录件（目录件在没打开的库里、`SPCO` 没有 `CATR` …）。
+    /// `holder` 是带这格引用的元素：设计件自己，或 `COMPRE` 的目标。
+    ChainBroken {
+        holder: RefNo,
+        attribute: &'static str,
+        spec: RefNo,
+    },
+    /// 走到了目录件，它没有 `PARA[2]`。
+    NoSecondParameter { component: RefNo },
+    /// 目录件的 `PARA[2]` 不像外径：不大于 0，或不小于 `MAX_PIPE_OUTSIDE_DIAMETER`。
+    Implausible { component: RefNo, raw: f64 },
+}
+
+/// 管的外径没取到时，`POD` 拿什么顶（见 `PIPE_OUTSIDE_DIAMETER`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PipeOutsideDiameterStandIn {
+    /// 按 0。
+    Zero,
+    /// 支撑件：设计件离开 P 点（这个编号）的口径。
+    LeaveBore { point: u32 },
+}
+
+/// 管的外径没取到的一笔：断在哪一步、拿什么顶的、顶上去的数。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PipeOutsideDiameterMiss {
+    pub broke_at: PipeOutsideDiameterBreak,
+    pub stand_in: PipeOutsideDiameterStandIn,
+    /// `POD` 最后答的数。
+    pub value: f64,
+}
+
+impl std::fmt::Display for PipeOutsideDiameterBreak {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoReference => write!(f, "设计件没有 LSTU，也没有 COMPRE"),
+            Self::ReferenceNull => write!(f, "COMPRE 为空"),
+            Self::ReferenceDangling { target } => {
+                write!(f, "COMPRE 指着的 {target} 不存在（悬空）")
+            }
+            Self::ReferenceOutOfSession { target } => {
+                write!(f, "COMPRE 指着的 {target} 所在的库没打开")
+            }
+            Self::TargetHasNoTube { target, noun } => {
+                write!(f, "COMPRE 的目标 {target}（{noun}）没有 LSTU 也没有 HSTU")
+            }
+            Self::ChainBroken {
+                holder,
+                attribute,
+                spec,
+            } => write!(f, "{holder} 的 {attribute} {spec} 走不到目录件"),
+            Self::NoSecondParameter { component } => {
+                write!(f, "目录件 {component} 没有 PARA[2]")
+            }
+            Self::Implausible { component, raw } => {
+                write!(f, "目录件 {component} 的 PARA[2] = {raw} 不像外径")
+            }
+        }
+    }
+}
+
+/// 报告里的那一句：断在哪一步，拿什么顶的。
+impl std::fmt::Display for PipeOutsideDiameterMiss {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "管外径（POD）没取到：{}；", self.broke_at)?;
+        match self.stand_in {
+            PipeOutsideDiameterStandIn::Zero => write!(f, "按 0 求值"),
+            PipeOutsideDiameterStandIn::LeaveBore { point } => {
+                write!(f, "取离开点 P{point} 的口径 {}", self.value)
+            }
+        }
+    }
+}
+
+/// [`DbElementParamEnv::pipe_outside_diameter_diagnostic`] 的结果。
+#[derive(Debug, Clone, PartialEq)]
+pub enum PipeOutsideDiameterAnswer {
+    /// 管取到了。
+    Tube(PipeOutsideDiameterTrace),
+    /// 管没取到。
+    Missed(PipeOutsideDiameterMiss),
 }
 
 /// 一个实数数组属性（整数数组按值转）。
@@ -807,12 +1370,34 @@ impl DbElement {
     }
 }
 
+/// 设计表一行上的公式属性（`PPRO` / `DPRO`）求下来的三种结局。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RowFormula {
+    /// 这一格没有公式。
+    Absent,
+    /// 公式求出了数。
+    Value(f64),
+    /// 有公式，求不出。
+    Failed,
+}
+
+/// `GATCPR` 的取值次序（见 [`DbElementParamEnv::design_property_row`]）：`PPRO` 求出了数就是它；
+/// 有公式而求不出，直接取 `DPRO`；没有公式，先问 `PURP` 指的源，再取 `DPRO`。
+fn design_property_value(
+    stated: RowFormula,
+    source: impl FnOnce() -> Option<f64>,
+    default: impl FnOnce() -> Option<f64>,
+) -> Option<f64> {
+    match stated {
+        RowFormula::Value(value) => Some(value),
+        RowFormula::Failed => default(),
+        RowFormula::Absent => source().or_else(default),
+    }
+}
+
 /// 零件设计表优先于共用设计表。Core 的 `getPropertyRefFromCatalog` 沿
 /// `PTDTRE` / `DTRE` 找 `DKEY`；同键时零件表覆盖共用表。
-fn design_table_row<'a>(
-    catalogue: &'a DbElement,
-    key: &str,
-) -> Option<Box<dyn DesignHost<'a> + 'a>> {
+fn design_table_row(catalogue: &DbElement, key: &str) -> Option<DbElement> {
     for name in ["PTDTRE", "DTRE"] {
         let Some(table) = catalogue.get_element(name).ok().flatten() else {
             continue;
@@ -822,7 +1407,7 @@ fn design_table_row<'a>(
         };
         for row in rows {
             if word_text(&row, "DKEY").as_deref() == Some(key) {
-                return Some(Box::new(row));
+                return Some(row);
             }
         }
     }
@@ -1048,6 +1633,10 @@ impl ParamEnv for DbElementParamEnv<'_> {
                 DESIGN_PROPERTY => self.design_property(qualifier),
                 reference => self.through_reference(reference, qualifier),
             },
+            (None, None) if attribute.name == PIPE_OUTSIDE_DIAMETER => {
+                Some(self.outside_diameter_answer())
+            }
+            (None, None) if attribute.name == PANEL_LOOP_HEIGHT => self.panel_loop_height(),
             (None, None) => self
                 .derived
                 .iter()
@@ -1104,18 +1693,19 @@ impl ParamEnv for DbElementParamEnv<'_> {
     }
 
     fn direction_angle(&self, program: &[i32]) -> Option<f64> {
-        // Only wall-door `FITT`s. The same `PTYP DIST` turn also appears on
-        // FIXING `/Copy-of-R211-M01` (简图1-双开门, `ATTRIB RPRO G`); leaving
-        // that one on the segment-3 reading keeps it exact against B1.
-        // These doors' panel axis is `AXIS -Y ( ATTRIB RPRO H ) Z` and `H`
-        // is `PTYP DIST` (门开角度 stored as a distance). `DPEVAN` asks for
-        // degrees, the conversion fails, and `DPARAM` uses +Y — the panel
-        // stays in the wall. Reading 90 as degrees swings it out.
+        // Wall-door `FITT`s and wall `FIXING`s. These doors' panel axis is
+        // `AXIS -Y ( ATTRIB RPRO H ) Z` and `H` is `PTYP DIST` (门开角度 stored
+        // as a distance). `DPEVAN` asks for degrees, the conversion fails, and
+        // `DPARAM` uses +Y — the panel stays in the wall. Reading 90 as
+        // degrees swings it out. FIXING `/Copy-of-R211-M01` (简图1-双开门,
+        // `Y ( ATTRIB RPRO G ) Z`) is the same turn: E3D TTY logs `unable to
+        // evaluate catalogue expression for attribute PTCD` for its P8 / P12
+        // and `Q PDIR 8` answers the FIXING's own +Y.
         let fitting = self
             .design
             .as_deref()
             .and_then(|design| design.noun_name())
-            .is_some_and(|noun| noun == "FITT");
+            .is_some_and(|noun| noun == "FITT" || noun == "FIXING");
         if fitting {
             if let Some(key) = sole_design_property(program) {
                 if self.design_property_ptype_is_distance(&key) {
@@ -1190,6 +1780,8 @@ fn uda_value_number(value: &DescriptorValue, subscript: Option<f64>) -> Option<f
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::record::catalogue_eval::MapParamEnv;
+    use crate::record::catalogue_pml::{evaluate_words, evaluate_words_full, render};
 
     /// 没有宿主时，每一条路都得答「不知道」。
     ///
@@ -1204,6 +1796,11 @@ mod tests {
         assert_eq!(env.iparam(1), None);
         assert_eq!(env.design_dimension(3), None);
         assert_eq!(env.attribute_number(&AttribRef::named("ANGL")), None);
+        // 板厚要爬到面板才问得到：没有设计件就爬不了，同样不是 0。
+        assert_eq!(
+            env.attribute_number(&AttribRef::named(PANEL_LOOP_HEIGHT)),
+            None
+        );
         assert_eq!(
             env.attribute_number(&AttribRef::subscripted("PARA", 1.0)),
             None
@@ -1217,6 +1814,37 @@ mod tests {
             }),
             None
         );
+    }
+
+    /// 板厚认的面板名单与 noun 目录对得上：硬类型是 PANEL 的 noun 就是 [`PANEL_HARD_NOUNS`] 这几个，
+    /// 硬类型是 PLOOP 的只有 [`PANEL_LOOP`]。名字按 `element_type()` 交出来的写法比（由 noun 的散列
+    /// 解出来），因为爬属主链时比的就是它。目录换版本、多出一个硬类型是 PANEL 的 noun 时这条会红。
+    #[test]
+    fn the_panels_lohe_stops_at_are_the_nouns_whose_hard_type_is_panel() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/schema/e3d31/catalog/noun_layout.json"
+        );
+        let text = std::fs::read_to_string(path).expect("the schema pack's noun layout reads");
+        let nouns: Vec<serde_json::Value> =
+            serde_json::from_str(&text).expect("the noun layout is a list of nouns");
+        let with_hard_type = |hard: &str| {
+            let mut names: Vec<String> = nouns
+                .iter()
+                .filter(|noun| noun["hard"] == hard)
+                .map(|noun| {
+                    let hash = noun["hash"].as_u64().expect("a noun carries its hash");
+                    crate::db_element::noun_name(u32::try_from(hash).expect("a 32-bit hash"))
+                })
+                .collect();
+            names.sort();
+            names
+        };
+
+        let mut panels = PANEL_HARD_NOUNS.map(str::to_string).to_vec();
+        panels.sort();
+        assert_eq!(with_hard_type("PANEL"), panels);
+        assert_eq!(with_hard_type("PLOOP"), [PANEL_LOOP]);
     }
 
     /// `PARAM n` 是 1 起的，0 和负数不是「第一个」。
@@ -1377,5 +2005,648 @@ mod tests {
         env.depth.set(MAX_DEPTH - 1);
         assert_eq!(env.nested(|| Some(1.0)), Some(1.0));
         assert_eq!(env.depth.get(), MAX_DEPTH - 1);
+    }
+
+    // ---- `RPRO`：`PPRO` 求不出取 `DPRO` ------------------------------------
+
+    /// `( ATTRIB APAR[4 ] )`：垫板 `/End_Pad_for_Angle_75x10` 的 `XOFF` 行（886897 是 `APAR`）。
+    const XOFF_PPRO: [i32; 17] = [
+        17, 1, 101, 6, 32768, 0, 2, 0, 6, 106, 2, 886897, -1, -1, 0, 1601, 1701,
+    ];
+    /// `( ( ATTRIB PARA[1 ] - ATTRIB APAR[1 ] ) * 0.5 )`：同一张表的 `MWID` 行。
+    const MWID_PPRO: [i32; 41] = [
+        41, 1, 101, 6, 16384, 0, 1, 0, 6, 106, 2, 564289, -1, -1, 0, 1601, 1701, 101, 6, 16384, 0,
+        1, 0, 6, 106, 2, 886897, -1, -1, 0, 1601, 1701, 803, 101, 6, 8192, 0, 1, 0, 6, 804,
+    ];
+
+    /// 行上的公式在夹具环境里求下来的结局，口径同 [`DbElementParamEnv::row_formula`]：
+    /// 全量求值器，求不出就是 `Failed`。
+    fn worked_out(words: &[i32], env: &MapParamEnv) -> RowFormula {
+        match evaluate_words_full(words, env) {
+            Some(value) => RowFormula::Value(value),
+            None => RowFormula::Failed,
+        }
+    }
+
+    /// `PPRO` 写了公式而求不出，取同行的 `DPRO`——Core3D `desgetattlib/GATCPR` 的次序。
+    ///
+    /// 垫板挂在没有接梁的主关节上（`CREF` 为空），连接对象的参数 `APAR` 没有。`GATCPR` 调的是
+    /// 全量求值器，取不到的参数是错；走 `YPARUN` 的快路它会读成 0，公式照样出数，`DPRO`
+    /// 就轮不到了——E3D 画出来的是 `DPRO` 的 28.2 与 `PARA[3]` 的 10，不是 0 与 37.5。
+    #[test]
+    fn a_stated_formula_that_cannot_be_worked_out_takes_the_row_default() {
+        assert_eq!(render(&XOFF_PPRO).as_deref(), Some("( ATTRIB APAR[4 ] )"));
+        assert_eq!(
+            render(&MWID_PPRO).as_deref(),
+            Some("( ( ATTRIB PARA[1 ] - ATTRIB APAR[1 ] ) * 0.5 )")
+        );
+        // 目录件 `PARA[1] = 75`、`PARA[3] = 10`；没有 `APAR`。
+        let env = MapParamEnv::new()
+            .set_attribute("PARA[1]", 75.0)
+            .set_attribute("PARA[3]", 10.0);
+
+        // 快路上的读法：正是原来顶在 `DPRO` 前面的那两个数。
+        assert_eq!(evaluate_words(&XOFF_PPRO, &env), Some(0.0));
+        assert_eq!(evaluate_words(&MWID_PPRO, &env), Some(37.5));
+        // `GATCPR` 的读法：求不出。
+        assert_eq!(worked_out(&XOFF_PPRO, &env), RowFormula::Failed);
+        assert_eq!(worked_out(&MWID_PPRO, &env), RowFormula::Failed);
+
+        // 求不出就取 `DPRO`；这一行有公式，`PURP` 指的源不问。
+        let never = || -> Option<f64> { panic!("有公式的行不问 PURP 的源") };
+        assert_eq!(
+            design_property_value(RowFormula::Failed, never, || Some(28.200001)),
+            Some(28.200001)
+        );
+        // `DPRO` 也答不上，这个键就没有值——不拿 0 充数。
+        assert_eq!(
+            design_property_value(RowFormula::Failed, never, || None),
+            None
+        );
+    }
+
+    /// `PPRO` 求得出时就是它，`DPRO` 与 `PURP` 的源都不看。
+    #[test]
+    fn a_stated_formula_that_works_out_never_reads_the_default() {
+        // 同一只垫板接上了梁，`APAR` 有了（数是夹具里随手取的）。
+        let env = MapParamEnv::new()
+            .set_attribute("PARA[1]", 75.0)
+            .set_attribute("APAR[1]", 55.0)
+            .set_attribute("APAR[4]", 15.5);
+        assert_eq!(worked_out(&XOFF_PPRO, &env), RowFormula::Value(15.5));
+        assert_eq!(worked_out(&MWID_PPRO, &env), RowFormula::Value(10.0));
+
+        let never = || -> Option<f64> { panic!("PPRO 求出来了，别的都不该问") };
+        assert_eq!(
+            design_property_value(RowFormula::Value(15.5), never, never),
+            Some(15.5)
+        );
+        // 求出来的 0 也是值，不是「没求出」。
+        assert_eq!(
+            design_property_value(RowFormula::Value(0.0), never, never),
+            Some(0.0)
+        );
+    }
+
+    /// `PPRO` 没有公式的行：先问 `PURP` 指的源，源答不上才取 `DPRO`。
+    #[test]
+    fn a_row_without_a_formula_asks_its_source_before_the_default() {
+        assert_eq!(
+            design_property_value(
+                RowFormula::Absent,
+                || Some(1500.0),
+                || panic!("源答上了，不该再看 DPRO")
+            ),
+            Some(1500.0)
+        );
+        assert_eq!(
+            design_property_value(RowFormula::Absent, || None, || Some(230.0)),
+            Some(230.0)
+        );
+        assert_eq!(
+            design_property_value(RowFormula::Absent, || None, || None),
+            None
+        );
+    }
+
+    // ---- `POD`：外径的合理性上界 -------------------------------------------
+
+    /// 外径的合理性上界挡掉的是「未解析编码落进实数格」，不是真实的粗管子。
+    ///
+    /// 语料里那一格真的会出现：`aps250179` 的 `SCOM /TUBI/150` 存着
+    /// `PARA = [150, 35, 726491, 100]`——`726491` 是没解完的 refno 编码，落在第 3 格
+    /// 只是运气。`PARA` 的哪一格是哪个尺寸由目录件自己的 `DTRE` 决定，换一只目录件
+    /// 就可能落到第 2 格（`POD` 读的那格）。只判 `> 0` 会把这类值当合法外径放过去，
+    /// `POD` 于是大出三个数量级，整件图元飞出模型。
+    #[test]
+    fn an_outside_diameter_is_bounded_above() {
+        // 真实规格：DN40 / DN100 / DN150 / DN200 / DN300 的外径，以及顶到 DN3000。
+        for value in [48.3, 114.3, 168.28, 219.08, 323.85, 3238.5] {
+            assert!(
+                plausible_pipe_outside_diameter(value),
+                "{value} 是一个真实外径"
+            );
+        }
+        // 垃圾：未解析编码、负数、零、非有限值，以及刚好卡在上界上的。
+        for value in [
+            726_491.0,
+            -114.3,
+            0.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            MAX_PIPE_OUTSIDE_DIAMETER,
+            MAX_PIPE_OUTSIDE_DIAMETER + 1.0,
+        ] {
+            assert!(
+                !plausible_pipe_outside_diameter(value),
+                "{value} 不该被当成管外径"
+            );
+        }
+    }
+
+    /// 没有设计件就没有 `POD` 的链：诊断回 `None`，表达式那一格照旧是 0。
+    #[test]
+    fn pod_has_no_chain_without_a_design_element() {
+        let env = DbElementParamEnv::new(None, None);
+        assert_eq!(env.pipe_outside_diameter(), None);
+        assert_eq!(env.pipe_outside_diameter_diagnostic(), None);
+        assert_eq!(env.pipe_outside_diameter_miss(), None);
+        assert_eq!(
+            env.attribute_number(&AttribRef::named(PIPE_OUTSIDE_DIAMETER)),
+            Some(0.0),
+            "不在实例上下文里，表达式按 0 继续"
+        );
+        assert_eq!(
+            env.pipe_outside_diameter_miss(),
+            None,
+            "没有设计件不是「管没取到」，不记账"
+        );
+    }
+
+    /// 规格引用落在表项上时，跟着 `PRTREF` 走到零件、再跟 `CATR` 走到目录件，不停在表项上。
+    ///
+    /// `aps250176` 带规格的路由节点 `/CWAY-AREA03-POWER_B1-RNODE-002`：
+    ///
+    /// ```text
+    /// RNODE 2013286720/368
+    ///   SPRE = 15213/473536   TABITE /CABLEWAY_REPRESENTATION.MAIN_TABITE
+    ///     PRTREF → 15213/473530   GPART /CABLEWAY_REPRE_MAIN_GPART
+    ///       CATR → 15213/473525   SCOM /CABLEWAY_REPRESENTATION.MAIN_SCOM
+    /// ```
+    ///
+    /// 表项的 noun 在库里是六个字的 `TABITE`。这一臂写成全称 `TABITEM` 的时候从没命中，
+    /// 链停在表项上、把表项当成了目录件。
+    #[test]
+    fn a_table_item_is_followed_through_to_the_catalogue_component() {
+        let Some(set) = probe_set(&[("aps250176_0001", "DESI")]) else {
+            return;
+        };
+        let node = set.element(RefNo::new(2_013_286_720, 368));
+        assert_eq!(node.element_type().unwrap(), "RNODE");
+        let spec = node.get_element("SPRE").unwrap().expect("这只节点带 SPRE");
+        assert_eq!(spec.element_type().unwrap(), "TABITE");
+
+        let component = component_of(&node).expect("表项 → 零件 → 目录件");
+        assert_eq!(component.noun_name().as_deref(), Some("SCOM"));
+        assert_eq!(component.refno(), RefNo::new(15_213, 473_525));
+    }
+
+    // ---- `POD`：`LSTU` 优先、`COMPRE` 回退（真库）--------------------------
+
+    /// 设计件没有 `LSTU` 时，`COMPRE` 那一跳把 `POD` 接回目录件。
+    ///
+    /// 三只样本都在本机的 `aps250104` 上，`COMPRE` 的目标在 `aps250132`、目录件在
+    /// `acp7000`——**两个库都与设计件不同**，跨库那一跳正是这条回退的全部意义。
+    ///
+    /// 钉的数值是 `PARA[2]`（`get(1)`），不是外径：形态 A 的目录件
+    /// `/AAPA1A0NN` 里 `PARA[2] = 114.3` 是「端面到中心」，`OUTSIDE DIAM` 在
+    /// `PARA[4] = 100`。换槽位是下一步的事，这一步只证明链走通了。
+    #[test]
+    fn pod_falls_back_to_compre_when_the_design_has_no_lstu() {
+        let Some(set) = probe_set(&[("aps250104_0001", "DESI")]) else {
+            return;
+        };
+
+        // 形态 A：`ANCI /PS-01-00229.1` 没有 `LSTU`。
+        // `COMPRE = 2013286676/1759`（dbno 250132 的 `ELBO`）
+        //   → 那只 `ELBO` 的 `LSTU = 15192/235104`（`SPCO /A1A/PA100`）
+        //   → `CATR` → `SCOM /AAPA1A0NN`，`PARA = [100, 114.3, 533486]`。
+        let design = set.element(RefNo::new(2_013_286_648, 1256));
+        assert_eq!(design.element_type().unwrap(), "ANCI");
+        assert_eq!(
+            probe_ref(&design, "LSTU"),
+            None,
+            "ANCI 的模板里根本没有 LSTU（`has_attribute` 为假，不是 unset）"
+        );
+        assert_eq!(
+            design.get_ref(COMPONENT_REFERENCE).unwrap(),
+            Some(RefNo::new(2_013_286_676, 1759)),
+            "COMPRE 指向设计库 250132 里的那只 ELBO"
+        );
+
+        let env = DbElementParamEnv::new(Some(design), None);
+        assert_eq!(
+            env.pipe_outside_diameter(),
+            Some(114.3),
+            "COMPRE → ELBO → LSTU → SCOM /AAPA1A0NN 的 PARA[2]"
+        );
+        let trace = tube_of(&env);
+        assert_eq!(trace.source, COMPONENT_REFERENCE, "走的是 COMPRE 不是 LSTU");
+        assert_eq!(trace.via, "LSTU", "形态 A 在目标自己的 LSTU 上接住");
+        assert_eq!(trace.component, RefNo::new(15_192, 228_635));
+        assert_eq!(trace.value, 114.3);
+        assert_eq!(
+            env.attribute_number(&AttribRef::named(PIPE_OUTSIDE_DIAMETER)),
+            Some(114.3),
+            "`ATTRIB POD` 也走这条链"
+        );
+
+        // 形态 B：`COMPRE` 指向一只 `BRAN`，`BRAN` 没有 `LSTU`，外径挂在 `HSTU` 上。
+        // 细项由 `pod_falls_back_to_hstu_when_the_compre_target_is_a_bran` 钉住，
+        // 这里只确认两只样本不互相串味：形态 A 的 `via` 是 `LSTU`，形态 B 是 `HSTU`。
+        let branch = set.element(RefNo::new(2_013_286_648, 1016));
+        assert_eq!(branch.element_type().unwrap(), "ANCI");
+        assert_eq!(probe_ref(&branch, "LSTU"), None);
+        assert_eq!(
+            branch.get_ref(COMPONENT_REFERENCE).unwrap(),
+            Some(RefNo::new(2_013_286_676, 1941)),
+            "COMPRE 指向那只 BRAN /300-A-42/B1"
+        );
+        let env = DbElementParamEnv::new(Some(branch), None);
+        assert_eq!(
+            env.pipe_outside_diameter(),
+            Some(323.85),
+            "形态 B：BRAN → HSTU → SPCO → CATR → SCOM /AAPA1A0WW 的 PARA[2]"
+        );
+        let trace = tube_of(&env);
+        assert_eq!(trace.source, COMPONENT_REFERENCE);
+        assert_eq!(trace.via, "HSTU");
+    }
+
+    /// 形态 B：`COMPRE` 的目标是一只没有 `LSTU` 的 `BRAN`，外径挂在它的 `HSTU` 上。
+    ///
+    /// 实测链路（2026-11-10，`aps250104` / `aps250132` / `acp7000`）：
+    ///
+    /// ```text
+    /// ANCI 2013286648/1016  (/PS-01-00194.1)
+    ///   COMPRE = 2013286676/1941   BRAN /300-A-42/B1
+    ///     HBOR = 300.0  TBOR = 300.0     ← 公称口径，不是外径
+    ///     HSTU = 15192/229429
+    ///       → SPCO /A3B/PA300 → CATR 15192/228639
+    ///         → SCOM /AAPA1A0WW (GTYP = TUBE)
+    ///           PARA = [300.0, 323.85, 533486.0]   PARA[2] = 323.85 = DN300 外径
+    /// ```
+    ///
+    /// `0.5 × 323.85 = 161.925` 正是实测的 `dz = 161.92`；同库
+    /// `/PS-01-00217.4`（`COMPRE = 2013286676/1757`，`BRAN /100-A-18/B1`）的
+    /// `dz = 57.15` 要的则是 `PARA[2] = 114.3`。
+    ///
+    /// 钉的仍是 `get(1)`（第 2 格）——槽位这一步不动。
+    #[test]
+    fn pod_falls_back_to_hstu_when_the_compre_target_is_a_bran() {
+        let Some(set) = probe_set(&[("aps250104_0001", "DESI")]) else {
+            return;
+        };
+
+        let design = set.element(RefNo::new(2_013_286_648, 1016));
+        assert_eq!(design.element_type().unwrap(), "ANCI");
+        assert_eq!(probe_ref(&design, "LSTU"), None);
+        assert_eq!(
+            design.get_ref(COMPONENT_REFERENCE).unwrap(),
+            Some(RefNo::new(2_013_286_676, 1941)),
+            "COMPRE 指向那只 BRAN /300-A-42/B1"
+        );
+
+        // 目标那只 BRAN 确实没有 LSTU，外径只能从 HSTU 走——这就是形态 B 的前提。
+        let branch = set.element(RefNo::new(2_013_286_676, 1941));
+        assert_eq!(branch.element_type().unwrap(), "BRAN");
+        assert_eq!(
+            probe_ref(&branch, "LSTU"),
+            None,
+            "BRAN 的模板里没有 LSTU，形态 A 那条路在它身上走不通"
+        );
+        assert_eq!(
+            branch.get_ref("HSTU").unwrap(),
+            Some(RefNo::new(15_192, 229_429)),
+            "外径挂在 HSTU = 15192/229429 上"
+        );
+
+        let env = DbElementParamEnv::new(Some(design), None);
+        assert_eq!(
+            env.pipe_outside_diameter(),
+            Some(323.85),
+            "HSTU → SPCO /A3B/PA300 → CATR → SCOM /AAPA1A0WW 的 PARA[2] = DN300 外径"
+        );
+        let trace = tube_of(&env);
+        assert_eq!(trace.source, COMPONENT_REFERENCE, "设计件自己没有 LSTU");
+        assert_eq!(trace.via, "HSTU", "形态 B 在目标的 HSTU 上接住");
+        assert_eq!(trace.component, RefNo::new(15_192, 228_639));
+        assert_eq!(trace.value, 323.85);
+        assert_eq!(
+            env.attribute_number(&AttribRef::named(PIPE_OUTSIDE_DIAMETER)),
+            Some(323.85),
+            "`ATTRIB POD` 也走这条链"
+        );
+    }
+
+    /// 有 `LSTU` 的设计件照旧走 `LSTU`——接 `COMPRE` 不能把原来那条路改坏。
+    ///
+    /// `aps250179` 的 `FTUB 2013286723/792`：`LSTU = 15213/258024`
+    /// （`SPCO /VANTRUNK-SW5-SS/TUBI/150`）→ `CATR` → `SCOM /TUBI/150`，
+    /// `PARA = [150, 35, 726491, 100]`，`PARA[2] = 35`。
+    ///
+    /// 这只 `PARA` 里那个 `726491` 是没解完的 refno 编码：它这一格落在第 3 格，
+    /// 换一只目录件就可能落到第 2 格（`POD` 读的那格）。上界就是为它加的。
+    #[test]
+    fn a_design_with_lstu_still_uses_lstu() {
+        let Some(set) = probe_set(&[("aps250179_0001", "DESI")]) else {
+            return;
+        };
+        let design = set.element(RefNo::new(2_013_286_723, 792));
+        assert_eq!(design.element_type().unwrap(), "FTUB");
+        assert_eq!(
+            design.get_ref("LSTU").unwrap(),
+            Some(RefNo::new(15_213, 258_024))
+        );
+        let env = DbElementParamEnv::new(Some(design), None);
+        assert_eq!(env.pipe_outside_diameter(), Some(35.0));
+        let trace = tube_of(&env);
+        assert_eq!(trace.source, "LSTU");
+        assert_eq!(trace.via, "LSTU", "设计件自己就有 LSTU 时不走 COMPRE");
+        assert_eq!(trace.component, RefNo::new(15_213, 214_166));
+        assert_eq!(trace.value, 35.0);
+        assert_eq!(
+            env.attribute_number(&AttribRef::named(PIPE_OUTSIDE_DIAMETER)),
+            Some(35.0)
+        );
+    }
+
+    /// 目录件的 `PARA[2]` 是垃圾值时，管的外径算没取到（断点里留着原始值）。
+    ///
+    /// 用的是上面那只 `FTUB` 的目录件 `SCOM /TUBI/150` 本身——它的
+    /// `PARA = [150, 35, 726491, 100]`，把 `PARA` 挪一位就是垃圾落在第 2 格的形态。
+    /// 这里不去改库，直接把「目录件 + 垃圾 PARA」这条判定用
+    /// [`plausible_pipe_outside_diameter`] 钉住；`tube_outside_diameter` 只是它的调用点。
+    #[test]
+    fn a_junk_para_slot_is_not_an_outside_diameter() {
+        // 这只目录件真实存着的四个数：只有前两个与最后一个像尺寸。
+        let para = [150.0, 35.0, 726_491.0, 100.0];
+        assert_eq!(para.get(1).copied(), Some(35.0), "槽位仍是第 2 格");
+        assert!(plausible_pipe_outside_diameter(para[1]));
+        assert!(
+            !plausible_pipe_outside_diameter(para[2]),
+            "726491 不该被当成外径"
+        );
+        // 换一只目录件、垃圾落到第 2 格时，`POD` 就是答不上来，而不是 726491。
+        let junk_slot = [150.0, 726_491.0, 150.0, 150.0];
+        assert_eq!(junk_slot.get(1).copied(), Some(726_491.0));
+        assert_eq!(
+            junk_slot
+                .get(1)
+                .copied()
+                .filter(|value| plausible_pipe_outside_diameter(*value)),
+            None
+        );
+    }
+
+    // ---- `POD`：管没取到时拿什么顶、断在哪一步（真库）----------------------
+
+    /// 支撑件夹在电缆桥架托盘上：托盘既没有 `LSTU` 也没有 `HSTU`，管取不到，`POD` 是离开 P 点的口径。
+    ///
+    /// `aps250104` 的 `ANCI 2013286648/629`（规格 `RACK-REST-150mm`）与 `2013286648/732`
+    /// （`RACK-REST-600mm`），`COMPRE` 指着 `aps250182` 的托盘。E3D 里这两种件 `Q PROP PLOD` 是
+    /// 150 / 600，`Q LBOR` 也是 150 / 600；点集里离开点（`LEAV = 2`）的口径写的是 `PARAM 1`。
+    #[test]
+    fn a_support_on_a_cable_tray_takes_its_leave_bore() {
+        let Some(set) = probe_set(&[("aps250104_0001", "DESI")]) else {
+            return;
+        };
+        for (design, bore) in [
+            (RefNo::new(2_013_286_648, 629), 150.0),
+            (RefNo::new(2_013_286_648, 732), 600.0),
+        ] {
+            let design = set.element(design);
+            assert_eq!(design.element_type().unwrap(), "ANCI");
+            let target = design
+                .get_element(COMPONENT_REFERENCE)
+                .unwrap()
+                .expect("COMPRE 指着托盘");
+            let tray = target.refno();
+            assert_eq!(tray.dbno(), 250_182);
+            assert_eq!(target.element_type().unwrap(), "CTRAY");
+            assert_eq!(probe_ref(&target, "LSTU"), None);
+            assert_eq!(probe_ref(&target, "HSTU"), None);
+
+            let catalogue = catalogue_of(&design);
+            let env = DbElementParamEnv::new(Some(design), Some(catalogue));
+            assert_eq!(env.pipe_outside_diameter(), None, "管取不到");
+            let expected = PipeOutsideDiameterMiss {
+                broke_at: PipeOutsideDiameterBreak::TargetHasNoTube {
+                    target: tray,
+                    noun: "CTRAY".to_string(),
+                },
+                stand_in: PipeOutsideDiameterStandIn::LeaveBore { point: 2 },
+                value: bore,
+            };
+            assert_eq!(
+                env.pipe_outside_diameter_diagnostic(),
+                Some(PipeOutsideDiameterAnswer::Missed(expected.clone()))
+            );
+            assert_eq!(
+                env.pipe_outside_diameter_miss(),
+                None,
+                "诊断口不记账：表达式没问过就没有这一笔"
+            );
+            assert_eq!(
+                env.attribute_number(&AttribRef::named(PIPE_OUTSIDE_DIAMETER)),
+                Some(bore),
+                "`ATTRIB POD` 答离开 P 点的口径，不是 0"
+            );
+            assert_eq!(env.pipe_outside_diameter_miss(), Some(expected));
+        }
+    }
+
+    /// 支撑件的 `COMPRE` 去不了：`POD` 也是离开 P 点的口径，断点另记。
+    ///
+    /// 还是 `/PS-01-00194.1`（规格 `AN02-300mm`），这回只开支撑库和目录库、不开被支撑的支管所在的
+    /// `aps250132`——`COMPRE` 指着的元素读不到，与它被删掉之后是同一支（`PPOD` 里 `DGOTO` 失败）。
+    /// E3D 在 `COMPRE` 悬空 / 清空的状态下把这只件的下沿摆在 −250，即按 300 算；300 是目录件
+    /// `/AN02-12.300` 的 `PARA[1]`，离开点的口径写的就是 `PARAM 1`。管取得到时是 323.85。
+    #[test]
+    fn a_support_whose_target_cannot_be_reached_takes_its_leave_bore() {
+        let Some(set) = probe_set_with(&[("aps250104_0001", "DESI")], Box::new(CatalogueResolver))
+        else {
+            return;
+        };
+        let design = set.element(RefNo::new(2_013_286_648, 1016));
+        let target = RefNo::new(2_013_286_676, 1941);
+        assert_eq!(design.get_ref(COMPONENT_REFERENCE).unwrap(), Some(target));
+        let catalogue = catalogue_of(&design);
+        assert_eq!(
+            real_array(&catalogue, CATALOGUE_PARAM_ARRAY).unwrap()[..2],
+            [300.0, 324.0]
+        );
+
+        let env = DbElementParamEnv::new(Some(design), Some(catalogue));
+        assert_eq!(
+            env.attribute_number(&AttribRef::named(PIPE_OUTSIDE_DIAMETER)),
+            Some(300.0)
+        );
+        assert_eq!(
+            env.pipe_outside_diameter_miss(),
+            Some(PipeOutsideDiameterMiss {
+                broke_at: PipeOutsideDiameterBreak::ReferenceOutOfSession { target },
+                stand_in: PipeOutsideDiameterStandIn::LeaveBore { point: 2 },
+                value: 300.0,
+            })
+        );
+    }
+
+    /// 管件自己的 `LSTU` 走不到目录件、又没有 `COMPRE`：`POD` 是 0，断点记的是 `LSTU` 那条链，
+    /// 不和「什么引用都没有」混在一起。
+    ///
+    /// 上面那只 `FTUB`，这回不开目录库——与 AMS 的 `ATTA 23705/289`（`LSTU` 落到的目录件只在
+    /// 没打开的 acp7000 里，E3D 按 `PLOD = 0` 摆支架）是同一种断法。
+    #[test]
+    fn a_pipe_component_whose_tube_is_out_of_session_answers_zero() {
+        let Some(set) = probe_set_with(&[("aps250179_0001", "DESI")], Box::new(NoResolver)) else {
+            return;
+        };
+        let design = set.element(RefNo::new(2_013_286_723, 792));
+        assert_eq!(design.element_type().unwrap(), "FTUB");
+        let refno = design.refno();
+        let env = DbElementParamEnv::new(Some(design), None);
+        assert_eq!(
+            env.attribute_number(&AttribRef::named(PIPE_OUTSIDE_DIAMETER)),
+            Some(0.0)
+        );
+        assert_eq!(
+            env.pipe_outside_diameter_miss(),
+            Some(PipeOutsideDiameterMiss {
+                broke_at: PipeOutsideDiameterBreak::ChainBroken {
+                    holder: refno,
+                    attribute: "LSTU",
+                    spec: RefNo::new(15_213, 258_024),
+                },
+                stand_in: PipeOutsideDiameterStandIn::Zero,
+                value: 0.0,
+            })
+        );
+    }
+
+    /// 管取到了就没有那一笔。
+    #[test]
+    fn a_resolved_outside_diameter_leaves_no_miss() {
+        let Some(set) = probe_set(&[("aps250104_0001", "DESI")]) else {
+            return;
+        };
+        let design = set.element(RefNo::new(2_013_286_648, 1016));
+        let catalogue = catalogue_of(&design);
+        let env = DbElementParamEnv::new(Some(design), Some(catalogue));
+        assert_eq!(
+            env.attribute_number(&AttribRef::named(PIPE_OUTSIDE_DIAMETER)),
+            Some(323.85)
+        );
+        assert_eq!(env.pipe_outside_diameter_miss(), None);
+    }
+
+    /// 支撑件自己的目录件，取成可以交给 [`DbElementParamEnv::new`] 的句柄。
+    fn catalogue_of(design: &DbElement) -> DbElement {
+        let component = component_of(design).expect("支撑件自己的目录件");
+        design.db_set().element(component.refno())
+    }
+
+    /// 诊断口里「管取到了」的那一支。
+    fn tube_of(env: &DbElementParamEnv<'_>) -> PipeOutsideDiameterTrace {
+        match env.pipe_outside_diameter_diagnostic() {
+            Some(PipeOutsideDiameterAnswer::Tube(trace)) => trace,
+            other => panic!("管应当取得到，得到 {other:?}"),
+        }
+    }
+
+    /// 引用属性读成 `Option<RefNo>`，把「模板里没这个属性」与「属性 unset / Nulref」
+    /// 都折成 `None`。
+    ///
+    /// 真库上这两种情形都要处理：`ANCI` 的模板里**没有** `LSTU` 这个名字
+    /// （`noun_layout.json` 的 `ANCILLARY` 只声明 `COMPRE`），问它得到
+    /// `UnknownAttribute` 而不是 `Ok(None)`。生产路径里 `spec_reference` 用
+    /// `.ok()?` 同样把两者折成 `None`，所以这个辅助函数与那条路同口径。
+    fn probe_ref(element: &DbElement, name: &str) -> Option<RefNo> {
+        element.get_ref(name).ok().flatten()
+    }
+
+    /// 把一台安装里的库接进一个池子，给上面几条真库断言用。
+    ///
+    /// 夹具不在就跳过（与 `tests/common::missing` 同一口径）：报一个 skip，而不是让
+    /// 「没装库」与「链走错了」在测试输出里长得一样。
+    fn probe_set(wanted: &[(&str, &str)]) -> Option<std::sync::Arc<crate::db_element::DbSet>> {
+        probe_set_with(wanted, Box::new(ProbeResolver))
+    }
+
+    /// [`probe_set`]，跨库引用怎么补开由调用方定——用来摆出「那本库没打开」的情形。
+    fn probe_set_with(
+        wanted: &[(&str, &str)],
+        resolver: Box<dyn crate::db_element::DbFileResolver>,
+    ) -> Option<std::sync::Arc<crate::db_element::DbSet>> {
+        const APS: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaPlantSample\aps000";
+        const ACP: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000";
+        const BIN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31/binaries/");
+        let missing: Vec<&str> = wanted
+            .iter()
+            .map(|(name, _)| *name)
+            .filter(|name| {
+                !std::path::Path::new(APS).join(name).is_file()
+                    && !std::path::Path::new(ACP).join(name).is_file()
+            })
+            .collect();
+        if !missing.is_empty() {
+            eprintln!("skipped: fixtures not installed: {}", missing.join(", "));
+            return None;
+        }
+        let set = std::sync::Arc::new(crate::db_element::DbSet::with_resolver(
+            std::sync::Arc::new(e3d_attlib::AttlibData::default()),
+            resolver,
+        ));
+        for (name, db_type) in wanted {
+            let design = *db_type == "DESI";
+            let dir = if design { APS } else { ACP };
+            let template = if design { "desvir.dat" } else { "catvir.dat" };
+            set.add_db(crate::db_element::DbFilePin {
+                file: std::path::Path::new(dir).join(name),
+                template: std::path::Path::new(BIN).join(template),
+                db_type: Some((*db_type).to_string()),
+                sesno: None,
+            })
+            .expect("开库");
+        }
+        Some(set)
+    }
+
+    /// 按 `dbno` 在安装目录里找库文件（`aps<n>_0001` / `acp<n>_0001`），给
+    /// [`probe_set`] 之外那些跨库引用补开用。
+    struct ProbeResolver;
+
+    /// 只补开目录库：设计库之间的引用读不到。
+    struct CatalogueResolver;
+
+    /// 什么都不补开。
+    struct NoResolver;
+
+    impl crate::db_element::DbFileResolver for CatalogueResolver {
+        fn resolve(&self, dbno: u32) -> Option<crate::db_element::DbFilePin> {
+            ProbeResolver
+                .resolve(dbno)
+                .filter(|pin| pin.db_type.as_deref() == Some("CATA"))
+        }
+    }
+
+    impl crate::db_element::DbFileResolver for NoResolver {
+        fn resolve(&self, _dbno: u32) -> Option<crate::db_element::DbFilePin> {
+            None
+        }
+    }
+
+    impl crate::db_element::DbFileResolver for ProbeResolver {
+        fn resolve(&self, dbno: u32) -> Option<crate::db_element::DbFilePin> {
+            const APS: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaPlantSample\aps000";
+            const ACP: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000";
+            const BIN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31/binaries/");
+            for (dir, prefix, db_type, template) in [
+                (APS, "aps", "DESI", "desvir.dat"),
+                (ACP, "acp", "CATA", "catvir.dat"),
+            ] {
+                let file = std::path::Path::new(dir).join(format!("{prefix}{dbno}_0001"));
+                if file.is_file() {
+                    return Some(crate::db_element::DbFilePin {
+                        file,
+                        template: std::path::Path::new(BIN).join(template),
+                        db_type: Some(db_type.to_string()),
+                        sesno: None,
+                    });
+                }
+            }
+            None
+        }
     }
 }

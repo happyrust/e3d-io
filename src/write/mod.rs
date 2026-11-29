@@ -51,6 +51,7 @@ pub use alloc::{AllocationBasis, CounterUse, ExtentAllocationBasis};
 pub(crate) mod claim;
 pub(crate) mod claim_cow;
 pub mod dictionary;
+pub mod group;
 pub(crate) mod index_cow;
 pub(crate) mod keyed_cow;
 pub mod merge;
@@ -1001,6 +1002,13 @@ pub(crate) fn stage_session_locked(
     let elements: &[ElementWrite] = side
         .as_ref()
         .map_or(elements, |work| work.elements.as_slice());
+    // CLCCNT lands this session's dispatched claims ops — one per element
+    // added or removed (the owner's member-list update dispatches none), so
+    // count the writes that are not updates.
+    let element_ops = elements
+        .iter()
+        .filter(|e| !matches!(e, ElementWrite::Update(_)))
+        .count() as u32;
 
     let text = TextFormat::from_header(descriptor.header_format);
     let page_words = file.page_size().words() as usize;
@@ -1289,6 +1297,13 @@ pub(crate) fn stage_session_locked(
             template_version.wrapping_neg() as u32,
         );
     }
+    // Commit counters, matching `sub_5AE38B0`'s commit point plus the
+    // event re-bumps that follow it: CLCCNT is this session's dispatched
+    // claims ops, HCCNT stays 0 (the whole append is planned in one pass,
+    // so no post-commit high-water raise exists to count), and EXPNG is
+    // left alone — it is the expunge counter, not a per-commit one.
+    pages::put_be_word(&mut page0, page0::CLCCNT, element_ops);
+    pages::put_be_word(&mut page0, page0::HCCNT, 0);
 
     let mut appended_pages: Vec<u32> = appended.iter().map(|(page_no, _)| *page_no).collect();
     appended_pages.sort_unstable();

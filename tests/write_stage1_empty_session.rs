@@ -22,8 +22,8 @@ use e3d_io::write::{
 use e3d_io::ReadOnlyEngine;
 
 /// Page 0 words a commit may change: `TMPLVN` (9, only when positive),
-/// `LSPGNO` (10) and its extent (11).
-const PAGE0_COMMIT_WORDS: &[usize] = &[9, 10, 11];
+/// `LSPGNO` (10) and its extent (11), `CLCCNT` (94) and `HCCNT` (96).
+const PAGE0_COMMIT_WORDS: &[usize] = &[9, 10, 11, 94, 96];
 
 fn fixed_clock() -> SessionClock {
     let local = SessionDate {

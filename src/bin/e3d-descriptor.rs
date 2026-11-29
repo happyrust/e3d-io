@@ -47,6 +47,12 @@ fn run() -> Result<(), String> {
     if command == "branch-geometry" {
         return branch_geometry_command(args);
     }
+    if command == "session-tail-census" {
+        return session_tail_census_command(args);
+    }
+    if command == "session-diff" {
+        return session_diff_command(args);
+    }
     let mut options = parse_options(args)?;
     apply_schema_pack(&command, &mut options)?;
     if command == "next-word1" {
@@ -80,6 +86,14 @@ fn run() -> Result<(), String> {
     }
     if command == "sessions" {
         let summary = sessions_command(&options)?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?
+        );
+        return Ok(());
+    }
+    if command == "page-words" {
+        let summary = page_words_command(&options)?;
         println!(
             "{}",
             serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?
@@ -1534,6 +1548,313 @@ fn session_json(session: &e3d_io::session::SessionPage) -> Value {
             })
         }),
     })
+}
+
+/// `page-words --db PATH --page N|latest`: every 4-byte word of one page,
+/// decoded big-endian. `latest` resolves to the newest session page.
+fn page_words_command(options: &HashMap<String, String>) -> Result<Value, String> {
+    let db = required(options, "db")?;
+    let mut view = DbView::open(db).map_err(|e| format!("open database {db}: {e}"))?;
+    let page_arg = required(options, "page")?;
+    let page_no = if page_arg == "latest" {
+        view.session().page.page
+    } else {
+        page_arg
+            .parse::<u32>()
+            .map_err(|e| format!("--page {page_arg}: {e}"))?
+    };
+    let words = page_words(&mut view, page_no)?;
+    Ok(json!({ "db": db, "page": page_no, "words": words }))
+}
+
+/// The words of page `page_no`, big-endian.
+fn page_words(view: &mut DbView, page_no: u32) -> Result<Vec<u32>, String> {
+    let page = view
+        .pages_mut()
+        .get_page(page_no)
+        .map_err(|e| format!("read page {page_no}: {e}"))?;
+    Ok(page
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_be_bytes(*w))
+        .collect())
+}
+
+/// `session-tail-census --input FILE_OR_DIR … [--session FILE=N]`: the newest
+/// (or named) session's words 17–24 and 505–510, plus enough of its comment
+/// to tell `SAVEWORK` from `Saving Meta Data` sessions. Input collection and
+/// error reporting mirror `spamap-census`.
+fn session_tail_census_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let mut inputs: Vec<PathBuf> = Vec::new();
+    let mut sessions: BTreeMap<PathBuf, u32> = BTreeMap::new();
+    while let Some(flag) = args.next() {
+        let value = args
+            .next()
+            .ok_or_else(|| format!("missing value for {flag}"))?;
+        match flag.as_str() {
+            "--input" => inputs.push(PathBuf::from(value)),
+            "--session" => {
+                let (file, sesno) = value
+                    .rsplit_once('=')
+                    .ok_or_else(|| format!("--session takes FILE=N, got {value}"))?;
+                let sesno = sesno
+                    .parse()
+                    .map_err(|e| format!("--session {value}: {e}"))?;
+                sessions.insert(PathBuf::from(file), sesno);
+            }
+            other => {
+                return Err(format!(
+                    "session-tail-census takes --input and --session, got {other}"
+                ))
+            }
+        }
+    }
+    if inputs.is_empty() {
+        return Err("session-tail-census needs at least one --input".into());
+    }
+
+    let mut databases: Vec<PathBuf> = Vec::new();
+    let mut not_databases: Vec<String> = Vec::new();
+    let mut errors: Vec<(String, String)> = Vec::new();
+    for input in &inputs {
+        if !input.is_dir() {
+            databases.push(input.clone());
+            continue;
+        }
+        let listing = match fs::read_dir(input) {
+            Ok(listing) => listing,
+            Err(error) => {
+                errors.push((display_path(input), format!("list the directory: {error}")));
+                continue;
+            }
+        };
+        for entry in listing {
+            let path = match entry {
+                Ok(entry) => entry.path(),
+                Err(error) => {
+                    errors.push((display_path(input), format!("list the directory: {error}")));
+                    continue;
+                }
+            };
+            if !path.is_file() {
+                continue;
+            }
+            match starts_with_a_database_descriptor(&path) {
+                Ok(true) => databases.push(path),
+                Ok(false) => not_databases.push(display_path(&path)),
+                Err(error) => errors.push((display_path(&path), error)),
+            }
+        }
+    }
+    databases.sort();
+    databases.dedup();
+    not_databases.sort();
+    if let Some(stray) = sessions.keys().find(|file| !databases.contains(file)) {
+        return Err(format!(
+            "--session names {}, which is not a database among the inputs",
+            stray.display()
+        ));
+    }
+
+    let mut reports = Vec::new();
+    for path in &databases {
+        match session_tail_report(path, sessions.get(path).copied()) {
+            Ok(report) => reports.push(report),
+            Err(error) => errors.push((display_path(path), error)),
+        }
+    }
+    errors.sort();
+    let summary = json!({
+        "databases": reports,
+        "not_databases": not_databases,
+        "errors": errors.iter().map(|(path, error)| json!({ "path": path, "error": error })).collect::<Vec<_>>(),
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?
+    );
+    if !errors.is_empty() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// One database's tail census, at `session` or the newest.
+fn session_tail_report(path: &Path, session: Option<u32>) -> Result<Value, String> {
+    let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
+    let mut view = DbView::open_at(path, at).map_err(|e| format!("open: {e}"))?;
+    let sesno = view.session().sesno;
+    let page_no = view.session().page.page;
+    let comment_head: String = view.session().comment.chars().take(40).collect();
+    let tail = view.session().tail;
+    let words = page_words(&mut view, page_no)?;
+    Ok(json!({
+        "path": display_path(path),
+        "sesno": sesno,
+        "session_page": page_no,
+        "comment_head": comment_head,
+        "words_17_24": words.get(17..25).unwrap_or(&[]),
+        "tail": tail.map(|tail| {
+            json!({
+                "runum": tail.runum,
+                "memext": tail.memext,
+                "mempps": tail.mempps,
+                "base_sesno": tail.base_sesno,
+                "reason": tail.reason,
+                "linkps": tail.linkps,
+            })
+        }),
+    }))
+}
+
+/// `session-diff --input-a PATH --input-b PATH [--session-a N] [--session-b M]
+/// [--page0] --exempt-file TSV`: word-by-word diff of two session pages (and
+/// optionally page 0). Exit 0 when every differing word is exempted.
+fn session_diff_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let mut input_a = None;
+    let mut input_b = None;
+    let mut session_a = None;
+    let mut session_b = None;
+    let mut with_page0 = false;
+    let mut exempt_file = None;
+    while let Some(flag) = args.next() {
+        if flag == "--page0" {
+            with_page0 = true;
+            continue;
+        }
+        let value = args
+            .next()
+            .ok_or_else(|| format!("missing value for {flag}"))?;
+        match flag.as_str() {
+            "--input-a" => input_a = Some(value),
+            "--input-b" => input_b = Some(value),
+            "--session-a" => {
+                session_a = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|e| format!("--session-a {value}: {e}"))?,
+                )
+            }
+            "--session-b" => {
+                session_b = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|e| format!("--session-b {value}: {e}"))?,
+                )
+            }
+            "--exempt-file" => exempt_file = Some(value),
+            other => {
+                return Err(format!(
+                    "session-diff takes --input-a/--input-b/--session-a/--session-b/--page0/--exempt-file, got {other}"
+                ))
+            }
+        }
+    }
+    let input_a = input_a.ok_or("session-diff needs --input-a")?;
+    let input_b = input_b.ok_or("session-diff needs --input-b")?;
+    let exempt_file = exempt_file.ok_or("session-diff needs --exempt-file")?;
+    let exempt = read_exempt_file(Path::new(&exempt_file))?;
+
+    let (ses_a, page_a, words_a) = session_page_words(Path::new(&input_a), session_a)?;
+    let (ses_b, page_b, words_b) = session_page_words(Path::new(&input_b), session_b)?;
+    let session_report = diff_report(&words_a, &words_b, exempt.get("session"))?;
+    let mut unexempted = !session_report["unexempted"].as_array().unwrap().is_empty();
+    let mut summary = json!({
+        "input_a": input_a,
+        "input_b": input_b,
+        "session_a": ses_a,
+        "session_b": ses_b,
+        "session_page_a": page_a,
+        "session_page_b": page_b,
+        "session": session_report,
+    });
+    if with_page0 {
+        let mut view_a = DbView::open(&input_a).map_err(|e| format!("open {input_a}: {e}"))?;
+        let mut view_b = DbView::open(&input_b).map_err(|e| format!("open {input_b}: {e}"))?;
+        let words_a = page_words(&mut view_a, 0)?;
+        let words_b = page_words(&mut view_b, 0)?;
+        let page0_report = diff_report(&words_a, &words_b, exempt.get("page0"))?;
+        unexempted |= !page0_report["unexempted"].as_array().unwrap().is_empty();
+        summary["page0"] = page0_report;
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?
+    );
+    if unexempted {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// A session page's words at `session` or the newest: `(sesno, page, words)`.
+fn session_page_words(path: &Path, session: Option<u32>) -> Result<(u32, u32, Vec<u32>), String> {
+    let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
+    let mut view =
+        DbView::open_at(path, at).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let sesno = view.session().sesno;
+    let page_no = view.session().page.page;
+    let words = page_words(&mut view, page_no)?;
+    Ok((sesno, page_no, words))
+}
+
+/// `scope<TAB>word<TAB>reason` rows; `#` starts a comment; scope is `session`
+/// or `page0`.
+fn read_exempt_file(path: &Path) -> Result<BTreeMap<String, HashSet<u32>>, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let mut map: BTreeMap<String, HashSet<u32>> = BTreeMap::new();
+    for (line_no, line) in text.lines().enumerate() {
+        let line = line.trim_end();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut cols = line.split('\t');
+        let scope = cols.next().unwrap_or("");
+        let fail = || {
+            format!(
+                "{}:{}: expected scope<TAB>word<TAB>reason",
+                path.display(),
+                line_no + 1
+            )
+        };
+        let word = cols.next().ok_or_else(fail)?;
+        if cols.next().is_none() {
+            return Err(fail());
+        }
+        if scope != "session" && scope != "page0" {
+            return Err(format!("{}:{}", path.display(), line_no + 1));
+        }
+        let word: u32 = word
+            .parse()
+            .map_err(|e| format!("{}:{}: word {word}: {e}", path.display(), line_no + 1))?;
+        map.entry(scope.to_string()).or_default().insert(word);
+    }
+    Ok(map)
+}
+
+/// Word-by-word diff of two same-length pages.
+fn diff_report(a: &[u32], b: &[u32], exempt: Option<&HashSet<u32>>) -> Result<Value, String> {
+    if a.len() != b.len() {
+        return Err(format!(
+            "page lengths differ: {} vs {} words",
+            a.len(),
+            b.len()
+        ));
+    }
+    let diffs: Vec<Value> = a
+        .iter()
+        .zip(b)
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(word, (a, b))| json!({ "word": word, "a": a, "b": b }))
+        .collect();
+    let unexempted: Vec<u32> = diffs
+        .iter()
+        .map(|d| d["word"].as_u64().unwrap() as u32)
+        .filter(|word| !exempt.is_some_and(|set| set.contains(word)))
+        .collect();
+    Ok(json!({ "diffs": diffs, "unexempted": unexempted }))
 }
 
 /// `spamap --db PATH [--session N] [--refno WORD0/WORD1]`: one session's SPAMAP
@@ -3445,7 +3766,7 @@ fn layout_name(layout: StorageLayout) -> &'static str {
 }
 
 fn usage() -> String {
-    "usage:\n  any command below takes [--schema PACK_DIR | --schema-root DIR --e3d-version ID]\n  in place of --desvir/--attlib/--dicvir/--catalog-layout/--catalog-fields; automatic\n  schema selection is disabled until a durable database release field is proven.\n  An explicit file flag still wins. See schema/README.md.\n\n  e3d-descriptor sessions --db PATH\n  e3d-descriptor next-word1 --db PATH --extent WORD0 [--session N]\n  e3d-descriptor spamap --db PATH [--session N] [--refno WORD0/WORD1]\n  e3d-descriptor spamap-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--branch-flags on|off]\n  e3d-descriptor spamap-check --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--catalogue PATH ...] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates] [--exclude FILE] [--refno WORD0/WORD1]\n  e3d-descriptor world-frame --db PATH --refno WORD0/WORD1 [--session N] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates]
+    "usage:\n  any command below takes [--schema PACK_DIR | --schema-root DIR --e3d-version ID]\n  in place of --desvir/--attlib/--dicvir/--catalog-layout/--catalog-fields; automatic\n  schema selection is disabled until a durable database release field is proven.\n  An explicit file flag still wins. See schema/README.md.\n\n  e3d-descriptor sessions --db PATH\n  e3d-descriptor page-words --db PATH --page N|latest\n  e3d-descriptor session-tail-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...]\n  e3d-descriptor session-diff --input-a PATH --input-b PATH [--session-a N] [--session-b M] [--page0] --exempt-file TSV\n  e3d-descriptor next-word1 --db PATH --extent WORD0 [--session N]\n  e3d-descriptor spamap --db PATH [--session N] [--refno WORD0/WORD1]\n  e3d-descriptor spamap-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--branch-flags on|off]\n  e3d-descriptor spamap-check --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--catalogue PATH ...] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates] [--exclude FILE] [--refno WORD0/WORD1]\n  e3d-descriptor world-frame --db PATH --refno WORD0/WORD1 [--session N] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates]
   e3d-descriptor branch-geometry --db PATH [--session N] --refno WORD0/WORD1 --catalogue PATH [--catalogue ...] [--schema PACK_DIR | --desvir PATH --attlib PATH] [--rules confirmed|candidates]\n  e3d-descriptor project-dab-tags --project-root PATH\n  e3d-descriptor diff --db PATH --from N [--to N] [--at-or-before on] [--steps on] [--content on] [--limit N] [--desvir PATH --attlib PATH [--template-type TYPE]]\n  e3d-descriptor describe --desvir PATH --attlib PATH --noun NOUN [--template-type TYPE] [--catalog-layout PATH --catalog-fields PATH]\n  e3d-descriptor extract --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor extract-complete --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 --tty-log PATH [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--reference-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor list-uda --db PATH [--desvir DICVIR --attlib PATH] --template-type DICT [--noun NOUN]\n  e3d-descriptor compile-metadata --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH\n  e3d-descriptor emit-attr-info --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH [--legacy-attr-info PATH] [--flat-winner DESI] [--compat-output PATH]\n  e3d-descriptor emit-uda-table --attlib PATH --dicvir PATH --output PATH (--dictionary-db PATH | --dictionary-db-list PATH1;PATH2)"
         .into()
 }

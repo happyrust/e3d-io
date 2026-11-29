@@ -638,7 +638,9 @@ fn the_largest_sample_range_streams_every_record_on_both_sides() {
 /// rather than by number, because the file keeps growing — which is also why
 /// it reads the pinned snapshot: a later save onto the installed sample
 /// appended sessions whose comments say "up 500mm" too, and those move no
-/// FTUB.
+/// FTUB. They move an EQUI, a PIPE and a BRAN head, so the comment has to name
+/// the FTUBE as well: without a snapshot this reads the installed sample, and
+/// there the newest of those is what the chain offers first.
 #[test]
 fn a_moved_ftub_reads_as_a_500mm_change_in_pos() {
     let db = pinned(AMS8000);
@@ -654,10 +656,10 @@ fn a_moved_ftub_reads_as_a_500mm_change_in_pos() {
     let chain = view.walk_sessions().unwrap();
     let Some(up) = chain
         .iter()
-        .find(|s| s.comment.contains("up 500mm"))
+        .find(|s| s.comment.contains("FTUBE") && s.comment.contains("up 500mm"))
         .cloned()
     else {
-        println!("{db}: no 'up 500mm' session on the chain; nothing to check");
+        println!("{db}: no 'FTUBE ... up 500mm' session on the chain; nothing to check");
         return;
     };
     let Some(before) = up

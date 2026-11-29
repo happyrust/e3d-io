@@ -139,6 +139,18 @@ pub enum TransactionError {
     OwnerIsReferenceList { owner: RefNo },
     #[error("{owner} is not a reference-list noun: its members are its children (use move_to)")]
     NotAReferenceList { owner: RefNo },
+    /// A group writer ([`Transaction::insert_gpwl`] and friends) was handed a
+    /// parent whose noun is not the container it needs — a `GPSET` under
+    /// something that is not a `GPWL`, a `GPWL` under something that is not a
+    /// `WORL`. E3D would file the child anyway and the secondary hierarchy
+    /// would never reach it.
+    #[error("{refno} is a {found}, not the {expected} a {what} needs")]
+    NotAGroupContainer {
+        refno: RefNo,
+        what: &'static str,
+        expected: &'static str,
+        found: String,
+    },
     #[error("moving {refno} under {owner} would make it its own ancestor")]
     WouldOwnItself { refno: RefNo, owner: RefNo },
     #[error("{anchor} is not a member of {owner}, so nothing can be placed next to it")]
@@ -631,7 +643,7 @@ impl<'a> Transaction<'a> {
             }
             cursor = self.owner_of(at_ref)?.filter(|o| o.is_valid());
         }
-        self.check_anchor(new_owner, refno, at)?;
+        self.check_anchor(new_owner, Some(refno), at)?;
         let stored_owner = match self.writes.get(&refno) {
             Some(ElementWrite::Insert(_)) => None,
             _ => self
@@ -681,7 +693,7 @@ impl<'a> Transaction<'a> {
         if self.member_list_is_referenced(owner_noun)? {
             return Err(TransactionError::OwnerIsReferenceList { owner });
         }
-        self.check_anchor(owner, refno, at)?;
+        self.check_anchor(owner, Some(refno), at)?;
         self.member_ops.push(MemberOp::Add {
             owner,
             member: refno,
@@ -705,7 +717,7 @@ impl<'a> Transaction<'a> {
             return Err(TransactionError::NotAReferenceList { owner: group });
         }
         self.draft_noun(member, "referenced")?; // exists, not deleted
-        self.check_anchor(group, member, at)?;
+        self.check_anchor(group, Some(member), at)?;
         self.member_ops.push(MemberOp::Add {
             owner: group,
             member,
@@ -1294,7 +1306,7 @@ impl<'a> Transaction<'a> {
 
     /// A mutable pending draft for `refno`: the one already in the batch, or the
     /// base record read into a new update.
-    fn draft_mut(
+    pub(crate) fn draft_mut(
         &mut self,
         refno: RefNo,
         what: &'static str,
@@ -1432,17 +1444,21 @@ impl<'a> Transaction<'a> {
     /// Refuse an anchor that is neither in the owner's list as stored nor
     /// queued to be added to it in this transaction. The list itself is
     /// checked again at stage time, when the queued additions have landed.
-    fn check_anchor(
+    ///
+    /// Pass `member = None` when validating an anchor before inserting a brand
+    /// new element (so a caller-supplied `RefNo::new(0, 0)` cannot accidentally
+    /// match `anchor == member`).
+    pub(crate) fn check_anchor(
         &mut self,
         owner: RefNo,
-        member: RefNo,
+        member: Option<RefNo>,
         at: MemberPosition,
     ) -> Result<(), TransactionError> {
         let anchor = match at {
             MemberPosition::After(anchor) | MemberPosition::Before(anchor) => anchor,
             MemberPosition::Last | MemberPosition::First => return Ok(()),
         };
-        if anchor == member {
+        if member == Some(anchor) {
             return Ok(());
         }
         if self.members_of(owner)?.contains(&anchor) || self.pending_add(owner, anchor) {
@@ -1456,6 +1472,29 @@ impl<'a> Transaction<'a> {
         self.member_ops
             .iter()
             .any(|op| matches!(op, MemberOp::Add { owner: o, member: m, .. } if *o == owner && *m == member))
+    }
+
+    /// `owner`'s members as they will stand after this batch: the member list
+    /// the drafts and the base carry, plus the additions still queued in
+    /// `member_ops` (an element inserted in this batch reaches its owner only
+    /// through that queue, never through a draft's `members`).
+    ///
+    /// A group writer needs this to answer "is this target already in the set"
+    /// within one transaction — [`Self::members_of`] alone would miss the
+    /// `GPITEM` the same batch just created.
+    pub(crate) fn members_after_batch(
+        &mut self,
+        owner: RefNo,
+    ) -> Result<Vec<RefNo>, TransactionError> {
+        let mut members = self.members_of(owner)?;
+        for op in &self.member_ops {
+            if let MemberOp::Add { owner: at, member, .. } = op {
+                if *at == owner && !members.contains(member) {
+                    members.push(*member);
+                }
+            }
+        }
+        Ok(members)
     }
 
     /// The owner an element has right now: the pending draft's, else the base
@@ -1475,7 +1514,7 @@ impl<'a> Transaction<'a> {
 
     /// The member list an element has right now: the pending draft's, else the
     /// base record's; empty when the element is nowhere.
-    fn members_of(&mut self, refno: RefNo) -> Result<Vec<RefNo>, TransactionError> {
+    pub(crate) fn members_of(&mut self, refno: RefNo) -> Result<Vec<RefNo>, TransactionError> {
         match self.writes.get(&refno) {
             Some(ElementWrite::Insert(draft) | ElementWrite::Update(draft)) => {
                 Ok(draft.members().to_vec())
@@ -1493,6 +1532,152 @@ impl<'a> Transaction<'a> {
                 Ok(parsed.members)
             }
         }
+    }
+
+    /// The noun hash an element has right now, pending or stored — what a
+    /// group writer checks a caller's `GPWL` / `GPSET` claim against.
+    pub fn noun_of(&mut self, refno: RefNo) -> Result<u32, TransactionError> {
+        self.draft_noun(refno, "read")
+    }
+
+    /// Refuse unless `refno`'s noun is `expected` (a noun name like `"GPWL"`).
+    ///
+    /// The group writer's guard: a `GPSET` filed under something that is not a
+    /// `GPWL` is invisible to E3D's secondary hierarchy, and nothing later in
+    /// the write path complains.
+    pub(crate) fn require_noun(
+        &mut self,
+        refno: RefNo,
+        expected: &'static str,
+        what: &'static str,
+    ) -> Result<(), TransactionError> {
+        let found = self.noun_of(refno)?;
+        let wanted = e3d_attlib::db1_hash(expected);
+        if found == wanted {
+            return Ok(());
+        }
+        Err(TransactionError::NotAGroupContainer {
+            refno,
+            what,
+            expected,
+            found: format!("noun {found:#x}"),
+        })
+    }
+
+    /// The explicit attribute `hash` of `refno` as it stands right now (the
+    /// pending draft's, else the base record's), or `None` when it carries
+    /// none. A group writer uses it to find a `GPITEM`'s `GPREF` without
+    /// re-reading the file.
+    ///
+    /// Read-only: an element that is only in the base is parsed here rather
+    /// than through [`Self::draft_mut`], which would register an update and
+    /// make every probe a write.
+    pub(crate) fn explicit_words_of(
+        &mut self,
+        refno: RefNo,
+        hash: u32,
+    ) -> Result<Option<Vec<u32>>, TransactionError> {
+        match self.writes.get(&refno) {
+            Some(ElementWrite::Insert(draft) | ElementWrite::Update(draft)) => {
+                Ok(draft.explicit_words(hash).map(|(_, data)| data))
+            }
+            Some(ElementWrite::Delete(_)) => Ok(None),
+            None => {
+                let Some(view) = self.engine.find_element(refno)? else {
+                    return Ok(None);
+                };
+                let parsed = crate::record::element::ParsedElement::parse_as(
+                    &view.raw_bytes,
+                    self.text_format,
+                )
+                .map_err(|detail| TransactionError::Parse { refno, detail })?;
+                Ok(parsed
+                    .explicit_attributes
+                    .iter()
+                    .find(|attr| attr.hash == hash)
+                    .and_then(|attr| match &attr.value {
+                        crate::record::explicit::ExplicitValue::RawWords(words) => {
+                            Some(words.clone())
+                        }
+                        crate::record::explicit::ExplicitValue::RefNo(target) => {
+                            Some(vec![target.word0, target.word1])
+                        }
+                        _ => None,
+                    }))
+            }
+        }
+    }
+
+    /// The `width` words the element's **implicit** region holds at
+    /// `word_offset`. The read counterpart of
+    /// [`RecordDraft::set_implicit_words`], for attributes the noun's template
+    /// declares in the wide layout (`GPITEM`'s `GPREF` at offset 11).
+    pub(crate) fn implicit_words_of(
+        &mut self,
+        refno: RefNo,
+        word_offset: usize,
+        width: usize,
+    ) -> Result<Option<Vec<u32>>, TransactionError> {
+        match self.writes.get(&refno) {
+            Some(ElementWrite::Insert(draft) | ElementWrite::Update(draft)) => {
+                Ok(draft.implicit_words_at(word_offset, width))
+            }
+            Some(ElementWrite::Delete(_)) => Ok(None),
+            None => {
+                let Some(view) = self.engine.find_element(refno)? else {
+                    return Ok(None);
+                };
+                let parsed = crate::record::element::ParsedElement::parse_as(
+                    &view.raw_bytes,
+                    self.text_format,
+                )
+                .map_err(|detail| TransactionError::Parse { refno, detail })?;
+                let Some(end) = word_offset.checked_add(width) else {
+                    return Ok(None);
+                };
+                // Dabacon 记录的隐式区按 32-bit 大端字存储（与 `attrs::read_refno`
+                // 及 `RecordDraft::encode` 一致），此处必须用 `from_be_bytes`。
+                let words: Vec<u32> = parsed
+                    .implicit_data
+                    .chunks_exact(4)
+                    .map(|chunk| u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                    .collect();
+                Ok((end <= words.len()).then(|| words[word_offset..end].to_vec()))
+            }
+        }
+    }
+
+    /// `GPITEM` 模板把 `gpref` 摆在哪——`Some(offset)` 是隐式槽，`None` 表示模板
+    /// 没在 wide 区给它留位置（那才该走显式流）。
+    pub(crate) fn gpref_slot(
+        &mut self,
+        noun: u32,
+        gpref: u32,
+    ) -> Result<Option<usize>, TransactionError> {
+        Ok(self
+            .templates
+            .template_for(noun)?
+            .and_then(|template| {
+                template
+                    .attrs
+                    .iter()
+                    .find(|attr| attr.hash == gpref)
+                    .map(|attr| attr.wide.location.word_offset() as usize)
+            })
+            .filter(|offset| *offset != 0))
+    }
+
+    /// 按模板布局读 `GPITEM` 的 `GPREF` 隐式槽；模板没给槽时回 `None`。
+    pub(crate) fn gpref_implicit_words(
+        &mut self,
+        item: RefNo,
+        gpref: u32,
+    ) -> Result<Option<Vec<u32>>, TransactionError> {
+        let noun = self.noun_of(item)?;
+        let Some(offset) = self.gpref_slot(noun, gpref)? else {
+            return Ok(None);
+        };
+        self.implicit_words_of(item, offset, 2)
     }
 
     fn member_list_is_referenced(&mut self, noun: u32) -> Result<bool, TransactionError> {
