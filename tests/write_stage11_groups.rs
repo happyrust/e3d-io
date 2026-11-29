@@ -497,3 +497,81 @@ fn insert_gpset_member_with_missing_anchor_leaves_no_orphan_gpitem() {
         "only GPWL, GPSET, and the single valid GPITEM were inserted (no orphan GPITEM)"
     );
 }
+
+/// `putAtt` writes `GPRFTY` only for an implied tube (`TUBI`): a non-zero noun
+/// hash is an explicit integer on the new GPITEM; zero, and the old
+/// [`Transaction::insert_gpset_member`], leave no non-zero `GPRFTY`.
+///
+/// The copy is throw-away. Nothing here opens the sample path for writing.
+#[test]
+fn gprfty_is_stored_only_when_the_caller_passes_a_nonzero_noun_hash() {
+    if common::missing(&[APS250218, DESVIR, ATTLIB]) {
+        return;
+    }
+    let copy = DbCopy::of(APS250218);
+    let Some(sample) = sample_of(&copy.path) else {
+        eprintln!("APS250218 has no WORL or no design element to reference; skipping");
+        return;
+    };
+    let tubi = db1_hash("TUBI");
+    assert_ne!(
+        tubi, 0,
+        "TUBI's noun hash is the non-zero GPRFTY putAtt writes"
+    );
+    let mut provider = provider();
+
+    let (marked, zeroed, plain) = {
+        let mut tx = Transaction::open(&copy.path, &mut provider)
+            .expect("open tx")
+            .with_spatial(e3d_io::spatial::SpatialPolicy::Off);
+        let gpwl = tx.insert_gpwl(sample.world, "/E3DIO-GPRFTY").expect("gpwl");
+        let gpset = tx.insert_gpset(gpwl, "/E3DIO-GPRFTY/SET").expect("gpset");
+        let marked = tx
+            .insert_gpset_member_with_gprfty(gpset, sample.here, MemberPosition::Last, tubi)
+            .expect("marked")
+            .item();
+        let zeroed = tx
+            .insert_gpset_member_with_gprfty(gpset, sample.elsewhere, MemberPosition::Last, 0)
+            .expect("zero")
+            .item();
+        let plain_set = tx
+            .insert_gpset(gpwl, "/E3DIO-GPRFTY/PLAIN")
+            .expect("plain set");
+        let plain = tx
+            .insert_gpset_member(plain_set, sample.here, MemberPosition::Last)
+            .expect("plain")
+            .item();
+        tx.commit(&request()).expect("commit");
+        (marked, zeroed, plain)
+    };
+
+    assert_eq!(
+        gpref_of(&copy.path, marked),
+        Some(sample.here),
+        "GPREF is still the target when GPRFTY is set"
+    );
+    assert_eq!(
+        explicit_of(&copy.path, marked, db1_hash(attrs::GPRFTY)),
+        Some(ExplicitValue::Integer(tubi as i32)),
+        "a non-zero GPRFTY reads back as that integer"
+    );
+    assert_eq!(
+        nonzero_gprfty(&copy.path, zeroed),
+        None,
+        "gprfty 0 does not write a non-zero GPRFTY"
+    );
+    assert_eq!(
+        nonzero_gprfty(&copy.path, plain),
+        None,
+        "insert_gpset_member leaves GPRFTY unset / zero"
+    );
+}
+
+/// Explicit `GPRFTY` when it is a non-zero integer; anything else (absent or 0)
+/// is the ordinary-member case.
+fn nonzero_gprfty(path: &std::path::Path, item: RefNo) -> Option<i32> {
+    match explicit_of(path, item, db1_hash(attrs::GPRFTY)) {
+        Some(ExplicitValue::Integer(value)) if value != 0 => Some(value),
+        _ => None,
+    }
+}

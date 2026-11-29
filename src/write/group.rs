@@ -36,6 +36,10 @@ use crate::refno::RefNo;
 const GPREF: &str = "GPREF";
 /// `SCOSEL` 的属性名。`GPSET` 模板声明它是 int 数组，值走 type-20 hunk。
 const SCOSEL: &str = "SCOSEL";
+/// `GPRFTY` 的属性名。`putAtt` 用它标出目标是隐含管身 `TUBI`；普通元素不写。
+const GPRFTY: &str = "GPRFTY";
+/// 显式整数的 type code：存储类型 3 左移 10（`0x0C00`），读侧解成一个整数词。
+const INTEGER_TYPE_CODE: u16 = 3 << 10;
 
 /// [`Transaction::insert_gpset_member`] 的结果：新造的 GPITEM，或本组已有的那个。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +78,9 @@ impl<'a> Transaction<'a> {
 
     /// 给 `gpset` 加一个显式成员：建 `GPITEM`，把它的 `GPREF` 写成 `target`。
     ///
+    /// 普通元素的 `GPRFTY` 为 0，不写该属性。目标 noun 是 `TUBI` 时要写入 noun hash，
+    /// 用 [`Self::insert_gpset_member_with_gprfty`]。
+    ///
     /// 返回的 [`GpsetMember`] 里是收着这个成员的 GPITEM（新增的，或本组已有的那个）。
     /// **`target` 必须已经存在**——这里不查，因为 [`Transaction`] 只开着 `gpset` 所在的库，
     /// 而 `target` 可以在别的库。写前校验是调用方的事。
@@ -85,6 +92,23 @@ impl<'a> Transaction<'a> {
         gpset: RefNo,
         target: RefNo,
         at: MemberPosition,
+    ) -> Result<GpsetMember, TransactionError> {
+        self.insert_gpset_member_with_gprfty(gpset, target, at, 0)
+    }
+
+    /// 同 [`Self::insert_gpset_member`]，并在 `gprfty != 0` 时把该值写成 `GPITEM` 的
+    /// 显式整数属性 `GPRFTY`。
+    ///
+    /// `DB_PseudoGroupSITEM::putAtt`（`Core3D.dll` `0x108BAB50`）写完 `GPREF` 之后：
+    /// 目标 noun 是 `TUBI` 时写入目标的 noun hash，否则写 0。目标可以在别的库，
+    /// 本函数不查 noun，由调用方把 hash 传进来。`gprfty == 0` 不写该属性
+    /// （读侧缺省就是 0）。同组已有这个 target 时回 [`GpsetMember::Existing`]，不改已有项。
+    pub fn insert_gpset_member_with_gprfty(
+        &mut self,
+        gpset: RefNo,
+        target: RefNo,
+        at: MemberPosition,
+        gprfty: u32,
     ) -> Result<GpsetMember, TransactionError> {
         self.require_noun(gpset, "GPSET", "成员的父")?;
         // 在插入新 `GPITEM` 之前先校验锚点：避免 `After`/`Before` 指向不存在的成员时
@@ -102,10 +126,8 @@ impl<'a> Transaction<'a> {
             // 模板把它摆在隐式区就写隐式区；只有模板真声明成显式（wide 偏移 0）
             // 时才走显式流。
             //
-            // IDA 反编译 `Core3D.dll` `DB_PseudoGroupSITEM::putAtt` (`0x108BAB50`) /
-            // `getAtt` (`0x108B4700`) 确证：若未来需要引用隐含管段 `TUBI`，还须显式
-            // 写 `GPRFTY` 属性；普通元素仅写 `GPREF` 隐式槽并留空显式块（字 6..9 为 0、
-            // 字 10 为 `0x20000000`），已通过 `core.dll` Dabacon 引擎核验完全安全。
+            // `GPRFTY` 不在这条隐式槽上：`putAtt` 把它写成显式整数。非 0 才落盘，
+            // 0 保持「不写」。显式块仍由记录编码器按实际字数填字 6..10。
             let slot = template
                 .attrs
                 .iter()
@@ -115,6 +137,9 @@ impl<'a> Transaction<'a> {
             match slot {
                 Some(offset) => draft.set_implicit_refno(gpref, target, offset)?,
                 None => draft.set_explicit_refno(gpref, target),
+            }
+            if gprfty != 0 {
+                draft.set_explicit_words(db1_hash(GPRFTY), INTEGER_TYPE_CODE, vec![gprfty]);
             }
             Ok(())
         })?;
@@ -190,6 +215,8 @@ impl<'a> Transaction<'a> {
 pub mod attrs {
     /// `GPITEM` 指向真身的隐式属性。
     pub const GPREF: &str = super::GPREF;
+    /// `GPITEM` 上标记隐含管身 `TUBI` 的显式整数。0 不写。
+    pub const GPRFTY: &str = super::GPRFTY;
     /// `GPSET` 的规则成员（int 数组）。
     pub const SCOSEL: &str = super::SCOSEL;
 }
@@ -205,6 +232,7 @@ mod tests {
     fn the_attribute_names_are_the_ones_the_templates_declare() {
         // 抄错一个字母就是一个查不到的属性，而 `set_explicit_refno` 不会报错。
         assert_eq!(attrs::GPREF, "GPREF");
+        assert_eq!(attrs::GPRFTY, "GPRFTY");
         assert_eq!(attrs::SCOSEL, "SCOSEL");
         assert_ne!(db1_hash("GPITEM"), 0);
     }

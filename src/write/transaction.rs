@@ -1536,7 +1536,7 @@ impl<'a> Transaction<'a> {
 
     /// The noun hash an element has right now, pending or stored — what a
     /// group writer checks a caller's `GPWL` / `GPSET` claim against.
-    pub(crate) fn noun_of(&mut self, refno: RefNo) -> Result<u32, TransactionError> {
+    pub fn noun_of(&mut self, refno: RefNo) -> Result<u32, TransactionError> {
         self.draft_noun(refno, "read")
     }
 
