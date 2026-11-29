@@ -44,6 +44,9 @@ fn run() -> Result<(), String> {
     if command == "spamap-check" {
         return spamap_check_command(args);
     }
+    if command == "branch-geometry" {
+        return branch_geometry_command(args);
+    }
     if command == "session-tail-census" {
         return session_tail_census_command(args);
     }
@@ -1886,6 +1889,13 @@ fn spamap_command(options: &HashMap<String, String>) -> Result<Value, String> {
 }
 
 /// An entry as stored: four key words, then seven value words, unsigned.
+/// Whether a listed miss waits on a pending rule or on an input e3d-io cannot
+/// have: D7's fallback, not a counterexample.
+fn waits(miss: &e3d_io::spatial::check::Miss) -> bool {
+    !miss.reasons.is_empty()
+        && miss.reasons.iter().all(|reason| reason.starts_with("unconfirmed:") || reason.starts_with("missing input:"))
+}
+
 fn entry_words(entry: &SpamapEntry) -> Value {
     json!(entry.key.iter().chain(&entry.value).copied().collect::<Vec<u32>>())
 }
@@ -1899,19 +1909,24 @@ const CENSUS_KEY0_READING: &str = "key0 = N * 10^8 + min, min the signed 0.1 mm 
 /// How many entries of the first kind a census lists in full.
 const CENSUS_LISTED: usize = 100;
 
-/// `spamap-census --input FILE_OR_DIR [--input …] [--session FILE=N …]`
-/// (requirement 3.7–3.12): per database, the SPAMAP table's size and, per noun
-/// of the session's refno index, how many entries its elements have and what
-/// those entries say.
+/// `spamap-census --input FILE_OR_DIR [--input …] [--session FILE=N …]
+/// [--branch-flags on|off]` (requirement 3.7–3.12, and 1.9 / 3.4 for the
+/// branch part): per database, the SPAMAP table's size and, per noun of the
+/// session's refno index, how many entries its elements have and what those
+/// entries say; with `--branch-flags on`, also the Branch_Element entries
+/// counted by `k` and by each Spatial_Flags value.
 ///
 /// Read only. The same inputs at the same sessions print the same bytes:
 /// inputs sorted, every tally a `BTreeMap`, no clock. A file in an input
 /// directory whose first page is no database descriptor is listed as not a
 /// database; a database that cannot be read is listed with its error, the
-/// census goes on, and the exit code is then 1.
+/// census goes on, and the exit code is then 1. The branch counts are an
+/// addition: without the flag the output is what it was before the flag
+/// existed, byte for byte.
 fn spamap_census_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut inputs: Vec<PathBuf> = Vec::new();
     let mut sessions: BTreeMap<PathBuf, u32> = BTreeMap::new();
+    let mut branch_flags = false;
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(|| format!("missing value for {flag}"))?;
         match flag.as_str() {
@@ -1922,7 +1937,14 @@ fn spamap_census_command(mut args: impl Iterator<Item = String>) -> Result<(), S
                 let sesno = sesno.parse().map_err(|e| format!("--session {value}: {e}"))?;
                 sessions.insert(PathBuf::from(file), sesno);
             }
-            other => return Err(format!("spamap-census takes --input and --session, got {other}")),
+            "--branch-flags" => {
+                branch_flags = match value.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => return Err(format!("--branch-flags takes on or off, got {other}")),
+                };
+            }
+            other => return Err(format!("spamap-census takes --input, --session and --branch-flags, got {other}")),
         }
     }
     if inputs.is_empty() {
@@ -1971,7 +1993,7 @@ fn spamap_census_command(mut args: impl Iterator<Item = String>) -> Result<(), S
 
     let mut reports = Vec::new();
     for path in &databases {
-        match census_database(path, sessions.get(path).copied()) {
+        match census_database(path, sessions.get(path).copied(), branch_flags) {
             Ok(report) => reports.push(report),
             Err(error) => errors.push((display_path(path), error)),
         }
@@ -2000,17 +2022,20 @@ fn starts_with_a_database_descriptor(path: &Path) -> Result<bool, String> {
     Ok(e3d_io::DbDescriptor::parse(&head).is_ok())
 }
 
-/// One database's census, at `session` or the newest.
-fn census_database(path: &Path, session: Option<u32>) -> Result<Value, String> {
+/// One database's census, at `session` or the newest; `branch_flags` adds the
+/// Branch_Element entries counted by `k` and flags.
+fn census_database(path: &Path, session: Option<u32>, branch_flags: bool) -> Result<Value, String> {
     let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
     let mut view = DbView::open_at(path, at).map_err(|e| format!("open: {e}"))?;
     let sesno = view.selected_session();
     let spamap = read_spamap(&mut view).map_err(|e| format!("read the SPAMAP: {e}"))?;
     let mut engine = ReadOnlyEngine::open_at(path, sesno).map_err(|e| format!("open the engine: {e}"))?;
     let mut nouns: HashMap<RefNo, u32> = HashMap::new();
+    let mut owners: HashMap<RefNo, RefNo> = HashMap::new();
     for element in engine.scan_elements(ScanTier::Header).map_err(|e| format!("walk the refno index: {e}"))? {
         let element = element.map_err(|e| format!("read an element record: {e}"))?;
         nouns.insert(element.refno, element.noun_hash);
+        owners.insert(element.refno, element.owner);
     }
 
     let (table, entries): (Value, &[SpamapEntry]) = match &spamap {
@@ -2099,7 +2124,7 @@ fn census_database(path: &Path, session: Option<u32>) -> Result<Value, String> {
             (noun.clone(), report)
         })
         .collect();
-    Ok(json!({
+    let mut report = json!({
         "path": display_path(path),
         "sesno": sesno,
         "spamap": table,
@@ -2118,7 +2143,90 @@ fn census_database(path: &Path, session: Option<u32>) -> Result<Value, String> {
             "k": counted(&totals_k),
         },
         "nouns": nouns_json,
-    }))
+    });
+    if branch_flags {
+        report["branch_flags_by_k"] = branch_flags_by_k(&nouns, &owners, entries);
+    }
+    Ok(report)
+}
+
+/// The Branch_Element entries of one table, counted by `k` and by each
+/// Spatial_Flags value (requirement 1.9, 3.4): what `tasks.md` 2.8 asks the
+/// census to say, which the per-noun histograms cannot — they hold a noun's
+/// flags and its `k` apart, and a member's k = 0 entry is not told from an
+/// element's own MPBOX2 one.
+///
+/// A Branch_Owner is an element whose noun `spatial::rules::records_its_members`
+/// names (BRAN, or a noun whose `HNGT` is set); a Branch_Member is an element
+/// whose owner is one. Both are Branch_Elements, and every entry naming one is
+/// counted — its k = 0 Member_Entry, its k = 1 Tube_Entry or Head_Entry, and
+/// any other `k` apart under `other_k` rather than silently folded in.
+fn branch_flags_by_k(
+    nouns: &HashMap<RefNo, u32>,
+    owners: &HashMap<RefNo, RefNo>,
+    entries: &[SpamapEntry],
+) -> Value {
+    let is_owner = |refno: RefNo| nouns.get(&refno).is_some_and(|&noun| e3d_io::spatial::rules::records_its_members(noun));
+    let is_member = |refno: RefNo| owners.get(&refno).is_some_and(|&owner| is_owner(owner));
+
+    let mut owners_count = 0u64;
+    let mut members_count = 0u64;
+    for &refno in nouns.keys() {
+        if is_owner(refno) {
+            owners_count += 1;
+        } else if is_member(refno) {
+            members_count += 1;
+        }
+    }
+
+    // k = 0 and k = 1 apart, each a value → count map; a `k` no rule gives
+    // is counted, not dropped. Owners and members apart as well, because a
+    // k = 1 entry means a head tube on one and a tube leaving on the other.
+    let mut by_k: [BTreeMap<u32, u64>; 2] = Default::default();
+    let mut by_role: BTreeMap<&str, [BTreeMap<u32, u64>; 2]> = BTreeMap::new();
+    let mut other_k = 0u64;
+    let mut counted = 0u64;
+    for entry in entries {
+        let refno = entry.refno();
+        if !nouns.contains_key(&refno) {
+            continue;
+        }
+        let owner = is_owner(refno);
+        if !owner && !is_member(refno) {
+            continue;
+        }
+        counted += 1;
+        let k = entry.k();
+        let flags = entry.flags();
+        let slot = match k {
+            0 => 0,
+            1 => 1,
+            _ => {
+                other_k += 1;
+                continue;
+            }
+        };
+        *by_k[slot].entry(flags).or_default() += 1;
+        let role = if owner { "owner" } else { "member" };
+        *by_role.entry(role).or_default()[slot].entry(flags).or_default() += 1;
+    }
+    let counted_maps = |maps: &[BTreeMap<u32, u64>; 2]| -> BTreeMap<String, BTreeMap<String, u64>> {
+        [("0".to_owned(), &maps[0]), ("1".to_owned(), &maps[1])]
+            .into_iter()
+            .map(|(k, map)| (k, map.iter().map(|(flags, count)| (flags.to_string(), *count)).collect()))
+            .collect()
+    };
+    json!({
+        "branch_owners": owners_count,
+        "branch_members": members_count,
+        "entries": counted,
+        "k": counted_maps(&by_k),
+        "by_role": by_role
+            .iter()
+            .map(|(role, maps)| ((*role).to_owned(), counted_maps(maps)))
+            .collect::<BTreeMap<_, _>>(),
+        "other_k": other_k,
+    })
 }
 
 /// `spamap-check --input FILE_OR_DIR … [--session FILE=N …] (--schema PACK |
@@ -2136,11 +2244,13 @@ fn census_database(path: &Path, session: Option<u32>) -> Result<Value, String> {
 fn spamap_check_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut inputs: Vec<PathBuf> = Vec::new();
     let mut sessions: BTreeMap<PathBuf, u32> = BTreeMap::new();
+    let mut catalogues: Vec<PathBuf> = Vec::new();
     let mut options: HashMap<String, String> = HashMap::new();
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(|| format!("missing value for {flag}"))?;
         match flag.as_str() {
             "--input" => inputs.push(PathBuf::from(value)),
+            "--catalogue" => catalogues.push(PathBuf::from(value)),
             "--session" => {
                 let (file, sesno) =
                     value.rsplit_once('=').ok_or_else(|| format!("--session takes FILE=N, got {value}"))?;
@@ -2177,6 +2287,11 @@ fn spamap_check_command(mut args: impl Iterator<Item = String>) -> Result<(), St
         None => Vec::new(),
     };
 
+    // Requirement 4.1 and 4.2: every catalogue is mounted before any check
+    // runs, and a path that will not mount ends the run before a report is
+    // printed.
+    let catalogue = mount_catalogues(&catalogues, options.get("schema"))?;
+
     let mut databases: Vec<PathBuf> = Vec::new();
     let mut errors: Vec<(String, String)> = Vec::new();
     for input in &inputs {
@@ -2202,7 +2317,14 @@ fn spamap_check_command(mut args: impl Iterator<Item = String>) -> Result<(), St
 
     let mut reports = Vec::new();
     for path in &databases {
-        let check = SpamapCheck { rules: &rules, desvir: &desvir, attlib: &attlib, exclusions: &exclusions, only };
+        let check = SpamapCheck {
+            rules: &rules,
+            desvir: &desvir,
+            attlib: &attlib,
+            exclusions: &exclusions,
+            only,
+            catalogue: catalogue.as_ref(),
+        };
         match check.database(path, sessions.get(path).copied()) {
             Ok(report) => reports.push(report),
             Err(error) => errors.push((display_path(path), error)),
@@ -2248,11 +2370,50 @@ struct SpamapCheck<'a> {
     attlib: &'a Path,
     exclusions: &'a [(String, RefNo, String)],
     only: Option<RefNo>,
+    /// The mounted catalogue databases, or `None` when none was named.
+    catalogue: Option<&'a e3d_io::spatial::branch::catalogue::CatalogueSource>,
+}
+
+/// Mount every `--catalogue PATH`, in the order the command line gave them.
+///
+/// Requirement 4.2: a path that does not exist, cannot be read, or is not an
+/// openable E3D 3.1 database ends the run here, before any check, with the
+/// path and the reason and no report.
+fn mount_catalogues(
+    paths: &[PathBuf],
+    schema: Option<&String>,
+) -> Result<Option<e3d_io::spatial::branch::catalogue::CatalogueSource>, String> {
+    use e3d_io::spatial::branch::catalogue::{CatalogueMountError, CatalogueSource};
+
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let pack = match schema {
+        Some(path) => SchemaPack::open(path),
+        None => SchemaPack::open_version(e3d_io::bundled_schema_root(), "e3d31"),
+    }
+    .map_err(|e| format!("open schema pack: {e}"))?;
+    let mut source = CatalogueSource::new(&pack).map_err(|error| format!("catalogue source: {error}"))?;
+    for path in paths {
+        source.mount(path).map_err(|error| match &error {
+            CatalogueMountError::NotFound { path } => format!("{}: no such file or directory", path.display()),
+            CatalogueMountError::NotOpenable { path, detail } => {
+                format!("{}: not an openable E3D 3.1 database ({detail})", path.display())
+            }
+            CatalogueMountError::SameAsDesign { path } => {
+                format!("{}: the same file as the design database", path.display())
+            }
+            other => format!("{}: {other}", path.display()),
+        })?;
+    }
+    Ok(Some(source))
 }
 
 impl SpamapCheck<'_> {
     fn database(&self, path: &Path, session: Option<u32>) -> Result<Value, String> {
-        use e3d_io::spatial::check::{check, check_coverage, Authors};
+        use e3d_io::spatial::check::{
+            check, check_coverage, check_coverage_with_branches, check_with_branches, Authors,
+        };
         let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
         let mut view = DbView::open_at(path, at).map_err(|e| format!("open: {e}"))?;
         let sesno = view.selected_session();
@@ -2276,7 +2437,13 @@ impl SpamapCheck<'_> {
         let codec = e3d_io::spatial::codec::SpamapCodec::new(self.rules);
         let composer = e3d_io::spatial::aabb::ChainComposer::new(self.rules);
         let built_in = e3d_io::spatial::aabb::BuiltInAabb::new(self.rules, &composer);
-        let checked = check(&entries, &state, &codec, &built_in, &authored, &excluded);
+        let branch_codec = self
+            .catalogue
+            .map(|catalogue| e3d_io::spatial::branch::codec::BranchCodec::new(self.rules, catalogue, &composer));
+        let mut checked = match &branch_codec {
+            Some(branch) => check_with_branches(&entries, &state, &codec, &built_in, branch, &authored, &excluded),
+            None => check(&entries, &state, &codec, &built_in, &authored, &excluded),
+        };
         let elements: Vec<RefNo> = match self.only {
             Some(refno) => vec![refno],
             None => {
@@ -2287,7 +2454,23 @@ impl SpamapCheck<'_> {
                     .map_err(|e| format!("read an indexed element: {e}"))?
             }
         };
-        let coverage = check_coverage(&elements, &entries, &state, self.rules, &authored);
+        let coverage = match &branch_codec {
+            Some(branch) => check_coverage_with_branches(&elements, &entries, &state, self.rules, branch, &authored),
+            None => check_coverage(&elements, &entries, &state, self.rules, &authored),
+        };
+        // Requirement 4.9: the branch items, over the same elements and the
+        // same exclusion list. `None` when no catalogue was named: every
+        // branch element then waits, with "no catalogue is mounted" as its
+        // reason.
+        checked.branch = e3d_io::spatial::branch::check::check_branches(
+            &elements,
+            &entries,
+            &state,
+            &codec,
+            branch_codec.as_ref(),
+            &authored,
+            &excluded,
+        );
         let item = |item: &e3d_io::spatial::check::Item| {
             json!({
                 "agree": item.agree,
@@ -2301,6 +2484,33 @@ impl SpamapCheck<'_> {
                 })).collect::<Vec<_>>(),
             })
         };
+        // Requirement 4.9's branch shape: `agree`, `total`, `waiting`, the
+        // first hundred *counterexamples* — a miss that waits on a pending
+        // rule is D7's fallback, not a counterexample — and their count, so
+        // `agree + waiting + counterexamples = total` reads straight off the
+        // report (Property 12's first clause).
+        let branch_item = |item: &e3d_io::spatial::check::Item| {
+            let counterexamples = item.total - item.agree - item.waiting;
+            json!({
+                "agree": item.agree,
+                "total": item.total,
+                "waiting": item.waiting,
+                "counterexamples": counterexamples,
+                "by_noun": item.by_noun.iter().map(|(noun, (agree, total))| (noun.clone(), json!([agree, total]))).collect::<BTreeMap<_, _>>(),
+                "misses": item.misses.iter().filter(|miss| !waits(miss)).map(|miss| json!({
+                    "stored": miss.stored.iter().map(entry_words).collect::<Vec<_>>(),
+                    "codec": miss.codec,
+                    "reasons": miss.reasons,
+                })).collect::<Vec<_>>(),
+            })
+        };
+        let unreachable = json!({
+            "count": checked.branch.catalogue_unreachable,
+            "first": checked.branch.unreachable_listed.iter().map(|(refno, attrs)| json!({
+                "refno": refno.to_string(),
+                "attrs": attrs,
+            })).collect::<Vec<_>>(),
+        });
         Ok(json!({
             "path": display_path(path),
             "sesno": sesno,
@@ -2314,6 +2524,14 @@ impl SpamapCheck<'_> {
             "flags": item(&checked.flags),
             "built_in_aabb": item(&checked.built_in_aabb),
             "coverage": item(&coverage),
+            "branch": {
+                "entries_k": branch_item(&checked.branch.entries_k),
+                "tube": branch_item(&checked.branch.tube),
+                "head": branch_item(&checked.branch.head),
+                "member_built_in": branch_item(&checked.branch.member_built_in),
+                "member_given": branch_item(&checked.branch.member_given),
+                "catalogue_unreachable": unreachable,
+            },
         }))
     }
 }
@@ -2396,6 +2614,263 @@ fn world_frame_command(options: &HashMap<String, String>) -> Result<Value, Strin
         "aabb": aabb,
         "entries": encoded,
     }))
+}
+
+/// `branch-geometry --db PATH [--session N] --refno WORD0/WORD1
+/// --catalogue PATH [--catalogue ...] (--schema PACK | --desvir PATH
+/// --attlib PATH) [--rules confirmed|candidates]`: one Branch_Element's read
+/// side, as requirement 2.8 and 2.9 need it.
+///
+/// A Branch_Member answers every P point of its point set in the world frame;
+/// a Branch_Owner answers the tree's walk order and, once the rules that
+/// govern them are confirmed, its Tube_Segment sequence. Everything the read
+/// side refuses is refused here too and nothing partial is printed: the
+/// `branch-geometry` exit code is how `design.md`'s error table says a
+/// `NotBranchMember` reaches a caller.
+///
+/// `--catalogue` is required rather than defaulted. A catalogue reference
+/// cannot resolve without the database it points into, and answering "every
+/// member unreachable" to a call that simply named no catalogue would look
+/// like a fact about the model.
+fn branch_geometry_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    use e3d_io::spatial::branch::catalogue::CatalogueSource;
+    use e3d_io::spatial::branch::geometry::BranchGeometry;
+    use e3d_io::spatial::branch::BranchGeometryError;
+    use e3d_io::spatial::rules::records_its_members;
+    use e3d_io::spatial::SpatialState;
+
+    let mut db: Option<String> = None;
+    let mut session: Option<u32> = None;
+    let mut refno: Option<String> = None;
+    let mut catalogues: Vec<PathBuf> = Vec::new();
+    let mut options: HashMap<String, String> = HashMap::new();
+    while let Some(flag) = args.next() {
+        if flag == "--help" || flag == "-h" {
+            println!("{}", usage());
+            return Ok(());
+        }
+        let value = args
+            .next()
+            .ok_or_else(|| format!("missing value for {flag}\n{}", usage()))?;
+        match flag.as_str() {
+            "--db" => db = Some(value),
+            "--session" => {
+                session = Some(
+                    value
+                        .parse()
+                        .map_err(|e| format!("--session {value}: {e}\n{}", usage()))?,
+                )
+            }
+            "--refno" => refno = Some(value),
+            "--catalogue" => catalogues.push(PathBuf::from(value)),
+            "--schema" | "--desvir" | "--attlib" | "--rules" => {
+                options.insert(flag.trim_start_matches("--").to_owned(), value);
+            }
+            other => {
+                return Err(format!(
+                    "branch-geometry does not take {other}\n{}",
+                    usage()
+                ))
+            }
+        }
+    }
+    let db = db.ok_or_else(usage)?;
+    let refno = parse_refno(&refno.ok_or_else(usage)?)?;
+    if catalogues.is_empty() {
+        return Err(format!(
+            "branch-geometry needs at least one --catalogue\n{}",
+            usage()
+        ));
+    }
+
+    // The pack the templates come from: the named one, else the release this
+    // checkout ships. `--desvir`/`--attlib` still win over it, so a caller
+    // reading another release spells its own files.
+    let pack = match options.get("schema") {
+        Some(path) => SchemaPack::open(path),
+        None => SchemaPack::open_version(e3d_io::bundled_schema_root(), "e3d31"),
+    }
+    .map_err(|e| format!("open schema pack: {e}"))?;
+    let desvir = match options.get("desvir") {
+        Some(path) => PathBuf::from(path),
+        None => pack
+            .template("DESI")
+            .map_err(|e| format!("schema pack template: {e}"))?,
+    };
+    let attlib_path = match options.get("attlib") {
+        Some(path) => PathBuf::from(path),
+        None => pack
+            .attlib()
+            .map_err(|e| format!("schema pack attlib: {e}"))?,
+    };
+
+    let mut source =
+        CatalogueSource::new(&pack).map_err(|error| format!("catalogue source: {error}"))?;
+    // Mount order is the command line's, and the report lists them that way: a
+    // caller comparing two runs sees the same order.
+    for path in &catalogues {
+        source
+            .mount(path)
+            .map_err(|error| format!("mount catalogue: {error}"))?;
+    }
+
+    let candidates = e3d_io::spatial::candidates::pick();
+    let (rules_name, rules) = match options
+        .get("rules")
+        .map(String::as_str)
+        .unwrap_or("confirmed")
+    {
+        "confirmed" => ("confirmed", *e3d_io::core_rules::RuleSet::confirmed()),
+        "candidates" => (
+            "candidates",
+            e3d_io::core_rules::RuleSet::candidates(&candidates),
+        ),
+        other => {
+            return Err(format!(
+                "--rules takes confirmed or candidates, got {other}"
+            ))
+        }
+    };
+    let attlib = AttlibData::parse_file(&attlib_path).map_err(|e| format!("attlib: {e}"))?;
+    let templates = TemplateProvider::open(&desvir, Some(DESIGN_TEMPLATE_TYPE))
+        .map_err(|e| format!("templates: {e}"))?;
+    let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
+    let state = e3d_io::spatial::state::ReadState::open(&db, at, attlib, templates)
+        .map_err(|e| format!("open database {db}: {e}"))?;
+    let sesno = state.sesno();
+    // A second provider for the reader's design-side lookups: `ReadState` owns
+    // its own, and `with_templates` borrows rather than shares.
+    let reader_templates = std::cell::RefCell::new(
+        TemplateProvider::open(&desvir, Some(DESIGN_TEMPLATE_TYPE))
+            .map_err(|e| format!("templates: {e}"))?,
+    );
+    let composer = e3d_io::spatial::aabb::ChainComposer::new(&rules);
+    let reader = BranchGeometry::new(&rules, &source, &composer).with_templates(&reader_templates);
+    let mounts = source
+        .mounts()
+        .iter()
+        .map(|mount| {
+            json!({
+                "path": display_path(&mount.path),
+                "dbno": mount.dbno,
+                "sesno": mount.sesno,
+            })
+        })
+        .collect::<Vec<_>>();
+    let noun = state
+        .noun(refno)
+        .ok_or_else(|| format!("{refno}: no such element in {db} at session {sesno}"))?;
+
+    let report = if records_its_members(noun) {
+        // A Branch_Owner: the order is structure, the segments are rules.
+        let order = reader
+            .walk_order(&state, refno)
+            .map_err(|e| e.to_string())?;
+        let elements = order
+            .iter()
+            .map(|(element, kind)| {
+                json!({
+                    "refno": element.to_string(),
+                    "entry": entry_kind_name(*kind),
+                    "k": kind.k(),
+                })
+            })
+            .collect::<Vec<_>>();
+        let (segments, needs_unconfirmed) = match reader.segments(&state, refno) {
+            Ok(segments) => (
+                json!(segments.iter().map(tube_segment_json).collect::<Vec<_>>()),
+                Value::Null,
+            ),
+            Err(BranchGeometryError::NeedsUnconfirmed(ids)) => (
+                Value::Null,
+                json!(ids.iter().map(|id| id.name()).collect::<Vec<_>>()),
+            ),
+            Err(error) => return Err(error.to_string()),
+        };
+        json!({
+            "db": db,
+            "sesno": sesno,
+            "refno": refno.to_string(),
+            "noun": db1_dehash(noun).unwrap_or_else(|| format!("#{noun}")),
+            "role": "owner",
+            "rules": rules_name,
+            "catalogues": mounts,
+            "elements": elements,
+            "segments": segments,
+            "needs_unconfirmed": needs_unconfirmed,
+        })
+    } else {
+        // A Branch_Member, or the refusal that says which noun it was instead.
+        let points = reader
+            .p_points(&state, refno)
+            .map_err(|error| error.to_string())?;
+        json!({
+            "db": db,
+            "sesno": sesno,
+            "refno": refno.to_string(),
+            "noun": db1_dehash(noun).unwrap_or_else(|| format!("#{noun}")),
+            "role": "member",
+            "rules": rules_name,
+            "catalogues": mounts,
+            "p_points": points.iter().map(p_point_json).collect::<Vec<_>>(),
+        })
+    };
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+/// `PPoint` as the report spells it: millimetres, and a direction whose length
+/// is 1 within 1e-6.
+fn p_point_json(point: &e3d_io::spatial::branch::PPoint) -> Value {
+    json!({
+        "number": point.number,
+        "catalogue": point.catalogue.to_string(),
+        "position_mm": point.position_mm,
+        "direction": point.direction,
+        "bore_mm": point.bore_mm,
+    })
+}
+
+/// One entry of a tree's walk, as `MPBXBR` names it.
+fn entry_kind_name(kind: e3d_io::spatial::branch::EntryKind) -> &'static str {
+    use e3d_io::spatial::branch::EntryKind;
+    match kind {
+        EntryKind::Member => "member",
+        EntryKind::Tube => "tube",
+        EntryKind::Head => "head",
+        // `EntryKind` is `#[non_exhaustive]`, so a kind this report does not
+        // know yet is named rather than dropped from the walk.
+        _ => "unknown",
+    }
+}
+
+/// `TubeSegment` as the report spells it: both ends when both could be read,
+/// the spec when one was, and the hold condition with its reason.
+fn tube_segment_json(segment: &e3d_io::spatial::branch::TubeSegment) -> Value {
+    let spec = segment.spec.map(|spec| {
+        json!({
+            "spec": spec.spec.to_string(),
+            "type_word": spec.type_word,
+            "diameter_mm": spec.diameter_mm,
+            "flags": spec.flags,
+        })
+    });
+    let (holds, failure) = match segment.holds {
+        Ok(()) => (true, Value::Null),
+        Err(failure) => (false, json!(failure.to_string())),
+    };
+    json!({
+        "refno": segment.element.to_string(),
+        "entry": entry_kind_name(segment.kind),
+        "k": segment.kind.k(),
+        "ends_mm": segment.ends_mm,
+        "spec": spec,
+        "holds": holds,
+        "failure": failure,
+    })
 }
 
 /// The census's own reading of Key0 ([`CENSUS_KEY0_READING`]), as
@@ -3299,7 +3774,8 @@ fn layout_name(layout: StorageLayout) -> &'static str {
 }
 
 fn usage() -> String {
-    "usage:\n  any command below takes [--schema PACK_DIR | --schema-root DIR --e3d-version ID]\n  in place of --desvir/--attlib/--dicvir/--catalog-layout/--catalog-fields; automatic\n  schema selection is disabled until a durable database release field is proven.\n  An explicit file flag still wins. See schema/README.md.\n\n  e3d-descriptor sessions --db PATH\n  e3d-descriptor page-words --db PATH --page N|latest\n  e3d-descriptor session-tail-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...]\n  e3d-descriptor session-diff --input-a PATH --input-b PATH [--session-a N] [--session-b M] [--page0] --exempt-file TSV\n  e3d-descriptor next-word1 --db PATH --extent WORD0 [--session N]\n  e3d-descriptor spamap --db PATH [--session N] [--refno WORD0/WORD1]\n  e3d-descriptor spamap-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...]\n  e3d-descriptor spamap-check --input FILE_OR_DIR [--input ...] [--session FILE=N ...] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates] [--exclude FILE] [--refno WORD0/WORD1]\n  e3d-descriptor world-frame --db PATH --refno WORD0/WORD1 [--session N] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates]\n  e3d-descriptor project-dab-tags --project-root PATH\n  e3d-descriptor diff --db PATH --from N [--to N] [--at-or-before on] [--steps on] [--content on] [--limit N] [--desvir PATH --attlib PATH [--template-type TYPE]]\n  e3d-descriptor describe --desvir PATH --attlib PATH --noun NOUN [--template-type TYPE] [--catalog-layout PATH --catalog-fields PATH]\n  e3d-descriptor extract --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor extract-complete --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 --tty-log PATH [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--reference-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor list-uda --db PATH [--desvir DICVIR --attlib PATH] --template-type DICT [--noun NOUN]\n  e3d-descriptor compile-metadata --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH\n  e3d-descriptor emit-attr-info --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH [--legacy-attr-info PATH] [--flat-winner DESI] [--compat-output PATH]\n  e3d-descriptor emit-uda-table --attlib PATH --dicvir PATH --output PATH (--dictionary-db PATH | --dictionary-db-list PATH1;PATH2)"
+    "usage:\n  any command below takes [--schema PACK_DIR | --schema-root DIR --e3d-version ID]\n  in place of --desvir/--attlib/--dicvir/--catalog-layout/--catalog-fields; automatic\n  schema selection is disabled until a durable database release field is proven.\n  An explicit file flag still wins. See schema/README.md.\n\n  e3d-descriptor sessions --db PATH\n  e3d-descriptor page-words --db PATH --page N|latest\n  e3d-descriptor session-tail-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...]\n  e3d-descriptor session-diff --input-a PATH --input-b PATH [--session-a N] [--session-b M] [--page0] --exempt-file TSV\n  e3d-descriptor next-word1 --db PATH --extent WORD0 [--session N]\n  e3d-descriptor spamap --db PATH [--session N] [--refno WORD0/WORD1]\n  e3d-descriptor spamap-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--branch-flags on|off]\n  e3d-descriptor spamap-check --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--catalogue PATH ...] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates] [--exclude FILE] [--refno WORD0/WORD1]\n  e3d-descriptor world-frame --db PATH --refno WORD0/WORD1 [--session N] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates]
+  e3d-descriptor branch-geometry --db PATH [--session N] --refno WORD0/WORD1 --catalogue PATH [--catalogue ...] [--schema PACK_DIR | --desvir PATH --attlib PATH] [--rules confirmed|candidates]\n  e3d-descriptor project-dab-tags --project-root PATH\n  e3d-descriptor diff --db PATH --from N [--to N] [--at-or-before on] [--steps on] [--content on] [--limit N] [--desvir PATH --attlib PATH [--template-type TYPE]]\n  e3d-descriptor describe --desvir PATH --attlib PATH --noun NOUN [--template-type TYPE] [--catalog-layout PATH --catalog-fields PATH]\n  e3d-descriptor extract --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor extract-complete --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 --tty-log PATH [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--reference-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor list-uda --db PATH [--desvir DICVIR --attlib PATH] --template-type DICT [--noun NOUN]\n  e3d-descriptor compile-metadata --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH\n  e3d-descriptor emit-attr-info --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH [--legacy-attr-info PATH] [--flat-winner DESI] [--compat-output PATH]\n  e3d-descriptor emit-uda-table --attlib PATH --dicvir PATH --output PATH (--dictionary-db PATH | --dictionary-db-list PATH1;PATH2)"
         .into()
 }
 

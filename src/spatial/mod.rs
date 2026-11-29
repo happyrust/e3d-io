@@ -9,6 +9,7 @@
 //! SPAMAP write run this code before any write-side commit exists.
 
 pub mod aabb;
+pub mod branch;
 #[doc(hidden)]
 pub mod candidates;
 pub mod check;
@@ -226,6 +227,29 @@ pub trait SpatialState {
     /// Every element whose owner the element is, in refno order, or `None`
     /// when this state cannot list them.
     fn members(&self, _refno: RefNo) -> Option<Vec<RefNo>> {
+        None
+    }
+    /// The words of a formula stored under the two's-complement negation of
+    /// `hash` — the explicit stream entry `stored_expression_words` reads off a
+    /// parsed record.
+    ///
+    /// `attr` cannot answer this: the negated key is not an attribute any noun
+    /// declares, so a state that only decodes the template's rows has no row
+    /// for it. States that hold parsed records answer it; the rest return
+    /// `None`, which reads as "this element carries no formula here".
+    fn expression_words(&self, _refno: RefNo, _hash: u32) -> Option<Vec<i32>> {
+        None
+    }
+    /// The value the element's explicit stream stores under `hash` — a user
+    /// defined attribute's `UKEY` or `OLDKEY`, which no noun template declares.
+    ///
+    /// [`SpatialState::attr`] decodes the template's rows, so it has no row for
+    /// a UDA key and answers `None` for every one of them. The value itself is
+    /// an ordinary explicit attribute, which is where
+    /// `DbElement::uda_by_key` reads it. States that hold parsed records answer
+    /// this; the rest return `None`, which reads as "nothing stored here" and
+    /// lets the Dictionary default answer instead.
+    fn explicit_value(&self, _refno: RefNo, _hash: u32) -> Option<DescriptorValue> {
         None
     }
 }

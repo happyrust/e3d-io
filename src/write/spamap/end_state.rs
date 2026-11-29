@@ -96,7 +96,7 @@ impl<'a> Snapshot<'a> {
             _ => Err(()),
         }
     }
-    fn extract(&self, draft: &RecordDraft) -> Result<ElementExtraction, ()> {
+    fn parsed(&self, draft: &RecordDraft) -> Result<ParsedElement, ()> {
         let error = || ();
         let text = self.engine.borrow().text_format();
         let mut parsed =
@@ -119,18 +119,18 @@ impl<'a> Snapshot<'a> {
             .borrow_mut()
             .resolve_hunks(&mut parsed)
             .map_err(|_| error())?;
+        Ok(parsed)
+    }
+    fn extract(&self, draft: &RecordDraft) -> Result<ElementExtraction, ()> {
+        let error = || ();
+        let parsed = self.parsed(draft)?;
         let mut templates = self.templates.borrow_mut();
         let template = templates
             .template_for(draft.noun_hash)
             .map_err(|_| error())?
             .ok_or_else(error)?;
-        crate::engine::extract_parsed_with_optional_dictionary(
-            draft.refno,
-            &parsed,
-            None,
-            template,
-        )
-        .map_err(|_| error())
+        crate::engine::extract_parsed_with_optional_dictionary(draft.refno, &parsed, None, template)
+            .map_err(|_| error())
     }
     pub(crate) fn changed_attrs(&self, old: &RecordDraft, new: &RecordDraft) -> Vec<u32> {
         let hashes: Vec<u32> = self
@@ -213,6 +213,24 @@ impl SpatialState for Snapshot<'_> {
         };
         self.values.borrow_mut().insert((r, hash), value.clone());
         value
+    }
+
+    fn expression_words(&self, r: RefNo, hash: u32) -> Option<Vec<i32>> {
+        let record = self.shared_record(r).ok().flatten()?;
+        let (_, words) = record.explicit_words(hash.wrapping_neg())?;
+        Some(words.into_iter().map(|word| word as i32).collect())
+    }
+
+    fn explicit_value(&self, r: RefNo, hash: u32) -> Option<DescriptorValue> {
+        let record = self.shared_record(r).ok().flatten()?;
+        let parsed = self.parsed(&record).ok()?;
+        // The first entry for the hash, the way `UdaDefinition::stored_value`
+        // picks it off the same stream.
+        parsed
+            .explicit_attributes
+            .iter()
+            .find(|attribute| attribute.hash == hash)
+            .map(|attribute| crate::uda_catalog::explicit_value(&attribute.value))
     }
 }
 
@@ -378,6 +396,29 @@ impl SpatialState for EndState<'_, '_> {
         };
         self.values.borrow_mut().insert((r, hash), value.clone());
         value
+    }
+
+    fn expression_words(&self, r: RefNo, hash: u32) -> Option<Vec<i32>> {
+        let key = hash.wrapping_neg();
+        let Some(draft) = self.drafts.get(&r) else {
+            return self.previous.expression_words(r, hash);
+        };
+        let draft = draft.as_ref()?;
+        let (_, words) = draft.explicit_words(key)?;
+        Some(words.into_iter().map(|word| word as i32).collect())
+    }
+
+    fn explicit_value(&self, r: RefNo, hash: u32) -> Option<DescriptorValue> {
+        let Some(draft) = self.drafts.get(&r) else {
+            return self.previous.explicit_value(r, hash);
+        };
+        let draft = draft.as_ref()?;
+        let parsed = self.previous.parsed(draft).ok()?;
+        parsed
+            .explicit_attributes
+            .iter()
+            .find(|attribute| attribute.hash == hash)
+            .map(|attribute| crate::uda_catalog::explicit_value(&attribute.value))
     }
 }
 

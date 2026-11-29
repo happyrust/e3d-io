@@ -93,6 +93,139 @@ fn a_census_with_nothing_wrong_exits_zero() {
     assert_eq!(report["databases"].as_array().map(Vec::len), Some(1));
 }
 
+// Feature: write-path-phase-4-branch-spamap, Requirement 1.9 / 3.4: the
+// census can say how many Branch_Element entries carry each Spatial_Flags
+// value, k = 0 apart from k = 1 — and says nothing more unless asked.
+#[test]
+fn branch_flags_by_k_is_added_only_when_asked() {
+    if common::missing(&[AMS251142, TES023]) {
+        return;
+    }
+    let ams251142 = copy_source(AMS251142);
+    let tes023 = copy_source(TES023);
+    let args = [
+        "--input",
+        tes023.to_str().unwrap(),
+        "--input",
+        ams251142.to_str().unwrap(),
+    ];
+    let plain = census(&args);
+    assert_eq!(plain.status.code(), Some(0), "stderr:\n{}", String::from_utf8_lossy(&plain.stderr));
+    // Raw bytes, before any parsing: the flag's name appears nowhere in the
+    // output of a run that did not ask for it.
+    assert!(
+        !String::from_utf8_lossy(&plain.stdout).contains("branch_flags_by_k"),
+        "the census without --branch-flags mentions the field"
+    );
+    // Saying `off` and saying nothing are the same run, byte for byte.
+    let mut off_args = args.to_vec();
+    off_args.extend(["--branch-flags", "off"]);
+    let off = census(&off_args);
+    assert_eq!(off.status.code(), Some(0), "stderr:\n{}", String::from_utf8_lossy(&off.stderr));
+    assert_eq!(off.stdout, plain.stdout, "--branch-flags off printed different bytes from no flag");
+    let plain: serde_json::Value = serde_json::from_slice(&plain.stdout).expect("the census prints JSON");
+    for database in plain["databases"].as_array().expect("databases") {
+        assert!(
+            database.get("branch_flags_by_k").is_none(),
+            "the census without --branch-flags grew a field: {database}"
+        );
+    }
+
+    let mut asked_args = args.to_vec();
+    asked_args.extend(["--branch-flags", "on"]);
+    let asked = census(&asked_args);
+    assert_eq!(asked.status.code(), Some(0), "stderr:\n{}", String::from_utf8_lossy(&asked.stderr));
+    let asked: serde_json::Value = serde_json::from_slice(&asked.stdout).expect("the census prints JSON");
+    let mut stripped = asked.clone();
+    for database in stripped["databases"].as_array_mut().expect("databases") {
+        let removed = database.as_object_mut().and_then(|database| database.remove("branch_flags_by_k"));
+        assert!(removed.is_some(), "--branch-flags added no branch_flags_by_k to {database}");
+    }
+    // The two outputs differ in that field and nothing else: the run without
+    // the flag is byte for byte what it was before the flag existed.
+    assert_eq!(stripped, plain, "--branch-flags changed more than it added");
+}
+
+// Feature: write-path-phase-4-branch-spamap, Requirement 1.9 / 3.4: the counts
+// themselves, on the pinned session of the main sample — 563 BRAN owners, the
+// 2 639 elements hanging off them, and every entry naming one of the two.
+#[test]
+fn branch_flags_by_k_counts_the_branch_entries_of_the_pinned_session() {
+    if common::missing(&[AMS8000]) {
+        return;
+    }
+    let ams8000 = copy_source(AMS8000);
+    let session = format!("{}=650", ams8000.display());
+    let output = census(&[
+        "--input",
+        ams8000.to_str().unwrap(),
+        "--session",
+        &session,
+        "--branch-flags",
+        "on",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "stderr:\n{}", String::from_utf8_lossy(&output.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("the census prints JSON");
+    let database = &report["databases"][0];
+    assert_eq!(database["sesno"], 650);
+    let counted = &database["branch_flags_by_k"];
+    assert_eq!(counted["branch_owners"], 563, "{counted}");
+    assert_eq!(counted["branch_members"], 2_639, "{counted}");
+    assert_eq!(counted["entries"], 2_760, "{counted}");
+    assert_eq!(
+        counted["k"]["0"],
+        serde_json::json!({ "0": 329, "2": 398, "3": 1_907, "6": 4, "7": 1 }),
+        "{counted}"
+    );
+    assert_eq!(counted["k"]["1"], serde_json::json!({ "2": 117, "6": 4 }), "{counted}");
+    assert_eq!(counted["other_k"], 0, "{counted}");
+    // Every k = 1 entry is either a member's tube or an owner's head tube, and
+    // the two roles add up to the whole.
+    let by_role = &counted["by_role"];
+    assert_eq!(by_role["owner"]["0"], serde_json::json!({}), "{counted}");
+    assert_eq!(by_role["owner"]["1"], serde_json::json!({ "2": 3 }), "{counted}");
+    assert_eq!(by_role["member"]["1"], serde_json::json!({ "2": 114, "6": 4 }), "{counted}");
+}
+
+// Feature: write-path-phase-4-branch-spamap, Requirement 1.9 / 3.4: a database
+// with no branch tree at all reports zeros, not an absent field and not a skip.
+#[test]
+fn branch_flags_by_k_of_a_database_without_branches_is_zero() {
+    if common::missing(&[AMS251142, TES023]) {
+        return;
+    }
+    let ams251142 = copy_source(AMS251142);
+    let tes023 = copy_source(TES023);
+    let output = census(&[
+        "--input",
+        ams251142.to_str().unwrap(),
+        "--input",
+        tes023.to_str().unwrap(),
+        "--branch-flags",
+        "on",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "stderr:\n{}", String::from_utf8_lossy(&output.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("the census prints JSON");
+    for database in report["databases"].as_array().expect("databases") {
+        let counted = &database["branch_flags_by_k"];
+        assert_eq!(counted["branch_owners"], 0, "{database}");
+        assert_eq!(counted["branch_members"], 0, "{database}");
+        assert_eq!(counted["entries"], 0, "{database}");
+        assert_eq!(counted["k"], serde_json::json!({ "0": {}, "1": {} }), "{database}");
+    }
+}
+
+#[test]
+fn branch_flags_takes_on_or_off() {
+    let output = census(&["--input", r"C:\no\such\db", "--branch-flags", "yes"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--branch-flags takes on or off"),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn a_session_for_a_file_that_is_not_an_input_is_a_usage_error() {
     let output = census(&["--input", r"C:\no\such\db", "--session", r"C:\other\db=5"]);

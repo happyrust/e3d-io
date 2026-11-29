@@ -12,7 +12,8 @@ use e3d_io::index::{read_spamap, SpamapEntry, SpamapRead};
 use e3d_io::record::template::TemplateProvider;
 use e3d_io::session::{DbView, SessionSelector};
 use e3d_io::spatial::aabb::{BuiltInAabb, ChainComposer};
-use e3d_io::spatial::check::{check, check_coverage, Authors, Checked, Item};
+use e3d_io::spatial::branch::codec::BranchCodec;
+use e3d_io::spatial::check::{check, check_coverage, check_coverage_with_branches, Authors, Checked, Item};
 use e3d_io::spatial::codec::SpamapCodec;
 use e3d_io::spatial::state::ReadState;
 use e3d_io::{ReadOnlyEngine, RefNo};
@@ -54,6 +55,14 @@ impl Session {
     /// Property 7's reconciliation over every element of the session under `rules`.
     pub fn coverage(&self, rules: &RuleSet) -> Item {
         check_coverage(&self.elements(), &self.table, &self.state, rules, &|refno| self.e3d_wrote(refno))
+    }
+
+    /// Property 11's reconciliation: [`Session::coverage`] with the
+    /// Branch_Owners answered by their trees (`coverage_with_branches`).
+    pub fn coverage_with_branches(&self, rules: &RuleSet, branch: &BranchCodec<'_>) -> Item {
+        check_coverage_with_branches(&self.elements(), &self.table, &self.state, rules, branch, &|refno| {
+            self.e3d_wrote(refno)
+        })
     }
 
     /// Whether E3D wrote the element (E3D_Authored_Element).

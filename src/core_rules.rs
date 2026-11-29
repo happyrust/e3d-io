@@ -16,6 +16,12 @@
 //! in `RuleSet::confirmed`, and the status in `RULES`. A compile-time check
 //! refuses a filled slot whose rule is not confirmed.
 //!
+//! The 11 `spamap.branch.*` rules of `write-path-phase-4` follow the phase-3
+//! 30 in [`RuleId::ALL`] and all start [`RuleStatus::Unconfirmed`]: their
+//! Evidence_Docs read the routines, but the Corpus cross-check (`tasks.md`
+//! 6.7) and the session measurement (`tasks.md` 2.13) are not filled in. Their
+//! implementation types are empty enums until each is confirmed.
+//!
 //! Candidates — assumptions checked against the corpus — are functions of the
 //! types in [`candidate`], written in `src/spatial/candidates.rs`, and reach a
 //! rule set only through [`RuleSet::candidates`], for Codec_Check and tests.
@@ -60,10 +66,24 @@ pub enum RuleId {
     AllocIndexOrder,
     BucketCollision,
     BucketPersist,
+    // The branch tree of `write-path-phase-4`, in the design's order. Every
+    // one starts unconfirmed: the Evidence_Docs read the routines but the
+    // Corpus cross-check (6.7) has not been filled in.
+    SpamapBranchWalk,
+    SpamapBranchMemberBox,
+    SpamapBranchTubeSpec,
+    SpamapBranchTubeBox,
+    SpamapBranchTubeCondition,
+    SpamapBranchConnect,
+    SpamapBranchAttaBreak,
+    SpamapBranchFlags,
+    SpamapBranchHngtVariants,
+    SpamapBranchQueue,
+    SpamapBranchRecompute,
 }
 
 impl RuleId {
-    pub const ALL: [RuleId; 30] = [
+    pub const ALL: [RuleId; 41] = [
         RuleId::SpamapTableShape,
         RuleId::SpamapTableHeaderRest,
         RuleId::SpamapWordSign,
@@ -94,6 +114,17 @@ impl RuleId {
         RuleId::AllocIndexOrder,
         RuleId::BucketCollision,
         RuleId::BucketPersist,
+        RuleId::SpamapBranchWalk,
+        RuleId::SpamapBranchMemberBox,
+        RuleId::SpamapBranchTubeSpec,
+        RuleId::SpamapBranchTubeBox,
+        RuleId::SpamapBranchTubeCondition,
+        RuleId::SpamapBranchConnect,
+        RuleId::SpamapBranchAttaBreak,
+        RuleId::SpamapBranchFlags,
+        RuleId::SpamapBranchHngtVariants,
+        RuleId::SpamapBranchQueue,
+        RuleId::SpamapBranchRecompute,
     ];
 
     /// The rule's name, as error reasons and Evidence_Docs spell it.
@@ -130,6 +161,17 @@ impl RuleStatus {
 
 const fn confirmed(evidence: &'static str) -> RuleStatus {
     RuleStatus::Confirmed { evidence }
+}
+
+/// A rule whose evidence has read it without confirming it: `assumption` is
+/// what a candidate assumes, `inputs` the inputs that need it, `evidence` the
+/// section that looked at it. The branch rules start here (`tasks.md` 3.3).
+const fn unconfirmed(
+    assumption: &'static str,
+    inputs: &'static str,
+    evidence: &'static str,
+) -> RuleStatus {
+    RuleStatus::Unconfirmed { assumption, inputs, evidence: Some(evidence) }
 }
 
 /// Every rule, in the design's order.
@@ -315,6 +357,83 @@ pub const RULES: &[Rule] = &[
         governs: "how page 1 reaches the disk: copied on write and pointed to by page 0, or rewritten in place",
         status: confirmed("docs/evidence/2026-10-05-s6b-bucket-evidence.md#bucket.persist"),
     },
+    Rule {
+        id: RuleId::SpamapBranchWalk,
+        name: "spamap.branch.walk",
+        governs: "how MPBXBR walks a Branch_Owner's members, writes and deletes each entry, and which head points an empty member list leaves",
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.walk"),
+    },
+    Rule {
+        id: RuleId::SpamapBranchMemberBox,
+        name: "spamap.branch.member_box",
+        governs: "a member's k = 0 box, which two P_Points a segment takes, and the catalogue hops that reach them",
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.member_box"),
+    },
+    Rule {
+        id: RuleId::SpamapBranchTubeSpec,
+        name: "spamap.branch.tube_spec",
+        governs: "the type, diameter, offset and second section size a tube spec takes, and where each comes from",
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.tube_spec"),
+    },
+    Rule {
+        id: RuleId::SpamapBranchTubeBox,
+        name: "spamap.branch.tube_box",
+        governs: "how a Tube_Entry's and a Head_Entry's box follows from the segment ends and the tube spec",
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-tube.md#spamap.branch.tube_box"),
+    },
+    Rule {
+        id: RuleId::SpamapBranchTubeCondition,
+        name: "spamap.branch.tube_condition",
+        governs: "the full conjunction that makes a segment hold, and the head condition",
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.tube_condition"),
+    },
+    Rule {
+        id: RuleId::SpamapBranchConnect,
+        name: "spamap.branch.connect",
+        governs: "LIMPOK's test that two endpoints connect: quantities, thresholds, operators, and the and / or structure",
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-tube.md#spamap.branch.connect"),
+    },
+    Rule {
+        id: RuleId::SpamapBranchAttaBreak,
+        name: "spamap.branch.atta_break",
+        governs: "the ATTA break condition, and what a non-break ATTA does to the previous point",
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.atta_break"),
+    },
+    Rule {
+        id: RuleId::SpamapBranchFlags,
+        name: "spamap.branch.flags",
+        governs: "where each Spatial_Flags bit of a branch entry comes from",
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.flags"),
+    },
+    Rule {
+        id: RuleId::SpamapBranchHngtVariants,
+        name: "spamap.branch.hngt_variants",
+        governs: "the head, tail and spec attributes of BRAN, HANG, LUG, SUPC and TRUNNI",
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.hngt_variants"),
+    },
+    Rule {
+        id: RuleId::SpamapBranchQueue,
+        name: "spamap.branch.queue",
+        governs: "which member's which entry a queue-mode pass rewrites",
+        status: unconfirmed(
+            "VDEMPR's dispatch and the per-member rewrites of a queue-mode pass as the queue section reads them hold; \
+             the section reads a headward neighbour that skips non-break ATTAs, which still has to be squared with \
+             requirement 5's wording, and the session measurement (2.13) is not filled in",
+            "every Branch_Tree whose member is changed while it sits in the recompute queue",
+            "docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.queue",
+        ),
+    },
+    Rule {
+        id: RuleId::SpamapBranchRecompute,
+        name: "spamap.branch.recompute",
+        governs: "which change recomputes which entry kind, and over what scope",
+        status: unconfirmed(
+            "the Branch_Recompute_Rows values the recompute section reads hold; the Branch_Owner ancestor POS / ORI row \
+             and the member insertion row are not settled, and the session measurement (2.13) is not filled in",
+            "every change to a Branch_Element or to an element of a Branch_Tree",
+            "docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.recompute",
+        ),
+    },
 ];
 
 /// The row of `id`.
@@ -369,6 +488,10 @@ pub mod candidate {
     use super::{Axis, EntryBoxes, RefNo, SpatialState, UndecodableAttr};
     use crate::record::descriptor::DescriptorValue;
     use crate::spatial::aabb::{Link, WorldFrame};
+    use crate::spatial::branch::{
+        BranchAttrs, ConnectInputs, FlagInputs, MemberGeometry, MemberInputs, SegmentEnds,
+        SegmentFacts, SegmentFailure, SpecInputs, TubeSpec, WalkPlan,
+    };
 
     /// `spamap.rounding`: one axis' millimetre range as 0.1 mm integers.
     pub type Rounding = fn(min_mm: f64, max_mm: f64) -> (i64, i64);
@@ -447,6 +570,46 @@ pub mod candidate {
     /// `aabb.arithmetic`: how a value of the computation is held — as it is
     /// for double precision, through `f32` for single.
     pub type Arithmetic = fn(value: f64) -> f64;
+
+    // --- spamap.branch.* -----------------------------------------------------------
+    //
+    // The branch rules of `write-path-phase-4`. Each takes only the value types
+    // of `src/spatial/branch/` and `&dyn SpatialState`, so nothing here depends
+    // on `src/write/`. `None` means "this candidate does not cover the case",
+    // which counts as the rule pending.
+
+    /// `spamap.branch.walk`: the processing order and the head points an empty
+    /// member list leaves.
+    pub type BranchWalk =
+        fn(owner: RefNo, state: &dyn SpatialState) -> Result<Option<WalkPlan>, UndecodableAttr>;
+
+    /// `spamap.branch.member_box`: a member's k = 0 box, or the member's world
+    /// origin when the box is a point box.
+    pub type BranchMemberBox = fn(member: &MemberInputs<'_>) -> Option<MemberGeometry>;
+
+    /// `spamap.branch.tube_spec`: the type, diameter and flags of a tube spec.
+    pub type BranchTubeSpec = fn(spec: &SpecInputs<'_>) -> Option<TubeSpec>;
+
+    /// `spamap.branch.tube_box`: a k = 1 entry's box in millimetres from the
+    /// segment ends and the spec.
+    pub type BranchTubeBox = fn(segment: &SegmentEnds, spec: &TubeSpec) -> Option<[f64; 6]>;
+
+    /// `spamap.branch.connect`: whether two P points connect.
+    pub type BranchConnect = fn(inputs: &ConnectInputs) -> Option<bool>;
+
+    /// `spamap.branch.atta_break`: whether an ATTA is a break point.
+    pub type BranchAttaBreak =
+        fn(atta: RefNo, state: &dyn SpatialState) -> Result<Option<bool>, UndecodableAttr>;
+
+    /// `spamap.branch.tube_condition`: whether a segment holds.
+    pub type BranchTubeCondition = fn(facts: &SegmentFacts) -> Option<Result<(), SegmentFailure>>;
+
+    /// `spamap.branch.flags`: an entry's Spatial_Flags.
+    pub type BranchFlags = fn(inputs: &FlagInputs) -> Option<u32>;
+
+    /// `spamap.branch.hngt_variants`: the spec attributes of a Branch_Owner
+    /// noun.
+    pub type BranchHngtVariants = fn(noun: u32) -> Option<BranchAttrs>;
 }
 
 /// `spamap.table_shape`.
@@ -802,6 +965,151 @@ pub enum BucketPersist {
     InPlace,
 }
 
+/// `spamap.branch.walk`: the walk over a Branch_Owner's members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchWalk {
+    /// [`crate::spatial::rules::walk_tail_first_then_the_head`].
+    TailFirstThenHead,
+}
+
+impl Implementation<candidate::BranchWalk> for BranchWalk {
+    fn function(&self) -> candidate::BranchWalk {
+        match self {
+            BranchWalk::TailFirstThenHead => crate::spatial::rules::walk_tail_first_then_the_head,
+        }
+    }
+}
+
+/// `spamap.branch.member_box`: a member's k = 0 box and its two endpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchMemberBox {
+    /// [`crate::spatial::rules::member_box_from_catalogue`].
+    MbxcomOrPointBox,
+}
+
+impl Implementation<candidate::BranchMemberBox> for BranchMemberBox {
+    fn function(&self) -> candidate::BranchMemberBox {
+        match self {
+            BranchMemberBox::MbxcomOrPointBox => crate::spatial::rules::member_box_from_catalogue,
+        }
+    }
+}
+
+/// `spamap.branch.tube_spec`: the type, diameter, offset and second section
+/// size a tube spec takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchTubeSpec {
+    /// [`crate::spatial::rules::tube_spec_from_the_catalogue`].
+    ByMgtube,
+}
+
+impl Implementation<candidate::BranchTubeSpec> for BranchTubeSpec {
+    fn function(&self) -> candidate::BranchTubeSpec {
+        match self {
+            BranchTubeSpec::ByMgtube => crate::spatial::rules::tube_spec_from_the_catalogue,
+        }
+    }
+}
+
+/// `spamap.branch.tube_box`: a k = 1 entry's box from the segment ends and
+/// the spec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchTubeBox {
+    /// [`crate::spatial::rules::tube_box_by_the_two_routines`].
+    ByMbxcy2AndMbxduc,
+}
+
+impl Implementation<candidate::BranchTubeBox> for BranchTubeBox {
+    fn function(&self) -> candidate::BranchTubeBox {
+        match self {
+            BranchTubeBox::ByMbxcy2AndMbxduc => crate::spatial::rules::tube_box_by_the_two_routines,
+        }
+    }
+}
+
+/// `spamap.branch.tube_condition`: the conjunction that makes a segment hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchTubeCondition {
+    /// [`crate::spatial::rules::segment_holds_by_the_conjunction`].
+    ByMpbxbrConjunction,
+}
+
+impl Implementation<candidate::BranchTubeCondition> for BranchTubeCondition {
+    fn function(&self) -> candidate::BranchTubeCondition {
+        match self {
+            BranchTubeCondition::ByMpbxbrConjunction => crate::spatial::rules::segment_holds_by_the_conjunction,
+        }
+    }
+}
+
+/// `spamap.branch.connect`: LIMPOK's test that two endpoints connect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchConnect {
+    /// [`crate::spatial::rules::connects_by_limpoks_quantities`].
+    ByLimpok,
+}
+
+impl Implementation<candidate::BranchConnect> for BranchConnect {
+    fn function(&self) -> candidate::BranchConnect {
+        match self {
+            BranchConnect::ByLimpok => crate::spatial::rules::connects_by_limpoks_quantities,
+        }
+    }
+}
+
+/// `spamap.branch.atta_break`: the ATTA break condition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchAttaBreak {
+    /// [`crate::spatial::rules::atta_breaks_by_its_spkbrk`].
+    BySpkbrk,
+}
+
+impl Implementation<candidate::BranchAttaBreak> for BranchAttaBreak {
+    fn function(&self) -> candidate::BranchAttaBreak {
+        match self {
+            BranchAttaBreak::BySpkbrk => crate::spatial::rules::atta_breaks_by_its_spkbrk,
+        }
+    }
+}
+
+/// `spamap.branch.flags`: the source of each Spatial_Flags bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchFlags {
+    /// [`crate::spatial::rules::flags_by_the_three_bits`].
+    ByThreeBits,
+}
+
+impl Implementation<candidate::BranchFlags> for BranchFlags {
+    fn function(&self) -> candidate::BranchFlags {
+        match self {
+            BranchFlags::ByThreeBits => crate::spatial::rules::flags_by_the_three_bits,
+        }
+    }
+}
+
+/// `spamap.branch.hngt_variants`: the attributes of the five HNGT nouns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchHngtVariants {
+    /// [`crate::spatial::rules::hngt_attributes_by_owner_noun`].
+    ByOwnerNoun,
+}
+
+impl Implementation<candidate::BranchHngtVariants> for BranchHngtVariants {
+    fn function(&self) -> candidate::BranchHngtVariants {
+        match self {
+            BranchHngtVariants::ByOwnerNoun => crate::spatial::rules::hngt_attributes_by_owner_noun,
+        }
+    }
+}
+
+/// `spamap.branch.queue`: which entry a queue-mode pass rewrites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchQueue {}
+
+/// `spamap.branch.recompute`: which change recomputes which entry kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchRecompute {}
+
 /// One implementation slot per rule.
 #[derive(Debug, Clone, Copy)]
 pub struct RuleSet {
@@ -835,6 +1143,21 @@ pub struct RuleSet {
     pub(crate) index_order: Slot<IndexOrder>,
     pub(crate) bucket_collision: Slot<BucketCollision>,
     pub(crate) bucket_persist: Slot<BucketPersist>,
+    // The branch rules of `write-path-phase-4`. Each starts `Pending`; a
+    // confirmed one fills its slot in `CONFIRMED` in the same commit that
+    // adds a variant to its implementation type. The nine with candidates
+    // carry one; `queue` and `recompute` have confirmed forms only.
+    pub(crate) branch_walk: Slot<BranchWalk, candidate::BranchWalk>,
+    pub(crate) branch_member_box: Slot<BranchMemberBox, candidate::BranchMemberBox>,
+    pub(crate) branch_tube_spec: Slot<BranchTubeSpec, candidate::BranchTubeSpec>,
+    pub(crate) branch_tube_box: Slot<BranchTubeBox, candidate::BranchTubeBox>,
+    pub(crate) branch_tube_condition: Slot<BranchTubeCondition, candidate::BranchTubeCondition>,
+    pub(crate) branch_connect: Slot<BranchConnect, candidate::BranchConnect>,
+    pub(crate) branch_atta_break: Slot<BranchAttaBreak, candidate::BranchAttaBreak>,
+    pub(crate) branch_flags: Slot<BranchFlags, candidate::BranchFlags>,
+    pub(crate) branch_hngt_variants: Slot<BranchHngtVariants, candidate::BranchHngtVariants>,
+    pub(crate) branch_queue: Slot<BranchQueue>,
+    pub(crate) branch_recompute: Slot<BranchRecompute>,
 }
 
 /// What the evidence has confirmed.
@@ -869,6 +1192,17 @@ const CONFIRMED: RuleSet = RuleSet {
     index_order: Slot::Confirmed(IndexOrder::NonnegativeLexicographic),
     bucket_collision: Slot::Confirmed(BucketCollision::HistoricalReuse),
     bucket_persist: Slot::Confirmed(BucketPersist::InPlace),
+    branch_walk: Slot::Confirmed(BranchWalk::TailFirstThenHead),
+    branch_member_box: Slot::Confirmed(BranchMemberBox::MbxcomOrPointBox),
+    branch_tube_spec: Slot::Confirmed(BranchTubeSpec::ByMgtube),
+    branch_tube_box: Slot::Confirmed(BranchTubeBox::ByMbxcy2AndMbxduc),
+    branch_tube_condition: Slot::Confirmed(BranchTubeCondition::ByMpbxbrConjunction),
+    branch_connect: Slot::Confirmed(BranchConnect::ByLimpok),
+    branch_atta_break: Slot::Confirmed(BranchAttaBreak::BySpkbrk),
+    branch_flags: Slot::Confirmed(BranchFlags::ByThreeBits),
+    branch_hngt_variants: Slot::Confirmed(BranchHngtVariants::ByOwnerNoun),
+    branch_queue: Slot::Pending,
+    branch_recompute: Slot::Pending,
 };
 
 static CONFIRMED_SET: RuleSet = CONFIRMED;
@@ -904,6 +1238,17 @@ const NOTHING_CONFIRMED: RuleSet = RuleSet {
     index_order: Slot::Pending,
     bucket_collision: Slot::Pending,
     bucket_persist: Slot::Pending,
+    branch_walk: Slot::Pending,
+    branch_member_box: Slot::Pending,
+    branch_tube_spec: Slot::Pending,
+    branch_tube_box: Slot::Pending,
+    branch_tube_condition: Slot::Pending,
+    branch_connect: Slot::Pending,
+    branch_atta_break: Slot::Pending,
+    branch_flags: Slot::Pending,
+    branch_hngt_variants: Slot::Pending,
+    branch_queue: Slot::Pending,
+    branch_recompute: Slot::Pending,
 };
 
 // A slot filled in the confirmed set belongs to a rule RULES calls confirmed,
@@ -1001,6 +1346,15 @@ impl RuleSet {
             members,
             degenerate,
             arithmetic,
+            branch_walk,
+            branch_member_box,
+            branch_tube_spec,
+            branch_tube_box,
+            branch_tube_condition,
+            branch_connect,
+            branch_atta_break,
+            branch_flags,
+            branch_hngt_variants,
         } = *pick;
         fill(&mut set.rounding, rounding);
         fill(&mut set.word_sign, word_sign);
@@ -1020,6 +1374,15 @@ impl RuleSet {
         fill(&mut set.members, members);
         fill(&mut set.degenerate, degenerate);
         fill(&mut set.arithmetic, arithmetic);
+        fill(&mut set.branch_walk, branch_walk);
+        fill(&mut set.branch_member_box, branch_member_box);
+        fill(&mut set.branch_tube_spec, branch_tube_spec);
+        fill(&mut set.branch_tube_box, branch_tube_box);
+        fill(&mut set.branch_tube_condition, branch_tube_condition);
+        fill(&mut set.branch_connect, branch_connect);
+        fill(&mut set.branch_atta_break, branch_atta_break);
+        fill(&mut set.branch_flags, branch_flags);
+        fill(&mut set.branch_hngt_variants, branch_hngt_variants);
         set
     }
 
@@ -1056,6 +1419,17 @@ impl RuleSet {
             RuleId::AllocIndexOrder => self.index_order.state(),
             RuleId::BucketCollision => self.bucket_collision.state(),
             RuleId::BucketPersist => self.bucket_persist.state(),
+            RuleId::SpamapBranchWalk => self.branch_walk.state(),
+            RuleId::SpamapBranchMemberBox => self.branch_member_box.state(),
+            RuleId::SpamapBranchTubeSpec => self.branch_tube_spec.state(),
+            RuleId::SpamapBranchTubeBox => self.branch_tube_box.state(),
+            RuleId::SpamapBranchTubeCondition => self.branch_tube_condition.state(),
+            RuleId::SpamapBranchConnect => self.branch_connect.state(),
+            RuleId::SpamapBranchAttaBreak => self.branch_atta_break.state(),
+            RuleId::SpamapBranchFlags => self.branch_flags.state(),
+            RuleId::SpamapBranchHngtVariants => self.branch_hngt_variants.state(),
+            RuleId::SpamapBranchQueue => self.branch_queue.state(),
+            RuleId::SpamapBranchRecompute => self.branch_recompute.state(),
         }
     }
 }
@@ -1085,6 +1459,17 @@ pub struct CandidatePick {
     pub members: Option<candidate::Members>,
     pub degenerate: Option<candidate::Degenerate>,
     pub arithmetic: Option<candidate::Arithmetic>,
+    // The branch rules of `write-path-phase-4`. `queue` and `recompute` have
+    // no candidate, so they are absent here.
+    pub branch_walk: Option<candidate::BranchWalk>,
+    pub branch_member_box: Option<candidate::BranchMemberBox>,
+    pub branch_tube_spec: Option<candidate::BranchTubeSpec>,
+    pub branch_tube_box: Option<candidate::BranchTubeBox>,
+    pub branch_tube_condition: Option<candidate::BranchTubeCondition>,
+    pub branch_connect: Option<candidate::BranchConnect>,
+    pub branch_atta_break: Option<candidate::BranchAttaBreak>,
+    pub branch_flags: Option<candidate::BranchFlags>,
+    pub branch_hngt_variants: Option<candidate::BranchHngtVariants>,
 }
 
 /// Whether a change makes E3D_Core recompute an element's entries.
@@ -1115,6 +1500,77 @@ pub fn member_order_row(noun: u32) -> Trigger {
         Slot::Pending => Trigger::Unconfirmed,
         Slot::Confirmed(Recompute::ByDchc) => Trigger::Triggers,
         Slot::Candidate(none) => match none {},
+    }
+}
+
+/// One change a batch can make to a Branch_Tree: what a row of
+/// Branch_Recompute_Rows is for (requirement 5, clause 2, of
+/// `.kiro/specs/write-path-phase-4-branch-spamap`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BranchChange {
+    /// An attribute of a Branch_Member: POS, ORI, SPRE, LSTU / LSRO, ARRI,
+    /// LEAV, or another attribute `spamap.recompute` reads as recomputing.
+    MemberAttr { attr: u32 },
+    /// An attribute of the Branch_Owner: HPOS, HDIR, HBOR, HSTU / HSRO, TPOS,
+    /// TDIR, TBOR, LHEA, LTAI and the like.
+    OwnerAttr { attr: u32 },
+    MemberInserted,
+    MemberDeleted,
+    MemberReordered,
+    /// A member came into this tree from another owner.
+    MovedIn,
+    /// A member left this tree for another owner.
+    MovedOut,
+    /// The Branch_Owner's own POS / ORI.
+    OwnerPose,
+    /// The POS / ORI of an ancestor of the Branch_Owner.
+    AncestorPose,
+}
+
+/// Which Branch_Elements of the tree a row names, seen from the element the
+/// change is on. The evidence can only combine these four (requirement 5,
+/// clause 1); a fifth means the requirement changes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Scope {
+    Itself,
+    HeadwardNeighbour,
+    OwnerHead,
+    WholeTree,
+}
+
+/// One row of Branch_Recompute_Rows: for each kind of entry, whether the
+/// change recomputes it and on which elements.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BranchRow {
+    pub member: (Trigger, Vec<Scope>),
+    pub tube: (Trigger, Vec<Scope>),
+    pub head: (Trigger, Vec<Scope>),
+}
+
+/// The row of Branch_Recompute_Rows for `change` in a tree whose owner is an
+/// `owner_noun` (`spamap.branch.recompute`, `spamap.branch.queue`).
+///
+/// Until both rules are confirmed every row is the same: each kind of entry is
+/// `(Trigger::Unconfirmed, [Scope::WholeTree])`, which the write side treats
+/// as triggering over the whole tree (requirement 5, clause 6; D7). That is
+/// wider than E3D_Core may go, and an entry rewritten to the value it already
+/// had is no edit.
+pub fn branch_recompute_row(owner_noun: u32, change: BranchChange) -> BranchRow {
+    let _ = (owner_noun, change);
+    match (CONFIRMED.branch_recompute, CONFIRMED.branch_queue) {
+        (Slot::Pending, _) | (_, Slot::Pending) => {
+            let whole_tree = || (Trigger::Unconfirmed, vec![Scope::WholeTree]);
+            BranchRow {
+                member: whole_tree(),
+                tube: whole_tree(),
+                head: whole_tree(),
+            }
+        }
+        (Slot::Confirmed(rule), Slot::Confirmed(_)) => match rule {},
+        (Slot::Candidate(none), _) | (_, Slot::Candidate(none)) => match none {},
     }
 }
 
@@ -1193,6 +1649,58 @@ mod tests {
         assert!(!mpbox_walks_below(0));
         assert!(!mpbox_walks_below(hash("BRAN")));
         assert!(!mpbox_walks_below(hash("HANG")));
+    }
+
+    /// Requirement 5, clause 6: until `spamap.branch.recompute` and
+    /// `spamap.branch.queue` are both confirmed, every row of
+    /// Branch_Recompute_Rows reads as "unconfirmed, the whole tree" for all
+    /// three kinds of entry, whatever the change and whichever Branch_Owner.
+    #[test]
+    fn every_branch_recompute_row_falls_back_to_the_whole_tree_while_unconfirmed() {
+        // This is the fallback's test. Once either rule is confirmed the rows
+        // differ by change, and the expectations below have to follow the
+        // evidence instead.
+        for id in [RuleId::SpamapBranchRecompute, RuleId::SpamapBranchQueue] {
+            assert_eq!(RuleSet::confirmed().state(id), SlotState::Pending, "{}", id.name());
+        }
+
+        let hash = e3d_attlib::db1_hash;
+        let changes = [
+            BranchChange::MemberAttr { attr: hash("POS") },
+            BranchChange::OwnerAttr { attr: hash("HPOS") },
+            BranchChange::MemberInserted,
+            BranchChange::MemberDeleted,
+            BranchChange::MemberReordered,
+            BranchChange::MovedIn,
+            BranchChange::MovedOut,
+            BranchChange::OwnerPose,
+            BranchChange::AncestorPose,
+        ];
+        // A variant added to `BranchChange` stops this from compiling until it
+        // is listed here and in `changes`.
+        for change in changes {
+            match change {
+                BranchChange::MemberAttr { .. }
+                | BranchChange::OwnerAttr { .. }
+                | BranchChange::MemberInserted
+                | BranchChange::MemberDeleted
+                | BranchChange::MemberReordered
+                | BranchChange::MovedIn
+                | BranchChange::MovedOut
+                | BranchChange::OwnerPose
+                | BranchChange::AncestorPose => {}
+            }
+        }
+
+        let whole_tree = (Trigger::Unconfirmed, vec![Scope::WholeTree]);
+        for owner in ["BRAN", "HANG", "LUG", "SUPC", "TRUNNI"] {
+            for change in changes {
+                let row = branch_recompute_row(hash(owner), change);
+                assert_eq!(row.member, whole_tree, "{owner} {change:?}: Member_Entry");
+                assert_eq!(row.tube, whole_tree, "{owner} {change:?}: Tube_Entry");
+                assert_eq!(row.head, whole_tree, "{owner} {change:?}: Head_Entry");
+            }
+        }
     }
 
     #[test]

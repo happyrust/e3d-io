@@ -41,6 +41,15 @@ pub fn pick() -> CandidatePick {
         members: Some(super::rules::imap_3_into_imap_5),
         degenerate: Some(super::rules::degenerate_below_half),
         arithmetic: Some(super::rules::double_precision),
+        branch_walk: Some(super::rules::walk_tail_first_then_the_head),
+        branch_member_box: Some(super::rules::member_box_from_catalogue),
+        branch_tube_spec: Some(super::rules::tube_spec_from_the_catalogue),
+        branch_tube_box: Some(super::rules::tube_box_by_the_two_routines),
+        branch_tube_condition: Some(super::rules::segment_holds_by_the_conjunction),
+        branch_connect: Some(super::rules::connects_by_limpoks_quantities),
+        branch_atta_break: Some(super::rules::atta_breaks_by_its_spkbrk),
+        branch_flags: Some(super::rules::flags_by_the_three_bits),
+        branch_hngt_variants: Some(super::rules::hngt_attributes_by_owner_noun),
     }
 }
 
@@ -295,6 +304,42 @@ pub fn zero_as_half_a_millimetre(size_mm: f64) -> Option<f64> {
 pub fn size_as_its_magnitude(size_mm: f64) -> Option<f64> {
     Some(size_mm.abs())
 }
+
+// --- spamap.branch.walk (confirmed in rules.rs) ------------------------------------
+
+pub use super::rules::walk_tail_first_then_the_head;
+
+// --- spamap.branch.member_box (confirmed in rules.rs) ------------------------------
+
+pub use super::rules::member_box_from_catalogue;
+
+// --- spamap.branch.tube_spec (confirmed in rules.rs) ------------------------------
+
+pub use super::rules::tube_spec_from_the_catalogue;
+
+// --- spamap.branch.tube_box (confirmed in rules.rs) -------------------------------
+
+pub use super::rules::tube_box_by_the_two_routines;
+
+// --- spamap.branch.tube_condition (confirmed in rules.rs) --------------------------
+
+pub use super::rules::segment_holds_by_the_conjunction;
+
+// --- spamap.branch.connect (confirmed in rules.rs) ---------------------------------
+
+pub use super::rules::connects_by_limpoks_quantities;
+
+// --- spamap.branch.atta_break (confirmed in rules.rs) ------------------------------
+
+pub use super::rules::atta_breaks_by_its_spkbrk;
+
+// --- spamap.branch.flags (confirmed in rules.rs) ----------------------------------
+
+pub use super::rules::flags_by_the_three_bits;
+
+// --- spamap.branch.hngt_variants (confirmed in rules.rs) ---------------------------
+
+pub use super::rules::hngt_attributes_by_owner_noun;
 
 #[cfg(test)]
 mod tests {

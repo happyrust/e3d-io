@@ -20,9 +20,12 @@ use e3d_attlib::db1_hash;
 
 use super::aabb::{multiply, Link, WorldFrame, IDENTITY};
 use super::{Axis, EntryBoxes, SpatialState, UndecodableAttr};
-use crate::core_rules::candidate;
+use crate::core_rules::{candidate, RuleId};
 use crate::record::descriptor::DescriptorValue;
 use crate::refno::RefNo;
+use crate::spatial::branch::codec::BranchCodec;
+use crate::spatial::branch::CatalogueUnreachable;
+use crate::spatial::codec::CodecError;
 
 // --- spamap.rounding ---------------------------------------------------------------
 
@@ -188,7 +191,7 @@ pub fn flags_by_mpbox(refno: RefNo, state: &dyn SpatialState, _k: u32) -> Result
 /// `mapboxlib/MPBOX` up the owner chain from the element itself: enabled at
 /// a `DDEP` of 1 but on [`DDEP_DOES_NOT_ENABLE`], or at one of
 /// [`ENABLE_FLAGS`]; not at the WORL or where an owner cannot be found.
-fn flags_enabled(refno: RefNo, state: &dyn SpatialState) -> Result<Option<bool>, UndecodableAttr> {
+pub(crate) fn flags_enabled(refno: RefNo, state: &dyn SpatialState) -> Result<Option<bool>, UndecodableAttr> {
     let mut at = refno;
     for _ in 0..OWNER_CHAIN_DEPTH {
         let Some(noun) = state.noun(at) else { return Ok(Some(false)) };
@@ -472,6 +475,67 @@ pub fn coverage_by_imap(refno: RefNo, state: &dyn SpatialState) -> Result<Option
     Ok(Some(recorded))
 }
 
+/// [`coverage_by_imap`] with the Branch_Owners answered by their trees
+/// (`.kiro/specs/write-path-phase-4-branch-spamap`, requirement 3.7's second
+/// half, requirement 4.5).
+///
+/// A Branch_Owner is the one element the phase-3 rule leaves unsaid: BRAN and
+/// the nouns whose `HNGT` is set go to `mapboxlib/MPBXBR`, which writes the
+/// element's entry only for a head tube that holds — the same conjunction
+/// `spamap.branch.tube_condition` states, so the answer is "the Head_Entry
+/// holds" rather than "E3D gives it entries". Every other element, including
+/// a Branch_Owner's members, is [`coverage_by_imap`]'s to answer.
+///
+/// `None` is the third value: the branch rules that decide the head are still
+/// pending, or the tree's inputs are missing. That is D7's fallback, and it is
+/// why the corpus's waiting count stays at the Branch_Owner count until task
+/// 7.8 confirms the condition.
+pub fn coverage_with_branches(
+    refno: RefNo,
+    state: &dyn SpatialState,
+    branch: &BranchCodec<'_>,
+) -> Result<Option<bool>, CodecError> {
+    let Some(noun) = state.noun(refno) else { return Ok(None) };
+    if !records_its_members(noun) {
+        return coverage_by_imap(refno, state).map_err(CodecError::Undecodable);
+    }
+    Ok(match branch_owner_coverage(refno, state, branch)? {
+        BranchCoverage::Gives(gives) => Some(gives),
+        BranchCoverage::Unreachable(_) | BranchCoverage::Waiting(_) | BranchCoverage::Missing(_) => None,
+    })
+}
+
+/// What [`coverage_with_branches`] answered for a Branch_Owner, and why when
+/// the answer is `None`.
+///
+/// [`coverage_with_branches`] has one value for "not said"; Codec_Check needs
+/// to tell the three reasons apart, because a miss that waits on a pending
+/// rule is D7's fallback and a miss on a reachable element is a
+/// counterexample. One implementation, two doors.
+#[doc(hidden)]
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchCoverage {
+    /// The head tube holds, or it does not: E3D writes the owner an entry
+    /// exactly when it does.
+    Gives(bool),
+    /// A catalogue reference in the tree does not resolve (requirement 3.9):
+    /// neither answer is E3D's, so the element is not counted at all.
+    Unreachable(CatalogueUnreachable),
+    /// The rules that decide the head are still pending, in [`RuleId`] order.
+    Waiting(Vec<RuleId>),
+    /// An input that is neither a catalogue break nor a pending rule.
+    Missing(&'static str),
+}
+
+pub(crate) fn branch_owner_coverage(
+    refno: RefNo,
+    state: &dyn SpatialState,
+    branch: &BranchCodec<'_>,
+) -> Result<BranchCoverage, CodecError> {
+    branch.head_coverage(state, refno)
+}
+
 /// The `IMAP` `UDSOFT` and `ATNINT` read for the element, or `None` when its
 /// soft type is a UDET.
 pub(crate) fn soft_imap(refno: RefNo, noun: u32, state: &dyn SpatialState) -> Result<Option<u8>, UndecodableAttr> {
@@ -687,6 +751,442 @@ pub const ANCESTOR_RECOMPUTING: &[u32] = &[
     370145882,
 ];
 
+// --- spamap.branch.* (write-path-phase-4) -------------------------------------------
+
+/// `mapboxlib/MPBXBR` @ `0x102FC293` (`docs/evidence/2026-11-04-spamap-branch-walk.md`,
+/// `spamap.branch.walk`): `DAFTER(0)` then `DFIND(PREV, 1)` walks the members
+/// from the last to the first, each producing its `Tube_Entry` segment, and
+/// `DRETUR` returns to the owner to evaluate its `Head_Entry` segment last.
+pub fn walk_tail_first_then_the_head(
+    owner: RefNo,
+    state: &dyn SpatialState,
+) -> Result<Option<super::branch::WalkPlan>, UndecodableAttr> {
+    let Some(members) = state.members(owner) else { return Ok(None) };
+    let mut order: Vec<(RefNo, super::branch::EntryKind)> = members
+        .into_iter()
+        .rev()
+        .map(|member| (member, super::branch::EntryKind::Tube))
+        .collect();
+    order.push((owner, super::branch::EntryKind::Head));
+    Ok(Some(super::branch::WalkPlan { order }))
+}
+
+/// BRAN, TRUNNI and LUG read a member's spec from `LSTU` and the head's from
+/// `HSTU`; HANG and SUPC read `LSRO` and `HSRO`. Nothing else branches on the
+/// owner noun (`docs/evidence/2026-11-04-spamap-branch-walk.md`,
+/// `spamap.branch.hngt_variants`).
+pub fn hngt_attributes_by_owner_noun(noun: u32) -> Option<super::branch::BranchAttrs> {
+    let branch_like = ["BRAN", "TRUNNI", "LUG"];
+    let rod_like = ["HANG", "SUPC"];
+    if branch_like.iter().any(|name| db1_hash(name) == noun) {
+        Some(super::branch::BranchAttrs { member_spec: "LSTU", head_spec: "HSTU" })
+    } else if rod_like.iter().any(|name| db1_hash(name) == noun) {
+        Some(super::branch::BranchAttrs { member_spec: "LSRO", head_spec: "HSRO" })
+    } else {
+        None
+    }
+}
+
+/// `dbgenlib/SPKBRK` @ `0x53A0DB8` (`docs/evidence/2026-11-04-spamap-branch-walk.md`,
+/// `spamap.branch.atta_break`): under the default session break mode (`-1` or
+/// `0`), an `ATTA` is a break point iff its own `SPKBRK` (167983192) is truthy.
+pub fn atta_breaks_by_its_spkbrk(
+    atta: RefNo,
+    state: &dyn SpatialState,
+) -> Result<Option<bool>, UndecodableAttr> {
+    if state.noun(atta) != Some(db1_hash("ATTA")) {
+        return Ok(None);
+    }
+    Ok(match state.attr(atta, db1_hash("SPKBRK"))? {
+        Some(DescriptorValue::Bool(flag)) => Some(flag),
+        Some(DescriptorValue::Word { raw, .. }) => Some(raw != 0),
+        Some(DescriptorValue::Int(value)) => Some(value != 0),
+        _ => Some(false),
+    })
+}
+
+/// `build/LIMPOK` @ `0x1025B49F` (`docs/evidence/2026-11-04-spamap-branch-tube.md`,
+/// `spamap.branch.connect`): four position/orientation flags, bore match within
+/// 0.005 mm (or identical spec), non-degenerate segment, two direction sines
+/// below 0.001, two perpendicular offsets below 1.0 mm, and facing directions.
+pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> Option<bool> {
+    if !(inputs.this_pos_ok
+        && inputs.previous_pos_ok
+        && inputs.this_ori_ok
+        && inputs.previous_ori_ok)
+    {
+        return Some(false);
+    }
+    let bore_ok = (inputs.this.bore_mm - inputs.previous.bore_mm).abs() < 0.005;
+    let spec_ok = inputs.this_spec.is_some() && inputs.this_spec == inputs.previous_spec;
+    if !(bore_ok || spec_ok) {
+        return Some(false);
+    }
+    let previous = &inputs.previous;
+    let this = &inputs.this;
+    let segment = [
+        previous.position_mm[0] - this.position_mm[0],
+        previous.position_mm[1] - this.position_mm[1],
+        previous.position_mm[2] - this.position_mm[2],
+    ];
+    let length = (segment[0] * segment[0] + segment[1] * segment[1] + segment[2] * segment[2]).sqrt();
+    if length <= 0.0 || !length.is_finite() {
+        return Some(false);
+    }
+    let unit = [segment[0] / length, segment[1] / length, segment[2] / length];
+    let cross_length = |direction: [f64; 3]| {
+        let cross = [
+            unit[1] * direction[2] - unit[2] * direction[1],
+            unit[2] * direction[0] - unit[0] * direction[2],
+            unit[0] * direction[1] - unit[1] * direction[0],
+        ];
+        (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt()
+    };
+    let dot = |direction: [f64; 3]| {
+        unit[0] * direction[0] + unit[1] * direction[1] + unit[2] * direction[2]
+    };
+    const ANGLE_TOLERANCE: f64 = 0.001;
+    const DISTANCE_TOLERANCE_MM: f64 = 1.0;
+    let s1 = cross_length(this.direction);
+    let s2 = cross_length(previous.direction);
+    let p1 = dot(this.direction);
+    let p2 = dot(previous.direction);
+    Some(
+        s1 < ANGLE_TOLERANCE
+            && s2 < ANGLE_TOLERANCE
+            && s1 * length < DISTANCE_TOLERANCE_MM
+            && s2 * length < DISTANCE_TOLERANCE_MM
+            && p1 >= 0.0
+            && p2 <= 0.0,
+    )
+}
+
+/// `MBXPOI`'s point box (`docs/evidence/2026-11-04-spamap-branch-member.md`,
+/// `spamap.branch.member_box`): the member's world origin with no extension,
+/// taken only when `MBXCOM` produced no valid catalogue / GML box (`*a12 == 0`).
+/// A valid catalogue box (`GMRE` / `GMSE` primitives through `MBXCAT`, or
+/// `MBXGML` for a `BEND`) reads catalogue geometry and is not closed form, so
+/// under D1 this rule returns `None` there.
+pub fn member_box_from_catalogue(
+    inputs: &super::branch::MemberInputs<'_>,
+) -> Option<super::branch::MemberGeometry> {
+    if inputs.has_catalogue_box {
+        None
+    } else {
+        inputs.origin_mm.map(super::branch::MemberGeometry::Point)
+    }
+}
+
+/// `mapboxlib/MGTUBE` @ `0x102FD9D7` (`docs/evidence/2026-11-04-spamap-branch-member.md`,
+/// `spamap.branch.tube_spec`, and `spamap.branch.flags` for the three flag bits):
+///
+/// 1. Navigate `CGOCAT` (`SPCO` / `GPART` / `PRTELE` → `CATR`, `TABITE` →
+///    `PRTREF`) to the component `SCOM`. If navigation fails, `*a8 = 0` (`None`).
+/// 2. Enter `GMRE` when present and walk primitives (`TUBE` 631901 reads max
+///    `PDIA` under insulation vs bare to detect `GTGINS`, `BOXI` 726491 /
+///    `ASBO` 828658 reads section width; `OBST` 1 / 2 sets flag bits 0 / 1,
+///    `GTGINS` sets bit 2).
+/// 3. Fallback `LABEL_53` when `GMRE` is absent or holds no `TUBE` / `BOXI`
+///    primitive: `type_word = 631901`, `OD2 = IPARAM(1) * 0.5`,
+///    `OD1 = PARA[2] + OD2 * 2.0`, bit 1 set, bit 2 set when `OD2 != 0`.
+pub fn tube_spec_from_the_catalogue(
+    inputs: &super::branch::SpecInputs<'_>,
+) -> Option<super::branch::TubeSpec> {
+    use crate::db_param_env::DesignHostParamEnv;
+    use crate::record::catalogue_eval::{AttributeNumber, ParamEnv};
+    use super::branch::design_host::StateDesignHost;
+
+    let spec = inputs.spec;
+    if let Some(catalogue) = inputs.catalogue {
+        let scom = walk_catalogue_component(catalogue, spec)?;
+        let make_env = |insulated: bool| {
+            let host = StateDesignHost::new(
+                inputs.state,
+                inputs.design_element,
+                inputs.templates,
+                None,
+            )
+            .with_catalogue(catalogue);
+            let env = DesignHostParamEnv::with_design_host(Some(Box::new(host)), Some(scom.clone()));
+            if insulated { env } else { env.without_insulation() }
+        };
+        let has_ispe = matches!(
+            inputs.state.attr(inputs.design_element, db1_hash("ISPE")),
+            Ok(Some(DescriptorValue::RefNo(r))) if r.is_valid()
+        );
+        let env = make_env(has_ispe);
+        let env_bare = has_ispe.then(|| make_env(false));
+
+        if let Ok(Some(gmre)) = scom.get_ref("GMRE") {
+            if gmre.is_valid() {
+                if let Some(gmse) = catalogue.get(gmre) {
+                    if let Ok(primitives) = gmse.members() {
+                        let mut count = 0usize;
+                        let mut type_word = 0u32;
+                        let mut max_od1 = 0.0f64;
+                        let mut bit0 = false;
+                        let mut bit1 = false;
+                        let mut bit2 = false;
+                        let eval_num = |el: &crate::db_element::DbElement,
+                                        attr: &str,
+                                        e: &DesignHostParamEnv<'_>|
+                         -> Option<f64> {
+                            match el.get_number(attr, e).ok()? {
+                                AttributeNumber::Stored(v) | AttributeNumber::Evaluated { value: v, .. } => Some(v),
+                                _ => None,
+                            }
+                        };
+                        for prim in primitives {
+                            match prim.attribute("OBST").ok().flatten() {
+                                Some(DescriptorValue::Int(1)) | Some(DescriptorValue::Word { raw: 1, .. }) => bit0 = true,
+                                Some(DescriptorValue::Int(2)) | Some(DescriptorValue::Word { raw: 2, .. }) => bit1 = true,
+                                _ => {}
+                            }
+                            let Ok(noun) = prim.element_type() else { continue };
+                            match noun.as_str() {
+                                "TUBE" => {
+                                    let Some(od_ins) = eval_num(&prim, "PDIA", &env) else { continue };
+                                    if let Some(bare) = env_bare.as_ref() {
+                                        let od_bare = eval_num(&prim, "PDIA", bare).unwrap_or(od_ins);
+                                        if (od_ins - od_bare).abs() > 0.0 {
+                                            bit2 = true;
+                                        }
+                                    }
+                                    type_word = 631_901;
+                                    if count == 0 || od_ins > max_od1 {
+                                        max_od1 = od_ins;
+                                    }
+                                    count += 1;
+                                }
+                                "BOXI" | "BOXING" => {
+                                    let Some(width) = eval_num(&prim, "PXLE", &env)
+                                        .or_else(|| eval_num(&prim, "XLEN", &env))
+                                    else {
+                                        continue;
+                                    };
+                                    if let Some(bare) = env_bare.as_ref() {
+                                        let width_bare = eval_num(&prim, "PXLE", bare)
+                                            .or_else(|| eval_num(&prim, "XLEN", bare))
+                                            .unwrap_or(width);
+                                        if (width - width_bare).abs() > 0.0 {
+                                            bit2 = true;
+                                        }
+                                    }
+                                    type_word = if count == 0 { 726_491 } else { 828_658 };
+                                    if count == 0 || width > max_od1 {
+                                        max_od1 = width;
+                                    }
+                                    count += 1;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if count > 0 {
+                            let flags = u32::from(bit0)
+                                | (u32::from(bit1) << 1)
+                                | (u32::from(bit2) << 2);
+                            return Some(super::branch::TubeSpec {
+                                spec,
+                                type_word,
+                                diameter_mm: max_od1,
+                                flags,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // LABEL_53 fallback: no TUBE / BOXI primitive in GMRE.
+        let ipar1 = env.iparam(1).unwrap_or(0.0);
+        let od2 = ipar1 * 0.5;
+        let para2 = env.param(2)?;
+        let od1 = para2 + od2 * 2.0;
+        let flags = 2 | (u32::from(od2 != 0.0) << 2);
+        return Some(super::branch::TubeSpec {
+            spec,
+            type_word: 631_901,
+            diameter_mm: od1,
+            flags,
+        });
+    }
+
+    // State-only fallback for unit tests without a mounted CatalogueSource.
+    let type_word = match inputs.state.attr(spec, db1_hash("GTYP")).ok().flatten()? {
+        DescriptorValue::Word { raw, .. } => raw,
+        DescriptorValue::Int(value) => value as u32,
+        _ => return None,
+    };
+    let diameter_mm = match inputs.state.attr(spec, db1_hash("PDIA")).ok().flatten()? {
+        DescriptorValue::Real(value) => value,
+        DescriptorValue::RealArray(values) => *values.first()?,
+        _ => return None,
+    };
+    let obst = match inputs.state.attr(spec, db1_hash("OBST")).ok().flatten() {
+        Some(DescriptorValue::Word { raw, .. }) => raw,
+        Some(DescriptorValue::Int(value)) => value as u32,
+        _ => 0,
+    };
+    let flags = match obst {
+        1 => 1,
+        2 => 2,
+        _ => 0,
+    };
+    Some(super::branch::TubeSpec { spec, type_word, diameter_mm, flags })
+}
+
+fn walk_catalogue_component(
+    catalogue: &super::branch::catalogue::CatalogueSource,
+    start: RefNo,
+) -> Option<crate::db_element::DbElement> {
+    let mut cursor = catalogue.get(start)?;
+    for _ in 0..8 {
+        let noun = cursor.element_type().ok()?;
+        let via = match noun.as_str() {
+            "SPCO" | "GPART" | "PRTELE" => "CATR",
+            "TABITE" | "TABITEM" => "PRTREF",
+            _ => return Some(cursor),
+        };
+        let target = cursor.get_ref(via).ok().flatten()?;
+        if !target.is_valid() {
+            return None;
+        }
+        cursor = catalogue.get(target)?;
+    }
+    None
+}
+
+/// The two box routines (`docs/evidence/2026-11-04-spamap-branch-tube.md`,
+/// `spamap.branch.tube_box`): a TUBE's box (`MBXCY2` → `MBXCIR`) is the union
+/// of its two end circles' projections, half-extent `radius · √(1 − u_i²)` per
+/// world axis; a non-TUBE segment with duct section data (`MBXDUC` → `MBXBOX`)
+/// is the oriented box about the shifted midpoint with half-lengths
+/// `(diameter, length, section2) / 2`.
+pub fn tube_box_by_the_two_routines(
+    segment: &super::branch::SegmentEnds,
+    spec: &super::branch::TubeSpec,
+) -> Option<[f64; 6]> {
+    let [first, second] = segment.ends_mm;
+    let delta = [second[0] - first[0], second[1] - first[1], second[2] - first[2]];
+    let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+    if length <= 0.0 || !length.is_finite() {
+        return None;
+    }
+    if spec.type_word == 631_901 {
+        let axis = [delta[0] / length, delta[1] / length, delta[2] / length];
+        let radius = spec.diameter_mm.abs() * 0.5;
+        let mut aabb = [0.0; 6];
+        for i in 0..3 {
+            let sq = 1.0 - axis[i] * axis[i];
+            let reach = if sq >= 0.0 { radius * sq.sqrt() } else { 0.0 };
+            let (low, high) = if first[i] <= second[i] {
+                (first[i], second[i])
+            } else {
+                (second[i], first[i])
+            };
+            aabb[i] = low - reach;
+            aabb[i + 3] = high + reach;
+        }
+        Some(aabb)
+    } else if let Some(duct) = &segment.duct {
+        let mid = [
+            (first[0] + second[0]) * 0.5,
+            (first[1] + second[1]) * 0.5,
+            (first[2] + second[2]) * 0.5,
+        ];
+        let off = [duct.offset_mm[0], 0.0, duct.offset_mm[1]];
+        let rot = duct.world_rotation;
+        let centre = [
+            mid[0] + rot[0][0] * off[0] + rot[0][1] * off[1] + rot[0][2] * off[2],
+            mid[1] + rot[1][0] * off[0] + rot[1][1] * off[1] + rot[1][2] * off[2],
+            mid[2] + rot[2][0] * off[0] + rot[2][1] * off[1] + rot[2][2] * off[2],
+        ];
+        let half = [
+            spec.diameter_mm.abs() * 0.5,
+            length * 0.5,
+            duct.section2_mm.abs() * 0.5,
+        ];
+        let mut aabb = [0.0; 6];
+        for i in 0..3 {
+            let reach = rot[i][0].abs() * half[0]
+                + rot[i][1].abs() * half[1]
+                + rot[i][2].abs() * half[2];
+            aabb[i] = centre[i] - reach;
+            aabb[i + 3] = centre[i] + reach;
+        }
+        Some(aabb)
+    } else {
+        None
+    }
+}
+
+/// `MPBXBR` segment conjunctions (`docs/evidence/2026-11-04-spamap-branch-walk.md`,
+/// `spamap.branch.tube_condition`):
+/// member `Tube` requires tube-component ∧ both ends ∧ distance² ≥ 1 mm² ∧
+/// connected ∧ spec; owner `Head` requires both ends ∧ connected ∧
+/// distance² ≥ 1 mm² ∧ spec.
+pub fn segment_holds_by_the_conjunction(
+    facts: &super::branch::SegmentFacts,
+) -> Option<Result<(), super::branch::SegmentFailure>> {
+    if facts.kind == super::branch::EntryKind::Tube && !facts.tube_component {
+        return Some(Err(super::branch::SegmentFailure::NotTubeComponent));
+    }
+    let Some(ends) = facts.ends_mm else {
+        return Some(Err(super::branch::SegmentFailure::EndMissing));
+    };
+    let delta = [ends[1][0] - ends[0][0], ends[1][1] - ends[0][1], ends[1][2] - ends[0][2]];
+    let distance2 = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+    match facts.kind {
+        super::branch::EntryKind::Tube => {
+            if distance2 < 1.0 {
+                return Some(Err(super::branch::SegmentFailure::TooShort { distance2_mm2: distance2 }));
+            }
+            if !facts.connected {
+                return Some(Err(super::branch::SegmentFailure::NotConnected));
+            }
+            if !facts.has_spec {
+                return Some(Err(super::branch::SegmentFailure::NoSpec));
+            }
+        }
+        super::branch::EntryKind::Head => {
+            if !facts.connected {
+                return Some(Err(super::branch::SegmentFailure::NotConnected));
+            }
+            if distance2 < 1.0 {
+                return Some(Err(super::branch::SegmentFailure::TooShort { distance2_mm2: distance2 }));
+            }
+            if !facts.has_spec {
+                return Some(Err(super::branch::SegmentFailure::NoSpec));
+            }
+        }
+        super::branch::EntryKind::Member => return None,
+    }
+    Some(Ok(()))
+}
+
+/// `maplib/MAPINS` + `mapboxlib/MBXGO` (`docs/evidence/2026-11-04-spamap-branch-member.md`,
+/// `spamap.branch.flags`): cleared to 0 when the owner chain does not enable
+/// flags; otherwise 0 for an `MBXPOI` point box, the catalogue `OBST` +
+/// insulation bits for a member box, and `TubeSpec::flags` for a `Tube` /
+/// `Head` segment.
+pub fn flags_by_the_three_bits(inputs: &super::branch::FlagInputs) -> Option<u32> {
+    if !inputs.enabled {
+        return Some(0);
+    }
+    match inputs.kind {
+        super::branch::EntryKind::Member => {
+            if inputs.member_point_box {
+                Some(0)
+            } else {
+                inputs.member_raw_flags
+            }
+        }
+        super::branch::EntryKind::Tube | super::branch::EntryKind::Head => {
+            inputs.spec.map(|spec| spec.flags)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -889,5 +1389,85 @@ mod tests {
             .with(OWNER, db1_hash("BRAN"), None, &[])
             .with(ELEMENT, db1_hash("ELBO"), Some(OWNER), &[]);
         assert_eq!(flags(&in_a_branch, 0), None);
+    }
+
+    /// An empty catalogue, shared: `coverage_with_branches` reads it only for a
+    /// Branch_Owner's tree, and opening a schema pack per case is what the
+    /// codec's own property tests had to hoist.
+    fn empty_source() -> &'static crate::spatial::branch::catalogue::CatalogueSource {
+        static SOURCE: OnceLock<crate::spatial::branch::catalogue::CatalogueSource> = OnceLock::new();
+        SOURCE.get_or_init(|| {
+            let schema = crate::schema::SchemaPack::open_version(crate::schema::bundled_schema_root(), "e3d31")
+                .expect("the shipped schema pack opens");
+            crate::spatial::branch::catalogue::CatalogueSource::new(&schema).expect("an empty source opens")
+        })
+    }
+
+    /// Requirement 3.7's two halves and requirement 4.5: the branch-aware rule
+    /// answers a non-owner exactly as `spamap.coverage` does, leaves a
+    /// Branch_Owner unsaid while `spamap.branch.tube_condition` is pending, and
+    /// never turns a member of a Branch_Owner into an owner.
+    #[test]
+    fn the_branch_aware_coverage_answers_only_the_owners() {
+        let rules = crate::core_rules::RuleSet::confirmed();
+        let composer = crate::spatial::aabb::ChainComposer::new(rules);
+        let branch = crate::spatial::branch::codec::BranchCodec::new(rules, empty_source(), &composer);
+
+        // A plain element: the phase-3 word, unchanged.
+        let tree = Tree::default().with(ELEMENT, db1_hash("BOX"), None, &[]);
+        assert_eq!(coverage_with_branches(ELEMENT, &tree, &branch).unwrap(), Some(true));
+        assert_eq!(coverage_with_branches(ELEMENT, &tree, &branch).unwrap(), coverage_by_imap(ELEMENT, &tree).unwrap());
+
+        // A member of a Branch_Owner is recorded by its owner's tree, which is
+        // the phase-3 rule's answer too, not the branch rule's.
+        let member = RefNo { word0: 24_384, word1: 3 };
+        let in_a_tree =
+            Tree::default().with(OWNER, db1_hash("BRAN"), None, &[]).with(member, db1_hash("ELBO"), Some(OWNER), &[]);
+        assert_eq!(coverage_with_branches(member, &in_a_tree, &branch).unwrap(), Some(true));
+
+        // The owner itself: unsaid by `spamap.coverage`, and unsaid by the
+        // branch rule until the condition that decides the head is confirmed.
+        assert_eq!(coverage_by_imap(OWNER, &in_a_tree).unwrap(), None);
+        assert_eq!(coverage_with_branches(OWNER, &in_a_tree, &branch).unwrap(), None);
+
+        // An element no state holds: the same third value.
+        assert_eq!(coverage_with_branches(ELEMENT, &Tree::default(), &branch).unwrap(), None);
+    }
+
+    /// The reason a Branch_Owner's answer is `None` is the pending condition,
+    /// not a missing input: Codec_Check counts the two differently.
+    #[test]
+    fn a_pending_condition_is_what_leaves_an_owner_unsaid() {
+        let mut pick = crate::spatial::candidates::pick();
+        pick.branch_tube_condition = None;
+        let pending_rules = crate::core_rules::RuleSet::candidates_alone(&pick);
+        let composer = crate::spatial::aabb::ChainComposer::new(crate::core_rules::RuleSet::confirmed());
+        let branch = crate::spatial::branch::codec::BranchCodec::new(&pending_rules, empty_source(), &composer);
+        let world = RefNo { word0: 24_384, word1: 99 };
+        let tree = Tree::default()
+            .with(world, db1_hash("WORL"), None, &[])
+            .with(OWNER, db1_hash("BRAN"), Some(world), &[]);
+        match branch_owner_coverage(OWNER, &tree, &branch).expect("no codec error") {
+            BranchCoverage::Waiting(ids) => {
+                assert!(ids.contains(&RuleId::SpamapBranchTubeCondition), "{ids:?}");
+                let mut sorted = ids.clone();
+                sorted.sort();
+                assert_eq!(ids, sorted, "pending rules in RuleId order");
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // Under the confirmed rules, an empty BRAN without HPOS / TPOS does not
+        // hold a head tube (`Gives(false)`).
+        let confirmed = crate::core_rules::RuleSet::confirmed();
+        let confirmed_branch = crate::spatial::branch::codec::BranchCodec::new(confirmed, empty_source(), &composer);
+        assert_eq!(
+            branch_owner_coverage(OWNER, &tree, &confirmed_branch).expect("no codec error"),
+            BranchCoverage::Gives(false)
+        );
+        assert_eq!(
+            coverage_with_branches(OWNER, &tree, &confirmed_branch).unwrap(),
+            Some(false)
+        );
     }
 }

@@ -320,6 +320,72 @@ fn boxes() -> impl Strategy<Value = WorldAabb> {
     })
 }
 
+/// Boxes built to land on the four edges `encode_box` must agree on: a min
+/// near or past what a word or Key0 holds on some axis, a tied shortest axis,
+/// and a shortest axis of extent 0.
+fn edge_boxes() -> impl Strategy<Value = WorldAabb> {
+    let mins = prop::array::uniform3((-4_000_000i64..=4_000_000).prop_map(twentieths));
+    let extents = prop_oneof![
+        // 最短轴并列：三个相等，或两个并列最短。
+        2 => ((0i64..=4_000_000).prop_map(twentieths), prop::sample::select(vec![0u8, 1, 2])).prop_map(
+            |(extent, which)| match which {
+                0 => [extent, extent, extent],
+                1 => [extent, extent, extent + 1.0],
+                _ => [extent + 1.0, extent, extent],
+            }
+        ),
+        // 最短轴 extent 为 0。
+        2 => (prop::array::uniform2(extent_mm()), 0usize..3).prop_map(|(pair, flat)| {
+            let mut extents = [pair[0], pair[1], pair[0]];
+            extents[flat] = 0.0;
+            extents
+        }),
+        1 => prop::array::uniform3(extent_mm()),
+    ];
+    // 某个 min 移到边界附近或越界。
+    let edge = (prop::option::weighted(0.5, 0usize..3), edge_mm());
+    (mins, extents, edge).prop_map(|(mut min, extent, (axis, at))| {
+        if let Some(axis) = axis {
+            min[axis] = at;
+        }
+        let max = [min[0] + extent[0], min[1] + extent[1], min[2] + extent[2]];
+        WorldAabb::new(min, max).expect("finite, and min at or below max")
+    })
+}
+
+/// The four edges `edge_boxes` claims to reach, each really drawn: a tied
+/// shortest axis, a shortest axis of extent 0, a coordinate within 2 mm of
+/// where a signed word stops holding one, and a coordinate past it.
+#[test]
+fn edge_boxes_draws_every_edge_it_claims() {
+    use std::cell::RefCell;
+
+    use proptest::test_runner::{Config, TestRunner};
+
+    let seen = RefCell::new([false; 4]);
+    let mut runner = TestRunner::new(Config { cases: 256, ..Config::default() });
+    runner
+        .run(&edge_boxes(), |aabb| {
+            let mut tenths: Vec<f64> = aabb.min_mm().to_vec();
+            tenths.extend(aabb.max_mm());
+            let tenths: Vec<i64> = tenths.into_iter().map(|mm| (mm * 10.0).round() as i64).collect();
+            let extents: [i64; 3] = [tenths[3] - tenths[0], tenths[4] - tenths[1], tenths[5] - tenths[2]];
+            let least = *extents.iter().min().expect("three extents");
+            let mut seen = seen.borrow_mut();
+            seen[0] |= extents.iter().filter(|&&extent| extent == least).count() > 1;
+            seen[1] |= extents.contains(&0);
+            seen[2] |= tenths.iter().any(|&tenth| (tenth - i64::from(i32::MAX)).abs() <= 20);
+            seen[3] |= tenths.iter().any(|&tenth| i32::try_from(tenth).is_err());
+            Ok(())
+        })
+        .expect("256 boxes");
+    let [tied, flat, near, past] = *seen.borrow();
+    assert!(tied, "no tied shortest axis in 256 boxes");
+    assert!(flat, "no flat shortest axis in 256 boxes");
+    assert!(near, "no coordinate near a word edge in 256 boxes");
+    assert!(past, "no coordinate past a word in 256 boxes");
+}
+
 /// A coordinate a rule puts out of reach: its axis, its value in 0.1 mm, and
 /// the range the rule allows there.
 type OutOfReach = (Axis, i64, (i64, i64));
@@ -465,6 +531,121 @@ fn expected(pick: &Pick, element: &Element, aabb: &WorldAabb) -> Expected {
         .collect();
     entries.sort();
     Expected::Entries { entries, relied_on: seen.relied_on.into_iter().collect() }
+}
+
+// --- 第三期 Property 7: `encode_box` 与第三期编码一致 -----------------------------
+//
+// `encode_box` takes `k` and the flags from its caller, so the two paths are
+// made to meet on the same six coordinates: the entries rule below gives both
+// k = 0 and k = 1 the element's own box, and the flags rule gives every entry
+// one fixed word. Nothing else differs, so a box, a k and a rule set must give
+// one answer through either path.
+
+/// The flags every entry of these cases carries.
+const BOX_FLAGS: u32 = 2;
+
+/// k = 0 and k = 1 with the element's own box.
+fn both_k_same_box(_refno: RefNo, _state: &dyn SpatialState, aabb: [i64; 6]) -> Result<EntryBoxes, UndecodableAttr> {
+    Ok(EntryBoxes::Entries(vec![(0, aabb), (1, aabb)]))
+}
+
+fn fixed_flags(_refno: RefNo, _state: &dyn SpatialState, _k: u32) -> Result<Option<u32>, UndecodableAttr> {
+    Ok(Some(BOX_FLAGS))
+}
+
+static BOX_ENTRIES_K: Named<candidate::EntriesK> = Named { name: "both_k_same_box", function: both_k_same_box };
+static BOX_FLAGS_RULE: Named<candidate::Flags> = Named { name: "fixed_flags", function: fixed_flags };
+
+/// A pick over the six rules `encode_box` walks; `entries_k` and `flags` are
+/// candidates, so neither path leaves them pending.
+fn encoding_picks() -> impl Strategy<Value = Pick> {
+    (
+        prop::option::weighted(0.85, any_of(&ROUNDING)),
+        prop::option::weighted(0.85, any_of(&WORD_SIGN)),
+        prop::option::weighted(0.85, any_of(&SHORT_AXIS)),
+        prop::option::weighted(0.85, any_of(&ZERO_EXTENT)),
+        prop::option::weighted(0.85, any_of(&BUCKET)),
+        prop::option::weighted(0.85, any_of(&KEY0)),
+    )
+        .prop_map(|(rounding, word_sign, short_axis, zero_extent, bucket, key0)| Pick {
+            rounding,
+            word_sign,
+            short_axis,
+            zero_extent,
+            bucket,
+            key0,
+            entries_k: Some(&BOX_ENTRIES_K),
+            flags: Some(&BOX_FLAGS_RULE),
+        })
+}
+
+proptest! {
+    // Feature: write-path-phase-4-branch-spamap, 第三期 Property 7:
+    // `encode_box` 与第三期编码一致
+    #[test]
+    fn encode_box_gives_the_entry_third_phase_encode_gives(
+        pick in encoding_picks(),
+        element in elements(),
+        aabb in boxes(),
+        k in 0u32..=1,
+    ) {
+        let rules = pick.rule_set();
+        let codec = SpamapCodec::new(&rules);
+        let by_box = codec.encode_box(element.refno, k, &aabb, BOX_FLAGS);
+        let by_encode = codec.encode(element.refno, &element, &aabb);
+        match (by_box, by_encode) {
+            (
+                Err(CodecError::OutOfRange { refno, axis, value_mm, range }),
+                Err(CodecError::OutOfRange { refno: other, axis: other_axis, value_mm: other_mm, range: other_range }),
+            ) => {
+                prop_assert_eq!(refno, element.refno);
+                prop_assert_eq!(other, element.refno);
+                prop_assert_eq!(axis, other_axis);
+                prop_assert_eq!(value_mm, other_mm);
+                prop_assert_eq!(range, other_range);
+            }
+            (Ok(Err(pending)), Ok(Encoded::NeedsUnconfirmed(named))) => {
+                prop_assert_eq!(pending, named);
+            }
+            (Ok(Ok(entry)), Ok(Encoded::Entries { entries, .. })) => {
+                prop_assert_eq!(entry.k(), k, "the key's fourth word is the k given");
+                prop_assert_eq!(entry.flags(), BOX_FLAGS, "the seventh value word is the flags given");
+                prop_assert_eq!(entry.refno(), element.refno);
+                let same: Vec<SpamapEntry> = entries.into_iter().filter(|made| made.k() == k).collect();
+                prop_assert_eq!(same.len(), 1, "encode gives one entry per k");
+                prop_assert_eq!(entry, same[0]);
+            }
+            (by_box, by_encode) => prop_assert!(false, "expected one answer, got {by_box:?} and {by_encode:?}"),
+        }
+    }
+}
+
+proptest! {
+    // Feature: write-path-phase-4-branch-spamap, 第三期 Property 7:
+    // `encode_box` 与第三期编码一致（各轴边界附近与越界、最短轴并列、最短轴
+    // extent 为 0 的框）
+    #[test]
+    fn encode_box_agrees_on_every_edge(
+        pick in encoding_picks(),
+        element in elements(),
+        aabb in edge_boxes(),
+        k in 0u32..=1,
+    ) {
+        let rules = pick.rule_set();
+        let codec = SpamapCodec::new(&rules);
+        match (codec.encode_box(element.refno, k, &aabb, BOX_FLAGS), codec.encode(element.refno, &element, &aabb)) {
+            (Err(CodecError::OutOfRange { axis, .. }), Err(CodecError::OutOfRange { axis: other, .. })) => {
+                prop_assert_eq!(axis, other);
+            }
+            (Ok(Err(pending)), Ok(Encoded::NeedsUnconfirmed(named))) => prop_assert_eq!(pending, named),
+            (Ok(Ok(entry)), Ok(Encoded::Entries { entries, .. })) => {
+                let same: Vec<SpamapEntry> = entries.into_iter().filter(|made| made.k() == k).collect();
+                prop_assert_eq!(same.len(), 1);
+                prop_assert_eq!(entry, same[0]);
+            }
+            (by_box, by_encode) => prop_assert!(false, "expected one answer, got {by_box:?} and {by_encode:?}"),
+        }
+    }
 }
 
 proptest! {

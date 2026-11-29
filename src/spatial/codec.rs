@@ -15,6 +15,11 @@
 //! entries and their k (`spamap.entries_k`); Spatial_Flags (`spamap.flags`).
 //! Every entry's Key0 comes from its own six coordinates.
 //!
+//! [`SpamapCodec::encode_box`] is the same six coordinate steps for one entry
+//! whose k and flags its caller already knows, which is what a branch tree
+//! needs (`.kiro/specs/write-path-phase-4-branch-spamap`, requirement 3.5):
+//! the entries and flags rules are not consulted there.
+//!
 //! The codec does not look at Spatial_Policy and does not decide what a
 //! pending rule means for a batch; its caller does.
 
@@ -70,21 +75,55 @@ impl<'r> SpamapCodec<'r> {
         Self { rules }
     }
 
+    /// One entry of `refno` — entry `k`, its box in millimetres, its flags —
+    /// through the same six steps `encode` walks (requirement 3.5): rounding,
+    /// word sign, short axis, a flat short axis, the bucket, Key0. The entries
+    /// rule and the flags rule are the caller's, so neither is consulted here.
+    ///
+    /// `Ok(Err(rules))` names the pending rules the box needs, in [`RuleId`]
+    /// order; `Err` is a coordinate no rule can hold.
+    pub fn encode_box(
+        &self,
+        refno: RefNo,
+        k: u32,
+        aabb: &WorldAabb,
+        flags: u32,
+    ) -> Result<Result<SpamapEntry, Vec<RuleId>>, CodecError> {
+        let mut walk = Walk::default();
+        let rounded = self.rounded(aabb, &mut walk);
+        let word_sign = walk.take(RuleId::SpamapWordSign, &self.rules.word_sign);
+        if let (Some(words), Some(sign)) = (rounded, word_sign) {
+            check_range(refno, &words, sign)?;
+        }
+        // Walked even when the box is unknown, so the pending list is the same
+        // one `encode` would name for this box.
+        let key0 = self.key0_of_box(rounded, &mut walk).map_err(|overflow| out_of_range(refno, overflow))?;
+        // A rule the walk met and could not answer withholds the entry, as it
+        // does in `encode`: the bucket rule is consulted for a flat box too,
+        // even when the zero-extent rule already named the bucket.
+        if !walk.pending.is_empty() {
+            return Ok(Err(Walk::sorted(walk.pending)));
+        }
+        match (rounded, word_sign, key0) {
+            (Some(words), Some(sign), Some(key0)) => {
+                let mut value = [0u32; 7];
+                for (slot, coordinate) in value.iter_mut().zip(words) {
+                    *slot = (sign.encode)(coordinate).expect("the range was checked");
+                }
+                value[6] = flags;
+                Ok(Ok(SpamapEntry { key: [key0, refno.word0, refno.word1, k], value }))
+            }
+            _ => Ok(Err(Walk::sorted(walk.pending))),
+        }
+    }
+
     /// The entries of `refno`, whose World_AABB is `aabb`, as `state` has the
     /// element.
     pub fn encode(&self, refno: RefNo, state: &dyn SpatialState, aabb: &WorldAabb) -> Result<Encoded, CodecError> {
         let rules = self.rules;
         let mut walk = Walk::default();
 
-        let rounded = walk.take(RuleId::SpamapRounding, &rules.rounding).map(|round| {
-            let mut words = [0i64; 6];
-            for axis in Axis::ALL {
-                let (min, max) = round(aabb.min_mm()[axis as usize], aabb.max_mm()[axis as usize]);
-                words[axis as usize] = min;
-                words[axis as usize + 3] = max;
-            }
-            words
-        });
+        let rounded = self.rounded(aabb, &mut walk);
         let word_sign = walk.take(RuleId::SpamapWordSign, &rules.word_sign);
         if let (Some(words), Some(sign)) = (rounded, word_sign) {
             check_range(refno, &words, sign)?;
@@ -149,15 +188,7 @@ impl<'r> SpamapCodec<'r> {
     /// count does not fail on another rule.
     pub fn entries_of(&self, refno: RefNo, state: &dyn SpatialState, aabb: &WorldAabb) -> Result<EntriesOf, CodecError> {
         let mut walk = Walk::default();
-        let rounded = walk.take(RuleId::SpamapRounding, &self.rules.rounding).map(|round| {
-            let mut words = [0i64; 6];
-            for axis in Axis::ALL {
-                let (min, max) = round(aabb.min_mm()[axis as usize], aabb.max_mm()[axis as usize]);
-                words[axis as usize] = min;
-                words[axis as usize + 3] = max;
-            }
-            words
-        });
+        let rounded = self.rounded(aabb, &mut walk);
         let entries = walk.take(RuleId::SpamapEntriesK, &self.rules.entries_k);
         let (Some(words), Some(entries)) = (rounded, entries) else {
             return Ok(EntriesOf::NeedsUnconfirmed(Walk::sorted(walk.pending)));
@@ -196,6 +227,19 @@ impl<'r> SpamapCodec<'r> {
             return Err(Walk::sorted(walk.pending));
         }
         Ok(key0.ok().flatten())
+    }
+
+    /// The box in 0.1 mm, noting the rounding rule: `None` while it is pending.
+    fn rounded(&self, aabb: &WorldAabb, walk: &mut Walk) -> Option<[i64; 6]> {
+        walk.take(RuleId::SpamapRounding, &self.rules.rounding).map(|round| {
+            let mut words = [0i64; 6];
+            for axis in Axis::ALL {
+                let (min, max) = round(aabb.min_mm()[axis as usize], aabb.max_mm()[axis as usize]);
+                words[axis as usize] = min;
+                words[axis as usize + 3] = max;
+            }
+            words
+        })
     }
 
     /// Key0 of a box in 0.1 mm, noting the rules on the way: `Ok(None)` when
@@ -421,6 +465,54 @@ mod tests {
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
                 .collect())
+        );
+    }
+
+    #[test]
+    fn encode_box_takes_k_and_flags_from_its_caller() {
+        let (_, aabb) = box_26484();
+        let codec = SpamapCodec::new(RuleSet::confirmed());
+        for k in [0u32, 1] {
+            let entry = codec.encode_box(BOX_26484, k, &aabb, 6).unwrap().expect("every rule is confirmed");
+            assert_eq!(
+                entry,
+                SpamapEntry {
+                    key: [300_008_495, 24_384, 26_484, k],
+                    value: [8_495, 18_000, 27_500, 11_505, 22_000, 32_500, 6]
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn encode_box_names_the_pending_rules_it_meets() {
+        let (_, aabb) = box_26484();
+        let alone = RuleSet::candidates_alone(&CandidatePick::default());
+        assert_eq!(
+            SpamapCodec::new(&alone).encode_box(BOX_26484, 1, &aabb, 2).unwrap(),
+            Err(vec![
+                RuleId::SpamapWordSign,
+                RuleId::SpamapRounding,
+                RuleId::SpamapShortAxis,
+                RuleId::SpamapBucket,
+                RuleId::SpamapKey0,
+            ]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()),
+            "the entries rule and the flags rule are the caller's, so neither is named"
+        );
+    }
+
+    #[test]
+    fn encode_box_refuses_a_coordinate_beyond_the_words() {
+        let (_, _) = box_26484();
+        let far = WorldAabb::new([849.5, 1800.0, 2750.0], [1150.5, 2200.0, 300_000_000.0]).unwrap();
+        let codec = SpamapCodec::new(RuleSet::confirmed());
+        assert!(
+            matches!(codec.encode_box(BOX_26484, 0, &far, 2), Err(CodecError::OutOfRange { axis: Axis::Z, .. })),
+            "past what a signed word holds"
         );
     }
 }
