@@ -329,7 +329,7 @@ MPBXBR n = 84–90（指令见复现命令）：
 
 ### `spamap.branch.hngt_variants`
 
-- 状态：源码已读完。五个 HNGT noun（BRAN、HANG、LUG、SUPC、TRUNNI）的头 / 尾属性 hash 全部相同（不分 noun）；唯一按 noun 分支之处是成员管子规格（LSTU / LSRO）与头管规格（HSTU / HSRO）的属性名选择；最终坐实 / 未坐实待 6.7 Corpus 核对回填（需求 1 第 13 条）。LUG、SUPC、TRUNNI 在四库普查样本（第三期 `2026-10-03-spamap-census.md`）中无 BRAN 之外的分支 owner 记录，Corpus 实例数待 6.7 统计，本节先以 E3D_IDB 坐实。
+- 状态：坐实（`mapboxlib/MPBXBR` @ `0x102FC293` `pseudocode.n` = 67–77、152–177、235–266，`nounlib/HTCOMP` @ `0x53A8D58`；Corpus 最新会话 `head` 1 532 / 1 532〔BRAN 1 385、HANG 147〕、会话 640 559 / 559，0 反例；LUG / SUPC / TRUNNI 实例数为 0，按需求 1 第 7 条以 E3D_IDB 坐实）。五个 HNGT noun（BRAN、HANG、LUG、SUPC、TRUNNI）的头 / 尾属性 hash 全部相同（不分 noun）；唯一按 noun 分支之处是成员管子规格（LSTU / LSRO）与头管规格（HSTU / HSRO）的属性名选择。
 - 例程：`sub_102FC293`（`mapboxlib/MPBXBR`）@ `0x102FC293`；`nounlib/HTCOMP`（`sub_53A8D58`）@ `0x53A8D58`（已在本文 2.2 轮核对，24 = 24）。行号为本轮 `pseudo.ps1` 的 `pseudocode.n`；无新增引用地址（`MPBXBR`、`HTCOMP` 均已在 2.1 / 2.2 轮核过 xref），本节只新读 `pseudocode.n` = 152–177、254–266 两处按 noun 分支的行与 schema 对照，不新增 `check_xrefs.ps1` 条目。
 
 **五 noun 的入口判定与头 / 尾属性相同**：walk 节第 1 条已证 `MPBXBR` 只对 `noun == BRAN`（808220）或 `HTCOMP(noun)` 为真时才被调用；`HTCOMP` @ `0x53A8D58` n = 10 `ATNLOG(a1, &unk_5D677E8, …)` 读的是 noun 定义里的 HNGT（930590）布尔字，与具体是 HANG / LUG / SUPC / TRUNNI 哪一个无关——只要该 noun 的 HNGT 为真就通过同一入口。尾属性（TDIR 892424、TPOS 916805、TBOR 896744、LTAI 709869，walk 节第 2 条）与头属性（HDIR 892412、HBOR 896732、HPOS 916793、LHEA 554997，walk 节第 5 条）在 n = 67–77、235–242 读取，**没有按 `*a4`（owner noun）分支**——同一组 hash 对全部五个 noun 一致读取。

@@ -49,7 +49,7 @@ pub fn pick() -> CandidatePick {
         branch_connect: Some(connects_by_limpoks_quantities),
         branch_atta_break: Some(atta_breaks_by_its_spkbrk),
         branch_flags: Some(flags_by_the_three_bits),
-        branch_hngt_variants: Some(hngt_attributes_by_owner_noun),
+        branch_hngt_variants: Some(super::rules::hngt_attributes_by_owner_noun),
     }
 }
 
@@ -720,22 +720,9 @@ pub fn flags_by_the_three_bits(inputs: &super::branch::FlagInputs) -> Option<u32
     }
 }
 
-// --- spamap.branch.hngt_variants ----------------------------------------------------
+// --- spamap.branch.hngt_variants (confirmed in rules.rs) ---------------------------
 
-/// BRAN, TRUNNI and LUG read a member's spec from `LSTU` and the head's from
-/// `HSTU`; HANG and SUPC read `LSRO` and `HSRO`. Nothing else branches on the
-/// owner noun (`spamap.branch.hngt_variants`).
-pub fn hngt_attributes_by_owner_noun(noun: u32) -> Option<super::branch::BranchAttrs> {
-    let branch_like = ["BRAN", "TRUNNI", "LUG"];
-    let rod_like = ["HANG", "SUPC"];
-    if branch_like.iter().any(|name| db1_hash(name) == noun) {
-        Some(super::branch::BranchAttrs { member_spec: "LSTU", head_spec: "HSTU" })
-    } else if rod_like.iter().any(|name| db1_hash(name) == noun) {
-        Some(super::branch::BranchAttrs { member_spec: "LSRO", head_spec: "HSRO" })
-    } else {
-        None
-    }
-}
+pub use super::rules::hngt_attributes_by_owner_noun;
 
 #[cfg(test)]
 mod tests {

@@ -799,6 +799,22 @@ pub fn walk_tail_first_then_the_head(
     Ok(Some(super::branch::WalkPlan { order }))
 }
 
+/// BRAN, TRUNNI and LUG read a member's spec from `LSTU` and the head's from
+/// `HSTU`; HANG and SUPC read `LSRO` and `HSRO`. Nothing else branches on the
+/// owner noun (`docs/evidence/2026-11-04-spamap-branch-walk.md`,
+/// `spamap.branch.hngt_variants`).
+pub fn hngt_attributes_by_owner_noun(noun: u32) -> Option<super::branch::BranchAttrs> {
+    let branch_like = ["BRAN", "TRUNNI", "LUG"];
+    let rod_like = ["HANG", "SUPC"];
+    if branch_like.iter().any(|name| db1_hash(name) == noun) {
+        Some(super::branch::BranchAttrs { member_spec: "LSTU", head_spec: "HSTU" })
+    } else if rod_like.iter().any(|name| db1_hash(name) == noun) {
+        Some(super::branch::BranchAttrs { member_spec: "LSRO", head_spec: "HSRO" })
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

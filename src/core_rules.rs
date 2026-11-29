@@ -446,13 +446,7 @@ pub const RULES: &[Rule] = &[
         id: RuleId::SpamapBranchHngtVariants,
         name: "spamap.branch.hngt_variants",
         governs: "the head, tail and spec attributes of BRAN, HANG, LUG, SUPC and TRUNNI",
-        status: unconfirmed(
-            "the five HNGT nouns share their head and tail attribute hashes and differ only in the member and head spec \
-             attribute names, as the hngt_variants section reads it; LUG, SUPC and TRUNNI instances in the Corpus are \
-             not counted yet",
-            "every Branch_Owner whose noun is BRAN, HANG, LUG, SUPC or TRUNNI",
-            "docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.hngt_variants",
-        ),
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.hngt_variants"),
     },
     Rule {
         id: RuleId::SpamapBranchQueue,
@@ -1055,7 +1049,18 @@ pub enum BranchFlags {}
 
 /// `spamap.branch.hngt_variants`: the attributes of the five HNGT nouns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BranchHngtVariants {}
+pub enum BranchHngtVariants {
+    /// [`crate::spatial::rules::hngt_attributes_by_owner_noun`].
+    ByOwnerNoun,
+}
+
+impl Implementation<candidate::BranchHngtVariants> for BranchHngtVariants {
+    fn function(&self) -> candidate::BranchHngtVariants {
+        match self {
+            BranchHngtVariants::ByOwnerNoun => crate::spatial::rules::hngt_attributes_by_owner_noun,
+        }
+    }
+}
 
 /// `spamap.branch.queue`: which entry a queue-mode pass rewrites.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1082,7 +1087,6 @@ branch_candidate_impl!(BranchTubeCondition, candidate::BranchTubeCondition);
 branch_candidate_impl!(BranchConnect, candidate::BranchConnect);
 branch_candidate_impl!(BranchAttaBreak, candidate::BranchAttaBreak);
 branch_candidate_impl!(BranchFlags, candidate::BranchFlags);
-branch_candidate_impl!(BranchHngtVariants, candidate::BranchHngtVariants);
 
 /// `spamap.branch.recompute`: which change recomputes which entry kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1178,7 +1182,7 @@ const CONFIRMED: RuleSet = RuleSet {
     branch_connect: Slot::Pending,
     branch_atta_break: Slot::Pending,
     branch_flags: Slot::Pending,
-    branch_hngt_variants: Slot::Pending,
+    branch_hngt_variants: Slot::Confirmed(BranchHngtVariants::ByOwnerNoun),
     branch_queue: Slot::Pending,
     branch_recompute: Slot::Pending,
 };

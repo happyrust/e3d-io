@@ -259,7 +259,7 @@
   - 每次提交前跑 `tools/ida/check_evidence.ps1` 与 `cargo test --test core_rules_registry`
   - [x] 7.1 坐实 `spamap.branch.walk`
     - _Requirements: 1.8, 1.14_
-  - [ ] 7.2 坐实 `spamap.branch.hngt_variants`
+  - [x] 7.2 坐实 `spamap.branch.hngt_variants`
     - _Requirements: 1.7, 1.14_
   - [ ] 7.3 坐实 `spamap.branch.atta_break`
     - _Requirements: 1.5, 1.14_
