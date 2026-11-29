@@ -334,7 +334,7 @@
   - [x] 10.1 （需用户）在 Downstream_Crates 中搜 `MissingReason` 与 `RecomputeCause` 的穷尽 `match`
     - 结果记入 Spec_Ledger「下游检查」；搜到即停下，把清单交用户确认后再做 10.2
     - _Requirements: 10.3, 10.7_
-  - [ ] 10.2 扩展原因类型（`src/spatial/mod.rs`）
+  - [x] 10.2 扩展原因类型（`src/spatial/mod.rs`）
     - `MissingReason` 加 `NoCatalogue`、`CatalogueUnreachable { attr, value, cause }`、`MemberBoxNeeded`；`RecomputeCause` 加 `Branch { change, at, kinds }`；两者本期起标 `#[non_exhaustive]`
     - _Requirements: 5.10, 6.7, 6.8, 7.5_
   - [ ] 10.3 实现 `branch_recompute`（`src/write/spamap/plan.rs`）

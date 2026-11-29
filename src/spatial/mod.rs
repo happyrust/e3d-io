@@ -124,12 +124,25 @@ pub enum SpamapTableChange {
 }
 
 /// Why a recomputed element did not receive a usable AABB.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MissingReason {
     NoValue,
     Invalidated,
     Unconfirmed(Vec<&'static str>),
     MissingInput(&'static str),
+    NoCatalogue,
+    CatalogueUnreachable {
+        attr: &'static str,
+        value: RefNo,
+        cause: branch::CatalogueBreak,
+    },
+    Unevaluable {
+        at: RefNo,
+        attr: String,
+        text: String,
+    },
+    MemberBoxNeeded,
 }
 
 /// One element refused or skipped by spatial planning.
@@ -149,6 +162,7 @@ pub enum AabbSource {
 }
 
 /// Why an element was included in the recompute set.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecomputeCause {
     Inserted,
@@ -162,6 +176,11 @@ pub enum RecomputeCause {
     Imap3Member(RefNo),
     Deleted,
     AncestorDeleted(RefNo),
+    Branch {
+        change: crate::core_rules::BranchChange,
+        at: RefNo,
+        kinds: Vec<branch::EntryKind>,
+    },
 }
 
 /// Spatial result for one recomputed element.
