@@ -346,13 +346,13 @@
     - 合成 1–4 棵 Branch_Tree 与全部 `BranchChange` 种类，随机指定每行「触发 + 范围」/「不触发」/「未坐实」，对照按需求 5 第 6 条直译的参考实现
     - **Property 13: Recompute_Set ⑧ 模型**
     - **Validates: Requirements 5.6**
-  - [ ] 10.5 plan 的分支路径（`src/write/spamap/plan.rs`、`end_state.rs`、`mod.rs`）
+  - [x] 10.5 plan 的分支路径（`src/write/spamap/plan.rs`、`end_state.rs`、`mod.rs`）
     - 在 `geometric(noun)` 之前判 Branch_Element（`rules::records_its_members`）；只有至少一个 Branch_Element 进集时才调用 Branch_Codec、读目录
     - 未挂目录：树上进集元素记 `NoCatalogue`；已挂：`BranchCodec::encode_tree(end, owner, given)`（`RuleSet::confirmed()`），只取进集的 `(refno, kind)`：`Write` 进插入集，`Remove` 与该 k 的旧条目进删除集，`MissingInput` / `NeedsUnconfirmed` 转 `MissingAabb`
     - 编辑集按 `(refno, k)` 删旧插新，未进集的 k 原样保留；「要求」下拒整批并按 refno 升序列出全部此类元素与原因；「跳过」下删去该元素全部旧条目、不登记、列入 `skipped`；「关闭」照旧立即返回、不读目录
     - `given` 只对 Branch_Member 的 Member_Entry 生效；Branch_Owner 上的给值列入 `unused_aabb`（注明「Branch_Owner 没有 k = 0 条目」）；被删 Branch_Element 走第三期 `Deleted` 路径；`RecordItemPatch` 按 `(refno, k)` 写 Key0 槽、删除的 k 写 `0x8000_0001`；dry run 经 `stage` 得出同一份报告
     - _Requirements: 5.8, 5.10, 6.2, 6.7, 6.8, 7.1, 7.2, 7.3, 7.4, 7.5, 7.6, 7.9, 7.11, 7.12_
-  - [ ] 10.6 合并、重铸与 `Moved` 下的分支树（`src/write/spamap/plan.rs`、`end_state.rs`）
+  - [x] 10.6 合并、重铸与 `Moved` 下的分支树（`src/write/spamap/plan.rs`、`end_state.rs`）
     - Merge_Commit 以 Merge_Latest 的 SPAMAP 表为起点，按 Merged_State 求 Branch_Tree 与相邻关系；重铸映射按新号编键；`Moved` 重 stage 时 ⑧ 与 Branch_Codec 随整个 stage 重算、`CatalogueSource` 与会话号不变；SPAMAP 差异不算撞车
     - _Requirements: 7.8_
   - [ ] 10.7 写分支树提交模型测试：`tests/write_stage11_branch_model.rs`

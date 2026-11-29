@@ -50,8 +50,9 @@ impl SpatialStage {
             None
         };
         let end = EndState::new(&previous, base.as_ref(), &elements);
-        let recompute_set = plan::recompute_set(&end);
-        let old = if recompute_set.is_empty() {
+        let mut recompute_set = plan::recompute_set(&end);
+        let branch_recompute = plan::branch_recompute(&end, &mut recompute_set);
+        let old = if recompute_set.is_empty() && branch_recompute.is_empty() {
             None
         } else {
             let mut view = crate::session::DbView::open_at(path, latest)?;
@@ -62,7 +63,14 @@ impl SpatialStage {
                 crate::index::SpamapRead::Table { table, .. } => Some(table.entries().to_vec()),
             }
         };
-        let plan = plan::plan(self, &end, &self.reminted, old.as_deref(), recompute_set)?;
+        let plan = plan::plan(
+            self,
+            &end,
+            &self.reminted,
+            old.as_deref(),
+            recompute_set,
+            branch_recompute,
+        )?;
         let text = crate::ReadOnlyEngine::open_at(path, latest)?.text_format();
         let patches = if matches!(
             crate::core_rules::RuleSet::confirmed().record_item,
@@ -77,6 +85,7 @@ impl SpatialStage {
             super::ElementWrite::Delete(_) => None,
         }).collect();
         for patch in patches {
+            let hash = crate::index::SPAMAP_NAME_HASH;
             let position = positions.get(&patch.refno).copied();
             let position = match position {
                 Some(position) => position,
@@ -91,6 +100,13 @@ impl SpatialStage {
                             path: path.to_path_buf(),
                             source: std::io::Error::other("missing record for SPAMAP patch"),
                         })?;
+                    let has_spamap = shared
+                        .borrow_mut()
+                        .template_for(draft.noun_hash)?
+                        .is_some_and(|t| t.attrs.iter().any(|a| a.hash == hash));
+                    if !has_spamap {
+                        continue;
+                    }
                     elements.push(super::ElementWrite::Update(draft));
                     positions.insert(patch.refno, elements.len() - 1);
                     elements.len() - 1
@@ -109,15 +125,9 @@ impl SpatialStage {
                         path: path.to_path_buf(),
                         source: std::io::Error::other("missing SPAMAP template"),
                     })?;
-            let hash = crate::index::SPAMAP_NAME_HASH;
-            let attr = template
-                .attrs
-                .iter()
-                .find(|a| a.hash == hash)
-                .ok_or_else(|| super::WriteError::Io {
-                    path: path.to_path_buf(),
-                    source: std::io::Error::other("missing SPAMAP descriptor"),
-                })?;
+            let Some(attr) = template.attrs.iter().find(|a| a.hash == hash) else {
+                continue;
+            };
             let mut slots = if attr.wide.location.word_offset() != 0 {
                 let at = attr.wide.location.word_offset() as usize;
                 let count = draft.implicit().get(at).copied().unwrap_or(0);

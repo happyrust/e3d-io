@@ -3,11 +3,15 @@ use crate::core_rules::{self, BranchChange, BranchRow, DescendantKind, RuleSet, 
 use crate::index::SpamapEntry;
 use crate::refno::RefNo;
 use crate::spatial::aabb::{AabbOutcome, BuiltInAabb, ChainComposer};
-use crate::spatial::branch::EntryKind;
+use crate::spatial::branch::codec::{
+    BranchCodec, BranchCodecError, BranchElementOutcome, BranchEncoded, BranchMissing,
+    KDisposition, MemberBoxSource,
+};
+use crate::spatial::branch::{BranchGeometryError, EntryKind};
 use crate::spatial::codec::{Encoded, SpamapCodec};
 use crate::spatial::{
     AabbSource, ElementSpatial, MissingAabb, MissingReason, RecomputeCause, SpatialError,
-    SpatialPolicy, SpatialReport, SpatialState,
+    SpatialPolicy, SpatialReport, SpatialState, WorldAabb,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -138,7 +142,6 @@ pub(crate) fn recompute_set(end: &EndState<'_, '_>) -> BTreeMap<RefNo, Vec<Recom
     collect_recompute_set(end)
 }
 
-#[allow(dead_code)]
 pub(crate) fn branch_recompute(
     end: &EndState<'_, '_>,
     base_set: &mut BTreeMap<RefNo, Vec<RecomputeCause>>,
@@ -596,7 +599,8 @@ pub(crate) fn plan(
     end: &EndState<'_, '_>,
     remint: &[(RefNo, RefNo)],
     previous_entries: Option<&[SpamapEntry]>,
-    set: BTreeMap<RefNo, Vec<RecomputeCause>>,
+    mut set: BTreeMap<RefNo, Vec<RecomputeCause>>,
+    branch_set: BTreeMap<RefNo, BTreeSet<EntryKind>>,
 ) -> Result<SpamapPlan, SpatialError> {
     let mut result = SpamapPlan {
         report: stage.report(),
@@ -605,9 +609,25 @@ pub(crate) fn plan(
     if stage.policy == SpatialPolicy::Off {
         return Ok(result);
     }
+    for &r in branch_set.keys() {
+        set.entry(r).or_default();
+    }
     let remint: HashMap<_, _> = remint.iter().copied().collect();
+    let remint_rev: HashMap<RefNo, RefNo> =
+        remint.iter().map(|(&given, &written)| (written, given)).collect();
     for &given in stage.given.keys() {
-        if !set.contains_key(remint.get(&given).unwrap_or(&given)) {
+        let written = *remint.get(&given).unwrap_or(&given);
+        let unused = if is_branch_owner(end, written) {
+            true
+        } else if end.owner(written).is_some_and(|o| is_branch_owner(end, o)) {
+            !branch_set
+                .get(&written)
+                .is_some_and(|kinds| kinds.contains(&EntryKind::Member))
+                || end.blocking_ancestor(written).is_some()
+        } else {
+            !set.contains_key(&written)
+        };
+        if unused {
             result.report.unused_aabb.push(given);
         }
     }
@@ -619,11 +639,120 @@ pub(crate) fn plan(
     for entry in previous_entries.unwrap_or_default() {
         old_by_refno.entry(entry.refno()).or_default().push(*entry);
     }
+
+    // Group surviving, unblocked `Branch_Element`s in `branch_set` by their
+    // `Branch_Owner` so each touched `Branch_Tree` is encoded at most once.
+    let mut surviving_branch_target: BTreeMap<RefNo, (RefNo, BTreeSet<EntryKind>)> =
+        BTreeMap::new();
+    let mut trees_to_encode: BTreeMap<RefNo, BTreeMap<RefNo, BTreeSet<EntryKind>>> =
+        BTreeMap::new();
+    for (&r, kinds) in &branch_set {
+        if end.noun(r).is_none() || end.blocking_ancestor(r).is_some() {
+            continue;
+        }
+        let branch_owner = if is_branch_owner(end, r) {
+            Some(r)
+        } else {
+            end.owner(r).filter(|&o| is_branch_owner(end, o))
+        };
+        if let Some(owner) = branch_owner {
+            surviving_branch_target.insert(r, (owner, kinds.clone()));
+            trees_to_encode
+                .entry(owner)
+                .or_default()
+                .insert(r, kinds.clone());
+        }
+    }
+
+    let mut encoded_trees: BTreeMap<RefNo, BranchEncoded> = BTreeMap::new();
+    let mut tree_level_missing: BTreeMap<RefNo, MissingReason> = BTreeMap::new();
+    if !trees_to_encode.is_empty() {
+        if let Some(catalogue) = stage.catalogue.as_deref() {
+            let branch_codec = BranchCodec::new(RuleSet::confirmed(), catalogue, &composer);
+            let dummy_box =
+                WorldAabb::from_mm([0.0, 0.0, 0.0, 0.0, 0.0, 0.0]).expect("zero point box");
+            for (&owner, tree_targets) in &trees_to_encode {
+                let given_fn = |member: RefNo| -> Option<WorldAabb> {
+                    if is_branch_owner(end, member) {
+                        return None;
+                    }
+                    let member_k0_in_set = tree_targets
+                        .get(&member)
+                        .is_some_and(|k| k.contains(&EntryKind::Member));
+                    if !member_k0_in_set {
+                        // `member`'s k = 0 is not in `Recompute_Set` (its existing
+                        // disk k = 0 entry will be retained verbatim). Supply its
+                        // existing disk box or a placeholder so `encode_tree` can
+                        // still produce its k = 1 `Tube_Entry` without falsely
+                        // failing with `MemberBoxNeeded`.
+                        if let Some(old_entries) = old_by_refno.get(&member) {
+                            if let Some(k0) = old_entries.iter().find(|e| e.k() == 0) {
+                                if let Ok(words) = codec.decode_words(&k0.aabb_words()) {
+                                    let mm = words.map(|w| w as f64 / 10.0);
+                                    if let Ok(aabb) =
+                                        WorldAabb::new([mm[0], mm[1], mm[2]], [mm[3], mm[4], mm[5]])
+                                    {
+                                        return Some(aabb);
+                                    }
+                                }
+                            }
+                        }
+                        return Some(dummy_box);
+                    }
+                    if end.given_invalidated(member) {
+                        return None;
+                    }
+                    let given_key = remint_rev.get(&member).copied().unwrap_or(member);
+                    stage.given.get(&given_key).copied()
+                };
+                match branch_codec.encode_tree(end, owner, &given_fn) {
+                    Ok(encoded) => {
+                        encoded_trees.insert(owner, encoded);
+                    }
+                    Err(BranchCodecError::Codec(err)) => return Err(codec_error(err)),
+                    Err(BranchCodecError::Geometry(BranchGeometryError::Undecodable(e))) => {
+                        return Err(spatial_attr(e))
+                    }
+                    Err(BranchCodecError::Geometry(BranchGeometryError::Catalogue(u))) => {
+                        tree_level_missing.insert(
+                            owner,
+                            MissingReason::CatalogueUnreachable {
+                                attr: u.attr,
+                                value: u.value,
+                                cause: u.cause,
+                            },
+                        );
+                    }
+                    Err(BranchCodecError::Geometry(BranchGeometryError::Unevaluable {
+                        at,
+                        attr,
+                        text,
+                    })) => {
+                        tree_level_missing
+                            .insert(owner, MissingReason::Unevaluable { at, attr, text });
+                    }
+                    Err(BranchCodecError::Geometry(BranchGeometryError::NeedsUnconfirmed(
+                        rules,
+                    ))) => {
+                        tree_level_missing.insert(
+                            owner,
+                            MissingReason::Unconfirmed(rules.iter().map(|id| id.name()).collect()),
+                        );
+                    }
+                    Err(BranchCodecError::Geometry(_)) => {
+                        tree_level_missing.insert(
+                            owner,
+                            MissingReason::MissingInput("branch tree cannot be walked"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     let mut missing = Vec::new();
     for (r, causes) in set {
-        let given_as = remint
-            .iter()
-            .find_map(|(&given, &written)| (written == r).then_some(given));
+        let given_as = remint_rev.get(&r).copied();
         let given = stage.given.get(&given_as.unwrap_or(r));
         let old = old_by_refno.remove(&r).unwrap_or_default();
         let mut target = Vec::new();
@@ -631,11 +760,102 @@ pub(crate) fn plan(
         let mut reasons = Vec::new();
         let exists = end.noun(r).is_some();
         let blocker = exists.then(|| end.blocking_ancestor(r)).flatten();
+        let mut is_surviving_branch = false;
+
         if let Some(ancestor) = blocker {
             if end.base.is_some_and(|base| {
                 base.noun(ancestor).is_some() && end.previous.noun(ancestor).is_none()
             }) {
                 result.report.unreachable.push((r, ancestor));
+            }
+        } else if let Some((owner, kinds)) = surviving_branch_target.get(&r) {
+            is_surviving_branch = true;
+            if stage.catalogue.is_none() {
+                reasons.push(MissingReason::NoCatalogue);
+            } else if let Some(reason) = tree_level_missing.get(owner) {
+                reasons.push(reason.clone());
+            } else if let Some(encoded) = encoded_trees.get(owner) {
+                match encoded.elements.get(&r) {
+                    Some(BranchElementOutcome::Entries {
+                        by_k, member_box, ..
+                    }) => {
+                        // Retain any `old` entry whose `k` is not in `kinds`.
+                        for existing in &old {
+                            let k_recomputed = match existing.k() {
+                                0 => kinds.contains(&EntryKind::Member),
+                                1 => {
+                                    kinds.contains(&EntryKind::Tube)
+                                        || kinds.contains(&EntryKind::Head)
+                                }
+                                _ => false,
+                            };
+                            if !k_recomputed {
+                                target.push(*existing);
+                            }
+                        }
+                        if kinds.contains(&EntryKind::Member) {
+                            if let Some(KDisposition::Write(entry)) = by_k.get(&0) {
+                                target.push(*entry);
+                            }
+                        }
+                        if kinds.contains(&EntryKind::Tube) || kinds.contains(&EntryKind::Head) {
+                            if let Some(KDisposition::Write(entry)) = by_k.get(&1) {
+                                target.push(*entry);
+                            }
+                        }
+                        target.sort_unstable();
+                        source = if is_branch_owner(end, r) {
+                            if target.is_empty() {
+                                AabbSource::None
+                            } else {
+                                AabbSource::BuiltIn
+                            }
+                        } else if kinds.contains(&EntryKind::Member) {
+                            match member_box {
+                                Some(MemberBoxSource::Given) => AabbSource::Given,
+                                Some(_) => AabbSource::BuiltIn,
+                                None => AabbSource::None,
+                            }
+                        } else if target.iter().any(|e| e.k() == 1) {
+                            AabbSource::BuiltIn
+                        } else {
+                            AabbSource::None
+                        };
+                    }
+                    Some(BranchElementOutcome::NeedsUnconfirmed(rules)) => {
+                        reasons.push(MissingReason::Unconfirmed(
+                            rules.iter().map(|id| id.name()).collect(),
+                        ));
+                    }
+                    Some(BranchElementOutcome::MissingInput(bm)) => match bm {
+                        BranchMissing::NoCatalogue => reasons.push(MissingReason::NoCatalogue),
+                        BranchMissing::Catalogue(u) => {
+                            reasons.push(MissingReason::CatalogueUnreachable {
+                                attr: u.attr,
+                                value: u.value,
+                                cause: u.cause.clone(),
+                            });
+                        }
+                        BranchMissing::MemberBoxNeeded => {
+                            if given.is_some() && end.given_invalidated(r) {
+                                reasons.push(MissingReason::Invalidated);
+                            }
+                            reasons.push(MissingReason::MemberBoxNeeded);
+                        }
+                        BranchMissing::Unreadable(text) => {
+                            reasons.push(MissingReason::Unevaluable {
+                                at: r,
+                                attr: String::new(),
+                                text: text.clone(),
+                            });
+                        }
+                    },
+                    None => {
+                        reasons.push(MissingReason::MissingInput(
+                            "element absent from its branch tree",
+                        ));
+                    }
+                }
             }
         } else if exists && end.noun(r).is_some_and(geometric) {
             let invalidated = given.is_some() && end.given_invalidated(r);
@@ -708,15 +928,15 @@ pub(crate) fn plan(
                 });
             }
         }
-        if !target.is_empty() {
-            for e in &old {
-                if !target.iter().any(|new| new.key[3] == e.key[3]) {
-                    result.record_items.push(RecordItemPatch {
-                        refno: r,
-                        key0: 0x8000_0001,
-                        k: e.key[3],
-                    });
-                }
+        for e in &old {
+            if !target.iter().any(|new| new.key[3] == e.key[3])
+                && (!target.is_empty() || (exists && (is_surviving_branch || e.key[3] >= 1)))
+            {
+                result.record_items.push(RecordItemPatch {
+                    refno: r,
+                    key0: 0x8000_0001,
+                    k: e.key[3],
+                });
             }
         }
         result.report.elements.insert(
@@ -743,6 +963,7 @@ pub(crate) fn plan(
         base.check_reads()?;
     }
     if !missing.is_empty() {
+        missing.sort_by_key(|m| (m.refno.word0, m.refno.word1));
         if stage.policy == SpatialPolicy::Require {
             return Err(SpatialError::MissingAabb(missing));
         }
