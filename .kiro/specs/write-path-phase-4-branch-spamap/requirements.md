@@ -163,7 +163,7 @@ e3d-io 写路径第四期——BRAN / HNGT 分支树的 SPAMAP
 
 #### Acceptance Criteria
 
-1. THE Phase_4_Evidence_Doc SHALL 以 `maplist/MLSADD` @ `0x10220F82`、`maplist/VDEMPR` @ `0x102208C7` 与 `sub_102FE99B` 坐实：一个 Branch_Member 被改动入队后，E3D_Core 对哪些 Branch_Element 重记 Member_Entry、Tube_Entry 或 Head_Entry。结论取下列范围之一或其组合：改动的成员自身、按成员顺序朝头方向紧邻的一个成员、Branch_Owner 的 Head_Entry、整棵 Branch_Tree。每项结论注明所依据的函数地址与 `pseudocode.n` 行号范围。
+1. THE Phase_4_Evidence_Doc SHALL 以 `maplist/MLSADD` @ `0x10220F82`、`maplist/VDEMPR` @ `0x102208C7` 与 `sub_102FE99B` 坐实：一个 Branch_Member 被改动入队后，E3D_Core 对哪些 Branch_Element 重记 Member_Entry、Tube_Entry 或 Head_Entry。结论取下列范围之一或其组合：改动的成员自身、按成员顺序朝头方向第一个链上成员（跳过非断点 ATTA）、Branch_Owner 的 Head_Entry、整棵 Branch_Tree。每项结论注明所依据的函数地址与 `pseudocode.n` 行号范围。
 2. THE Phase_4_Evidence_Doc SHALL 给出 Branch_Recompute_Rows，至少覆盖下列改动：Branch_Member 的 POS、ORI、SPRE、LSTU（或 LSRO）、ARRI、LEAV，以及第三期 `spamap.recompute` 判为重算属性的其他属性；Branch_Owner 的 HPOS、HDIR、HBOR、HSTU（或 HSRO）、TPOS、TDIR、TBOR、LHEA、LTAI；Branch_Member 的插入、删除、`reorder`，以及经 `move_to` 移入或移出 Branch_Tree；Branch_Owner 的 POS / ORI 与其祖先的 POS / ORI。每行对 Member_Entry、Tube_Entry、Head_Entry 三种条目分别写明受重算的 Branch_Element（用第 1 条的范围表述），取值限「触发」、「不触发」或「未坐实」。
 3. THE Phase_4_Evidence_Doc SHALL 为 Branch_Recompute_Rows 中每一行「触发」或「不触发」注明出处（函数地址与 `pseudocode.n`，或第 4 条的实测会话号）。没有出处的行，以及依赖第 1 条中未读完子例程的行，SHALL 记为「未坐实」，并写明缺什么证据。
 4. WHEN 做第 1 条结论的 E3D_Session 实测，THE Phase_4_Evidence_Doc SHALL 记录至少两次改动，各自在一个至少 3 个 Branch_Member 的 Branch_Tree 上执行并 `SAVEWORK`：(a) 改一个 Branch_Member 的 POS；(b) 删一个既非第一个也非最后一个的 Branch_Member。每次改动用 SPAMAP_Reader 逐条比较改动前后两会话中该 Branch_Tree 全部 Branch_Entries 的条数、k、键、值与 Spatial_Flags，并列出发生变化的 Branch_Element 与条目种类。

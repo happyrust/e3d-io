@@ -406,7 +406,7 @@ pub(crate) struct SpatialStage {
 - `prepare` 在「关闭」时照旧立即返回，不读目录（需求 7 第 7 条）。
 - `recompute_set` 之后调用新的 `branch_recompute(end) -> BTreeMap<RefNo, BTreeSet<EntryKind>>`：
   1. 由 `end.drafts()` 与重排检测（第三期已有）得出本批的每一处改动，归类为 `BranchChange`。插入与改动在 `EndState` 中找所属 Branch_Tree；删除与换出在上一会话中找（需求 5 第 6 条）。
-  2. 对每处改动查 `branch_recompute_row`，把 `Scope` 展开成 Branch_Element。`HeadwardNeighbour` 按所用状态的成员表取朝头方向紧邻的成员，成员表的方向由 `spamap.branch.walk` 定；`WholeTree` 取全部 Branch_Element。`Trigger::Unconfirmed` 按触发处理。
+  2. 对每处改动查 `branch_recompute_row`，把 `Scope` 展开成 Branch_Element。`HeadwardNeighbour` 按所用状态的成员表与 `spamap.branch.walk` 的方向取朝头方向第一个链上成员（跳过非断点 ATTA）；`WholeTree` 取全部 Branch_Element。`Trigger::Unconfirmed` 按触发处理。
   3. 与 ①–⑦ 合并：①–⑦ 中的 Branch_Element 补齐其全部条目种类。同一 `(refno, kind)` 只出现一次。
 - 逐 Branch_Tree：
   - 未挂目录时，树上进集的每个元素记 `MissingReason::NoCatalogue`（需求 6 第 7 条）。
