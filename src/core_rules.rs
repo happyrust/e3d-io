@@ -1483,6 +1483,77 @@ pub fn member_order_row(noun: u32) -> Trigger {
     }
 }
 
+/// One change a batch can make to a Branch_Tree: what a row of
+/// Branch_Recompute_Rows is for (requirement 5, clause 2, of
+/// `.kiro/specs/write-path-phase-4-branch-spamap`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BranchChange {
+    /// An attribute of a Branch_Member: POS, ORI, SPRE, LSTU / LSRO, ARRI,
+    /// LEAV, or another attribute `spamap.recompute` reads as recomputing.
+    MemberAttr { attr: u32 },
+    /// An attribute of the Branch_Owner: HPOS, HDIR, HBOR, HSTU / HSRO, TPOS,
+    /// TDIR, TBOR, LHEA, LTAI and the like.
+    OwnerAttr { attr: u32 },
+    MemberInserted,
+    MemberDeleted,
+    MemberReordered,
+    /// A member came into this tree from another owner.
+    MovedIn,
+    /// A member left this tree for another owner.
+    MovedOut,
+    /// The Branch_Owner's own POS / ORI.
+    OwnerPose,
+    /// The POS / ORI of an ancestor of the Branch_Owner.
+    AncestorPose,
+}
+
+/// Which Branch_Elements of the tree a row names, seen from the element the
+/// change is on. The evidence can only combine these four (requirement 5,
+/// clause 1); a fifth means the requirement changes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Scope {
+    Itself,
+    HeadwardNeighbour,
+    OwnerHead,
+    WholeTree,
+}
+
+/// One row of Branch_Recompute_Rows: for each kind of entry, whether the
+/// change recomputes it and on which elements.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BranchRow {
+    pub member: (Trigger, Vec<Scope>),
+    pub tube: (Trigger, Vec<Scope>),
+    pub head: (Trigger, Vec<Scope>),
+}
+
+/// The row of Branch_Recompute_Rows for `change` in a tree whose owner is an
+/// `owner_noun` (`spamap.branch.recompute`, `spamap.branch.queue`).
+///
+/// Until both rules are confirmed every row is the same: each kind of entry is
+/// `(Trigger::Unconfirmed, [Scope::WholeTree])`, which the write side treats
+/// as triggering over the whole tree (requirement 5, clause 6; D7). That is
+/// wider than E3D_Core may go, and an entry rewritten to the value it already
+/// had is no edit.
+pub fn branch_recompute_row(owner_noun: u32, change: BranchChange) -> BranchRow {
+    let _ = (owner_noun, change);
+    match (CONFIRMED.branch_recompute, CONFIRMED.branch_queue) {
+        (Slot::Pending, _) | (_, Slot::Pending) => {
+            let whole_tree = || (Trigger::Unconfirmed, vec![Scope::WholeTree]);
+            BranchRow {
+                member: whole_tree(),
+                tube: whole_tree(),
+                head: whole_tree(),
+            }
+        }
+        (Slot::Confirmed(rule), Slot::Confirmed(_)) => match rule {},
+        (Slot::Candidate(none), _) | (_, Slot::Candidate(none)) => match none {},
+    }
+}
+
 /// What happened to an element whose descendants may need new entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DescendantKind {
@@ -1558,6 +1629,58 @@ mod tests {
         assert!(!mpbox_walks_below(0));
         assert!(!mpbox_walks_below(hash("BRAN")));
         assert!(!mpbox_walks_below(hash("HANG")));
+    }
+
+    /// Requirement 5, clause 6: until `spamap.branch.recompute` and
+    /// `spamap.branch.queue` are both confirmed, every row of
+    /// Branch_Recompute_Rows reads as "unconfirmed, the whole tree" for all
+    /// three kinds of entry, whatever the change and whichever Branch_Owner.
+    #[test]
+    fn every_branch_recompute_row_falls_back_to_the_whole_tree_while_unconfirmed() {
+        // This is the fallback's test. Once either rule is confirmed the rows
+        // differ by change, and the expectations below have to follow the
+        // evidence instead.
+        for id in [RuleId::SpamapBranchRecompute, RuleId::SpamapBranchQueue] {
+            assert_eq!(RuleSet::confirmed().state(id), SlotState::Pending, "{}", id.name());
+        }
+
+        let hash = e3d_attlib::db1_hash;
+        let changes = [
+            BranchChange::MemberAttr { attr: hash("POS") },
+            BranchChange::OwnerAttr { attr: hash("HPOS") },
+            BranchChange::MemberInserted,
+            BranchChange::MemberDeleted,
+            BranchChange::MemberReordered,
+            BranchChange::MovedIn,
+            BranchChange::MovedOut,
+            BranchChange::OwnerPose,
+            BranchChange::AncestorPose,
+        ];
+        // A variant added to `BranchChange` stops this from compiling until it
+        // is listed here and in `changes`.
+        for change in changes {
+            match change {
+                BranchChange::MemberAttr { .. }
+                | BranchChange::OwnerAttr { .. }
+                | BranchChange::MemberInserted
+                | BranchChange::MemberDeleted
+                | BranchChange::MemberReordered
+                | BranchChange::MovedIn
+                | BranchChange::MovedOut
+                | BranchChange::OwnerPose
+                | BranchChange::AncestorPose => {}
+            }
+        }
+
+        let whole_tree = (Trigger::Unconfirmed, vec![Scope::WholeTree]);
+        for owner in ["BRAN", "HANG", "LUG", "SUPC", "TRUNNI"] {
+            for change in changes {
+                let row = branch_recompute_row(hash(owner), change);
+                assert_eq!(row.member, whole_tree, "{owner} {change:?}: Member_Entry");
+                assert_eq!(row.tube, whole_tree, "{owner} {change:?}: Tube_Entry");
+                assert_eq!(row.head, whole_tree, "{owner} {change:?}: Head_Entry");
+            }
+        }
     }
 
     #[test]
