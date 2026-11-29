@@ -330,7 +330,7 @@
   - [x] 9.6 Checkpoint - 第 9 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 10. W2 plan 接 Branch_Codec 与 Recompute_Set ⑧（需求 5 第 6–10 条、需求 7）
+- [x] 10. W2 plan 接 Branch_Codec 与 Recompute_Set ⑧（需求 5 第 6–10 条、需求 7）
   - [x] 10.1 （需用户）在 Downstream_Crates 中搜 `MissingReason` 与 `RecomputeCause` 的穷尽 `match`
     - 结果记入 Spec_Ledger「下游检查」；搜到即停下，把清单交用户确认后再做 10.2
     - _Requirements: 10.3, 10.7_
@@ -367,19 +367,19 @@
     - 库副本 proptest，注入未挂目录、目录不可达、成员框须调用方给出、未坐实规则的组合；拒写后设计库与目录库 SHA-256、长度不变
     - **Property 19: 缺值拒写与跳过**
     - **Validates: Requirements 5.10, 6.2, 6.7, 6.8, 7.5, 7.6, 8.7**
-  - [ ] 10.9 写合并测试：`tests/write_stage11_branch_merge.rs`
+  - [x] 10.9 写合并测试：`tests/write_stage11_branch_merge.rs`
     - 两个写者，其一经 `commit_observed` 在 stage 与 page 0 之间改动、增删同一或另一 Branch_Tree 的成员以触发 `Moved`；只用读侧读回
     - **Property 20: 合并下的分支树**
     - **Validates: Requirements 7.8**
-  - [ ] 10.10 写单行批次测试：`tests/write_stage11_branch_rows.rs`
+  - [x] 10.10 写单行批次测试：`tests/write_stage11_branch_rows.rs`
     - Corpus 库副本中至少 3 个成员的 Branch_Tree，对 Branch_Recompute_Rows 每行做单项改动，以「要求」或「跳过」提交，用 SPAMAP_Reader 比较前后两会话
     - **Property 14: 单行批次的差异不超出触发范围**
     - **Validates: Requirements 5.8, 5.9**
-  - [ ] 10.11 写原生 BRAN 复刻往返测试：`tests/write_stage11_branch_native.rs`
+  - [x] 10.11 写原生 BRAN 复刻往返测试：`tests/write_stage11_branch_native.rs`
     - `ams8000_0001`（3 个）与 `ams7999_0001`（219 个）中有 Head_Entry 的 E3D_Authored_Element BRAN 抽样遍历；须调用方给框的成员以原生 k = 0 条目的框给出；库中没有这样的 BRAN（`ams251142_0001`、`TES023`）时断言该库合格 BRAN 数为 0 并通过，skip 只用于样本缺失
     - **Property 22: 原生 BRAN 复刻往返**
     - **Validates: Requirements 7.10**
-  - [ ] 10.12 Checkpoint - 第 10 组：Ensure all tests pass
+  - [x] 10.12 Checkpoint - 第 10 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 11. W3 `e3d-write apply --catalogue`（需求 8）
@@ -641,7 +641,7 @@
 | 写侧能力 | 首个写侧提交 | 父提交 | Phase_4_Evidence_Doc | 读侧代码与 Corpus 测试 | 门问 | 记为完成的提交 |
 |---|---|---|---|---|---|---|
 | W1 `Transaction::mount_catalogue` 与 `set_aabb` 放宽（第 9 组） | `c0f4d8e` | `bcc0503`（含 `813e4a8`） | 四份文档全部 `check_evidence.ps1` PASS、`compare-doc-xrefs.ps1` `missing=0`（`walk.md`、`member.md`、`tube.md`、`recompute.md`） | `CatalogueSource`（`catalogue.rs` 4 单测过）、`BranchGeometry`（`spamap_branch_geometry_real` 8/8 过、未跳过）、`BranchCodec`（`spamap_branch_codec_real` 5/5 过、未跳过）、`coverage_with_branches`（`spamap_coverage_real` 5/5 过、未跳过） | Q16–Q16e（待 12.5） | 本提交（9.6） |
-| W2 `plan` 接 `Branch_Codec` 与 `Recompute_Set ⑧`（第 10 组） | （S3 首笔 10.2） | S2 完成提交（含 `813e4a8` 全部读侧祖先） | `walk` / `hngt_variants` / `atta_break` / `connect` / `member_box` / `tube_spec` / `tube_box` / `tube_condition` / `flags` 九条编码规则全部 `Confirmed`；`queue` / `recompute` 保持 `Unconfirmed` 按 D7 `WholeTree` 保守回退 | 同上（`confirmed()` 下四库最新会话与会话 640 `waiting = 0`、0 反例） | Q16–Q16e（待 12.5） | 待 10.12 填 |
+| W2 `plan` 接 `Branch_Codec` 与 `Recompute_Set ⑧`（第 10 组） | `24be66d` | `15ee7ac`（含 `813e4a8` 全部读侧祖先） | `walk` / `hngt_variants` / `atta_break` / `connect` / `member_box` / `tube_spec` / `tube_box` / `tube_condition` / `flags` 九条编码规则全部 `Confirmed`；`queue` / `recompute` 保持 `Unconfirmed` 按 D7 `WholeTree` 保守回退 | 同上（`confirmed()` 下四库最新会话与会话 640 `waiting = 0`、0 反例） | Q16–Q16e（待 12.5） | 本提交（10.12） |
 | W3 `e3d-write apply --catalogue` 与报告扩展（第 11 组） | （S4 首笔 11.1） | S3 完成提交（含 `813e4a8` 全部读侧祖先） | 同上 | 同上，另含 `spamap_branch_check_cli` 6/6 过、`branch_geometry_cli` 6/6 过 | Q16–Q16e（待 12.5） | 待 11.4 填 |
 
 说明（2026-11-29）：做 8.1 核查时要算进去的两笔。依赖一节写的是第 9–11 组（`src/write/` 与 `src/bin/e3d-write.rs`）排在 8.1 通过之后，但在那之前 `src/write/` 下已经有两笔本期提交，都只动 `src/write/spamap/end_state.rs`：
