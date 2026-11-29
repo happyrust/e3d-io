@@ -39,7 +39,7 @@ use super::{
 };
 use crate::core_rules::{RuleId, RuleSet, SlotState};
 use crate::db_element::DbElement;
-use crate::db_param_env::DbElementParamEnv;
+use crate::db_param_env::DesignHostParamEnv;
 use crate::record::catalogue_eval::AttributeNumber;
 use crate::record::descriptor::DescriptorValue;
 use crate::record::template::TemplateProvider;
@@ -606,7 +606,7 @@ impl<'r> BranchGeometry<'r> {
     fn point_direction(
         &self,
         point: &DbElement,
-        env: &DbElementParamEnv<'_>,
+        env: &DesignHostParamEnv<'_>,
     ) -> Result<[f64; 3], BranchGeometryError> {
         match point.attribute("DIR") {
             Ok(Some(DescriptorValue::RealArray(items))) if items.len() >= 3 => {
@@ -626,7 +626,7 @@ impl<'r> BranchGeometry<'r> {
         &self,
         point: &DbElement,
         attr: &'static str,
-        env: &DbElementParamEnv<'_>,
+        env: &DesignHostParamEnv<'_>,
     ) -> Result<[f64; 3], BranchGeometryError> {
         let words = self.words(point, attr)?;
         axis_spec::direction(&words, env).ok_or_else(|| BranchGeometryError::Unevaluable {
@@ -641,7 +641,7 @@ impl<'r> BranchGeometry<'r> {
         &self,
         point: &DbElement,
         attr: &'static str,
-        env: &DbElementParamEnv<'_>,
+        env: &DesignHostParamEnv<'_>,
     ) -> Result<[f64; 3], BranchGeometryError> {
         let words = self.words(point, attr)?;
         direction_spec::direction(&words, env).ok_or_else(|| BranchGeometryError::Unevaluable {
@@ -684,7 +684,7 @@ impl<'r> BranchGeometry<'r> {
         &self,
         point: &DbElement,
         attr: &'static str,
-        env: &DbElementParamEnv<'_>,
+        env: &DesignHostParamEnv<'_>,
     ) -> Result<f64, BranchGeometryError> {
         let unevaluable = |text: String| BranchGeometryError::Unevaluable {
             at: point.refno(),
@@ -715,8 +715,8 @@ impl<'r> BranchGeometry<'r> {
         state: &'s dyn SpatialState,
         member: RefNo,
         component: &DbElement,
-    ) -> DbElementParamEnv<'s> {
-        DbElementParamEnv::with_design_host(
+    ) -> DesignHostParamEnv<'s> {
+        DesignHostParamEnv::with_design_host(
             Some(Box::new(StateDesignHost::new(
                 state,
                 member,

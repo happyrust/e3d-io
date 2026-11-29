@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use e3d_attlib::AttlibData;
 use e3d_io::db_element::{DbElement, DbFilePin, DbSet};
-use e3d_io::db_param_env::DbElementParamEnv;
+use e3d_io::db_param_env::{DbElementParamEnv, DesignHostParamEnv};
 use e3d_io::engine::ScanTier;
 use e3d_io::record::catalogue_eval::AttributeNumber;
 use e3d_io::record::template::TemplateProvider;
@@ -110,7 +110,7 @@ fn assert_equivalent(
     let refno = element.refno();
     let db_side = DbElementParamEnv::design_only(element.clone());
     let state_host = StateDesignHost::new(state, refno, Some(templates), None);
-    let state_side = DbElementParamEnv::with_design_host(Some(Box::new(state_host)), None);
+    let state_side = DesignHostParamEnv::with_design_host(Some(Box::new(state_host)), None);
 
     assert_eq!(
         state.noun(refno).map(noun),
@@ -495,7 +495,7 @@ fn a_formula_that_names_a_uda_answers_the_same_through_both_design_sides() {
 
     // Both environments, same catalogue component.
     let db_env = DbElementParamEnv::new(Some(bran.clone()), Some(boxi.clone()));
-    let state_env = DbElementParamEnv::with_design_host(
+    let state_env = DesignHostParamEnv::with_design_host(
         Some(Box::new(StateDesignHost::new(
             &state,
             HVAC_BRAN_1405,
@@ -540,7 +540,7 @@ fn a_formula_that_names_a_uda_answers_the_same_through_both_design_sides() {
     let bare_boxi = bare_set.element(boxi.refno());
     let bare_bran = bare_set.element(HVAC_BRAN_1405);
     let bare_env = DbElementParamEnv::new(Some(bare_bran), Some(bare_boxi.clone()));
-    let bare_state_env = DbElementParamEnv::with_design_host(
+    let bare_state_env = DesignHostParamEnv::with_design_host(
         Some(Box::new(StateDesignHost::new(
             &state,
             HVAC_BRAN_1405,
@@ -629,7 +629,7 @@ fn an_unresolved_uda_formula_reports_the_same_text_on_both_design_sides() {
     // The BOXI is its own design side here, so nothing carries an `HXYsize`
     // for it: the formula cannot resolve on either side.
     let db_env = DbElementParamEnv::new(Some(boxi.clone()), Some(boxi.clone()));
-    let state_env = DbElementParamEnv::with_design_host(
+    let state_env = DesignHostParamEnv::with_design_host(
         Some(Box::new(StateDesignHost::new(
             &state,
             boxi.refno(),
@@ -694,7 +694,7 @@ proptest! {
 
         use e3d_io::spatial::branch::design_host::DesignHost;
         let db_side = DbElementParamEnv::design_only(element.clone());
-        let state_side = DbElementParamEnv::with_design_host(
+        let state_side = DesignHostParamEnv::with_design_host(
             Some(Box::new(StateDesignHost::new(&state, refno, Some(&templates), None))),
             None,
         );

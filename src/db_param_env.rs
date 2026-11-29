@@ -266,7 +266,7 @@ mod purpose {
 /// 两个都可以缺：只有目录件时能答 `PARAM n` 与 `ATTRIB PARA[i]`，只有设计构件
 /// 时能答 `ATTRIB ANGL` 这类。答不上就是答不上，**不会拿另一边的同名属性顶替**
 /// ——顶上去求出来的是另一个零件的尺寸，而几何照样出得来、报告照样是绿的。
-pub struct DbElementParamEnv<'d> {
+pub struct DesignHostParamEnv<'d> {
     /// The design side. A `DbElement` (the committed session) for every public
     /// constructor, or a state adapter for the write side's end state
     /// ([`Self::with_design_host`]); both answer through `DesignHost`.
@@ -282,7 +282,15 @@ pub struct DbElementParamEnv<'d> {
     outside_diameter_miss: RefCell<Option<PipeOutsideDiameterMiss>>,
 }
 
-impl std::fmt::Debug for DbElementParamEnv<'_> {
+/// 设计侧是 `DbElement` 的 [`DesignHostParamEnv`]：0.5.0 发布的那个类型，名字也是它发布的那个。
+/// 三个公开构造函数造出来的都是它。
+///
+/// 是别名而不是结构体本身：结构体带着设计侧宿主的生命周期（写侧的状态宿主是借来的），而下游把这个
+/// 环境写在结构体字段和返回类型里，类型一旦带参数，那些写法都得改。
+/// `tests/param_env_source_compat.rs` 钉着那几种写法。
+pub type DbElementParamEnv = DesignHostParamEnv<'static>;
+
+impl std::fmt::Debug for DesignHostParamEnv<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DbElementParamEnv")
             .field("design", &self.design.as_ref().map(|design| design.refno()))
@@ -295,7 +303,7 @@ impl std::fmt::Debug for DbElementParamEnv<'_> {
     }
 }
 
-impl<'d> DbElementParamEnv<'d> {
+impl<'d> DesignHostParamEnv<'d> {
     /// 设计构件 + 目录件。
     pub fn new(design: Option<DbElement>, catalogue: Option<DbElement>) -> Self {
         Self::with_design_host(
@@ -821,7 +829,7 @@ impl<'d> DbElementParamEnv<'d> {
                 let Some(next) = host.host_for(target) else {
                     continue;
                 };
-                let env = DbElementParamEnv::with_design_host(Some(next), self.catalogue.clone());
+                let env = DesignHostParamEnv::with_design_host(Some(next), self.catalogue.clone());
                 match env.design.as_deref()?.number(name, &env) {
                     Ok(AttributeNumber::Stored(value)) => return Some(value),
                     Ok(AttributeNumber::Evaluated { value, .. }) => return Some(value),
@@ -1469,7 +1477,7 @@ fn whole_number(element: &(dyn DesignHost<'_> + '_), name: &str) -> Option<i32> 
     }
 }
 
-impl ParamEnv for DbElementParamEnv<'_> {
+impl ParamEnv for DesignHostParamEnv<'_> {
     /// `PARAM n` —— 目录件的 `PARA[n]`，1 起。见模块头的取证。
     ///
     /// **下标越过 `PARA` 的长度是 0，不是「答不上」。** Core3D `pplib/DECARG`
@@ -2547,7 +2555,7 @@ mod tests {
     }
 
     /// 诊断口里「管取到了」的那一支。
-    fn tube_of(env: &DbElementParamEnv<'_>) -> PipeOutsideDiameterTrace {
+    fn tube_of(env: &DesignHostParamEnv<'_>) -> PipeOutsideDiameterTrace {
         match env.pipe_outside_diameter_diagnostic() {
             Some(PipeOutsideDiameterAnswer::Tube(trace)) => trace,
             other => panic!("管应当取得到，得到 {other:?}"),
@@ -2677,11 +2685,11 @@ mod tests {
         }
 
         /// 设计侧是 `refno` 的状态宿主、没有目录件的环境。
-        fn env(&self, refno: RefNo) -> DbElementParamEnv<'_> {
+        fn env(&self, refno: RefNo) -> DesignHostParamEnv<'_> {
             let host = crate::spatial::branch::design_host::StateDesignHost::new(
                 self, refno, None, None,
             );
-            DbElementParamEnv::with_design_host(Some(Box::new(host)), None)
+            DesignHostParamEnv::with_design_host(Some(Box::new(host)), None)
         }
     }
 
@@ -3023,7 +3031,7 @@ mod tests {
                 members: vec![],
             },
         ];
-        let env = DbElementParamEnv::with_design_host(
+        let env = DesignHostParamEnv::with_design_host(
             Some(Box::new(Canned {
                 world: &world,
                 refno: design,
@@ -3053,7 +3061,7 @@ mod tests {
                 members: vec![],
             },
         ];
-        let env = DbElementParamEnv::with_design_host(
+        let env = DesignHostParamEnv::with_design_host(
             Some(Box::new(Canned {
                 world: &world,
                 refno: design,
