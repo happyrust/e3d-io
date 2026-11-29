@@ -1,7 +1,7 @@
 //! GPWL / GPSET / GPITEM 的便捷写入口 —— E3D 二级层级（secondary hierarchy）那一套。
 //!
-//! 底层原语 [`Transaction::insert`] / [`RecordDraft::set_explicit_refno`] /
-//! [`RecordDraft::set_int_array_hunk`] 早就在了，但「往一个分组里加一个设计元素」这件事要串四步：
+//! 底层原语 [`Transaction::insert`] / [`RecordDraft::set_explicit_refno`](super::record::RecordDraft::set_explicit_refno) /
+//! [`RecordDraft::set_int_array_hunk`](super::record::RecordDraft::set_int_array_hunk) 早就在了，但「往一个分组里加一个设计元素」这件事要串四步：
 //! 建 `GPITEM`、拿它的 refno、把 `GPREF` 写成目标、同组去重。散在调用方就各写各的，
 //! 而这四步里错任何一步的后果都不是报错，是**读侧静默空组**——所以收在这里。
 //!
@@ -20,7 +20,7 @@
 //!    后者是 `GROU` 那种引用列表 noun 的路子，`GPITEM` 不走这条。搞混的后果是成员链上直接
 //!    出现真身 refno，E3D 展开时找不到 GPITEM，分组变空。
 //! 2. **`GPREF` 可以跨库**（真库里 GPITEM 在 250218、目标在 250209）。[`Transaction`] 按单库
-//!    文件打开，[`RecordDraft::set_explicit_refno`] 只写 refno 值、不校验目标存在，所以
+//!    文件打开，[`RecordDraft::set_explicit_refno`](super::record::RecordDraft::set_explicit_refno) 只写 refno 值、不校验目标存在，所以
 //!    **目标存在性由调用方在写之前查**；写进悬空引用，读侧就落到 `target_missing` 那个坏槽。
 //! 3. **同组去重**：读侧 `resolved_members_on` 对同一真身只留第一次，写侧也就不该造出
 //!    「一个 target 两个 GPITEM」这种状态。去重放在这里，和读侧对偶。
@@ -33,7 +33,7 @@ use super::transaction::{MemberPosition, Transaction, TransactionError};
 use crate::refno::RefNo;
 
 /// `GPREF` 的属性名。`GPITEM` 模板声明了它（desvir.dat 2.10 实锤），是隐式属性，
-/// 值走 [`RecordDraft::set_explicit_refno`]。
+/// 值走 [`RecordDraft::set_explicit_refno`](super::record::RecordDraft::set_explicit_refno)。
 const GPREF: &str = "GPREF";
 /// `SCOSEL` 的属性名。`GPSET` 模板声明它是 int 数组，值走 type-20 hunk。
 const SCOSEL: &str = "SCOSEL";

@@ -1177,11 +1177,11 @@ pub enum PipeOutsideDiameterBreak {
     },
     /// 走到了目录件，它没有 `PARA[2]`。
     NoSecondParameter { component: RefNo },
-    /// 目录件的 `PARA[2]` 不像外径：不大于 0，或不小于 [`MAX_PIPE_OUTSIDE_DIAMETER`]。
+    /// 目录件的 `PARA[2]` 不像外径：不大于 0，或不小于 `MAX_PIPE_OUTSIDE_DIAMETER`。
     Implausible { component: RefNo, raw: f64 },
 }
 
-/// 管的外径没取到时，`POD` 拿什么顶（见 [`PIPE_OUTSIDE_DIAMETER`]）。
+/// 管的外径没取到时，`POD` 拿什么顶（见 `PIPE_OUTSIDE_DIAMETER`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipeOutsideDiameterStandIn {
     /// 按 0。
