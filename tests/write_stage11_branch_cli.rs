@@ -384,12 +384,14 @@ fn assert_branch_entries_equal_diff(
     before: &[SpamapEntry],
     after: &[SpamapEntry],
 ) {
+    type EntryRowsByRef = BTreeMap<RefNo, Vec<([u32; 4], [u32; 7])>>;
+
     let arr = report["branch_entries"]
         .as_array()
         .expect("branch_entries is array");
     let mut prev_refno: Option<RefNo> = None;
-    let mut reported_reg: BTreeMap<RefNo, Vec<([u32; 4], [u32; 7])>> = BTreeMap::new();
-    let mut reported_rem: BTreeMap<RefNo, Vec<([u32; 4], [u32; 7])>> = BTreeMap::new();
+    let mut reported_reg: EntryRowsByRef = BTreeMap::new();
+    let mut reported_rem: EntryRowsByRef = BTreeMap::new();
 
     for group in arr {
         let r = parse_refno(group["refno"].as_str().unwrap());
@@ -419,8 +421,8 @@ fn assert_branch_entries_equal_diff(
     }
 
     // Compare against 11-word set difference between `before` and `after`!
-    let mut expected_reg: BTreeMap<RefNo, Vec<([u32; 4], [u32; 7])>> = BTreeMap::new();
-    let mut expected_rem: BTreeMap<RefNo, Vec<([u32; 4], [u32; 7])>> = BTreeMap::new();
+    let mut expected_reg: EntryRowsByRef = BTreeMap::new();
+    let mut expected_rem: EntryRowsByRef = BTreeMap::new();
     for e in after {
         if !before.contains(e) {
             expected_reg.entry(e.refno()).or_default().push((e.key, e.value));

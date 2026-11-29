@@ -395,17 +395,18 @@ impl<'a> Transaction<'a> {
             })
             .into());
         }
-        if self.catalogue.is_none() {
-            let mut source =
-                CatalogueSource::new(schema).map_err(SpatialError::Catalogue)?;
-            source.mount(path).map_err(SpatialError::Catalogue)?;
-            self.catalogue = Some(std::rc::Rc::new(source));
-        } else {
-            let source = std::rc::Rc::get_mut(
-                self.catalogue.as_mut().expect("catalogue initialized"),
-            )
-            .expect("Transaction owns its CatalogueSource uniquely before staging");
-            source.mount(path).map_err(SpatialError::Catalogue)?;
+        match &mut self.catalogue {
+            None => {
+                let mut source =
+                    CatalogueSource::new(schema).map_err(SpatialError::Catalogue)?;
+                source.mount(path).map_err(SpatialError::Catalogue)?;
+                self.catalogue = Some(std::rc::Rc::new(source));
+            }
+            Some(rc) => {
+                let source = std::rc::Rc::get_mut(rc)
+                    .expect("Transaction owns its CatalogueSource uniquely before staging");
+                source.mount(path).map_err(SpatialError::Catalogue)?;
+            }
         }
         let mounts = self.catalogues();
         let index = mounts

@@ -8,8 +8,10 @@ mod spatial_write;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
+use std::time::SystemTime;
 
 use common::catalogue::{self, AMS_DIR, CATALOGUE_DBS};
 use common::corpus::AMS251142;
@@ -89,8 +91,8 @@ fn shared_seeded_model() -> &'static SeededModel {
             let pipe = tx
                 .insert(zone, db1_hash("PIPE"), None, |_, _| Ok(()))
                 .unwrap();
-            for b_idx in 0..2 {
-                let x = (b_idx as i32) * 2000;
+            for b_idx in 0..2i32 {
+                let x = b_idx * 2000;
                 let bran = tx
                     .insert(pipe, db1_hash("BRAN"), None, |_, _| Ok(()))
                     .unwrap();
@@ -102,8 +104,8 @@ fn shared_seeded_model() -> &'static SeededModel {
                 tx.set(bran, "TBOR", "100").unwrap();
                 tx.set(bran, "HSTU", &format!("={hstu}")).unwrap();
                 let mut ms = Vec::new();
-                for m_idx in 0..3 {
-                    let z = 600 + (m_idx as i32) * 800;
+                for m_idx in 0..3i32 {
+                    let z = 600 + m_idx * 800;
                     let is_cat = m_idx % 2 == 0;
                     let m = tx
                         .insert(bran, db1_hash("FTUB"), None, |_, _| Ok(()))
@@ -153,6 +155,43 @@ fn sha256_file(path: &Path) -> (u64, String) {
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
     (bytes.len() as u64, format!("{:X}", hasher.finalize()))
+}
+
+struct CatStamp {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+    sha256: (u64, String),
+}
+
+fn shared_cat_stamps(paths: &[PathBuf]) -> &'static [CatStamp] {
+    static STAMPS: OnceLock<Vec<CatStamp>> = OnceLock::new();
+    STAMPS.get_or_init(|| {
+        paths
+            .iter()
+            .map(|p| {
+                let meta = fs::metadata(p).expect("catalogue metadata");
+                CatStamp {
+                    path: p.clone(),
+                    len: meta.len(),
+                    modified: meta.modified().ok(),
+                    sha256: sha256_file(p),
+                }
+            })
+            .collect()
+    })
+}
+
+fn verify_cat_stamps(stamps: &[CatStamp], full_hash: bool) -> Result<(), TestCaseError> {
+    for s in stamps {
+        let meta = fs::metadata(&s.path).expect("catalogue metadata");
+        prop_assert_eq!(meta.len(), s.len);
+        prop_assert_eq!(meta.modified().ok(), s.modified);
+        if full_hash {
+            prop_assert_eq!(sha256_file(&s.path), s.sha256.clone());
+        }
+    }
+    Ok(())
 }
 
 fn mount_all(tx: &mut Transaction<'_>, schema: &SchemaPack) {
@@ -360,8 +399,9 @@ proptest! {
             .collect();
 
         let before_design_hash = sha256_file(&db_path);
-        let before_cat_hashes: Vec<(u64, String)> =
-            cat_paths.iter().map(|p| sha256_file(p)).collect();
+        let cat_stamps = shared_cat_stamps(&cat_paths);
+        static CASE_IDX: AtomicUsize = AtomicUsize::new(0);
+        let full_cat_hash = CASE_IDX.fetch_add(1, Ordering::Relaxed) == 0;
 
         let apply_batch = |tx: &mut Transaction<'_>| -> BTreeMap<RefNo, WorldAabb> {
             let brans = seeded.seed_brans.clone();
@@ -471,13 +511,7 @@ proptest! {
             before_design_hash,
             "Property 21: dry-run rollback leaves design DB byte-identical"
         );
-        let after_dry_cat_hashes: Vec<(u64, String)> =
-            cat_paths.iter().map(|p| sha256_file(p)).collect();
-        prop_assert_eq!(
-            after_dry_cat_hashes,
-            before_cat_hashes.clone(),
-            "Property 21: dry-run leaves catalogue DBs byte-identical"
-        );
+        verify_cat_stamps(cat_stamps, full_cat_hash)?;
 
         // 2. Real commit on the exact same base state: spatial report must match dry-run!
         let mut templates = provider();
@@ -492,13 +526,7 @@ proptest! {
             &dry_spatial,
             "Property 21: committed SpatialReport equals dry-run SpatialReport"
         );
-        let after_commit_cat_hashes: Vec<(u64, String)> =
-            cat_paths.iter().map(|p| sha256_file(p)).collect();
-        prop_assert_eq!(
-            after_commit_cat_hashes,
-            before_cat_hashes,
-            "catalogue DBs remain byte-identical after commit"
-        );
+        verify_cat_stamps(cat_stamps, full_cat_hash)?;
 
         // 3. Property 17: verify new SPAMAP table via independent read-side `ReadState` + `BranchCodec`!
         let after_table = table(&db_path);

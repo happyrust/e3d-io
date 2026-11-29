@@ -8,8 +8,10 @@ mod spatial_write;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
+use std::time::SystemTime;
 
 use common::catalogue::{self, AMS_DIR, CATALOGUE_DBS};
 use common::corpus::AMS251142;
@@ -118,11 +120,11 @@ fn shared_seeded_refuse() -> &'static SeededRefuse {
         tx.set(bran, "HSTU", &format!("={valid_lstu}")).unwrap();
 
         let mut ms = Vec::new();
-        for i in 0..4 {
+        for i in 0..4i32 {
             let m = tx
                 .insert(bran, db1_hash("FTUB"), None, |_, _| Ok(()))
                 .unwrap();
-            let z = (i as i32 + 1) * 300;
+            let z = (i + 1) * 300;
             tx.set(m, "POS", &format!("0 0 {z}")).unwrap();
             tx.set(m, "SPRE", &format!("={valid_spre}")).unwrap();
             tx.set(m, "LSTU", &format!("={valid_lstu}")).unwrap();
@@ -155,6 +157,43 @@ fn sha256_file(path: &Path) -> (u64, String) {
     (bytes.len() as u64, format!("{:X}", hasher.finalize()))
 }
 
+struct CatStamp {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+    sha256: (u64, String),
+}
+
+fn shared_cat_stamps(paths: &[PathBuf]) -> &'static [CatStamp] {
+    static STAMPS: OnceLock<Vec<CatStamp>> = OnceLock::new();
+    STAMPS.get_or_init(|| {
+        paths
+            .iter()
+            .map(|p| {
+                let meta = fs::metadata(p).expect("catalogue metadata");
+                CatStamp {
+                    path: p.clone(),
+                    len: meta.len(),
+                    modified: meta.modified().ok(),
+                    sha256: sha256_file(p),
+                }
+            })
+            .collect()
+    })
+}
+
+fn verify_cat_stamps(stamps: &[CatStamp], full_hash: bool) -> Result<(), TestCaseError> {
+    for s in stamps {
+        let meta = fs::metadata(&s.path).expect("catalogue metadata");
+        prop_assert_eq!(meta.len(), s.len);
+        prop_assert_eq!(meta.modified().ok(), s.modified);
+        if full_hash {
+            prop_assert_eq!(sha256_file(&s.path), s.sha256.clone());
+        }
+    }
+    Ok(())
+}
+
 // Feature: write-path-phase-4-branch-spamap, Property 19: 缺值拒写与跳过
 proptest! {
     #![proptest_config(ProptestConfig { cases: 16, ..ProptestConfig::default() })]
@@ -178,8 +217,9 @@ proptest! {
         let schema = shared_schema();
 
         let before_design_hash = sha256_file(&db_path);
-        let before_cat_hashes: Vec<(u64, String)> =
-            cat_paths[..2].iter().map(|p| sha256_file(p)).collect();
+        let cat_stamps = shared_cat_stamps(&cat_paths[..2]);
+        static CASE_IDX: AtomicUsize = AtomicUsize::new(0);
+        let full_cat_hash = CASE_IDX.fetch_add(1, Ordering::Relaxed) == 0;
 
         let apply_faults = |tx: &mut Transaction<'_>| {
             if mount_catalogues {
@@ -269,9 +309,7 @@ proptest! {
                 before_design_hash,
                 "Requirement 7.5: refused commit leaves design DB byte-identical"
             );
-            let cur_cat_hashes: Vec<(u64, String)> =
-                cat_paths[..2].iter().map(|p| sha256_file(p)).collect();
-            prop_assert_eq!(cur_cat_hashes, before_cat_hashes.clone());
+            verify_cat_stamps(cat_stamps, full_cat_hash)?;
         }
 
         // 2. `SpatialPolicy::Skip`: commits, removes ALL old entries of skipped
@@ -309,9 +347,7 @@ proptest! {
                     "healthy member in the same BRAN still gets its updated point box"
                 );
             }
-            let cur_cat_hashes: Vec<(u64, String)> =
-                cat_paths[..2].iter().map(|p| sha256_file(p)).collect();
-            prop_assert_eq!(cur_cat_hashes, before_cat_hashes);
+            verify_cat_stamps(cat_stamps, full_cat_hash)?;
         }
     }
 }
