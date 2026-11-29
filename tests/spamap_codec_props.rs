@@ -373,7 +373,7 @@ fn edge_boxes_draws_every_edge_it_claims() {
             let least = *extents.iter().min().expect("three extents");
             let mut seen = seen.borrow_mut();
             seen[0] |= extents.iter().filter(|&&extent| extent == least).count() > 1;
-            seen[1] |= extents.iter().any(|&extent| extent == 0);
+            seen[1] |= extents.contains(&0);
             seen[2] |= tenths.iter().any(|&tenth| (tenth - i64::from(i32::MAX)).abs() <= 20);
             seen[3] |= tenths.iter().any(|&tenth| i32::try_from(tenth).is_err());
             Ok(())

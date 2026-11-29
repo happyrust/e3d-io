@@ -893,7 +893,7 @@ impl<'r> BranchGeometry<'r> {
 /// A vector scaled to unit length, or `None` when it has no length.
 fn unit(vector: [f64; 3]) -> Option<[f64; 3]> {
     let length = (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]).sqrt();
-    if !(length > 0.0) || !length.is_finite() {
+    if !length.is_finite() || length <= 0.0 {
         return None;
     }
     Some([vector[0] / length, vector[1] / length, vector[2] / length])
