@@ -1,0 +1,46 @@
+{
+  "user": "e3dio",
+  "comment": "Q16–Q16d probe BOX elements with Built_In_AABB",
+  "ops": [
+    {
+      "op": "insert",
+      "id": "probe_q16",
+      "owner": "={{Q16ZONE}}",
+      "noun": "BOX",
+      "name": "/E3DIO-Q16-PROBE-CTRL",
+      "attrs": { "POS": "52500 60000 50000", "XLEN": "100", "YLEN": "100", "ZLEN": "100" }
+    },
+    {
+      "op": "insert",
+      "id": "probe_q16a",
+      "owner": "={{Q16ZONE}}",
+      "noun": "BOX",
+      "name": "/E3DIO-Q16-PROBE-TUBE-A",
+      "attrs": { "POS": "52350 50000 50000", "XLEN": "100", "YLEN": "100", "ZLEN": "100" }
+    },
+    {
+      "op": "insert",
+      "id": "probe_q16b",
+      "owner": "={{Q16ZONE}}",
+      "noun": "BOX",
+      "name": "/E3DIO-Q16-PROBE-HEAD",
+      "attrs": { "POS": "50500 50000 50000", "XLEN": "100", "YLEN": "100", "ZLEN": "100" }
+    },
+    {
+      "op": "insert",
+      "id": "probe_q16c",
+      "owner": "={{Q16ZONE}}",
+      "noun": "BOX",
+      "name": "/E3DIO-Q16-PROBE-TUBE-C",
+      "attrs": { "POS": "52800 50000 50000", "XLEN": "100", "YLEN": "100", "ZLEN": "100" }
+    },
+    {
+      "op": "insert",
+      "id": "probe_q16d",
+      "owner": "={{Q16ZONE}}",
+      "noun": "BOX",
+      "name": "/E3DIO-Q16-PROBE-SPAN-D",
+      "attrs": { "POS": "52550 50000 50000", "XLEN": "60", "YLEN": "100", "ZLEN": "100" }
+    }
+  ]
+}

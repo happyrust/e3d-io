@@ -404,21 +404,21 @@
     - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 12. TTY_Gate Q16 组（需求 9，D5）
-  - [ ] 12.1 写 Gate_Ops（`tools/e3d/write_gate_ops/`）
+  - [x] 12.1 写 Gate_Ops（`tools/e3d/write_gate_ops/`）
     - `q16_control.json`（`--spatial off`，同形对照 BRAN）、`q16_branch.json`（`--spatial require`，Q16_Branch：至少 3 个成员，SPRE / HSTU / LSTU 引用门用项目已有目录件，至少一段 Tube_Segment ≥ 500 mm，有 Head_Entry；须调用方给框的成员带 `aabb`）、`q16_pos.json`、`q16_delete.json`、`q16_probes.json`
     - 门用目录库路径写在 `tools/e3d/q16_gate.ps1` 顶部的一个常量里，选定的库记入 Spec_Ledger「Probe 预判与门耗时」
     - _Requirements: 9.1, 9.2_
-  - [ ] 12.2 扩展 E3D 宏模板
+  - [x] 12.2 扩展 E3D 宏模板
     - `tools/e3d/write_gate.mac.template` 加 Q16、Q16a–Q16d 段：只用 PML1 `VAR !r EVALUATE (REF) FOR ALL … WITHIN VOLUME …` 与 `Q VAR !r`，每问以 `$P [Q16x-BEGIN]` / `$P [Q16x-END]` 夹住
     - `tools/e3d/write_gate_e3d_saves.mac.template` 加 Q16e 所需的「E3D 改成员 POS 并 `SAVEWORK`」
     - _Requirements: 9.2, 9.3, 9.4, 9.5, 9.6, 9.7_
-  - [ ] 12.3 实现 `tools/e3d/q16_gate.ps1` 与 `tools/e3d/q16_checks.ps1`，由 `write_gate.ps1` 在 Q14 之后点源
+  - [x] 12.3 实现 `tools/e3d/q16_gate.ps1` 与 `tools/e3d/q16_checks.ps1`，由 `write_gate.ps1` 在 Q14 之后点源
     - 写入全部经 `e3d-write apply --spatial <策略> --catalogue <门用目录库> --report`，所问 refno 取自 `--report`
     - Probe 预判：用 `e3d-descriptor branch-geometry` 与 `spamap --refno` 取 Q16_Branch 全部条目的框，加余量判相交，打印 `PROBE <问号> …`；与该问要求不符时不做搜索、输出 `FAIL <问号>`
     - 按标记切日志段判「列出 / 省略」；缺 `Q VAR` 输出或含 E3D 错误号即 FAIL；Q16 FAIL、写 Q16_Branch 的 `e3d-write` 非零退出或报告缺元素 / 缺条目时 Q16a–Q16e 一律 FAIL（后两种情形 Q16 也 FAIL），日志写明触发情形
     - Q16e：E3D 写出新会话后，`e3d-descriptor spamap-check --refno <BRAN> --catalogue <同一目录库>` 比对，不符时输出 `FAIL Q16e` 并列出 refno、k 与双方 11 字；打印 `TIME` 行
     - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 9.7, 9.8, 9.9, 9.11, 9.12_
-  - [ ] 12.4 写 `tools/e3d/q16_selfcheck.ps1` 离线自检
+  - [x] 12.4 写 `tools/e3d/q16_selfcheck.ps1` 离线自检
     - 沿用 `q13_selfcheck.ps1` 的写法，用录好的日志段覆盖列出 / 省略、级联 FAIL、预判不符、缺 `Q VAR`、含错误号与 Q16e 比对不符
     - _Requirements: 9.8, 9.9, 9.11, 9.12_
   - [ ] 12.5 跑 E3D_Gate_Set 并记录
@@ -695,10 +695,15 @@
 
 ### Probe 预判与门耗时（12.1、12.5）
 
-门用目录库：
+门用目录库：`ams000\ams5052_0001`（`SPRE = 13244/108794`、`LSTU / HSTU = 13244/108774`，dbno 5052）
 
 | 问号 | Probe_Element | 预判相交关系 | 余量 | 结果 |
 |---|---|---|---|---|
+| `Q16` | `probe_q16`（`[52450, 59950, 49950]..[52550, 60050, 50050]`） | 与对照 `BRAN` `m2` 管段相交，与 `Q16_Branch` 全部 7 条框均不相交（Y 轴距 ≥ 9 890 mm） | 20 mm | 离线预判 PASS（`q16_selfcheck.ps1`）；真 TTY 待 12.5 |
+| `Q16a` | `probe_q16a`（`[52300, 49950, 49950]..[52400, 50050, 50050]`） | 仅与 `q16m2` `Tube_Entry`（`X = [52200, 53000]`）相交；与 `Head_Entry` 及全部 `Member_Entry`（`X ≤ 52200` 或 `≥ 53000`）均不相交（X 间隙 ≥ 100 mm） | 20 mm | 离线预判 PASS；真 TTY 待 12.5 |
+| `Q16b` | `probe_q16b`（`[50450, 49950, 49950]..[50550, 50050, 50050]`） | 仅与 `q16bran` `Head_Entry`（`X = [50000, 51000]`）相交；与全部成员 `Member_Entry` / `Tube_Entry`（`X ≥ 51000`）均不相交（X 间隙 450 mm） | 20 mm | 离线预判 PASS；真 TTY 待 12.5 |
+| `Q16c` | `probe_q16a`（旧）+ `probe_q16c`（`[52750, 49950, 49950]..[52850, 50050, 50050]`） | `q16m2` 移至 `X = 52450` 后：`probe_q16a` 与 `q16m2` 新 `Member_Entry` / `Tube_Entry` 均不相交（间隙 ≥ 50 mm）；`probe_q16c` 仅与新 `Tube_Entry`（`X = [52650, 53000]`）相交，与 `Member_Entry` 间隙 ≥ 100 mm | 20 mm | 离线预判 PASS；真 TTY 待 12.5 |
+| `Q16d` | `probe_q16d`（`[52520, 49950, 49950]..[52580, 50050, 50050]`） | 与删前全部 `Tube_Entry`（`≤ 52450`、`≥ 52650`，间隙 70 mm）及删后全部 `Member_Entry`（`≤ 51200`、`≥ 53000`）均不相交；与删 `q16m2` 后 `q16m1` 跨越管段（`X = [51200, 53000]`）正交 | 20 mm | 离线预判 PASS；真 TTY 待 12.5 |
 
 | 提交 | TTY_Gate 总耗时 | Q16 组耗时 | alternate 5 轮 | format0 |
 |---|---|---|---|---|

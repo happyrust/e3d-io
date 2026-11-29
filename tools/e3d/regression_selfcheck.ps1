@@ -80,7 +80,7 @@ try {
     foreach($dir in $runs) {
         $result=Get-Content (Join-Path $dir.FullName 'results.json') -Raw | ConvertFrom-Json
         Assert ($result.status -eq 'failed' -and -not $result.tty_verified) 'failure evidence written'
-        Assert (@($result.stages | Where-Object status -eq 'not_run').Count -eq 8) 'successors not run'
+        Assert (@($result.stages | Where-Object status -eq 'not_run').Count -eq 9) 'successors not run'
         $manifest=Get-Content (Join-Path $dir.FullName 'manifest.json') -Raw | ConvertFrom-Json
         Assert (Test-RegressionManifest $dir.FullName $manifest) 'failure manifest valid'
         Assert (Test-RegressionRecord $dir.FullName) 'failure archive is a valid record'

@@ -1,0 +1,79 @@
+{
+  "user": "e3dio",
+  "comment": "Q16_Branch (--spatial require, 3 FTUB members, Tube >= 800 mm, Head = 1000 mm)",
+  "ops": [
+    {"op": "insert", "id": "q16pipe", "owner": "={{Q16ZONE}}", "noun": "PIPE", "name": "/E3DIO-Q16-PIPE"},
+    {
+      "op": "insert",
+      "id": "q16bran",
+      "owner": "@q16pipe",
+      "noun": "BRAN",
+      "name": "/E3DIO-Q16-BRAN",
+      "attrs": {
+        "HPOS": "50000 50000 50000",
+        "HDIR": "1 0 0",
+        "HBOR": "50",
+        "LHEA": "true",
+        "TPOS": "54000 50000 50000",
+        "TDIR": "-1 0 0",
+        "TBOR": "50",
+        "LTAI": "true",
+        "HSTU": "=13244/108774"
+      }
+    },
+    {
+      "op": "insert",
+      "id": "q16m1",
+      "owner": "@q16bran",
+      "noun": "FTUB",
+      "attrs": {
+        "POS": "51000 50000 50000",
+        "ORI": "0 0 0",
+        "POSI": "true",
+        "ORIL": "true",
+        "HEIG": "200",
+        "SPRE": "=13244/108794",
+        "LSTU": "=13244/108774",
+        "ARRI": "1",
+        "LEAV": "2"
+      },
+      "aabb": [51000, 49970, 49970, 51200, 50030, 50030]
+    },
+    {
+      "op": "insert",
+      "id": "q16m2",
+      "owner": "@q16bran",
+      "noun": "FTUB",
+      "attrs": {
+        "POS": "52000 50000 50000",
+        "ORI": "0 0 0",
+        "POSI": "true",
+        "ORIL": "true",
+        "HEIG": "200",
+        "SPRE": "=13244/108794",
+        "LSTU": "=13244/108774",
+        "ARRI": "1",
+        "LEAV": "2"
+      },
+      "aabb": [52000, 49970, 49970, 52200, 50030, 50030]
+    },
+    {
+      "op": "insert",
+      "id": "q16m3",
+      "owner": "@q16bran",
+      "noun": "FTUB",
+      "attrs": {
+        "POS": "53000 50000 50000",
+        "ORI": "0 0 0",
+        "POSI": "true",
+        "ORIL": "true",
+        "HEIG": "200",
+        "SPRE": "=13244/108794",
+        "LSTU": "=13244/108774",
+        "ARRI": "1",
+        "LEAV": "2"
+      },
+      "aabb": [53000, 49970, 49970, 53200, 50030, 50030]
+    }
+  ]
+}

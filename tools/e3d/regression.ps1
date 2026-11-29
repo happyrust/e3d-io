@@ -27,7 +27,7 @@ foreach($sample in @(@('ams','E3DIO_SAMPLES_AMS000',(Join-Path $AMSProject 'ams0
 }
 $run=Join-Path $OutputRoot ((Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Path $run | Out-Null
-$stageNames=@('tests','clippy','doc','q13-offline','q14-offline','q15-offline','write','alternate','format0')
+$stageNames=@('tests','clippy','doc','q13-offline','q14-offline','q15-offline','q16-offline','write','alternate','format0')
 $results=[ordered]@{ schema='e3dio-regression/v1'; mode=$(if($OfflineOnly){'offline'}else{'full'}); started_at=[DateTimeOffset]::Now.ToString('o'); head=''; working_tree=@(); samples=$sampleRoots; tools=@(); stages=@(); integrity=@{}; status='failed'; errors=@(); tty_verified=$false }
 foreach($name in $stageNames) { $results.stages+= [ordered]@{name=$name;status='not_run';exit_code=$null;command=$null;started_at=$null;ended_at=$null;elapsed_seconds=$null;details=$null} }
 function Write-Json($Value,[string]$Path) { [IO.File]::WriteAllText($Path,(ConvertTo-Json -InputObject $Value -Depth 30),[Text.UTF8Encoding]::new($false)) }
@@ -59,7 +59,7 @@ function Invoke-RegressionStage([string]$Name,[string]$Exe,[string[]]$Arguments)
         if ($text -notmatch "(?m)^PASS $id offline") { throw "$Name missing offline verdict" }
     } else {
         $required=switch($Name) {
-            write { @('Q0','Q1','Q2','Q3a','Q3b','Q3c','Q3d','Q3e','Q3f','Q4a','Q4b','Q5','Q6','Q6b','Q7','Q8a','Q8b','Q9a','Q9b','Q9c','Q9d','Q10','Q11a','Q11b','Q12a','Q12b','Q12c','Q12d','Q12e','Q13','Q13a','Q13b','Q13c','Q13d','Q13e','Q13f','Q13g','Q13h','Q14') }
+            write { @('Q0','Q1','Q2','Q3a','Q3b','Q3c','Q3d','Q3e','Q3f','Q4a','Q4b','Q5','Q6','Q6b','Q7','Q8a','Q8b','Q9a','Q9b','Q9c','Q9d','Q10','Q11a','Q11b','Q12a','Q12b','Q12c','Q12d','Q12e','Q13','Q13a','Q13b','Q13c','Q13d','Q13e','Q13f','Q13g','Q13h','Q14','Q16','Q16a','Q16b','Q16c','Q16d','Q16e') }
             alternate { @('T4a','T4b','T4c','Q15') }
             format0 { @('E1','E2','F0','F1','F2a','F2b','F2c','F3a','F3b','F4','F5') }
         }
@@ -69,7 +69,7 @@ function Invoke-RegressionStage([string]$Name,[string]$Exe,[string[]]$Arguments)
         $logFolder=switch($Name){write {'logs'} alternate {'logs-alt'} format0 {'logs-format0'}}
         if(@(Get-ChildItem (Join-Path $run "$Name\$logFolder") -File -Filter '*.log').Count -eq 0) { throw "$Name missing original logs" }
         $requiredFiles=switch($Name) {
-            write { @('Q13g.log','Q13g-spamap.json','Q13g-check.json','Q13g-world-frame.json','q13-refnos.json','q13-probes.jsonl','Q14.log') }
+            write { @('Q13g.log','Q13g-spamap.json','Q13g-check.json','Q13g-world-frame.json','q13-refnos.json','q13-probes.jsonl','Q14.log','q16-refnos.json','q16-probes.jsonl','Q16e.log','Q16e-check.json') }
             alternate { @('alt_e3d_1.log','alt_e3d_2.log','alt_e3d_3.log','alt_e3d_4.log','alt_e3d_5.log','alt_readback.log','q15.json') }
             format0 { @('00_project.log','10_control.log','20_zone_name.log','40_equi.log','50_zone_members.log','30_zone_desc.log','60_session.log') }
         }
@@ -100,7 +100,7 @@ try {
     Invoke-RegressionStage 'tests' 'cargo' @('test','--no-fail-fast','--','--nocapture')
     Invoke-RegressionStage 'clippy' 'cargo' @('clippy','--all-targets')
     Invoke-RegressionStage 'doc' 'cargo' @('doc')
-    foreach($q in @('q13','q14','q15')) { Invoke-RegressionStage "$q-offline" 'pwsh' @('-NoProfile','-File',(Join-Path $PSScriptRoot "$($q)_selfcheck.ps1")) }
+    foreach($q in @('q13','q14','q15','q16')) { Invoke-RegressionStage "$q-offline" 'pwsh' @('-NoProfile','-File',(Join-Path $PSScriptRoot "$($q)_selfcheck.ps1")) }
     $meta=& cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
     if($LASTEXITCODE -ne 0){throw 'cargo metadata failed'}
     foreach($binary in @('e3d-write.exe','e3d-descriptor.exe')) {

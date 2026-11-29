@@ -108,6 +108,7 @@ function Test-RegressionRecord([string]$Root,[bool]$RequireTTY=$false) {
 function Get-RegressionStatus($Stages,[bool]$Offline,[int]$Errors) {
     if($Errors -gt 0 -or @($Stages | Where-Object status -eq 'failed').Count){return 'failed'}
     $required=if($Offline){@('tests','clippy','doc','q13-offline','q14-offline','q15-offline')}else{@('tests','clippy','doc','q13-offline','q14-offline','q15-offline','write','alternate','format0')}
+    if(@($Stages | Where-Object name -eq 'q16-offline').Count -gt 0){$required+='q16-offline'}
     foreach($name in $required){$found=@($Stages | Where-Object name -eq $name);if($found.Count -ne 1 -or $found[0].status -ne 'passed'){return 'failed'}}
     if($Offline){'offline_passed'}else{'passed'}
 }

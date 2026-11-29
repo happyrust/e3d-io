@@ -1,0 +1,80 @@
+{
+  "user": "e3dio",
+  "comment": "Q16 control branch (--spatial off, omitted by E3D volume search)",
+  "ops": [
+    {"op": "insert", "id": "q16zone", "owner": "/1RX03-PIPEBJ", "noun": "ZONE", "name": "/E3DIO-Q16-ZONE"},
+    {"op": "insert", "id": "q16ctrlpipe", "owner": "@q16zone", "noun": "PIPE", "name": "/E3DIO-Q16-CTRL-PIPE"},
+    {
+      "op": "insert",
+      "id": "q16ctrlbran",
+      "owner": "@q16ctrlpipe",
+      "noun": "BRAN",
+      "name": "/E3DIO-Q16-CTRL-BRAN",
+      "attrs": {
+        "HPOS": "50000 60000 50000",
+        "HDIR": "1 0 0",
+        "HBOR": "50",
+        "LHEA": "true",
+        "TPOS": "54000 60000 50000",
+        "TDIR": "-1 0 0",
+        "TBOR": "50",
+        "LTAI": "true",
+        "HSTU": "=13244/108774"
+      }
+    },
+    {
+      "op": "insert",
+      "id": "q16ctrlm1",
+      "owner": "@q16ctrlbran",
+      "noun": "FTUB",
+      "attrs": {
+        "POS": "51000 60000 50000",
+        "ORI": "0 0 0",
+        "POSI": "true",
+        "ORIL": "true",
+        "HEIG": "200",
+        "SPRE": "=13244/108794",
+        "LSTU": "=13244/108774",
+        "ARRI": "1",
+        "LEAV": "2"
+      },
+      "aabb": [51000, 59970, 49970, 51200, 60030, 50030]
+    },
+    {
+      "op": "insert",
+      "id": "q16ctrlm2",
+      "owner": "@q16ctrlbran",
+      "noun": "FTUB",
+      "attrs": {
+        "POS": "52000 60000 50000",
+        "ORI": "0 0 0",
+        "POSI": "true",
+        "ORIL": "true",
+        "HEIG": "200",
+        "SPRE": "=13244/108794",
+        "LSTU": "=13244/108774",
+        "ARRI": "1",
+        "LEAV": "2"
+      },
+      "aabb": [52000, 59970, 49970, 52200, 60030, 50030]
+    },
+    {
+      "op": "insert",
+      "id": "q16ctrlm3",
+      "owner": "@q16ctrlbran",
+      "noun": "FTUB",
+      "attrs": {
+        "POS": "53000 60000 50000",
+        "ORI": "0 0 0",
+        "POSI": "true",
+        "ORIL": "true",
+        "HEIG": "200",
+        "SPRE": "=13244/108794",
+        "LSTU": "=13244/108774",
+        "ARRI": "1",
+        "LEAV": "2"
+      },
+      "aabb": [53000, 59970, 49970, 53200, 60030, 50030]
+    }
+  ]
+}

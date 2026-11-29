@@ -1,0 +1,20 @@
+{
+  "user": "e3dio",
+  "comment": "Q16d delete middle member q16m2 so q16m1 Tube_Segment spans X=[51200, 53000]",
+  "ops": [
+    {
+      "op": "set",
+      "refno": "={{Q16M1}}",
+      "aabb": [51000, 49970, 49970, 51200, 50030, 50030]
+    },
+    {
+      "op": "delete",
+      "refno": "={{Q16M2}}"
+    },
+    {
+      "op": "set",
+      "refno": "={{Q16M3}}",
+      "aabb": [53000, 49970, 49970, 53200, 50030, 50030]
+    }
+  ]
+}

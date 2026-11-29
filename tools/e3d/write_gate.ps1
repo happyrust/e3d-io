@@ -137,7 +137,7 @@ function Invoke-Apply([string]$name, [hashtable]$vars = @{}, [string[]]$extra = 
     if ($text -match '\{\{[A-Z0-9]+\}\}') { throw "$name still has a placeholder: $($Matches[0])" }
     [IO.File]::WriteAllText($rendered, $text, $utf8)
     Remove-Item $report -Force -ErrorAction SilentlyContinue
-    $policy = if ($name -like 'q13_*') { @() } else { @('--spatial', 'off') }
+    $policy = if ($name -like 'q13_*' -or $name -like 'q16_*') { @() } else { @('--spatial', 'off') }
     $run = Invoke-Native { & $exe apply --db $copyDb --ops $rendered --report $report @policy @extra }
     [IO.File]::WriteAllText($outFile, $run.Output, $utf8)
     $parsed = if (Test-Path $report) { [IO.File]::ReadAllText($report, $utf8) | ConvertFrom-Json } else { $null }
@@ -248,9 +248,19 @@ function Invoke-E3D([string]$template, [string]$macroName, [hashtable]$vars, [sw
     New-Item -ItemType Directory -Force $out | Out-Null
     $text = Get-Content (Join-Path $PSScriptRoot $template) -Raw
     $q14sections = $text -split '-- Q14-TEMPLATE-BEGIN\r?\n', 2
-    if ($vars.ContainsKey('Q14')) { $text = $q14sections[1] } else { $text = $q14sections[0] }
-    $sections = $text -split '-- Q13-TEMPLATE-BEGIN\r?\n', 2
-    if ($vars.ContainsKey('Q13')) { $text = $sections[1] } else { $text = $sections[0] }
+    if ($vars.ContainsKey('Q14')) {
+        $text = $q14sections[1]
+    } else {
+        $text = $q14sections[0]
+        $q16sections = $text -split '-- Q16-TEMPLATE-BEGIN\r?\n', 2
+        if ($vars.ContainsKey('Q16')) {
+            $text = $q16sections[1]
+        } else {
+            $text = $q16sections[0]
+            $sections = $text -split '-- Q13-TEMPLATE-BEGIN\r?\n', 2
+            if ($vars.ContainsKey('Q13')) { $text = $sections[1] } else { $text = $sections[0] }
+        }
+    }
     $text = $text.Replace('{{LOGDIR}}', (& $forward $logDir)).Replace('{{MACROLOG}}', (& $forward ([IO.Path]::ChangeExtension($macroPath, '.log'))))
     foreach ($key in $vars.Keys) { $text = $text.Replace("{{$key}}", $vars[$key]) }
     if ($text -match '\{\{[^}]+\}\}') { throw "unresolved macro placeholder: $($Matches[0])" }
@@ -453,6 +463,7 @@ try {
 if ($q14pass) { Write-Output "PASS Q14  expected=$q14ref base=$($q14expected.sesno) bucket=$($q14expected.bucket_floor) index_next=$($q14expected.index_next_word1)" }
 else { Write-Output 'FAIL Q14'; $failures++ }
 Write-Output "TIME Q14_seconds=$($q14writeSeconds + $q14clock.Elapsed.TotalSeconds)"
+. (Join-Path $PSScriptRoot 'q16_gate.ps1')
 if ((Get-FileHash (Join-Path $Project $DbRelative) -Algorithm SHA256).Hash -ne $sourceHash) { throw 'source database changed' }
 Write-Output "TIME total_seconds=$($gateClock.Elapsed.TotalSeconds)"
 Write-Output ''
