@@ -169,7 +169,7 @@ impl Cow<'_> {
         let chunks = self.split(page_no, rebuilt)?;
         let mut pages = chunks.into_iter().map(|chunk| {
             let page = (self.alloc)();
-            let key = chunk[0].key.clone();
+            let key = chunk.first().and_then(|slot| slot.key.clone());
             let bytes = write_named_page(level, &chunk, self.name_hash, self.page_words);
             self.pages.push((page, bytes));
             (key, page)
@@ -528,5 +528,37 @@ mod tests {
         let mut sorted = out.clone();
         sorted.sort_by(|a, b| compare_keys(&encode_name(&a.0).0, &encode_name(&b.0).0));
         assert_eq!(out, sorted, "still in key order across the split");
+    }
+
+    #[test]
+    fn deleting_every_entry_in_a_split_leaf_leaves_remaining_names_intact() {
+        let mut store = Store { pages: HashMap::new(), next: 100 };
+        let entries: Vec<(String, RefNo)> = (0..12)
+            .map(|i| (format!("/NAME{i:02}"), RefNo::new(1, i + 1)))
+            .collect();
+        let refs: Vec<(&str, RefNo)> = entries.iter().map(|(n, r)| (n.as_str(), *r)).collect();
+        let leaf = store.leaf(&refs[..11]);
+        let split = rewrite(
+            &mut store,
+            leaf,
+            &[NamedEdit {
+                key: encode_name(&entries[11].0),
+                refno: entries[11].1,
+                kind: NamedEditKind::Insert,
+            }],
+        )
+        .unwrap();
+        // Delete the upper 8 keys so the second split child leaf is completely emptied.
+        let deletes: Vec<NamedEdit> = entries[4..]
+            .iter()
+            .map(|(n, _)| NamedEdit {
+                key: encode_name(n),
+                refno: RefNo::new(0, 0),
+                kind: NamedEditKind::Delete,
+            })
+            .collect();
+        let after = rewrite(&mut store, split.root.page, &deletes).unwrap();
+        let remaining = names(&store, after.root.page);
+        assert_eq!(remaining.len(), 4);
     }
 }
