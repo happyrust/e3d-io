@@ -383,13 +383,13 @@
     - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 11. W3 `e3d-write apply --catalogue`（需求 8）
-  - [ ] 11.1 扩展 `src/bin/e3d-write.rs`
+  - [x] 11.1 扩展 `src/bin/e3d-write.rs`
     - `--catalogue PATH` 可重复，可与 `--dry-run`、`--spatial`、`--base`、`--on-clash` 任意组合，写进 `USAGE`；缺值走 `Failure::Usage`（退出码 2）
     - 打开 `--db` 之后、应用第一条指令之前按命令行次序检查并挂载：不存在 / 打不开（经 `mount_catalogue`）、同一路径出现两次以上或与 `--db` 相同（规范化绝对路径比较），失败走 `Failure::Setup`（退出码 1），不写任何字节
     - `aabb` 允许出现在 Branch_Owner 上；`--report` 新增 `branch_entries`（按 refno 升序、refno 内按键序，`{key, value, k, action}`）与 `catalogues`（`[{path, sesno}]`，命令行次序）；未给 `--catalogue` 时两节为空数组、其余字段与 0.5.0 相同
     - 原因字符串新增「未挂目录」「目录不可达: <属性名> = <引用值>」「成员框须调用方给出」「未坐实规则: <规则名>」；因 Branch_Element 拒写时退出码 1、`error` 中逐个列出 refno 与原因
     - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 8.6, 8.7_
-  - [ ] 11.2 写 CLI 解析 proptest（`src/bin/e3d-write.rs` 内 `#[cfg(test)]`）
+  - [x] 11.2 写 CLI 解析 proptest（`src/bin/e3d-write.rs` 内 `#[cfg(test)]`）
     - 用既有的 `parse_args_from`；`--catalogue` 缺值、重复（两种写法）、与 `--db` 同一文件，与其他选项任意组合
     - **Property 23: CLI `--catalogue` 校验**
     - **Validates: Requirements 8.2, 8.3**

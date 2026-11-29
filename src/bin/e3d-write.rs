@@ -9,6 +9,7 @@
 //!
 //! ```text
 //! e3d-write apply --db <file> --ops <ops.json>
+//!                 [--catalogue <file>...]         mount read-only catalogue DB(s) for branch SPAMAP
 //!                 [--schema <dir>]                the schema pack (default: the crate's schema/e3d31)
 //!                 [--base <sesno>]                open at this session; a merge if the file has moved on
 //!                 [--on-clash refuse|writer-wins] what a merge does where both sides changed one thing (default refuse)
@@ -97,10 +98,11 @@ use e3d_io::{ReadOnlyEngine, RefNo};
 
 const DEFAULT_SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31");
 const DEFAULT_USER: &str = "e3dio";
-const USAGE: &str = "usage: e3d-write apply --db <file> --ops <ops.json> [--schema <dir>] [--base <sesno>] \
+const USAGE: &str = "usage: e3d-write apply --db <file> --ops <ops.json> [--catalogue <file>...] [--schema <dir>] [--base <sesno>] \
 [--on-clash refuse|writer-wins] [--spatial require|skip|off] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <report.json>]";
 
 /// How a run ends short of a commit.
+#[derive(Debug)]
 enum Failure {
     /// The command line: exit 2.
     Usage(String),
@@ -129,6 +131,7 @@ impl Failure {
 struct Args {
     db: PathBuf,
     ops: PathBuf,
+    catalogues: Vec<PathBuf>,
     schema: PathBuf,
     base: Option<u32>,
     on_clash: OnClash,
@@ -157,6 +160,7 @@ fn parse_args_from(input: impl IntoIterator<Item = String>) -> Result<Args, Fail
     }
     let mut db = None;
     let mut ops = None;
+    let mut catalogues = Vec::new();
     let mut schema = None;
     let mut base = None;
     let mut on_clash = OnClash::Refuse;
@@ -174,6 +178,7 @@ fn parse_args_from(input: impl IntoIterator<Item = String>) -> Result<Args, Fail
         match flag.as_str() {
             "--db" => db = Some(PathBuf::from(value("a database file")?)),
             "--ops" => ops = Some(PathBuf::from(value("an instruction file")?)),
+            "--catalogue" => catalogues.push(PathBuf::from(value("a catalogue database file")?)),
             "--schema" => schema = Some(PathBuf::from(value("a schema directory")?)),
             "--base" => {
                 let text = value("a session number")?;
@@ -215,6 +220,7 @@ fn parse_args_from(input: impl IntoIterator<Item = String>) -> Result<Args, Fail
     Ok(Args {
         db: db.ok_or_else(|| Failure::Usage(format!("--db is required\n{USAGE}")))?,
         ops: ops.ok_or_else(|| Failure::Usage(format!("--ops is required\n{USAGE}")))?,
+        catalogues,
         schema: schema.unwrap_or_else(|| PathBuf::from(DEFAULT_SCHEMA)),
         base,
         on_clash,
@@ -684,10 +690,26 @@ impl Run {
             .filter(|entry| refs.iter().any(|r| entry["refno"] == refno_json(*r)))
             .filter_map(|entry| entry["index"].as_u64())
             .collect();
+        let mut detail = error.to_string();
+        if let TransactionError::Spatial(e3d_io::spatial::SpatialError::MissingAabb(missing)) =
+            &error
+        {
+            let formatted: Vec<String> = missing
+                .iter()
+                .map(|m| {
+                    let reasons: Vec<String> =
+                        m.reasons.iter().map(missing_reason_text).collect();
+                    format!("{}: {}", m.refno, reasons.join("; "))
+                })
+                .collect();
+            if !formatted.is_empty() {
+                detail = format!("{detail} [{}]", formatted.join(", "));
+            }
+        }
         Failure::Refused {
             op: sources.last().copied().map(|n| n as usize),
             message: format!(
-                "{phase}: {error}{}",
+                "{phase}: {detail}{}",
                 if sources.is_empty() {
                     String::new()
                 } else {
@@ -713,6 +735,26 @@ fn spatial_policy_name(policy: SpatialPolicy) -> &'static str {
     }
 }
 
+fn missing_reason_text(reason: &e3d_io::spatial::MissingReason) -> String {
+    use e3d_io::spatial::MissingReason;
+    match reason {
+        MissingReason::NoCatalogue => "未挂目录".to_string(),
+        MissingReason::CatalogueUnreachable { attr, value, cause } => {
+            format!("目录不可达: {attr} = {value} ({cause})")
+        }
+        MissingReason::MemberBoxNeeded => "成员框须调用方给出".to_string(),
+        MissingReason::Unconfirmed(rules) => format!("未坐实规则: {}", rules.join(", ")),
+        MissingReason::Unevaluable { at, attr, text } => {
+            if attr.is_empty() {
+                format!("表达式无法求值: {at} ({text})")
+            } else {
+                format!("表达式无法求值: {at}.{attr} ({text})")
+            }
+        }
+        other => format!("{other:?}"),
+    }
+}
+
 fn spatial_report_json(report: &SpatialReport) -> Value {
     json!({
         "policy": spatial_policy_name(report.policy),
@@ -725,10 +767,68 @@ fn spatial_report_json(report: &SpatialReport) -> Value {
             "registered": e.registered.iter().map(|v| json!({ "key": v.key, "value": v.value })).collect::<Vec<_>>(),
             "removed": e.removed.iter().map(|v| json!({ "key": v.key, "value": v.value })).collect::<Vec<_>>(),
         }))).collect::<Map<_, _>>(),
-        "skipped": report.skipped.iter().map(|m| json!({ "refno": m.refno.to_string(), "given": m.given_as.map(|v| v.to_string()), "reasons": m.reasons.iter().map(|r| format!("{:?}", r)).collect::<Vec<_>>() })).collect::<Vec<_>>(),
+        "skipped": report.skipped.iter().map(|m| json!({ "refno": m.refno.to_string(), "given": m.given_as.map(|v| v.to_string()), "reasons": m.reasons.iter().map(missing_reason_text).collect::<Vec<_>>() })).collect::<Vec<_>>(),
         "unused_aabb": report.unused_aabb.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "unreachable": report.unreachable.iter().map(|(r, a)| json!({ "refno": r.to_string(), "ancestor": a.to_string() })).collect::<Vec<_>>(),
     })
+}
+
+fn catalogues_report_json(report: &SpatialReport) -> Value {
+    Value::Array(
+        report
+            .catalogues
+            .iter()
+            .map(|m| json!({ "path": m.path.to_string_lossy(), "sesno": m.sesno }))
+            .collect(),
+    )
+}
+
+fn branch_entries_report_json(
+    report: &SpatialReport,
+    base_branch_elements: &std::collections::HashSet<RefNo>,
+) -> Value {
+    let mut list = Vec::new();
+    for (r, elem) in &report.elements {
+        let is_branch = base_branch_elements.contains(r)
+            || elem
+                .causes
+                .iter()
+                .any(|c| matches!(c, e3d_io::spatial::RecomputeCause::Branch { .. }));
+        if !is_branch || (elem.registered.is_empty() && elem.removed.is_empty()) {
+            continue;
+        }
+        let mut items: Vec<([u32; 4], u8, Value)> = Vec::new();
+        for entry in &elem.removed {
+            items.push((
+                entry.key,
+                0,
+                json!({
+                    "key": entry.key,
+                    "value": entry.value,
+                    "k": entry.k(),
+                    "action": "remove",
+                }),
+            ));
+        }
+        for entry in &elem.registered {
+            items.push((
+                entry.key,
+                1,
+                json!({
+                    "key": entry.key,
+                    "value": entry.value,
+                    "k": entry.k(),
+                    "action": "register",
+                }),
+            ));
+        }
+        items.sort_by_key(|(key, order, _)| (*key, *order));
+        list.push(json!({
+            "refno": r.to_string(),
+            "entries": items.into_iter().map(|(_, _, v)| v).collect::<Vec<_>>(),
+        }));
+    }
+    Value::Array(list)
 }
 
 fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
@@ -738,6 +838,8 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
     out.report
         .insert("ops_file".into(), json!(args.ops.to_string_lossy()));
     out.report.insert("dry_run".into(), json!(args.dry_run));
+    out.report.insert("catalogues".into(), json!([]));
+    out.report.insert("branch_entries".into(), json!([]));
 
     let file = read_ops(&args.ops).map_err(|message| {
         if !message.contains("aabb") {
@@ -794,6 +896,58 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
     if let Some(dictionary) = &dictionary {
         tx = tx.with_dictionary(dictionary);
     }
+
+    // Validate and mount `--catalogue` databases in CLI order BEFORE applying
+    // any instruction (requirements 8.1, 8.2, 8.3).
+    if !args.catalogues.is_empty() {
+        let design_canonical = fs::canonicalize(&args.db)
+            .map_err(|e| setup(format!("{db}: {e}")))?;
+        let schema_pack = e3d_io::schema::SchemaPack::open(&args.schema)
+            .map_err(|e| setup(format!("{}: {e}", args.schema.display())))?;
+        let mut seen_canonicals: Vec<PathBuf> = Vec::new();
+        for cat_path in &args.catalogues {
+            if !cat_path.exists() {
+                return Err(setup(format!(
+                    "catalogue {}: no such file or directory",
+                    cat_path.display()
+                )));
+            }
+            let canon = fs::canonicalize(cat_path)
+                .map_err(|e| setup(format!("catalogue {}: {e}", cat_path.display())))?;
+            if canon == design_canonical {
+                return Err(setup(format!(
+                    "duplicate catalogue path {}: points to the same file as --db {}",
+                    cat_path.display(),
+                    args.db.display()
+                )));
+            }
+            if seen_canonicals.contains(&canon) {
+                return Err(setup(format!(
+                    "duplicate --catalogue path: {}",
+                    cat_path.display()
+                )));
+            }
+            let mount = tx
+                .mount_catalogue(cat_path, &schema_pack)
+                .map_err(|e| setup(format!("catalogue {}: {e}", cat_path.display())))?;
+            seen_canonicals.push(canon);
+            out.say(format!(
+                "  catalogue        : {} (sesno {})",
+                cat_path.display(),
+                mount.sesno
+            ));
+        }
+        out.report.insert(
+            "catalogues".into(),
+            Value::Array(
+                tx.catalogues()
+                    .iter()
+                    .map(|m| json!({ "path": m.path.to_string_lossy(), "sesno": m.sesno }))
+                    .collect(),
+            ),
+        );
+    }
+
     let base = tx.base_sesno();
     let mut resolver = Resolver {
         engine: ReadOnlyEngine::open_at(&args.db, SessionSelector::Exact(base))
@@ -1089,7 +1243,18 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
             .map_err(|e| out.refused_spatial("staging", e, &mut resolver.engine))?;
         let (previous, summary) = (staged.previous(), staged.staged());
         let pages = summary.end.page.saturating_sub(previous.end.page);
+        let base_branch_refs =
+            collect_branch_elements_for_report(staged.spatial(), &mut resolver.engine, &out.ops);
         let spatial = spatial_report_json(staged.spatial());
+        let cats_json = catalogues_report_json(staged.spatial());
+        let branch_json = branch_entries_report_json(staged.spatial(), &base_branch_refs);
+        for &r in &staged.spatial().unused_aabb {
+            if is_branch_owner_in_run(r, &mut resolver.engine, &out.ops) {
+                out.say(format!(
+                    "  unused aabb      : {r} (Branch_Owner 没有 k = 0 条目)"
+                ));
+            }
+        }
         staged.rollback().map_err(|e| Failure::Refused {
             op: None,
             message: format!("rolling the staged pages back: {e}"),
@@ -1098,6 +1263,8 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
             "staged".into(),
             json!({ "sesno": summary.sesno, "previous_sesno": previous.sesno, "pages": pages, "rolled_back": true }),
         );
+        out.report.insert("catalogues".into(), cats_json);
+        out.report.insert("branch_entries".into(), branch_json);
         out.report.insert("spatial".into(), spatial);
         out.report.insert("commit".into(), Value::Null);
         out.say(format!(
@@ -1128,7 +1295,22 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
             }
         }
     }
+    let base_branch_refs =
+        collect_branch_elements_for_report(&commit.spatial, &mut resolver.engine, &out.ops);
+    for &r in &commit.spatial.unused_aabb {
+        if is_branch_owner_in_run(r, &mut resolver.engine, &out.ops) {
+            out.say(format!(
+                "  unused aabb      : {r} (Branch_Owner 没有 k = 0 条目)"
+            ));
+        }
+    }
     out.report.insert("staged".into(), Value::Null);
+    out.report
+        .insert("catalogues".into(), catalogues_report_json(&commit.spatial));
+    out.report.insert(
+        "branch_entries".into(),
+        branch_entries_report_json(&commit.spatial, &base_branch_refs),
+    );
     out.report
         .insert("spatial".into(), spatial_report_json(&commit.spatial));
     out.report.insert(
@@ -1168,6 +1350,110 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
         commit.report.appended_pages.len()
     ));
     Ok(())
+}
+
+/// Identify elements in `report.elements` or `ops` that are `Branch_Owner`s or
+/// `Branch_Member`s in the base session or inserted as such in this batch.
+fn collect_branch_elements_for_report(
+    report: &SpatialReport,
+    base_engine: &mut ReadOnlyEngine,
+    ops: &[Value],
+) -> std::collections::HashSet<RefNo> {
+    let mut set = std::collections::HashSet::new();
+    let mut inserted_branch_owners = std::collections::HashSet::new();
+    for op in ops {
+        if op.get("op").and_then(Value::as_str) == Some("insert") {
+            if let (Some(noun), Some(ref_str)) = (
+                op.get("noun").and_then(Value::as_str),
+                op.get("refno").and_then(Value::as_str),
+            ) {
+                if let Some((w0, w1)) = ref_str
+                    .split_once('/')
+                    .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+                {
+                    let r = RefNo::new(w0, w1);
+                    if e3d_io::spatial::rules::records_its_members(e3d_attlib::db1_hash(noun)) {
+                        inserted_branch_owners.insert(r);
+                        set.insert(r);
+                    }
+                }
+            }
+        }
+    }
+    for &r in report.elements.keys() {
+        if let Ok(Some(view)) = base_engine.find_element(r) {
+            let hdr = view.header();
+            if e3d_io::spatial::rules::records_its_members(hdr.noun_hash) {
+                set.insert(r);
+                continue;
+            }
+            if hdr.owner.is_valid() {
+                if let Ok(Some(owner_view)) = base_engine.find_element(hdr.owner) {
+                    if e3d_io::spatial::rules::records_its_members(owner_view.header().noun_hash) {
+                        set.insert(r);
+                        continue;
+                    }
+                }
+            }
+        }
+    }
+    for op in ops {
+        if op.get("op").and_then(Value::as_str) == Some("insert") {
+            if let (Some(owner_str), Some(ref_str)) = (
+                op.get("owner").and_then(Value::as_str),
+                op.get("refno").and_then(Value::as_str),
+            ) {
+                if let (Some((ow0, ow1)), Some((rw0, rw1))) = (
+                    owner_str
+                        .split_once('/')
+                        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))),
+                    ref_str
+                        .split_once('/')
+                        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))),
+                ) {
+                    let owner = RefNo::new(ow0, ow1);
+                    let r = RefNo::new(rw0, rw1);
+                    let owner_is_branch = inserted_branch_owners.contains(&owner)
+                        || base_engine
+                            .find_element(owner)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|v| {
+                                e3d_io::spatial::rules::records_its_members(v.header().noun_hash)
+                            });
+                    if owner_is_branch {
+                        set.insert(r);
+                    }
+                }
+            }
+        }
+    }
+    set
+}
+
+fn is_branch_owner_in_run(
+    r: RefNo,
+    base_engine: &mut ReadOnlyEngine,
+    ops: &[Value],
+) -> bool {
+    if let Ok(Some(view)) = base_engine.find_element(r) {
+        if e3d_io::spatial::rules::records_its_members(view.header().noun_hash) {
+            return true;
+        }
+    }
+    let target = r.to_string();
+    for op in ops {
+        if op.get("op").and_then(Value::as_str) == Some("insert")
+            && op.get("refno").and_then(Value::as_str) == Some(target.as_str())
+            && op
+                .get("noun")
+                .and_then(Value::as_str)
+                .is_some_and(|n| e3d_io::spatial::rules::records_its_members(e3d_attlib::db1_hash(n)))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// One attribute of an instruction onto the transaction: `set`, or `set_hunk`.
@@ -1285,6 +1571,58 @@ mod spatial_tests {
         fn policy_parsing_matches_only_the_three_values(text in "[a-z-]{0,16}") {
             let result = args(&["--spatial", &text]);
             prop_assert_eq!(result.is_ok(), matches!(text.as_str(), "require" | "skip" | "off"));
+        }
+
+        // Feature: write-path-phase-4-branch-spamap, Property 23: CLI `--catalogue` 校验（解析部分）
+        #[test]
+        fn catalogue_flag_combines_in_order_and_rejects_missing_value(
+            cats in prop::collection::vec("[a-z0-9_./-]{1,20}", 0..=5),
+            dry_run in any::<bool>(),
+            policy_idx in 0usize..3,
+            base_opt in prop::option::of(1u32..2000),
+            writer_wins in any::<bool>(),
+            dangling_catalogue in any::<bool>(),
+        ) {
+            let mut argv: Vec<String> = vec![
+                "apply".into(),
+                "--db".into(),
+                "some-db".into(),
+                "--ops".into(),
+                "some-ops.json".into(),
+            ];
+            let policy_str = ["require", "skip", "off"][policy_idx];
+            argv.push("--spatial".into());
+            argv.push(policy_str.into());
+            if dry_run {
+                argv.push("--dry-run".into());
+            }
+            if let Some(b) = base_opt {
+                argv.push("--base".into());
+                argv.push(b.to_string());
+            }
+            argv.push("--on-clash".into());
+            argv.push(if writer_wins { "writer-wins" } else { "refuse" }.into());
+            for c in &cats {
+                argv.push("--catalogue".into());
+                argv.push(c.clone());
+            }
+            if dangling_catalogue {
+                argv.push("--catalogue".into());
+            }
+
+            let parsed = parse_args_from(argv);
+            if dangling_catalogue {
+                prop_assert!(
+                    matches!(parsed, Err(Failure::Usage(_))),
+                    "expected Usage on dangling --catalogue"
+                );
+            } else {
+                let parsed = parsed.expect("valid CLI flags parse");
+                let expected_paths: Vec<PathBuf> = cats.iter().map(PathBuf::from).collect();
+                prop_assert_eq!(parsed.catalogues, expected_paths);
+                prop_assert_eq!(parsed.dry_run, dry_run);
+                prop_assert_eq!(parsed.base, base_opt);
+            }
         }
         #[test]
         fn valid_aabb_roundtrips(x in -100000i32..100000, width in 0u32..10000) {
