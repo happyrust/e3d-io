@@ -1,6 +1,6 @@
 # 计划：写路径现状审核与下一步开发
 
-状态：**评审通过**（2026-11-29 17:40，Plannotator 门 `approved`，无批注 → Q1–Q5、Q7 全按推荐项；Q6 待用户回答；Q7 的推送在执行前再向用户确认一次）→ P0 完成（P0.4 留到 E3D 时段，§5）；P1 执行中
+状态：**评审通过**（2026-11-29 17:40，Plannotator 门 `approved`，无批注 → Q1–Q5、Q7 全按推荐项；Q6 待用户回答；Q7 的推送在执行前再向用户确认一次）→ P0 完成（P0.4 留到 E3D 时段，§5）；P3.1、P3.3 已做；P1 未开始
 日期：2026-11-29
 分支 / worktree：`main` @ `D:\work\plant-code\old\vendor\e3d-io`，HEAD `19283af`，工作区有未提交改动（§1.2 F3）；`write-path` @ `14ce4b5`，没有 worktree（`e3d-io-write` 已于 11-19 清理）；`wip/worktree-archive-20261119/write` @ `c3f34ca`。`Cargo.toml` 0.5.0。
 依据：`main` 上 `.kiro/specs/` 的 `write-path-phase-3`、`write-path-commit-parity`、`write-path-uda-set-merge` 三份 tasks.md；`write-path` 上的 `.kiro/specs/write-path-phase-4-branch-spamap/tasks.md`；`docs/plans/2026-10-07-write-path-phase-3-closeout-and-next-plan.md`；gen-model 仓库的 `docs/plans/2026-11-08-gpwl-gpset-group-nodes.md`；本次审核的检查（§1.3）。
@@ -156,3 +156,7 @@ P1.1 不依赖 P0。P1.2 在 P0.5 与 P1.1 之后。`main` 的推送在 P1.2 之
   - putAtt 有两处拒绝（消息 (2, 856) 与环引用），e3d-io 没有照做。
   - E3D 判断隐含管身问的是元素句柄的类型（`DB_Element::type(target) == NOUN_TUBI`）。隐含管身没有自己的记录，按 refno 读记录头的 noun 读不出 TUBI。gen-model `group_exec.rs` 的 `implied_tube_noun` 是按记录头的 noun 判断的，需要 gen-model 那边确认它的目标是怎么指向隐含管身的。
 - 2026-11-29 **P0.5 完成。** `b73ddf8`（代码与测试）、`371f057`（证据与文档）。P0.4（E3D 侧读回 `GPRFTY`）没做，留到 E3D 时段。
+- 2026-11-29 **P1 还没开始。** 用户要求先用 pstack 的流程在 `e3d-io-write` 上演示一段开发，下面两步提前做了。
+- 2026-11-29 **P3.1 完成。** `git worktree add ..\e3d-io-write write-path`，工作树在 `14ce4b5`，干净。动手前在这个提交上跑了 `spamap_branch_geometry_props`：11 过 / 0 败。
+- 2026-11-29 **P3.3 完成。** `write-path` 上两笔：`ee215f1` 先落失败的回归测试，在 `14ce4b5` 的实现上失败（点 `13244/51050` 返回了 `bore_mm` 为 0.0 的整个 P 点）；`e49f6e3` 是修复。都原样取自 `c3f34ca`，没有取其中的 `tasks.md` 和 `ib_tmp.txt`。验证：回归测试由失败变为通过；`spamap_branch_geometry_props` 12 过；相邻的 `geometry_real` 7、`codec_real` 4、`design_host_real` 5、`check_props` 5、`check_cli` 6，与修复前相同；`cargo test --lib spatial::branch` 40 过。同类写法两处没动，还没有失败用例：`geometry.rs` 590 行的点号、`codec.rs` 348 行的 noun。日志在备份目录 `logs\demo-0*.log`，决策日志在工作树的 `.audit\phase4-pickup.tsv`（已写进 `.git/info/exclude`，不入库）。
+- 2026-11-29 构建目录的观察：`main` 工作区和 `e3d-io-write` 的测试产物都落在 `D:\Rust\.cargo\targets\e3d-io-4cdf8b52` 下。两边同时构建会不会互相等锁没有试过；P3.2 起在工作树里构建时设单独的 `CARGO_TARGET_DIR`。
