@@ -81,9 +81,19 @@ fn box_batch(mount: bool) {
     let (copy, zone) = fixture();
     let mut templates = provider();
     let mut tx = Transaction::open(&copy.path, &mut templates).unwrap();
-    // `mount` marks the control batch; at db448d8 there is no catalogue API,
-    // so both runs write the same batch.
-    let _ = mount;
+    if mount {
+        let schema = e3d_io::schema::SchemaPack::open_version(
+            e3d_io::schema::bundled_schema_root(),
+            "e3d31",
+        )
+        .expect("bundled schema opens");
+        let paths = common::catalogue::catalogue_paths()
+            .expect("catalogue fixtures installed for Property 16");
+        for cat in &paths {
+            tx.mount_catalogue(cat, &schema).expect("mount catalogue");
+        }
+        assert_eq!(tx.catalogues().len(), paths.len());
+    }
     let r = insert_box(&mut tx, zone, 301.0);
     tx.commit(&request()).unwrap();
     assert_eq!(entries(&copy.path, r).len(), 1, "the BOX is registered");

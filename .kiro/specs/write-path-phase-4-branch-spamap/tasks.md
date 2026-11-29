@@ -302,7 +302,7 @@
   - [x] 8.2 Checkpoint - 第 8 组：门槛核查表填齐
     - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 9. W1 `Transaction::mount_catalogue`（需求 6）
+- [x] 9. W1 `Transaction::mount_catalogue`（需求 6）
   - [x] 9.1 （需用户）在 Downstream_Crates 中搜受影响的写侧类型
     - 搜 `SpatialError` / `TransactionError` 的穷尽 `match`、`SpatialReport` 的结构体字面量，以及对 BRAN / HNGT 上 `set_aabb` 返回 `NotGeometric` 的依赖；结果记入 Spec_Ledger「下游检查」
     - 搜到即停下，把清单交用户确认后再做 9.2、9.3
@@ -316,18 +316,18 @@
     - 对 Branch_Owner 不再返回 `NotGeometric`，照收；对 Branch_Member 不再看 IMAP；其余校验不变
     - 断言 BRAN 上 `NotGeometric` 的既有测试改为断言 `unused_aabb`，逐条记入 Spec_Ledger「测试适配清单」
     - _Requirements: 7.4, 10.3_
-  - [ ] 9.4 写目录挂载 API 测试：`tests/write_stage11_catalogue_api.rs`
+  - [x] 9.4 写目录挂载 API 测试：`tests/write_stage11_catalogue_api.rs`
     - 库副本 proptest（默认 16 例，full 100 例）：路径写法取大小写、相对 / 绝对、`.\` 前缀，混入不存在路径、非库文件、设计库本身；用库副本另写一会话模拟外部改动目录库
     - 示例 5.7（挂载后改目录库副本，Recompute_Set 与会话号不变）与 6.3（提交前后目录库 SHA-256 与目录清单不变）
     - **Property 15: 目录挂载序列**
     - **Validates: Requirements 6.1, 6.4, 6.5, 6.6**
     - _Requirements: 5.7, 6.3_
-  - [ ] 9.5 写 Off / 无分支兼容测试：`tests/write_stage11_off_compat.rs`
+  - [x] 9.5 写 Off / 无分支兼容测试：`tests/write_stage11_off_compat.rs`
     - 对照 1.2 的 `tests/golden/off_compat_phase4.json` 逐字节比对：「关闭」（含 Branch_Element 写入）、未挂目录且 Recompute_Set 不含 Branch_Element、已挂目录且 Recompute_Set 不含 Branch_Element；「关闭」下新会话 SPAMAP 表与上一会话逐条相同
     - 此测试不可跳过，第 10、11 组每个提交都须通过
     - **Property 16: 「关闭」、未挂目录与无分支批次与 0.5.0 逐字节相同**
     - **Validates: Requirements 6.2, 6.9, 7.7, 8.7, 10.8**
-  - [ ] 9.6 Checkpoint - 第 9 组：Ensure all tests pass
+  - [x] 9.6 Checkpoint - 第 9 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 10. W2 plan 接 Branch_Codec 与 Recompute_Set ⑧（需求 5 第 6–10 条、需求 7）
@@ -640,7 +640,7 @@
 
 | 写侧能力 | 首个写侧提交 | 父提交 | Phase_4_Evidence_Doc | 读侧代码与 Corpus 测试 | 门问 | 记为完成的提交 |
 |---|---|---|---|---|---|---|
-| W1 `Transaction::mount_catalogue` 与 `set_aabb` 放宽（第 9 组） | （S1 首笔 9.2） | 本提交（`813e4a8` 之后 G1 落表提交） | 四份文档全部 `check_evidence.ps1` PASS、`compare-doc-xrefs.ps1` `missing=0`（`walk.md`、`member.md`、`tube.md`、`recompute.md`） | `CatalogueSource`（`catalogue.rs` 4 单测过）、`BranchGeometry`（`spamap_branch_geometry_real` 8/8 过、未跳过）、`BranchCodec`（`spamap_branch_codec_real` 5/5 过、未跳过）、`coverage_with_branches`（`spamap_coverage_real` 5/5 过、未跳过） | Q16–Q16e（待 12.5） | 待 9.6 填 |
+| W1 `Transaction::mount_catalogue` 与 `set_aabb` 放宽（第 9 组） | `c0f4d8e` | `bcc0503`（含 `813e4a8`） | 四份文档全部 `check_evidence.ps1` PASS、`compare-doc-xrefs.ps1` `missing=0`（`walk.md`、`member.md`、`tube.md`、`recompute.md`） | `CatalogueSource`（`catalogue.rs` 4 单测过）、`BranchGeometry`（`spamap_branch_geometry_real` 8/8 过、未跳过）、`BranchCodec`（`spamap_branch_codec_real` 5/5 过、未跳过）、`coverage_with_branches`（`spamap_coverage_real` 5/5 过、未跳过） | Q16–Q16e（待 12.5） | 本提交（9.6） |
 | W2 `plan` 接 `Branch_Codec` 与 `Recompute_Set ⑧`（第 10 组） | （S3 首笔 10.2） | S2 完成提交（含 `813e4a8` 全部读侧祖先） | `walk` / `hngt_variants` / `atta_break` / `connect` / `member_box` / `tube_spec` / `tube_box` / `tube_condition` / `flags` 九条编码规则全部 `Confirmed`；`queue` / `recompute` 保持 `Unconfirmed` 按 D7 `WholeTree` 保守回退 | 同上（`confirmed()` 下四库最新会话与会话 640 `waiting = 0`、0 反例） | Q16–Q16e（待 12.5） | 待 10.12 填 |
 | W3 `e3d-write apply --catalogue` 与报告扩展（第 11 组） | （S4 首笔 11.1） | S3 完成提交（含 `813e4a8` 全部读侧祖先） | 同上 | 同上，另含 `spamap_branch_check_cli` 6/6 过、`branch_geometry_cli` 6/6 过 | Q16–Q16e（待 12.5） | 待 11.4 填 |
 
