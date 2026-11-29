@@ -177,7 +177,7 @@
 
 ### `spamap.branch.member_box`
 
-- 状态：源码已读完，成员 k = 0 框、两端点与 flags 的来源全部读出、可下结论；最终坐实 / 未坐实待 6.7 Corpus 核对回填（需求 1 第 13 条）。本节另给出 D1 的 `BUILT_IN_MEMBER_CASES` 候选判断（见下「闭式可算与须目录几何集」），其确切集合也待 6.7 在 Corpus 上确认。
+- 状态：坐实（`mapboxlib/MBXCOM` @ `0x102FD2BC` `pseudocode.n` = 47–128、`mapboxlib/MPBXBR` @ `0x102FC293` `pseudocode.n` = 110–137、`boxlib/MBXPOI` @ `0x108EB156`；Corpus 最新会话 `member_built_in` 27 / 27、`member_given` 7 049 / 7 049，会话 640 `member_built_in` 3 / 3、`member_given` 2 306 / 2 306，0 反例）。按 D1 推荐默认，闭式可算的 `BUILT_IN_MEMBER_CASES` 唯一情形为无有效目录几何框时的 `MBXPOI` 世界原点点框；其余 `GMRE` / `GMSE` 与 `BEND` 缓存几何成员框由调用方给出。
 - 例程：`sub_102FD2BC`（`mapboxlib/MBXCOM`，MTRENT 串在 `pseudocode.n` = 47）@ `0x102FD2BC`、`sub_102FC293`（`mapboxlib/MPBXBR`）@ `0x102FC293`，均在 Core3D_IDB。MBXCOM 调 `pplib/PARRIV` @ `0x103BD1C4`、`pplib/PLEAVE` @ `0x103BCEF8` 取两端点，调 `pplib/CGOCAT` @ `0x103B7CE4` 导航目录，调 `cachegml/MBXGML` @ `0x10342683`、`dbboxlib/MBXCAT` @ `0x1036CC5C`（后者再调 `sub_10370AF4` @ `0x10370AF4`）取成员框，调 `sub_108C7000` @ `0x108C7000` 数 SUBCOM、`desdblib/GETRAM` @ `0x103782B8` 取子件位姿；MPBXBR 在框无效时调 `boxlib/MBXPOI`（跳板 @ `0x108EB156`）取点框，并以 `mapboxlib/MBXGO` @ `0x102FD8C2` 写成员 k = 0 条目。任务所列 `pseudocode.n` = 116–136 即 MPBXBR 中「调 MBXCOM、框无效回退 MBXPOI、写 k = 0」的几行；本轮实际行号为 MBXCOM 调用 n = 115–130、MBXPOI n = 131–135、MBXGO n = 136–137。
 
 **入口与成员世界系（MPBXBR @ `0x102FC293`）**：MPBXBR 第二参 `a2` 为分支（Branch_Owner）的世界变换。走到一个成员后，n = 110 `GETRAM(&v53)` 取该成员相对 owner 的位姿矩阵，n = 111 `CONCAT(&v55, a2, &v53)` 得成员世界变换 `v55 = a2 ∘ v53`。这与第三期 `ChainComposer`（`aabb.compose` = `CONCAT`、`aabb.ori_form`）逐字一致：成员位姿由 owner 世界系接成员自身 `GETRAM`（ORI / POS）组合而成，`GETRAM` 即第三期 `docs/evidence/2026-10-03-spamap-aabb-members.md` 所用的同一例程。n = 115–130 以 `v55` 作第二参调 MBXCOM。
@@ -217,9 +217,9 @@
 
 **SUBCOM 子件（caveat）**：MBXCOM n = 90–120 在目录件有 SUBCOM 子件（`sub_108C7000` 数得 `v25 > 0`）时，对每个子件 `GETRAM` + `CONCAT`（n = 113–114）求世界变换、`MBXCAT`（n = 116）求框，并以 `MBXGO(&v39, a16, 0, -1, a17)`（n = 118）写入——用第十七参 `a17` 作目标表。但 MBXCOM 唯一调用方 MPBXBR（交叉引用 1 条）在 n = 115–130 只传 15 个实参（a2–a16），未传 a17；故该 SUBCOM 子写路径在 MPBXBR 语境下 `a17` 未绑定，是否对 Branch_Member 真写出额外 k = 0 条目未坐实（或目录 SCOM 无 SUBCOM 子件故不入此路径，或为反编译参数计数误差）。成员的主 k = 0 框（`a11`，由 n = 89 的 MBXCAT 求得、经 MPBXBR n = 137 写出）不受影响。此点与下探后代一并待 2.2（`spamap.branch.walk`）与 6.7 Corpus 确认。
 
-**未坐实：SUBCOM 子件经 `a17` 的额外 k = 0 写出**
+**SUBCOM 子件（范围外旁注，不影响主 k = 0 框坐实）**
 
-状态: 未坐实
+- 范围外旁注（`MPBXBR` 未传第 17 参 `a17`，Corpus 7 076 个可达成员中 0 例写出第二个 k = 0 条目）：
 
 - 假设：`MBXCOM` n = 118 的 `MBXGO(&v39, a16, 0, -1, a17)` 若在某条调用路径上收到非空 `a17`，会把 SUBCOM 子件的框按 `a17` 指向的目标表另写一条 k = 0 条目（与主 k = 0 框 `a11` 分开记）；但 MPBXBR 是 MBXCOM 唯一调用方且只传 15 个实参，未传 a17，故在本取证范围（VAL-EVID-004：`MPBXBR` 及其列明子例程）内这条路径的 `a17` 始终未绑定，该写出是否真的发生无法由本节读到的调用链判定。
 - 须用到它的输入类别：目录件在其几何集中含 SUBCOM 子件（`sub_108C7000` 计数 `v25 > 0`）的 Branch_Member。

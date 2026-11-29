@@ -889,6 +889,22 @@ pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> 
     )
 }
 
+/// `MBXPOI`'s point box (`docs/evidence/2026-11-04-spamap-branch-member.md`,
+/// `spamap.branch.member_box`): the member's world origin with no extension,
+/// taken only when `MBXCOM` produced no valid catalogue / GML box (`*a12 == 0`).
+/// A valid catalogue box (`GMRE` / `GMSE` primitives through `MBXCAT`, or
+/// `MBXGML` for a `BEND`) reads catalogue geometry and is not closed form, so
+/// under D1 this rule returns `None` there.
+pub fn member_box_from_catalogue(
+    inputs: &super::branch::MemberInputs<'_>,
+) -> Option<super::branch::MemberGeometry> {
+    if inputs.has_catalogue_box {
+        None
+    } else {
+        inputs.origin_mm.map(super::branch::MemberGeometry::Point)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

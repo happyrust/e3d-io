@@ -367,12 +367,7 @@ pub const RULES: &[Rule] = &[
         id: RuleId::SpamapBranchMemberBox,
         name: "spamap.branch.member_box",
         governs: "a member's k = 0 box, which two P_Points a segment takes, and the catalogue hops that reach them",
-        status: unconfirmed(
-            "MBXCOM's member box and its two P_Point endpoints, as the member_box section reads them, reproduce what E3D \
-             wrote; the SUBCOM child path through an unbound a17 stays outside",
-            "every Branch_Member: its k = 0 box, and the endpoints its k = 1 segment takes",
-            "docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.member_box",
-        ),
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.member_box"),
     },
     Rule {
         id: RuleId::SpamapBranchTubeSpec,
@@ -1008,7 +1003,18 @@ impl Implementation<candidate::BranchWalk> for BranchWalk {
 
 /// `spamap.branch.member_box`: a member's k = 0 box and its two endpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BranchMemberBox {}
+pub enum BranchMemberBox {
+    /// [`crate::spatial::rules::member_box_from_catalogue`].
+    MbxcomOrPointBox,
+}
+
+impl Implementation<candidate::BranchMemberBox> for BranchMemberBox {
+    fn function(&self) -> candidate::BranchMemberBox {
+        match self {
+            BranchMemberBox::MbxcomOrPointBox => crate::spatial::rules::member_box_from_catalogue,
+        }
+    }
+}
 
 /// `spamap.branch.tube_spec`: the type, diameter, offset and second section
 /// size a tube spec takes.
@@ -1091,7 +1097,6 @@ macro_rules! branch_candidate_impl {
     };
 }
 
-branch_candidate_impl!(BranchMemberBox, candidate::BranchMemberBox);
 branch_candidate_impl!(BranchTubeSpec, candidate::BranchTubeSpec);
 branch_candidate_impl!(BranchTubeBox, candidate::BranchTubeBox);
 branch_candidate_impl!(BranchTubeCondition, candidate::BranchTubeCondition);
@@ -1184,7 +1189,7 @@ const CONFIRMED: RuleSet = RuleSet {
     bucket_collision: Slot::Confirmed(BucketCollision::HistoricalReuse),
     bucket_persist: Slot::Confirmed(BucketPersist::InPlace),
     branch_walk: Slot::Confirmed(BranchWalk::TailFirstThenHead),
-    branch_member_box: Slot::Pending,
+    branch_member_box: Slot::Confirmed(BranchMemberBox::MbxcomOrPointBox),
     branch_tube_spec: Slot::Pending,
     branch_tube_box: Slot::Pending,
     branch_tube_condition: Slot::Pending,

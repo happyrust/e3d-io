@@ -42,7 +42,7 @@ pub fn pick() -> CandidatePick {
         degenerate: Some(super::rules::degenerate_below_half),
         arithmetic: Some(super::rules::double_precision),
         branch_walk: Some(super::rules::walk_tail_first_then_the_head),
-        branch_member_box: Some(member_box_from_catalogue),
+        branch_member_box: Some(super::rules::member_box_from_catalogue),
         branch_tube_spec: Some(tube_spec_from_the_catalogue),
         branch_tube_box: Some(tube_box_by_the_two_routines),
         branch_tube_condition: Some(segment_holds_by_the_conjunction),
@@ -309,23 +309,9 @@ pub fn size_as_its_magnitude(size_mm: f64) -> Option<f64> {
 
 pub use super::rules::walk_tail_first_then_the_head;
 
-// --- spamap.branch.member_box -------------------------------------------------------
+// --- spamap.branch.member_box (confirmed in rules.rs) ------------------------------
 
-/// `MBXPOI`'s point box: the member's world origin with no extension, taken
-/// only when `MBXCOM` produced no valid catalogue / GML box (`*a12 == 0`).
-/// A valid catalogue box (`GMRE` / `GMSE` primitives through `MBXCAT`, or
-/// `MBXGML` for a `BEND`) reads catalogue geometry and is not closed form, so
-/// under D1 this candidate returns `None` there (`spamap.branch.member_box`,
-/// "闭式可算与须目录几何集（D1）").
-pub fn member_box_from_catalogue(
-    inputs: &super::branch::MemberInputs<'_>,
-) -> Option<super::branch::MemberGeometry> {
-    if inputs.has_catalogue_box {
-        None
-    } else {
-        inputs.origin_mm.map(super::branch::MemberGeometry::Point)
-    }
-}
+pub use super::rules::member_box_from_catalogue;
 
 // --- spamap.branch.tube_spec --------------------------------------------------------
 

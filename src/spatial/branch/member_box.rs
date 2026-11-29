@@ -32,10 +32,13 @@ use crate::spatial::WorldAabb;
 /// The built-in cases: member k = 0 boxes e3d-io works out itself, each with
 /// the rule it rests on and the Evidence_Doc section that states it.
 ///
-/// Empty until `spamap.branch.member_box` is confirmed: the evidence reads
-/// `MBXPOI` as the only closed-form case, and it is not enabled before the
-/// rule is (`tasks.md` 5.4). D1's single point of change.
-pub const BUILT_IN_MEMBER_CASES: &[MemberCase] = &[];
+/// Under D1's default, `MBXPOI` (world-origin point box when no catalogue / GML
+/// geometry box applies) is the single closed-form member case (`tasks.md` 7.5).
+pub const BUILT_IN_MEMBER_CASES: &[MemberCase] = &[MemberCase {
+    name: "mbxpoi_point_box",
+    rule: RuleId::SpamapBranchMemberBox,
+    evidence: "docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.member_box",
+}];
 
 /// One member case e3d-io works out itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,33 +225,25 @@ mod tests {
     #[test]
     fn an_unusable_given_box_falls_back_to_the_rule_and_then_to_the_caller() {
         let (state, refno) = member("FTUB");
+        let pending_rules = RuleSet::candidates_alone(&crate::core_rules::CandidatePick::default());
         assert_eq!(
-            member_box(RuleSet::confirmed(), &inputs(&state, refno, None), None),
+            member_box(&pending_rules, &inputs(&state, refno, None), None),
             MemberBox::NeedsUnconfirmed(vec![RuleId::SpamapBranchMemberBox]),
         );
-        // With a candidate standing in for the rule the point box answers, so
-        // the member is not left needing a caller.
-        let pick = crate::core_rules::CandidatePick {
-            branch_member_box: Some(crate::spatial::candidates::member_box_from_catalogue),
-            ..crate::core_rules::CandidatePick::default()
-        };
-        let rules = RuleSet::candidates(&pick);
+        // With the rule confirmed, the point box answers when a world origin is
+        // present and there is no catalogue geometry box.
         assert_eq!(
-            member_box(&rules, &inputs(&state, refno, Some([5.0, 6.0, 7.0])), None),
+            member_box(RuleSet::confirmed(), &inputs(&state, refno, Some([5.0, 6.0, 7.0])), None),
             MemberBox::PointBox([5.0, 6.0, 7.0]),
         );
-        // Without a world origin the candidate answers nothing either.
+        // Without a world origin (or when a catalogue geometry box is required),
+        // the confirmed rule leaves the box to the caller.
         assert_eq!(
-            member_box(&rules, &inputs(&state, refno, None), None),
+            member_box(RuleSet::confirmed(), &inputs(&state, refno, None), None),
             MemberBox::NeedsCaller,
         );
     }
 
-    /// Requirement 7.4: a box given on a Branch_Owner never enters this
-    /// decision — the owner has no k = 0 entry. The caller's `given` lookup
-    /// keys on the member refno, so an owner's box cannot reach a member here;
-    /// what this asserts is that a member with no given value and a pending
-    /// rule does not borrow one.
     #[test]
     fn a_given_box_on_a_branch_owner_does_not_enter_the_decision() {
         let (state, refno) = member("FTUB");
@@ -261,15 +256,13 @@ mod tests {
             &inputs(&state, refno, None),
             given.get(&refno),
         );
-        assert_eq!(
-            answer,
-            MemberBox::NeedsUnconfirmed(vec![RuleId::SpamapBranchMemberBox]),
-        );
+        assert_eq!(answer, MemberBox::NeedsCaller);
     }
 
     #[test]
     fn the_built_in_list_is_the_single_place_d1_names() {
-        // Empty before the rule is confirmed; D1's one point of change.
-        assert!(BUILT_IN_MEMBER_CASES.is_empty());
+        assert_eq!(BUILT_IN_MEMBER_CASES.len(), 1);
+        assert_eq!(BUILT_IN_MEMBER_CASES[0].name, "mbxpoi_point_box");
+        assert_eq!(BUILT_IN_MEMBER_CASES[0].rule, RuleId::SpamapBranchMemberBox);
     }
 }

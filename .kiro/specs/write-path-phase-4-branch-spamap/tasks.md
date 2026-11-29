@@ -265,7 +265,7 @@
     - _Requirements: 1.5, 1.14_
   - [x] 7.4 坐实 `spamap.branch.connect`
     - _Requirements: 1.4, 1.14_
-  - [ ] 7.5 坐实 `spamap.branch.member_box` 并填 `BUILT_IN_MEMBER_CASES`
+  - [x] 7.5 坐实 `spamap.branch.member_box` 并填 `BUILT_IN_MEMBER_CASES`
     - 把闭式可算的成员情形（含 `MBXPOI` 点框）写进 `BUILT_IN_MEMBER_CASES`，每项附规则名与文档节；逐项记入 Spec_Ledger「Built_In_AABB 成员情形」（noun、规则名、Evidence_Doc 节）
     - _Requirements: 1.1, 1.14, 3.1, 3.6, 7.12_
   - [ ] 7.6 坐实 `spamap.branch.tube_spec`
@@ -652,6 +652,7 @@
 
 | `MemberCase` | noun | 规则名 | Evidence_Doc 节 |
 |---|---|---|---|
+| `mbxpoi_point_box` | 全部无有效目录几何框的 `Branch_Member`（`SPRE = 0/0`，或 `SCOM` 无 `GMRE` / 空 `GMSE` 且 `noun ≠ BEND`；Corpus 实测覆盖 `FTUB` 3、`ATTA` 5、`BEND`〔`SPRE=0/0`〕2、`CAP` 1、`PCLA` 15、`VALV` 1，共 27 例） | `spamap.branch.member_box` | `docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.member_box` |
 
 ### 目录不可达（6.7、7.12、7.13）
 
