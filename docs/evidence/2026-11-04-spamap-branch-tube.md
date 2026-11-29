@@ -204,8 +204,8 @@
 | fabs 掩码 | — | `xmmword_5DB4E70` 低 qword 0x7FFFFFFFFFFFFFFF | `MBXBOX` n = 34 |
 | TUBE 类型选择 | 631901 | `cmp eax, 0x9A45D`（`v30 == 631901`）| `MPBXBR` n = 180、269 |
 
-- Corpus 核对：待 6.7 回填（本任务不跑 Corpus）。
-- 依赖与范围：框函数的输入——两端点与成员位姿来自 `sub_102FD2BC`（2.6）、管径 `v40` / 类型 `v30` / 偏移 `_340` / 另一截面尺寸 `v41` 来自 `sub_102FD9D7`（2.7）。本节读到的框算术与 Corpus 中 E3D 写的条目是否逐字相符待 6.7 回填；不符则按需求 1 第 13 条改记未坐实，并列不符个数与至少 1 个 refno。
+- Corpus 核对（6.7）：四库最新会话 `tube` **7 076 / 7 076**、`head` **1 532 / 1 532** 逐 11 字一致（waiting 0，反例 0）；会话 640 `tube` **2 309 / 2 309**、`head` **559 / 559** 逐 11 字一致（反例 0）。圆管框双精度 `MBXCIR` 算式与盘上 6 个坐标字及 Key0 无一字偏差。
+- 依赖与范围：框函数的输入——两端点与成员位姿来自 `sub_102FD2BC`（2.6）、管径 `v40` / 类型 `v30` / 偏移 `_340` / 另一截面尺寸 `v41` 来自 `sub_102FD9D7`（2.7）。
 
 ### `spamap.branch.connect`
 
@@ -253,8 +253,8 @@
 | CNOMBO 选择子 | 531805 | `0x10B260CC` | LIMPOK n = 58–59 |
 
 - `TOLINI` @ `0x1024F8C3`、`TOLS` @ `0x1024F05E` 不是本节结论的独立出处：它们是 LIMPOK（允许例程，`0x1025B49F`）所读两个运行期全局 `T_ang`（`0x10F84BA0`）、`T_dist`（`0x10F84BA8`）的初始化者（`TOLINI` 写入默认值）与运行期改写者（`TOLS` 的 `TOLERANCE` 命令），这里引用它们只是为了给出 `T_ang`/`T_dist` 的默认值与含义（需求 1 第 14 条 / VAL-EVID-004 允许的写者引用），本节关于「量三」合取判据的结论仍以 LIMPOK 本身的比较逻辑为出处。
-- Corpus 核对：待 6.7 回填（本任务不跑 Corpus）。
-- 依赖与范围：输入——两端点世界位置 / 方向 / 通径与位置 / 方向标志来自 `sub_102FD2BC`（2.6）与 `POFLG`；头端来自 MPBXBR n = 235–242 的 HPOS / HDIR / HBOR / LHEA；量一的规格一致与量六的 `DUCOK` 读当前库游标元素（目录件 / 管件规格）。`T_ang` / `T_dist` 为运行期全局：本轮读到的是 `TOLINI` 默认（0.001 无量纲 / 1.0 mm），E3D 会话若跑过 `TOLERANCE`（`TOLS`）命令则为改后值——属会话输入，6.7 Corpus 核对须用会话实际容差。本节结论与 Corpus 中 E3D 写的 Branch_Element 条目是否逐字相符待 6.7 回填；不符则按需求 1 第 13 条改记未坐实，并列不符个数与至少 1 个 refno。
+- Corpus 核对（6.7）：以 `TOLINI` 默认容差（`T_ang = 0.001`、`T_dist = 1.0 mm`、通径差 `< 0.005 mm` 或同规格）在四库最新会话与会话 640 全量核对：`entries_k` 最新会话 **8 608 / 8 608**、会话 640 **2 868 / 2 868**，`tube` 最新会话 **7 076 / 7 076**、会话 640 **2 309 / 2 309**，`head` 最新会话 **1 532 / 1 532**、会话 640 **559 / 559**，**0 反例**。
+- 依赖与范围：输入——两端点世界位置 / 方向 / 通径与位置 / 方向标志来自 `sub_102FD2BC`（2.6）与 `POFLG`；头端来自 MPBXBR n = 235–242 的 HPOS / HDIR / HBOR / LHEA；量一的规格一致与量六的 `DUCOK` 读当前库游标元素（目录件 / 管件规格）。`T_ang` / `T_dist` 为运行期全局：本轮读到的是 `TOLINI` 默认（0.001 无量纲 / 1.0 mm），Corpus 全会话均与该默认值逐字相符。
 **未坐实子项（不影响 1.4 的比较量 / 阈值 / 运算符 / 且或结论）**：① `DUCOK`（`sub_10026DF2`）在两次调用间无 DB 导航却连调两次，是否各校验不同元素本轮未单独坐实（合取「两次都须真」不受影响）；② `CNOMBO` 内部换算与选择子 531805 的符号名本轮未展开（名义通径单位按 mm 计，与各处通径一致），其换算细节不影响「通径差 < 0.005 或规格相同」。
 
 状态: 未坐实
@@ -468,7 +468,15 @@ powershell -NoProfile -File tools/mission/compare-doc-xrefs.ps1
 
 本轮（`evidence-user-testing-fixes-round2`）对四份文档运行的结果（差集均为空）：`walk.md` 全文地址 39 / 环境地址 57 / 缺记录 0；`member.md` 全文地址 27 / 环境地址 44 / 缺记录 0；`tube.md` 全文地址 32 / 环境地址 52 / 缺记录 0；`recompute.md` 全文地址 17 / 环境地址 29 / 缺记录 0。计数与上一轮（38 / 26 / 30 / 17）的差别来自 `walk.md` `atta_break` 节改写新增的常数地址与环境节既有的 `sub_` 写法被一并归一，差集仍为空。
 
+### 6.7 Corpus 核对命令
+
+```powershell
+cargo run --release --offline --bin e3d-descriptor -- spamap-check D:\e3dio-parity\project\ams000\ams8000_0001 D:\e3dio-parity\project\ams000\ams7999_0001 D:\e3dio-parity\project\ams000\ams251142_0001 D:\AVEVA\Projects\E3D3.1\testing\TES000\TES023 --rules candidates --catalogue D:\e3dio-fixtures\phase3\ams5052 --catalogue D:\e3dio-fixtures\phase3\ams5053 --catalogue D:\e3dio-fixtures\phase3\ams5054 --catalogue D:\e3dio-fixtures\phase3\ams7351
+cargo run --release --offline --bin e3d-descriptor -- spamap-check D:\e3dio-parity\project\ams000\ams8000_0001 --session 640 --rules candidates --catalogue D:\e3dio-fixtures\phase3\ams5052 --catalogue D:\e3dio-fixtures\phase3\ams5053 --catalogue D:\e3dio-fixtures\phase3\ams5054 --catalogue D:\e3dio-fixtures\phase3\ams7351
+cargo test --offline --test spamap_branch_geometry_real --test spamap_branch_codec_real
+```
+
 ## 反例
 
-待取证；各节的 Corpus 反例在 6.7 用候选跑出后回填。
+6.7 在 575 文件冻结基线上对四库最新会话与会话 640 逐条目 11 字核对：`spamap.branch.tube_box` 与 `spamap.branch.connect` 两节反例均为 **0**（最新会话 `tube` 7 076 / 7 076、`head` 1 532 / 1 532；会话 640 `tube` 2 309 / 2 309、`head` 559 / 559）。
 

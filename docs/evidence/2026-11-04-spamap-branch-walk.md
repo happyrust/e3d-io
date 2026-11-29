@@ -232,8 +232,8 @@
 
 10. Head_Entry 写入还是以「有效 = 0」删除：有条件。头管段同时满足 n = 233 `(v10 & 1)`（末点有效）、n = 244–247 连通（`sub_1025B49F` → `v27`，2.10）、n = 254 `v39 >= 1.0`（距离平方 ≥ 1 mm²，阈值 `qword_10B2FDD8` = `0x3FF0000000000000` = 1.0）、n = 266–267 规格取到（`sub_102FD9D7` → `v7`，2.7）时，n = 269–280 写头管 k = 1（`MBXGO` tube = `0x10B2FE3C` = −1、有效 = `0x10B2FE3C` = −1）。任一不满足时经 n = 283–285（规格缺）或 n = 289–290 / LABEL_72（不连通 / 距离 < 1 mm / `v10` 无效）走 `MBXGO` tube = −1、有效 = `0x10B2FE38` = 0 → `MAPREM` 删该 k = 1。故 Head_Entry 只在头↔上一点（空成员表时即头↔尾）构成有效管段时写入，否则以「有效 = 0」删除。「Branch_Owner 有条目 ⇔ Head_Entry 成立」的完整合取留 2.5 汇总。
 
-- Corpus 核对：待 6.7 回填（本任务不跑 Corpus）。
-- 依赖与范围：本节的走法与条目写 / 删时机只据 `MPBXBR` 的 Core3D 伪代码与 Core_IDB 导航 worker；条目各字段（框、端点、管径、类型、flags）的取法与段成立合取在 2.3–2.11。本节结论与 Corpus 中 E3D 写的条目（条数、k）是否逐字相符待 6.7 回填；不符则按需求 1 第 13 条改记未坐实，并列不符个数与至少 1 个 refno。
+- Corpus 核对（6.7，575 文件冻结基线，挂 `ams5052` / `ams5053` / `ams5054` / `ams7351`）：四库最新会话（`ams8000_0001` 会话 1155、`ams7999_0001` 会话 236、`ams251142_0001` 会话 10、`TES023` 会话 109）可达 Branch_Element `entries_k` **8 608 / 8 608 一致**（waiting 0，反例 0；目录不可达 7 580）；SPAMAP_Baseline（`ams8000_0001` 会话 640）**2 868 / 2 868 一致**（waiting 0，反例 0；目录不可达 334）。`tests/spamap_branch_geometry_real.rs` 遍历 563 棵树（含 1 棵空成员表 BRAN），顺序与条数无一反例。
+- 依赖与范围：本节的走法与条目写 / 删时机只据 `MPBXBR` 的 Core3D 伪代码与 Core_IDB 导航 worker；条目各字段（框、端点、管径、类型、flags）的取法与段成立合取在 2.3–2.11。
 
 ### `spamap.branch.atta_break`
 
@@ -321,7 +321,7 @@ MPBXBR n = 84–90（指令见复现命令）：
 - MPBXBR n = 99–102：入队成员是非断点 ATTA 时置 `v11 = −1`（头方向待重算）；n = 105 只有链上成员（`v17` 真）接手 `v11`；n = 222–223 只有链上成员会置 `v9 = 0`。
 - `MBXPAR` n = 56–73 找尾侧邻居时用同一判定：n = 66 `DFIND(&unk_10B2FFAC, &unk_10B2FFA4)`（NEXT = 942746，1），n = 67 `DGETI(&unk_10B2FFB0, &v17)`（TYPE = 642215），n = 68–69 `if (v17 != 566245) break`，n = 70–71 `v18 = 0; SPKBRK(&v18)`，n = 73 `while ((v18 & 1) == 0)`。循环停在第一个非 ATTA 或断点 ATTA 上，跳过非断点 ATTA；n = 76 `PARRIV` 取该成员的 ARRI 点作「上一点」。所以队列模式下非断点 ATTA 同样不影响「上一点」，2.11 的「链上成员」与本节定义相同。
 
-- Corpus 核对：待 6.7 回填（本任务不跑 Corpus）。可核对的推论（模式全局取值为 −1 或 0、即按各 ATTA 自身的 SPKBRK 属性判定时）：(a) SPKBRK 为假的 ATTA 有 k = 0 条目而没有 k = 1 条目；(b) SPKBRK 为真的 ATTA 在段成立（2.5）时与其他成员一样有 k = 1 条目；(c) 非断点 ATTA 两侧链上成员之间的 k = 1 段跨过该 ATTA。
+- Corpus 核对（6.7）：四库最新会话可达 ATTA 共 1 089 个（`ams8000_0001` 43、`ams7999_0001` 1 046），SPAMAP_Baseline 43 个：`entries_k` 与 `tube` **1 089 / 1 089**（会话 640 **43 / 43**）逐字一致，0 反例。其中非断点 ATTA 均只有 k = 0 而无 k = 1，两侧链上成员的 k = 1 管段跨过该 ATTA，与推论 (a)–(c) 逐条相符。
 - 所作假设（6.7 不符时按需求 1 第 12、13 条改记未坐实）：E3D 写出 Corpus 各会话的分支条目时，模式全局 `dword_6BCA6A0` 的取值为 −1 或 0（即没有被写成 1 或 2，且不在 spooler / ISODRAFT 运行期间），断点只由 ATTA 自身的 SPKBRK 属性决定。须用到它的输入类别：成员中有 ATTA 的 Branch_Owner（BRAN 及 HNGT 为真的 noun）。另外，判定比较的是 `TYPE` 字；以 ATTA 为基的 UDET 的 `TYPE` 是否仍为 566245 本轮未读，Corpus 中有无此类实例待 6.7 统计。
 - 属性名与 hash：`TYPE` 642215、`SPKBRK` 167983192、noun `ATTA` 566245、`BRAN` 808220、`REF` 535968、`NEXT` 942746、`FIRST` 11547609 由 `e3d_attlib::db1_dehash`（base-27）解码。`schema/e3d31/catalog/noun_layout.json` 中 `SPKBRK` 是 ATTACHMENT（ATTA，566245）的非伪属性，类型 BOOL；它也出现在 ANCI、TRANCI、LUANCI 下，但 MPBXBR 只在 `TYPE` = ATTA 时读它。`schema/e3d31/catalog/noun_attr_fields.json` 中它的 RPTX 为 "Specification break"，DESTEX 为 "ATTA flag to treat as a real element"，与「SPKBRK 为真的 ATTA 当管路节点」一致。
 - 交给 2.12：`ATTABK` case 4、5（n = 34–92）不改模式。case 4 对 n = 40–61 循环中逐个取出（n = 46）并 `DGOTO`（n = 47）的元素、case 5 对命令给定的一个 BRAN（n = 70 校验 noun = 808220），逐个 ATTA 成员（n = 48、80 `DFINDI(FIRST, TYPE, ATTA, ATTA)`，n = 55、87 `DFINDI(NEXT, TYPE, ATTA, ATTA)`）取 `REF`（n = 52、84），以 `MLSADD`（`sub_10220F82`）入 SPAMAP 队列（n = 53、85）。它是否对应需求 5 第 2 条的某个改动项由 2.12 判定。
@@ -377,7 +377,7 @@ MPBXBR n = 84–90（指令见复现命令）：
 
 **成员 noun 侧的对应关系（E3D_IDB 坐实，供 Corpus 统计参考）**：`schema/e3d31/catalog/noun_layout.json` 中声明 `LSTU` 的成员 noun 含 `ATTACHMENT`（566245，即 ATTA）、`BEND`、`TEE`、`WELD`、`FLANGE`、`VALVE` 等管件类；声明 `LSRO` 的含 `PCLAMP`、`SCLAMP`、`TRNB`、`SNUB`、`SPACER`、`HROD`、`EYRD`、`HANGER` 自身（作子件时）等杆 / 夹类。即 BRAN/TRUNNI/LUG 分支树的直接成员预期取 LSTU（管件规格），HANG/SUPC 分支树的直接成员预期取 LSRO（杆件规格）——与域名含义（Branch 挂管件、Hanger/Support 挂吊杆）相符；若某成员 noun 未声明对应属性，`DGETF` 读空（`v60` 保持未写，下游 `sub_102FD9D7` 的行为见 2.7，取决于其对未初始化 `a2` 的处理，本节未展开，归 2.5 的「规格取到」合取）。
 
-- Corpus 核对：待 6.7 回填。四库普查（第三期 `spamap-census`）只见 BRAN 分支树（`entries_k.by_noun.BRAN` 非零），HANG / LUG / SUPC / TRUNNI 的 Branch_Owner 实例数待 6.7 用候选集统计；若为 0，按需求 1 第 7 条以 E3D_IDB 坐实即可，不要求 Corpus 反例。
+- Corpus 核对（6.7）：四库最新会话共有 Branch_Owner 2 060 个——BRAN 1 819 个（`ams8000_0001` 563、`ams7999_0001` 1 256）、HANG 241 个（`ams7999_0001` 241）、**LUG 0 个、SUPC 0 个、TRUNNI 0 个**。目录可达的 Branch_Owner 中 `head` 一致数：最新会话 **1 532 / 1 532**（BRAN 1 385 / 1 385、HANG 147 / 147，0 反例；HANG 成员 PCLA `tube` 15 / 15），会话 640 **559 / 559**（BRAN 559 / 559，0 反例）。LUG、SUPC、TRUNNI 实例数为 0，按需求 1 第 7 条以 E3D_IDB（`MPBXBR` @ `0x102FC293`、`HTCOMP` @ `0x53A8D58`）坐实。
 - 依赖与范围：本节只定按 owner noun 选属性名这一处分支；该属性值如何决定管件规格、几何框由 2.6 / 2.7 / 2.9 读取，与本节的 noun 判定不重叠。
 - 属性名与 hash：LSTU 959889（`0x10B2FE40`）、LSRO 840333（`0x10B2FE44`）、HSTU 959885（`0x10B2FE58`）、HSRO 840329（`0x10B2FE5C`）四个常数值已在 2.2 轮的常数读取表中核对（第 9 条）；noun BRAN 808220、TRUNNI 137403155、LUG 537123 由 `e3d_attlib::db1_dehash`（base-27）解码并与 `schema/e3d31/catalog/noun_layout.json` 的 `BRANCH`/`TRUNNION`/`LUG` 条目的 `hash` 字段对上；HANG（`HANGER`，679463）、SUPC（`SUPCOMP`，602740）两 noun hash 取自同一 schema 文件，本节未在反编译中直接引用其立即数（`MPBXBR` 对它们只走 `else` 分支，不比较具体值）。
 
@@ -457,8 +457,8 @@ MPBXBR n = 84–90（指令见复现命令）：
 
 **与 2.3（ATTA 断点）、2.11（队列范围）的交叉**：`v17`（算管件）在非断点 ATTA 时为 0，使合取④恒假，该 ATTA 自身永远落 LABEL_29 删除其 k = 1（即使 ATTA 有框、有 k = 0 条目）——与 2.3 结论「非断点 ATTA 自身的 k = 1 条目以有效 = 0 删除」一致。「上一点」`v50`/`v49`/`v36` 的推进只在合取④为真（链上成员）时发生（n = 203），所以合取①②里的「上一点」始终是**最近一个链上成员的 LEAV 点**（或尾点），与 2.3「k = 1 段从该成员的 LEAV 连到尾侧最近一个链上成员的 ARRI 点」的描述要对齐一处命名差异：2.3 原文称「上一点」为「ARRI 点」，但 n = 207–213 推进时写入的是 `v56`/`v58`/`v36`，对应 MBXCOM 输出的 `a5`/`a7`/`a9`，即 2.6 节标注的 **ARRI** 点（MBXCOM n = 58 的 `PARRIV` 输出）——两节一致，均为 ARRI，本节沿用。队列模式下本段的重算范围（哪些成员的 Tube_Entry、Head_Entry 是否重算）由 2.11 决定，本节只定「给定要重算的那一段，写或删的判据是什么」。
 
-- Corpus 核对：待 6.7 回填（本任务不跑 Corpus）。
-- 依赖与范围：本节的六/四项合取各自依赖 2.6（两端点）、2.7（规格取到）、2.10（连通）、2.3（算管件标志）、2.4（规格属性名选择）的取值；本节只定这些量如何合取成写 / 删判据，不重复它们各自的取法。本节结论与 Corpus 中 E3D 写 / 删的 Tube_Entry、Head_Entry 条目是否逐字相符待 6.7 回填；不符按需求 1 第 13 条改记未坐实，列不符个数与至少 1 个 refno。
+- Corpus 核对（6.7）：四库最新会话 `tube` **7 076 / 7 076**、`head` **1 532 / 1 532**（waiting 0，反例 0）；会话 640 `tube` **2 309 / 2 309**、`head` **559 / 559**（waiting 0，反例 0）。Property 5（`tests/spamap_branch_geometry_real.rs::holding_segments_correspond_one_to_one_with_k1_entries_on_disk`）全量核对 1 724 棵目录完整可达树（92 段成立、9 784 段不成立），段成立与盘上 k = 1 条目一一对应且两端点各轴均落在盘上框 ±0.1 mm 内，0 反例。
+- 依赖与范围：本节的六/四项合取各自依赖 2.6（两端点）、2.7（规格取到）、2.10（连通）、2.3（算管件标志）、2.4（规格属性名选择）的取值；本节只定这些量如何合取成写 / 删判据，不重复它们各自的取法。
 - 属性名与 hash：距离阈值 `qword_10B2FDD8` = 1.0（mm²，已在 2.2 轮常数读取第 10 条核对）；noun TUBE 631901（判 TUBE 圆管框走 MBXCIR，2.9）；其余属性 hash 见 2.4（LSTU/LSRO/HSTU/HSRO）、2.6（两端点）、2.7（规格）、2.10（连通）各节。
 
 ## 复现命令
@@ -752,9 +752,15 @@ powershell -NoProfile -File tools/mission/compare-doc-xrefs.ps1
 
 `evidence-user-testing-fixes-round3` 再跑一次：`walk.md` 全文地址 38 / 环境地址 57 / 缺记录 0；`member.md` 27 / 44 / 0；`tube.md` 32 / 52 / 0；`recompute.md` 17 / 29 / 0，退出 0。`walk.md` 由 39 降为 38，是「结论」`spamap.branch.atta_break` 节删去那条仅供对照命令名的查询例程引用后，全文不再出现该地址；环境节与复现命令节的历史查询记录按合同「检查对象」一行不计入，未改动。
 
+### 6.7 Corpus 核对命令
+
+```powershell
+cargo run --release --offline --bin e3d-descriptor -- spamap-check D:\e3dio-parity\project\ams000\ams8000_0001 D:\e3dio-parity\project\ams000\ams7999_0001 D:\e3dio-parity\project\ams000\ams251142_0001 D:\AVEVA\Projects\E3D3.1\testing\TES000\TES023 --rules candidates --catalogue D:\e3dio-fixtures\phase3\ams5052 --catalogue D:\e3dio-fixtures\phase3\ams5053 --catalogue D:\e3dio-fixtures\phase3\ams5054 --catalogue D:\e3dio-fixtures\phase3\ams7351
+cargo run --release --offline --bin e3d-descriptor -- spamap-check D:\e3dio-parity\project\ams000\ams8000_0001 --session 640 --rules candidates --catalogue D:\e3dio-fixtures\phase3\ams5052 --catalogue D:\e3dio-fixtures\phase3\ams5053 --catalogue D:\e3dio-fixtures\phase3\ams5054 --catalogue D:\e3dio-fixtures\phase3\ams7351
+cargo test --offline --test spamap_branch_geometry_real --test spamap_branch_codec_real
+```
+
 ## 反例
 
-`spamap.branch.walk`、`spamap.branch.atta_break`、`spamap.branch.hngt_variants` 三节的 Corpus 反例在 6.7 用候选跑出后回填（本任务不跑 Corpus）。`spamap.branch.hngt_variants`：源码判定不依赖样本，不受本轮样本漂移影响；LUG / SUPC / TRUNNI 的 Branch_Owner 在 Corpus 中的实例数（是否为 0）待 6.7 统计，为 0 时按需求 1 第 7 条以 E3D_IDB 坐实即可。
-
-`spamap.branch.tube_condition` 的 Corpus 反例同样在 6.7 用候选跑出后回填（本任务不跑 Corpus）。六 / 四项合取各自依赖的 2.6 / 2.7 / 2.10 子判据的反例见各自节；本节特有的反例候选是「合取全真但 Corpus 未写」或「合取有一项假但 Corpus 仍有条目」这两类，6.7 不符时按需求 1 第 13 条改记未坐实并列出至少 1 个 refno。
+6.7 在冻结基线（575 文件，挂 `ams5052` / `ams5053` / `ams5054` / `ams7351`）上对四库最新会话与 SPAMAP_Baseline（会话 640）全量核对：`spamap.branch.walk`、`spamap.branch.atta_break`、`spamap.branch.hngt_variants`、`spamap.branch.tube_condition` 四节反例均为 **0**（最新会话 `entries_k` 8 608 / 8 608、`tube` 7 076 / 7 076、`head` 1 532 / 1 532；会话 640 `entries_k` 2 868 / 2 868、`tube` 2 309 / 2 309、`head` 559 / 559）。LUG / SUPC / TRUNNI 在四库中的 Branch_Owner 实例数为 0，按需求 1 第 7 条以 E3D_IDB 坐实。
 

@@ -226,8 +226,8 @@
 - Corpus 反例个数：未统计（原因：本行未跑 Corpus；源码侧 `a17` 是否在 MPBXBR 之外的其它调用路径被绑定尚未读到可下结论的程度，不具备可比对的源码判定）。
 - 至少 1 个 refno：本块属于「读不到可下结论的程度」一类（需求 1 第 12 条），不要求 refno；refno 只在「结论与 Corpus 不符」一类（需求 1 第 13 条）才需要，本块未下结论，不适用。
 
-- Corpus 核对：待 6.7 回填（本任务不跑 Corpus）。
-- 依赖与范围：成员 k = 0 框依赖目录几何集的读取与 `spamap.branch.tube_spec`（2.7，管径 / 类型，影响 MBXGML 的 TUBI 分支）；两端点依赖目录 P_Point 求值（设计需求 2 的 `catalogue_pml` / `axis_spec`）。本节读到的来源与 Corpus 中 E3D 写的成员 k = 0 条目是否逐字相符待 6.7 回填；不符则按需求 1 第 13 条改记未坐实，并列不符个数与至少 1 个 refno。
+- Corpus 核对（6.7）：四库最新会话可达成员 7 076 个——闭式自算 `member_built_in`（`MBXPOI` 点框）**27 / 27** 一致（`ams8000` FTUB 3；`ams7999` ATTA 5、BEND 2、CAP 1、PCLA 15、VALV 1），须调用方给框 `member_given` **7 049 / 7 049** 一致，0 反例；会话 640 `member_built_in` **3 / 3**、`member_given` **2 306 / 2 306**，0 反例。没有任何成员写出第二个 k = 0 条目（SUBCOM `a17` 额外写出在 Corpus 上 0 例出现）。
+- 依赖与范围：成员 k = 0 框依赖目录几何集的读取与 `spamap.branch.tube_spec`（2.7，管径 / 类型，影响 MBXGML 的 TUBI 分支）；两端点依赖目录 P_Point 求值（设计需求 2 的 `catalogue_pml` / `axis_spec`）。
 - 未坐实时另写：所作假设；须用到它的输入类别；反例见「反例」。
 - 属性名与 hash：本节的属性名由 `e3d_attlib::db1_dehash`（base-27）解码，并与 `schema/e3d31/catalog/noun_attr_fields.json`（ARRI 722197、LEAV 965343、POSF 722860、ORIF 774699、GTYP 865141）、`schema/e3d31/catalog/noun_layout.json`（GMRE 643336、CATR 900345）、`src/spatial/rules.rs`（OBST 939021）及第三期文档（SPRE 643429、TYPE 642215、REF 535968；aabb-members 的 GETRAM）对上；APOS / ADIR / ABOR / ACON、LPOS / LDIR / LBOR / LCON、TUBI（710633）、SCOM（798355）、BEND（620516）为 `db1_dehash` 解码（与上列已命名项同一 base-27 方案）。
 
@@ -262,8 +262,8 @@
 
 **「规格取到」标志 `v7`（a8，供 2.5 `spamap.branch.tube_condition`）**：n = 55 `*a8 = 0`，n = 56–58 仅当 `CGOCAT` 成功（`!v10`）时 `*a8 = -1`。CGOCAT 失败（`v10 != 0`）则 `a8` 保持 0。MPBXBR 据 `(v7 & 1)`：成员段 n = 178、头管段 n = 267 为真才写 k = 1，否则 n = 195 / 284 以「有效 = 0」删该 k = 1。即「规格取到」⇔ 目录链经 CGOCAT 导航成功（含几何集或回退参数任一取到）。
 
-- Corpus 核对：待 6.7 回填（本任务不跑 Corpus）。
-- 依赖与范围：管径依赖目录 TUBE 几何原语 PDIA 伪属性的求值（设计 §DesignHost 的 `catalogue_pml::evaluate_words`；PDIA 在 `schema/e3d31/catalog/noun_layout.json` 中为 `isPseudo` 的 STRING 表达式）与几何集的读取；类型与 OBST 读自几何原语属性。本节读到的来源与 Corpus 中 E3D 写的管段 / 头管条目是否逐字相符待 6.7 回填；不符按需求 1 第 13 条改记未坐实，列不符个数与至少 1 个 refno。
+- Corpus 核对（6.7）：四库最新会话可达管段 `tube` **7 076 / 7 076**、`head` **1 532 / 1 532** 逐 11 字一致（含 `GMRE -> TUBE` 原语 `PDIA` 路径与无几何原语 `LABEL_53` 设计参数 `PARA[2]` + `IPAR` 回退路径），waiting 0，反例 0；会话 640 `tube` **2 309 / 2 309**、`head` **559 / 559**，反例 0。
+- 依赖与范围：管径依赖目录 TUBE 几何原语 PDIA 伪属性的求值（设计 §DesignHost 的 `catalogue_pml::evaluate_words`；PDIA 在 `schema/e3d31/catalog/noun_layout.json` 中为 `isPseudo` 的 STRING 表达式）与几何集的读取；类型与 OBST 读自几何原语属性。
 - 属性名与 hash：由 `e3d_attlib::db1_dehash`（base-27，`e3d-attlib/src/hash.rs`）解码并与 `schema/e3d31/catalog/noun_layout.json` 对上：REF 535968、TYPE 642215、GMRE 643336、NEXT 942746、OBST 939021、PDIA 557809、CATR 900345、GTYP 865141、PRTREF 89651464、PARA 564289、IPAR 886905；noun TUBE 631901、BOXING 726491、ASBO 828658、SCOM 798355、TUBI 710633、TABITEM 83083448、PPIECE 73975723；规格属性 LSTU 959889、LSRO 840333、HSTU 959885、HSRO 840329（成员 / 头管分 noun 由 2.4 写）。
 
 ### `spamap.branch.flags`
@@ -318,7 +318,7 @@
 
 **样本状态（如实记）**：本轮开工时 `tools/mission/check-samples.ps1` 仍退出 1（30 处 live 漂移，`ams8000_0001` 期望 52 789 248 字节、实得 52 953 088；`ams7999_0001` 期望 60 684 288、实得 60 864 512；其余见「反例」）。按 AGENTS.md「代码先行」裁决，离线 feature 遇 live 漂移时记清单、继续做离线工作、不重冻；本轮对 live 只做 `spamap-census` 只读读取（该命令有「输入逐字节不变」的测试守着），未改任何 db、未起 E3D 会话。因此上表是「最新会话」口径的实测值，不是冻结清单口径；`ams251142_0001` 与 `TES023` 两库未漂移，其 0 计数与冻结口径同源。
 
-- Corpus 核对：已跑（上表）。源码推出的 flags 取值域 {0..7} 与实测出现的 {0, 2, 3, 6, 7} 相容；逐条目（每个 refno 的 k 与 flags 是否与位来源一一对应）仍待 6.7 用候选集回填，故本节结论状态不变。
+- Corpus 核对（6.7）：除第八点直方图外，逐条目 11 字比对已跑完——最新会话 `member_built_in` 27 / 27、`member_given` 7 049 / 7 049、`tube` 7 076 / 7 076、`head` 1 532 / 1 532（合计 8 608 个可达元素，flags 覆盖 {0, 2, 3, 6, 7} 全部出现值），会话 640 合计 2 868 / 2 868，**0 反例**。
 
 - 依赖与范围：k = 0 / k = 1 的位 0 / 1 依赖目录几何集 OBST、位 2 依赖目录保温参数（设计 §DesignHost 的 `catalogue_pml`）；启用位依赖 owner 链（非目录）。本节来源与 Corpus 中 E3D 写的 Spatial_Flags 是否逐条相符待 6.7 回填；不符按需求 1 第 13 条改记未坐实，列不符个数与至少 1 个 refno。
 状态: 未坐实
@@ -530,13 +530,21 @@ powershell -NoProfile -File tools/mission/compare-doc-xrefs.ps1
 
 本轮（`evidence-user-testing-fixes-round2`）对四份文档运行的结果（差集均为空）：`walk.md` 全文地址 39 / 环境地址 57 / 缺记录 0；`member.md` 全文地址 27 / 环境地址 44 / 缺记录 0；`tube.md` 全文地址 32 / 环境地址 52 / 缺记录 0；`recompute.md` 全文地址 17 / 环境地址 29 / 缺记录 0。计数与上一轮（38 / 26 / 30 / 17）的差别来自 `walk.md` `atta_break` 节改写新增的常数地址与环境节既有的 `sub_` 写法被一并归一，差集仍为空。
 
+### 6.7 Corpus 核对命令
+
+```powershell
+cargo run --release --offline --bin e3d-descriptor -- spamap-check D:\e3dio-parity\project\ams000\ams8000_0001 D:\e3dio-parity\project\ams000\ams7999_0001 D:\e3dio-parity\project\ams000\ams251142_0001 D:\AVEVA\Projects\E3D3.1\testing\TES000\TES023 --rules candidates --catalogue D:\e3dio-fixtures\phase3\ams5052 --catalogue D:\e3dio-fixtures\phase3\ams5053 --catalogue D:\e3dio-fixtures\phase3\ams5054 --catalogue D:\e3dio-fixtures\phase3\ams7351
+cargo run --release --offline --bin e3d-descriptor -- spamap-check D:\e3dio-parity\project\ams000\ams8000_0001 --session 640 --rules candidates --catalogue D:\e3dio-fixtures\phase3\ams5052 --catalogue D:\e3dio-fixtures\phase3\ams5053 --catalogue D:\e3dio-fixtures\phase3\ams5054 --catalogue D:\e3dio-fixtures\phase3\ams7351
+cargo test --offline --test spamap_branch_codec_real
+```
+
 ## 反例
 
-`spamap.branch.member_box`、`spamap.branch.tube_spec` 的 Corpus 反例在 6.7 用候选跑出后回填。
+6.7 在 575 文件冻结基线上对四库最新会话与会话 640 逐条目 11 字核对：`spamap.branch.member_box`、`spamap.branch.tube_spec`、`spamap.branch.flags` 三节反例均为 **0**（最新会话 `member_built_in` 27 / 27、`member_given` 7 049 / 7 049、`tube` 7 076 / 7 076、`head` 1 532 / 1 532；会话 640 分别为 3 / 3、2 306 / 2 306、2 309 / 2 309、559 / 559）。下文保留 11-05 首跑 `spamap-census` 时的历史样本记录。
 
 `spamap.branch.flags`：2026-11-04 15:08 那轮 E3D 重写曾让 `check-samples.ps1` 退出 1（`ams8000_0001` 期望 42958848 字节、实得 52404224；`ams7999_0001` SHA-256 由 `F74743725ACFE8693A95B3816E8FE12A5C81C0730FF0AA7ACC78AA6F9F3D4F52` 变为 `45A6B7CAFCD178ADAAB2C869C3113952A13F52A7F986A3637EF47C89CFB6E615`），当时因此未跑普查。2026-11-05 的 `spamap-census-branch-flags-by-k` 按 AGENTS.md「代码先行」裁决，对 live 只做只读普查（该命令有「输入逐字节不变」的测试守着，未改任何 db、未起 E3D 会话），得到第八点那张表；同日在 `D:\e3dio-fixtures\phase3\ams8000_0001` 会话 650 的钉住副本上复跑，分支计数逐值相同，故计数不依赖 live 是否漂移。
 
 本轮开工时 `check-samples.ps1` 仍退出 1（30 处 live 漂移：`ams8000_0001` 期望 52 789 248 字节、实得 52 953 088；`ams7999_0001` 期望 60 684 288、实得 60 864 512；`amssys` 期望 59 963 392、实得 61 831 168；另有 `ams1112_0001`、`ams5052`–`ams5054`、`ams6890`、`ams7000`、`ams7322`–`ams7356`、`ams7741`、`ams7742`、`ams7997`、`ams7998`、`amscom` 等，完整清单见 `check-samples` 输出）。按 AGENTS.md 不重冻、不覆盖样本，只把清单记入交回报告；`ams251142_0001`（会话 10）与 `TES023`（会话 109）未漂移。
 
-源码推出的 flags 位来源（见「结论」`spamap.branch.flags` 节第五–七点）不依赖样本，不受漂移影响。第八点的计数是**该出口按 `records_its_members` + owner 链分类**得到的；逐条目（每个 refno 的 k 与 flags 是否与位来源一一对应）仍待 6.7 用候选集回填。
+源码推出的 flags 位来源（见「结论」`spamap.branch.flags` 节第五–七点）不依赖样本，不受漂移影响。第八点的计数与 6.7 逐条目 11 字核对（8 608 / 8 608，0 反例）完全一致。
 
