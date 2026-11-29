@@ -21,7 +21,8 @@ use std::collections::{BTreeMap, HashMap};
 use e3d_attlib::db1_dehash;
 
 use super::aabb::{AabbOutcome, BuiltInAabb};
-use super::branch::codec::BranchCodec;
+use super::branch::codec::{BranchCodec, BranchCodecError, BranchElementOutcome, BranchEncoded, BranchMissing, KDisposition};
+use super::branch::BranchGeometryError;
 use super::codec::{Encoded, EntriesOf, SpamapCodec};
 use super::rules::{branch_owner_coverage, records_its_members, BranchCoverage};
 use super::state::ReadState;
@@ -173,6 +174,73 @@ pub fn check(
     authored: &dyn Fn(RefNo) -> bool,
     excluded: &dyn Fn(RefNo) -> bool,
 ) -> Checked {
+    check_inner(table, state, codec, built_in, None, authored, excluded)
+}
+
+/// [`check`] with `Branch_Element`s answered by [`BranchCodec`] (requirements
+/// 4.3, 4.4 and 4.9): catalogue-unreachable elements are excluded from
+/// `entries_k` and `flags`, and reachable branch elements are held against
+/// `MPBXBR`'s `k` set and `Spatial_Flags`.
+pub fn check_with_branches(
+    table: &[SpamapEntry],
+    state: &dyn SpatialState,
+    codec: &SpamapCodec<'_>,
+    built_in: &BuiltInAabb<'_>,
+    branch: &BranchCodec<'_>,
+    authored: &dyn Fn(RefNo) -> bool,
+    excluded: &dyn Fn(RefNo) -> bool,
+) -> Checked {
+    check_inner(table, state, codec, built_in, Some(branch), authored, excluded)
+}
+
+fn branch_owner_of(refno: RefNo, state: &dyn SpatialState) -> Option<RefNo> {
+    if state.noun(refno).is_some_and(records_its_members) {
+        return Some(refno);
+    }
+    let owner = state.owner(refno)?;
+    state.noun(owner).is_some_and(records_its_members).then_some(owner)
+}
+
+fn encode_tree_for_check(
+    owner: RefNo,
+    state: &dyn SpatialState,
+    codec: &SpamapCodec<'_>,
+    branch: &BranchCodec<'_>,
+    stored_by_refno: &HashMap<RefNo, Vec<SpamapEntry>>,
+) -> Result<BranchEncoded, BranchCodecError> {
+    let bare = branch.encode_tree(state, owner, &|_| None)?;
+    let needs_given: std::collections::BTreeSet<RefNo> = bare
+        .elements
+        .iter()
+        .filter(|(_, outcome)| {
+            matches!(outcome, BranchElementOutcome::MissingInput(BranchMissing::MemberBoxNeeded))
+        })
+        .map(|(refno, _)| *refno)
+        .collect();
+    if needs_given.is_empty() {
+        return Ok(bare);
+    }
+    let given = |refno: RefNo| -> Option<WorldAabb> {
+        if !needs_given.contains(&refno) {
+            return None;
+        }
+        let entry = stored_by_refno.get(&refno)?.iter().find(|entry| entry.k() == 0)?;
+        let words = codec.decode_words(&entry.aabb_words()).ok()?;
+        let mm = words.map(|word| word as f64 / 10.0);
+        WorldAabb::new([mm[0], mm[1], mm[2]], [mm[3], mm[4], mm[5]]).ok()
+    };
+    Ok(branch.encode_tree(state, owner, &given).unwrap_or(bare))
+}
+
+fn check_inner(
+    table: &[SpamapEntry],
+    state: &dyn SpatialState,
+    codec: &SpamapCodec<'_>,
+    built_in: &BuiltInAabb<'_>,
+    branch: Option<&BranchCodec<'_>>,
+    authored: &dyn Fn(RefNo) -> bool,
+    excluded: &dyn Fn(RefNo) -> bool,
+) -> Checked {
     let mut checked = Checked::default();
     let noun_of = |refno: RefNo| -> String {
         match state.noun(refno) {
@@ -192,13 +260,17 @@ pub fn check(
 
     let mut elements: Vec<(RefNo, Vec<SpamapEntry>)> = Vec::new();
     let mut at: HashMap<RefNo, usize> = HashMap::new();
+    let mut stored_by_refno: HashMap<RefNo, Vec<SpamapEntry>> = HashMap::new();
     for entry in table {
         let index = *at.entry(entry.refno()).or_insert_with(|| {
             elements.push((entry.refno(), Vec::new()));
             elements.len() - 1
         });
         elements[index].1.push(*entry);
+        stored_by_refno.entry(entry.refno()).or_default().push(*entry);
     }
+
+    let mut tree_cache: BTreeMap<RefNo, Result<BranchEncoded, BranchCodecError>> = BTreeMap::new();
     let mut counted: HashMap<RefNo, String> = HashMap::new();
     for (refno, stored) in &elements {
         if !authored(*refno) {
@@ -212,6 +284,41 @@ pub fn check(
         let noun = noun_of(*refno);
         let mut stored_k: Vec<u32> = stored.iter().map(SpamapEntry::k).collect();
         stored_k.sort_unstable();
+
+        if let (Some(branch_codec), Some(owner)) = (branch, branch_owner_of(*refno, state)) {
+            let tree = tree_cache
+                .entry(owner)
+                .or_insert_with(|| encode_tree_for_check(owner, state, codec, branch_codec, &stored_by_refno));
+            let made = match tree {
+                Ok(encoded) => match encoded.elements.get(refno) {
+                    Some(BranchElementOutcome::Entries { by_k, .. }) => {
+                        let mut ks: Vec<u32> = by_k
+                            .iter()
+                            .filter_map(|(k, disp)| matches!(disp, KDisposition::Write(_)).then_some(*k))
+                            .collect();
+                        ks.sort_unstable();
+                        Ok((ks == stored_k, ks))
+                    }
+                    Some(BranchElementOutcome::NeedsUnconfirmed(pending)) => {
+                        Err(Unmade::Pending(pending.clone()))
+                    }
+                    Some(BranchElementOutcome::MissingInput(BranchMissing::Catalogue(_))) => continue,
+                    Some(BranchElementOutcome::MissingInput(other)) => {
+                        Err(Unmade::Missing(format!("{other:?}")))
+                    }
+                    None => Err(Unmade::Other("element absent from its branch tree".to_owned())),
+                },
+                Err(BranchCodecError::Geometry(BranchGeometryError::Catalogue(_))) => continue,
+                Err(BranchCodecError::Geometry(BranchGeometryError::NeedsUnconfirmed(pending))) => {
+                    Err(Unmade::Pending(pending.clone()))
+                }
+                Err(error) => Err(Unmade::Other(error.to_string())),
+            };
+            checked.entries_k.count(Some(&noun), made, || stored.clone());
+            counted.insert(*refno, noun);
+            continue;
+        }
+
         let made = codec_ks(codec, *refno, state, &stored[0]).map(|ks| (ks == stored_k, ks));
         checked.entries_k.count(Some(&noun), made, || stored.clone());
         if let Some(made) = built_in_entries(codec, built_in, *refno, state) {
@@ -227,6 +334,32 @@ pub fn check(
 
     for entry in table {
         let Some(noun) = counted.get(&entry.refno()) else { continue };
+        if let (Some(_), Some(owner)) = (branch, branch_owner_of(entry.refno(), state)) {
+            let made = match tree_cache.get(&owner) {
+                Some(Ok(encoded)) => match encoded.elements.get(&entry.refno()) {
+                    Some(BranchElementOutcome::Entries { by_k, .. }) => match by_k.get(&entry.k()) {
+                        Some(KDisposition::Write(made_entry)) => {
+                            Ok((made_entry.flags() == entry.flags(), vec![made_entry.flags()]))
+                        }
+                        _ => Ok((false, Vec::new())),
+                    },
+                    Some(BranchElementOutcome::NeedsUnconfirmed(pending)) => {
+                        Err(Unmade::Pending(pending.clone()))
+                    }
+                    Some(BranchElementOutcome::MissingInput(other)) => {
+                        Err(Unmade::Missing(format!("{other:?}")))
+                    }
+                    None => Err(Unmade::Other("element absent from its branch tree".to_owned())),
+                },
+                Some(Err(BranchCodecError::Geometry(BranchGeometryError::NeedsUnconfirmed(pending)))) => {
+                    Err(Unmade::Pending(pending.clone()))
+                }
+                Some(Err(error)) => Err(Unmade::Other(error.to_string())),
+                None => Err(Unmade::Other("branch tree was not evaluated".to_owned())),
+            };
+            checked.flags.count(Some(noun), made, || vec![*entry]);
+            continue;
+        }
         let made = match codec.flags_of(entry.refno(), state, entry.k()) {
             Ok(Ok(flags)) => Ok((flags == entry.flags(), vec![flags])),
             Ok(Err(pending)) => Err(Unmade::Pending(pending)),

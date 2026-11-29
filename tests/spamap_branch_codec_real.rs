@@ -454,24 +454,27 @@ fn the_pinned_baseline_bran_with_a_head_entry_is_found_and_refused_by_name() {
         other => panic!("{sample}: unexpected candidate outcome {other:?}"),
     }
 
-    // While `RuleSet::confirmed()` still has pending slots, it withholds the
-    // entry and names `SpamapBranchTubeCondition`; once 7.1–7.9 confirm the
-    // slots, `confirmed()` reproduces the exact same 11 words too.
+    // Once 7.1–7.9 confirm the encoding slots, `RuleSet::confirmed()` reproduces
+    // the exact same 11 words too.
     let confirmed = RuleSet::confirmed();
-    if confirmed.state(RuleId::SpamapBranchTubeCondition)
-        == e3d_io::core_rules::SlotState::Pending
-    {
-        let confirmed_composer = ChainComposer::new(confirmed);
-        let confirmed_codec = BranchCodec::new(confirmed, &source, &confirmed_composer);
-        let confirmed_encoded = confirmed_codec
-            .encode_tree(&session.state, sample, &|_| None)
-            .expect("the sample tree walks");
-        match confirmed_encoded.elements.get(&sample).expect("answered") {
-            BranchElementOutcome::NeedsUnconfirmed(ids) => {
-                assert!(ids.contains(&RuleId::SpamapBranchTubeCondition), "{ids:?}");
-            }
-            other => panic!("{sample}: confirmed() answered {other:?} while pending"),
+    let confirmed_composer = ChainComposer::new(confirmed);
+    let confirmed_codec = BranchCodec::new(confirmed, &source, &confirmed_composer);
+    let confirmed_encoded = confirmed_codec
+        .encode_tree(&session.state, sample, &|_| None)
+        .expect("the sample tree walks");
+    match confirmed_encoded.elements.get(&sample).expect("answered") {
+        BranchElementOutcome::Entries { by_k, .. } => {
+            let Some(e3d_io::spatial::branch::codec::KDisposition::Write(head)) = by_k.get(&1)
+            else {
+                panic!("{sample}: expected Head_Entry Write under confirmed(), got {by_k:?}");
+            };
+            assert_eq!(
+                vec![*head],
+                *expected,
+                "{sample}: confirmed() Head_Entry matches disk word for word"
+            );
         }
+        other => panic!("{sample}: unexpected confirmed() outcome {other:?}"),
     }
 }
 
@@ -499,9 +502,9 @@ fn the_pinned_design_session_walks_its_trees() {
         .collect();
     assert!(!owners.is_empty(), "the pinned session indexes BRAN");
 
-    let rules = RuleSet::candidates(&candidates::pick());
-    let composer = ChainComposer::new(&rules);
-    let codec = BranchCodec::new(&rules, &source, &composer);
+    let rules = RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let codec = BranchCodec::new(rules, &source, &composer);
     let mut walked = 0usize;
     let mut entries = 0usize;
     let mut caller_box = 0usize;
@@ -553,22 +556,18 @@ fn every_reachable_branch_element_agrees_word_for_word_with_disk() {
     let Some(source) = catalogue::source() else {
         return;
     };
-    let pick = candidates::pick();
-    let candidate_rules = RuleSet::candidates(&pick);
     let confirmed = RuleSet::confirmed();
-    // Use `confirmed()` once all 9 encoding slots are confirmed (7.12), else
-    // `candidates()` as pre-confirmation corpus check (5.9 / 6.7).
-    let active_rules: &RuleSet = if BRANCH_RULES[..9]
-        .iter()
-        .all(|id| confirmed.state(*id) == e3d_io::core_rules::SlotState::Confirmed)
-    {
-        confirmed
-    } else {
-        &candidate_rules
-    };
-    let composer = ChainComposer::new(active_rules);
-    let spamap_codec = e3d_io::spatial::codec::SpamapCodec::new(active_rules);
-    let branch_codec = BranchCodec::new(active_rules, &source, &composer);
+    for id in &BRANCH_RULES[..9] {
+        assert_eq!(
+            confirmed.state(*id),
+            e3d_io::core_rules::SlotState::Confirmed,
+            "Property 10 runs on RuleSet::confirmed() once 7.1–7.9 are confirmed: {}",
+            id.name()
+        );
+    }
+    let composer = ChainComposer::new(confirmed);
+    let spamap_codec = e3d_io::spatial::codec::SpamapCodec::new(confirmed);
+    let branch_codec = BranchCodec::new(confirmed, &source, &composer);
 
     for (path, selector) in &libraries {
         let Some(session) = Session::open(path, *selector) else {

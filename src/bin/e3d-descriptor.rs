@@ -2411,7 +2411,9 @@ fn mount_catalogues(
 
 impl SpamapCheck<'_> {
     fn database(&self, path: &Path, session: Option<u32>) -> Result<Value, String> {
-        use e3d_io::spatial::check::{check, check_coverage, Authors};
+        use e3d_io::spatial::check::{
+            check, check_coverage, check_coverage_with_branches, check_with_branches, Authors,
+        };
         let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
         let mut view = DbView::open_at(path, at).map_err(|e| format!("open: {e}"))?;
         let sesno = view.selected_session();
@@ -2435,7 +2437,13 @@ impl SpamapCheck<'_> {
         let codec = e3d_io::spatial::codec::SpamapCodec::new(self.rules);
         let composer = e3d_io::spatial::aabb::ChainComposer::new(self.rules);
         let built_in = e3d_io::spatial::aabb::BuiltInAabb::new(self.rules, &composer);
-        let mut checked = check(&entries, &state, &codec, &built_in, &authored, &excluded);
+        let branch_codec = self
+            .catalogue
+            .map(|catalogue| e3d_io::spatial::branch::codec::BranchCodec::new(self.rules, catalogue, &composer));
+        let mut checked = match &branch_codec {
+            Some(branch) => check_with_branches(&entries, &state, &codec, &built_in, branch, &authored, &excluded),
+            None => check(&entries, &state, &codec, &built_in, &authored, &excluded),
+        };
         let elements: Vec<RefNo> = match self.only {
             Some(refno) => vec![refno],
             None => {
@@ -2446,14 +2454,14 @@ impl SpamapCheck<'_> {
                     .map_err(|e| format!("read an indexed element: {e}"))?
             }
         };
-        let coverage = check_coverage(&elements, &entries, &state, self.rules, &authored);
+        let coverage = match &branch_codec {
+            Some(branch) => check_coverage_with_branches(&elements, &entries, &state, self.rules, branch, &authored),
+            None => check_coverage(&elements, &entries, &state, self.rules, &authored),
+        };
         // Requirement 4.9: the branch items, over the same elements and the
         // same exclusion list. `None` when no catalogue was named: every
         // branch element then waits, with "no catalogue is mounted" as its
         // reason.
-        let branch_codec = self
-            .catalogue
-            .map(|catalogue| e3d_io::spatial::branch::codec::BranchCodec::new(self.rules, catalogue, &composer));
         checked.branch = e3d_io::spatial::branch::check::check_branches(
             &elements,
             &entries,

@@ -530,13 +530,17 @@ powershell -NoProfile -File tools/mission/compare-doc-xrefs.ps1
 
 本轮（`evidence-user-testing-fixes-round2`）对四份文档运行的结果（差集均为空）：`walk.md` 全文地址 39 / 环境地址 57 / 缺记录 0；`member.md` 全文地址 27 / 环境地址 44 / 缺记录 0；`tube.md` 全文地址 32 / 环境地址 52 / 缺记录 0；`recompute.md` 全文地址 17 / 环境地址 29 / 缺记录 0。计数与上一轮（38 / 26 / 30 / 17）的差别来自 `walk.md` `atta_break` 节改写新增的常数地址与环境节既有的 `sub_` 写法被一并归一，差集仍为空。
 
-### 6.7 Corpus 核对命令
+### 6.7 / 7.12 Corpus 核对命令（`--rules confirmed` waiting 归零）
 
 ```powershell
-cargo run --release --offline --bin e3d-descriptor -- spamap-check D:\e3dio-parity\project\ams000\ams8000_0001 D:\e3dio-parity\project\ams000\ams7999_0001 D:\e3dio-parity\project\ams000\ams251142_0001 D:\AVEVA\Projects\E3D3.1\testing\TES000\TES023 --rules candidates --catalogue D:\e3dio-fixtures\phase3\ams5052 --catalogue D:\e3dio-fixtures\phase3\ams5053 --catalogue D:\e3dio-fixtures\phase3\ams5054 --catalogue D:\e3dio-fixtures\phase3\ams7351
-cargo run --release --offline --bin e3d-descriptor -- spamap-check D:\e3dio-parity\project\ams000\ams8000_0001 --session 640 --rules candidates --catalogue D:\e3dio-fixtures\phase3\ams5052 --catalogue D:\e3dio-fixtures\phase3\ams5053 --catalogue D:\e3dio-fixtures\phase3\ams5054 --catalogue D:\e3dio-fixtures\phase3\ams7351
-cargo test --offline --test spamap_branch_codec_real
+cargo run --release --offline --bin e3d-descriptor -- spamap-check --input D:\e3dio-fixtures\phase3\ams8000_0001 --input D:\e3dio-fixtures\phase3\ams7999_0001 --input D:\e3dio-fixtures\phase3\ams251142_0001 --input D:\e3dio-fixtures\phase3\TES023 --schema schema\e3d31 --rules confirmed --catalogue D:\e3dio-parity\project\ams000\ams5052_0001 --catalogue D:\e3dio-parity\project\ams000\ams5053_0001 --catalogue D:\e3dio-parity\project\ams000\ams5054_0001 --catalogue D:\e3dio-parity\project\ams000\ams7351_0001
+cargo run --release --offline --bin e3d-descriptor -- spamap-check --input D:\e3dio-fixtures\phase3\ams8000_0001 --session D:\e3dio-fixtures\phase3\ams8000_0001=640 --schema schema\e3d31 --rules confirmed --catalogue D:\e3dio-parity\project\ams000\ams5052_0001 --catalogue D:\e3dio-parity\project\ams000\ams5053_0001 --catalogue D:\e3dio-parity\project\ams000\ams5054_0001 --catalogue D:\e3dio-parity\project\ams000\ams7351_0001
+cargo test --release --offline --test spamap_branch_codec_real
 ```
+
+实测输出摘要（同一提交连跑两次 stdout 逐字节相同）：
+- 四库最新会话：顶层 `entries_k` 18 257 / 18 257（waiting 0）；`branch.entries_k` 8 608 / 8 608（waiting 0，反例 0）、`tube` 7 076 / 7 076、`head` 1 532 / 1 532、`member_built_in` 27 / 27、`member_given` 7 049 / 7 049、`catalogue_unreachable` 7 580。
+- SPAMAP_Baseline（会话 640）：顶层 `entries_k` 3 298 / 3 298（waiting 0）；`branch.entries_k` 2 868 / 2 868（waiting 0，反例 0）、`tube` 2 309 / 2 309、`head` 559 / 559、`member_built_in` 3 / 3、`member_given` 2 306 / 2 306、`catalogue_unreachable` 334。
 
 ## 反例
 

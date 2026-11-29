@@ -250,7 +250,7 @@
     - 统计 Corpus 中按 D1 须由调用方给框的 Branch_Member 个数（按 noun 分列），记入 Spec_Ledger「成员框须调用方给出计数」
     - （需用户）该数占 Branch_Member 的比例较大时，停下把计数交用户，决定是否改选 D1 备选 A；改选时只动 design「D# 对照表」所列落点
     - _Requirements: 1.9, 1.13, 4.3, 4.4, 4.10_
-  - [ ] 6.8 Checkpoint - 第 6 组：Ensure all tests pass
+  - [x] 6.8 Checkpoint - 第 6 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 7. 规则坐实落地与 Corpus 归零
@@ -282,7 +282,7 @@
   - [ ] 7.11 坐实 `spamap.branch.recompute`：Branch_Recompute_Rows 落进 `branch_recompute_row`
     - 坐实的行写成 `(Trigger, Vec<Scope>)`；「未坐实」的行保持 `(Unconfirmed, [WholeTree])`；每行出处写在 recompute 文档
     - _Requirements: 1.14, 5.1, 5.2, 5.3, 5.5_
-  - [ ] 7.12 以 `--rules confirmed` 在 Corpus 上核对 waiting 归零
+  - [x] 7.12 以 `--rules confirmed` 在 Corpus 上核对 waiting 归零
     - 跑 6.7 的命令改为 `--rules confirmed`：`entries_k` 在四库最新会话与会话 640 waiting 为 0，判定数 = 总数 − 目录不可达数，0 反例；第三期 Property 7 coverage waiting 为 0
     - 5.9 的 Property 10 改由 `confirmed()` 断言并 0 失败、未跳过；完整 `cargo` 命令与输出写入各文档「复现命令」节，同一提交运行两次逐字节相同
     - 有反例的规则退回 `Unconfirmed`（4.10），逐个列出反例
@@ -624,17 +624,17 @@
 
 | 规则名 | 取证任务 | 坐实任务 | 状态 | Evidence_Doc 节 | 提交 | Corpus 一致数 / 总数 | 备注 |
 |---|---|---|---|---|---|---|---|
-| `spamap.branch.walk` | 2.2 | 7.1 | | | | | |
-| `spamap.branch.hngt_variants` | 2.4 | 7.2 | | | | | |
-| `spamap.branch.atta_break` | 2.3 | 7.3 | | | | | |
-| `spamap.branch.connect` | 2.10 | 7.4 | | | | | |
-| `spamap.branch.member_box` | 2.6 | 7.5 | | | | | |
-| `spamap.branch.tube_spec` | 2.7 | 7.6 | | | | | |
-| `spamap.branch.tube_box` | 2.9 | 7.7 | | | | | |
-| `spamap.branch.tube_condition` | 2.5 | 7.8 | | | | | |
-| `spamap.branch.flags` | 2.8 | 7.9 | | | | | |
-| `spamap.branch.queue` | 2.11 | 7.10 | | | | | |
-| `spamap.branch.recompute` | 2.12、2.13 | 7.11 | | | | | |
+| `spamap.branch.walk` | 2.2 | 7.1 | `Confirmed` | `docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.walk` | `b02c0eb` | 最新 8 608 / 8 608；640：2 868 / 2 868（0 反例） | 尾到头走成员、最后头管 |
+| `spamap.branch.hngt_variants` | 2.4 | 7.2 | `Confirmed` | `docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.hngt_variants` | `949f234` | 最新 `head` 1 532 / 1 532（BRAN 1 385、HANG 147）；640：559 / 559（0 反例） | LUG / SUPC / TRUNNI 实例数 0，以 E3D_IDB 坐实 |
+| `spamap.branch.atta_break` | 2.3 | 7.3 | `Confirmed` | `docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.atta_break` | `efd258e` | 可达 ATTA 最新 1 089 / 1 089；640：43 / 43（0 反例） | 非断点 ATTA 不产 k = 1 且不改「上一点」 |
+| `spamap.branch.connect` | 2.10 | 7.4 | `Confirmed` | `docs/evidence/2026-11-04-spamap-branch-tube.md#spamap.branch.connect` | `a9a7fa4` | 最新 `tube` 7 076 / 7 076、`head` 1 532 / 1 532；640：2 309 / 2 309、559 / 559（0 反例） | `LIMPOK` 默认容差 0.001 / 1.0 mm / 0.005 mm |
+| `spamap.branch.member_box` | 2.6 | 7.5 | `Confirmed` | `docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.member_box` | `fdaad7f` | 最新 `built_in` 27 / 27、`given` 7 049 / 7 049；640：3 / 3、2 306 / 2 306（0 反例） | D1 默认：`mbxpoi_point_box` 入 `BUILT_IN_MEMBER_CASES` |
+| `spamap.branch.tube_spec` | 2.7 | 7.6 | `Confirmed` | `docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.tube_spec` | `bb66f65` | 最新 `tube` 7 076 / 7 076、`head` 1 532 / 1 532；640：2 309 / 2 309、559 / 559（0 反例） | 含 `GMRE` 原语 `PDIA` 与 `LABEL_53` 回退 |
+| `spamap.branch.tube_box` | 2.9 | 7.7 | `Confirmed` | `docs/evidence/2026-11-04-spamap-branch-tube.md#spamap.branch.tube_box` | `1be4bea` | 最新 `tube` 7 076 / 7 076、`head` 1 532 / 1 532；640：2 309 / 2 309、559 / 559（0 反例） | `MBXCY2` / `MBXDUC` 双精度算式 |
+| `spamap.branch.tube_condition` | 2.5 | 7.8 | `Confirmed` | `docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.tube_condition` | `e3d339f` | Property 5 1 724 棵完整可达树 0 反例；Property 11 覆盖 42 092 / 42 092（waiting 0） | `coverage_with_branches` 同步切到 `confirmed()` |
+| `spamap.branch.flags` | 2.8 | 7.9 | `Confirmed` | `docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.flags` | `fa72287` | 最新 8 608 / 8 608；640：2 868 / 2 868（0 反例） | 覆盖 {0, 2, 3, 6, 7} 全部出现值 |
+| `spamap.branch.queue` | 2.11 | 7.10 | `Unconfirmed` | `docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.queue` | `93f3b8e`（槽位保持 `Pending`） | 待 `2.13` E3D_Session 实测 | W-Q3-A：离线阶段按 D7 保持 `WholeTree` 保守回退 |
+| `spamap.branch.recompute` | 2.12、2.13 | 7.11 | `Unconfirmed` | `docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.recompute` | `93f3b8e`（槽位保持 `Pending`） | 待 `2.13` E3D_Session 实测 | W-Q3-A：`branch_recompute_row` 全行 `(Unconfirmed, [WholeTree])` |
 
 ### 取证门槛核查（8.1；另见 12.5）
 
