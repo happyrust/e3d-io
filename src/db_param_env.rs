@@ -2649,4 +2649,236 @@ mod tests {
             None
         }
     }
+
+    // ---- 设计侧是状态宿主时的 `LOHE` 与 `POD` -------------------------------
+
+    /// 内存里的几只元素，给状态宿主当底。成员按属主反推，次序就是列出来的次序。
+    struct Elements(Vec<Element>);
+
+    struct Element {
+        refno: RefNo,
+        noun: &'static str,
+        owner: Option<RefNo>,
+        attrs: Vec<(&'static str, DescriptorValue)>,
+    }
+
+    impl Elements {
+        fn find(&self, refno: RefNo) -> Option<&Element> {
+            self.0.iter().find(|element| element.refno == refno)
+        }
+
+        /// 设计侧是 `refno` 的状态宿主、没有目录件的环境。
+        fn env(&self, refno: RefNo) -> DbElementParamEnv<'_> {
+            let host = crate::spatial::branch::design_host::StateDesignHost::new(
+                self, refno, None, None,
+            );
+            DbElementParamEnv::with_design_host(Some(Box::new(host)), None)
+        }
+    }
+
+    impl crate::spatial::SpatialState for Elements {
+        fn noun(&self, refno: RefNo) -> Option<u32> {
+            self.find(refno)
+                .map(|element| e3d_attlib::db1_hash(element.noun))
+        }
+
+        fn owner(&self, refno: RefNo) -> Option<RefNo> {
+            self.find(refno)?.owner
+        }
+
+        fn attr(
+            &self,
+            refno: RefNo,
+            hash: u32,
+        ) -> Result<Option<DescriptorValue>, crate::spatial::UndecodableAttr> {
+            Ok(self.find(refno).and_then(|element| {
+                element
+                    .attrs
+                    .iter()
+                    .find(|(name, _)| e3d_attlib::db1_hash(name) == hash)
+                    .map(|(_, value)| value.clone())
+            }))
+        }
+
+        fn members(&self, refno: RefNo) -> Option<Vec<RefNo>> {
+            Some(
+                self.0
+                    .iter()
+                    .filter(|element| element.owner == Some(refno))
+                    .map(|element| element.refno)
+                    .collect(),
+            )
+        }
+    }
+
+    /// `ATTRIB LOHE` 经状态宿主：从开孔件起爬到硬类型是面板的属主，读它名下第一只环的 `HEIG`。
+    #[test]
+    fn lohe_reads_the_panel_loop_through_a_state_host() {
+        let floor = RefNo::new(24_384, 10);
+        let other_member = RefNo::new(24_384, 11);
+        let ring = RefNo::new(24_384, 12);
+        let fitting = RefNo::new(24_384, 13);
+        let stray = RefNo::new(24_384, 14);
+        let state = Elements(vec![
+            Element {
+                refno: floor,
+                noun: "FLOOR",
+                owner: None,
+                attrs: vec![],
+            },
+            Element {
+                refno: other_member,
+                noun: "PAVE",
+                owner: Some(floor),
+                attrs: vec![("HEIG", DescriptorValue::Real(7.0))],
+            },
+            Element {
+                refno: ring,
+                noun: PANEL_LOOP,
+                owner: Some(floor),
+                attrs: vec![("HEIG", DescriptorValue::Real(20.0))],
+            },
+            Element {
+                refno: fitting,
+                noun: "PFIT",
+                owner: Some(floor),
+                attrs: vec![],
+            },
+            Element {
+                refno: stray,
+                noun: "PFIT",
+                owner: None,
+                attrs: vec![],
+            },
+        ]);
+        let lohe = AttribRef::named(PANEL_LOOP_HEIGHT);
+
+        assert_eq!(state.env(fitting).attribute_number(&lohe), Some(20.0));
+        // `CLIMB` 先比当前元素：面板自己问，答的也是它名下那只环。
+        assert_eq!(state.env(floor).attribute_number(&lohe), Some(20.0));
+        // 不在面板名下的件答不上，不是 0。
+        assert_eq!(state.env(stray).attribute_number(&lohe), None);
+    }
+
+    /// `ATTRIB POD` 经状态宿主，管的目录件就在状态里：`LSTU → SPCO → CATR → SCOM` 的 `PARA[2]`。
+    #[test]
+    fn pod_walks_lstu_to_the_tube_through_a_state_host() {
+        let elbow = RefNo::new(24_384, 20);
+        let spco = RefNo::new(24_384, 21);
+        let scom = RefNo::new(24_384, 22);
+        let state = Elements(vec![
+            Element {
+                refno: elbow,
+                noun: "ELBO",
+                owner: None,
+                attrs: vec![("LSTU", DescriptorValue::RefNo(spco))],
+            },
+            Element {
+                refno: spco,
+                noun: "SPCO",
+                owner: None,
+                attrs: vec![("CATR", DescriptorValue::RefNo(scom))],
+            },
+            Element {
+                refno: scom,
+                noun: "SCOM",
+                owner: None,
+                attrs: vec![(
+                    "PARA",
+                    DescriptorValue::RealArray(vec![100.0, 114.3, 533_486.0]),
+                )],
+            },
+        ]);
+        let env = state.env(elbow);
+
+        assert_eq!(
+            env.attribute_number(&AttribRef::named(PIPE_OUTSIDE_DIAMETER)),
+            Some(114.3)
+        );
+        assert_eq!(env.pipe_outside_diameter_miss(), None);
+        let trace = tube_of(&env);
+        assert_eq!(
+            (trace.source, trace.via, trace.component, trace.value),
+            ("LSTU", "LSTU", scom, 114.3)
+        );
+    }
+
+    /// 状态只读一本库。管的链出了这本库，状态宿主换不到那只元素身上，断点与 `DbSet` 开不出
+    /// 那本库时是同一种；同一本库里没有的目标是悬空。哪一种都留下那一笔，`POD` 答的 0 不会和
+    /// 「取到了」长得一样。
+    #[test]
+    fn pod_through_a_state_host_says_where_the_chain_left_the_state() {
+        let pipe_part = RefNo::new(24_384, 30);
+        let support_far = RefNo::new(24_384, 31);
+        let support_gone = RefNo::new(24_384, 32);
+        let support_on_tray = RefNo::new(24_384, 33);
+        let tray = RefNo::new(24_384, 34);
+        let gone = RefNo::new(24_384, 99);
+        let spec_elsewhere = RefNo::new(20_734, 5);
+        let target_elsewhere = RefNo::new(20_734, 6);
+        assert_eq!(pipe_part.dbno(), gone.dbno());
+        assert_ne!(pipe_part.dbno(), spec_elsewhere.dbno());
+
+        let support = |refno, target| Element {
+            refno,
+            noun: SUPPORT_ANCILLARY,
+            owner: None,
+            attrs: vec![(COMPONENT_REFERENCE, DescriptorValue::RefNo(target))],
+        };
+        let state = Elements(vec![
+            Element {
+                refno: pipe_part,
+                noun: "ATTA",
+                owner: None,
+                attrs: vec![("LSTU", DescriptorValue::RefNo(spec_elsewhere))],
+            },
+            support(support_far, target_elsewhere),
+            support(support_gone, gone),
+            support(support_on_tray, tray),
+            Element {
+                refno: tray,
+                noun: "CTRAY",
+                owner: None,
+                attrs: vec![],
+            },
+        ]);
+        let broke_at = |design| {
+            let env = state.env(design);
+            assert_eq!(
+                env.attribute_number(&AttribRef::named(PIPE_OUTSIDE_DIAMETER)),
+                Some(0.0)
+            );
+            let miss = env
+                .pipe_outside_diameter_miss()
+                .expect("管没取到，留下一笔");
+            assert_eq!(miss.stand_in, PipeOutsideDiameterStandIn::Zero);
+            miss.broke_at
+        };
+
+        assert_eq!(
+            broke_at(pipe_part),
+            PipeOutsideDiameterBreak::ChainBroken {
+                holder: pipe_part,
+                attribute: "LSTU",
+                spec: spec_elsewhere,
+            }
+        );
+        assert_eq!(
+            broke_at(support_far),
+            PipeOutsideDiameterBreak::ReferenceOutOfSession {
+                target: target_elsewhere
+            }
+        );
+        assert_eq!(
+            broke_at(support_gone),
+            PipeOutsideDiameterBreak::ReferenceDangling { target: gone }
+        );
+        assert_eq!(
+            broke_at(support_on_tray),
+            PipeOutsideDiameterBreak::TargetHasNoTube {
+                target: tray,
+                noun: "CTRAY".to_string(),
+            }
+        );
+    }
 }
