@@ -181,13 +181,17 @@ impl Cow<'_> {
         let chunks = self.split_entries(rebuilt);
         let mut pages = chunks.into_iter().map(|chunk| {
             let page = (self.alloc)();
-            let min_key = chunk[0].refno;
+            let min_key = chunk.first().map(|entry| entry.refno);
             let bytes = write_index_page(level, &chunk, self.page_words);
             self.pages.push((page, bytes));
             (min_key, page)
         });
         let (_, first_page) = pages.next().expect("a node always has at least one page");
-        let extra: Vec<(RefNo, u32)> = pages.collect();
+        let extra: Vec<(RefNo, u32)> = pages
+            .map(|(min_key, page)| {
+                (min_key.expect("a split chunk is never empty"), page)
+            })
+            .collect();
         Ok(Rewritten {
             first_page,
             level,
@@ -601,5 +605,49 @@ mod tests {
         sorted.sort_by(|a, b| cmp_refno(*a, *b));
         assert_eq!(keys, sorted, "keys stay in order across the split");
         assert_eq!(keys.len(), 7);
+    }
+
+    #[test]
+    fn deleting_every_entry_in_a_split_leaf_leaves_remaining_keys_intact() {
+        let mut store = Store {
+            pages: HashMap::new(),
+            next: 100,
+        };
+        let entries: Vec<(RefNo, u32)> = (0..6).map(|i| (RefNo::new(i * 10, 0), 500 + i)).collect();
+        let leaf = store.leaf(&entries);
+        let split = rewrite(&mut store, leaf, &[edit(RefNo::new(5, 0), 900, EditKind::Insert)]);
+
+        // Delete every key that landed in the second child leaf (`30/0`, `40/0`, `50/0`),
+        // emptying that leaf completely (reproducing Q15's `q15_delete` batch).
+        let deletes = [
+            edit(RefNo::new(30, 0), 0, EditKind::Delete),
+            edit(RefNo::new(40, 0), 0, EditKind::Delete),
+            edit(RefNo::new(50, 0), 0, EditKind::Delete),
+        ];
+        let emptied = rewrite(&mut store, split.root.page, &deletes);
+        let remaining: Vec<RefNo> = leaves(&store, emptied.root.page)
+            .into_iter()
+            .map(|(refno, _, _)| refno)
+            .collect();
+        assert_eq!(
+            remaining,
+            vec![
+                RefNo::new(0, 0),
+                RefNo::new(5, 0),
+                RefNo::new(10, 0),
+                RefNo::new(20, 0),
+            ],
+            "emptying one child leaf keeps every remaining key in order"
+        );
+
+        // Also delete the remaining four keys so the root leaf / whole tree empties cleanly.
+        let rest = [
+            edit(RefNo::new(0, 0), 0, EditKind::Delete),
+            edit(RefNo::new(5, 0), 0, EditKind::Delete),
+            edit(RefNo::new(10, 0), 0, EditKind::Delete),
+            edit(RefNo::new(20, 0), 0, EditKind::Delete),
+        ];
+        let all_gone = rewrite(&mut store, emptied.root.page, &rest);
+        assert!(leaves(&store, all_gone.root.page).is_empty());
     }
 }
