@@ -436,7 +436,7 @@
   - [x] 12.7 Checkpoint - 第 12 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 13. 文档、回归与收尾（需求 10、11）
+- [x] 13. 文档、回归与收尾（需求 10、11）
   - [x] 13.1 更新 `CHANGELOG.md` 的 `Unreleased`
     - 四条功能：分支树 SPAMAP 维护（Member_Entry、Tube_Entry、Head_Entry）、Catalogue_Source API 与 `--catalogue`、Built_In_AABB 新增情形（含 `MBXPOI` 点框）、挂目录后分支批次不再在默认策略下被整批拒写
     - 三条行为差异：「跳过」下未挂目录的分支批次删去旧条目、「要求」下拒写原因改为「未挂目录」、`set_aabb` 对 Branch_Owner 改为成功
@@ -448,18 +448,21 @@
   - [x] 13.3 更新 `README.md`
     - TTY_Gate 门问数写为发布提交上实际 PASS 的数，逐个列出 Q16 与 Q16a–Q16e；`e3d-write apply` 旗标清单加 `--catalogue PATH`；以仓内相对路径引用四份 Phase_4_Evidence_Doc，每个路径指向存在的文件
     - _Requirements: 10.6_
-  - [ ] 13.4 跑 Build_Checks 与全量回归并与基线对照
+  - [x] 13.4 跑 Build_Checks 与全量回归并与基线对照
     - `cargo test --no-fail-fast`：0 失败，基线测试同名通过，ignored ≤ 35 + 本期新增且注明原因的条数，skip 提示 ≤ 9；`cargo clippy --all-targets` ≤ 63、`cargo doc` ≤ 26，且 `db448d8` 以来改过的 `.rs` 文件 0 条 warning
     - `tools/e3d/regression.ps1` full 模式（`PROPTEST_CASES=100`）退出码 0；skip 清单记入 Spec_Ledger「skip 清单」；任一项不过即不把 `Unreleased` 改为版本号节
+    - 完成（2026-11-30）：`PROPTEST_CASES=100` 下全量十段回归 `D:\e3dio-regression\20261130-071855-72bcaa9f`（`HEAD = ecfedd8ba708dc72f6c927c75d3f0a38413c14f7`，`status = passed`，`tty_verified = true`，`regression_verify.ps1 -RequireTTY` 输出 `PASS ARCHIVE: status=passed; tty_verified=True`）：`tests` **1 065 passed / 0 failed / 35 ignored / skip_messages 9**（1 219.8 s）、`clippy` **62**（≤ 63，本期新增/改动 `.rs` 新警告 0 条）、`doc` **24**（≤ 26，新警告 0 条）、`q13`–`q16-offline` 全 PASS、`write` 45/45 PASS（258.9 s）、`alternate` 5 轮 + Q15 PASS（72.1 s）、`format0` E1–F5 PASS（10.6 s）；`ams` / `tes` / `golden` 前后 `unchanged`，`check-samples.ps1` 575/575 SHA-256 一致
     - _Requirements: 10.1, 10.2, 10.9_
   - [ ] 13.5 下游 `cargo check`
     - 用 path override 指向本工作树，对全部 Downstream_Crates 跑 `cargo check --offline`，不改下游源码；与 e3d-io 无关的既有错误只记录；结果记入 Spec_Ledger「下游检查」
+    - （按 2026-11-05 用户裁决不做全量下游 `cargo check`，记入「下游检查」13.5 行，不标勾）
     - _Requirements: 10.7, 10.9_
-  - [ ] 13.6 Spec_Ledger 收尾
+  - [x] 13.6 Spec_Ledger 收尾
     - 「本期不做与触发条件」按需求 11 第 1–3 条定稿（每项写触发条件、核实者、下一件事）；本期内出现触发条件而未致失败的项标「已触发」，写日期、出处与现象
     - 规则坐实状态、门槛核查、目录不可达、成员框计数、实测数字定稿；写明 D1–D5 有无改选
+    - 完成（2026-11-30）：七项不做与触发条件、规则坐实状态总表（9 条 `Confirmed` + 2 条 D7 `Unconfirmed`）、取证门槛核查、目录不可达表（待 7.13 用户本人书面确认）、成员框计数、Probe 预判与十段回归耗时均已定稿；**D1–D5 全部维持推荐默认，无改选**
     - _Requirements: 11.1, 11.2, 11.3, 11.6_
-  - [ ] 13.7 Checkpoint - 最终：Ensure all tests pass
+  - [x] 13.7 Checkpoint - 最终：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
 ## Notes
@@ -715,6 +718,7 @@
 | 提交 | TTY_Gate 总耗时 | Q16 组耗时 | alternate 5 轮 | format0 |
 |---|---|---|---|---|
 | 12.5 实测（2026-11-30） | `257.82 s`（45/45 PASS，`q13=147.80 s`、`Q14=8.47 s`） | `66.59 s`（`Q16`–`Q16e` 6/6 PASS） | PASS（`T4a`、`T4b`、`T4c`、`Q15` `K=170` 10.3 s） | PASS（`E1`、`E2`、`F0`–`F5`） |
+| `ecfedd8` 十段全量回归（`20261130-071855-72bcaa9f`，`PROPTEST_CASES=100`，`tty_verified=true`） | `258.90 s`（45/45 PASS） | `65.9 s`（`Q16`–`Q16e` 6/6 PASS） | `72.14 s`（5 轮 + `Q15` PASS） | `10.58 s`（`E1`–`F5` PASS） |
 
 ### 测试适配清单（9.3 等）
 
@@ -751,6 +755,8 @@
 | 11.3 | 由 MDB / 系统库自动发现目录库 | 调用方书面提出不显式传 `mount_catalogue` / `--catalogue`、由项目 `amssys` / MDB 自动解析并挂载目录库的需求 | 用户与 `e3d-io` 维护者核实 `amssys` 库表布局后裁决 | `catalogue-mdb-autodiscovery` | 未触发（维持 D2 默认） |
 
 ### skip 清单（1.1、13.4）
+
+1.1 基线（`db448d8`）的 9 条为下表前六行（当时 `evidence/*-tty-sampling/sample.tsv` 缺 6 条）。13.4 全量回归（`20261130-071855-72bcaa9f`，`ecfedd8`）因 `evidence/` 已从主工作树同步而不再跳过那 6 条，当前 9 条 skip 提示为：`D:\ida_scratch\draft31\` 下 6 个 DRAFT 列表/颜色夹具文件未安装（6 条）、`E3D_CORPUS_ROOTS` 未设（2 条）、`D:\e3dio-fixtures\phase3\spamap-4-20\ams8000_0001` 未安装（1 条），合计仍为 **9** 条（本期代码新增 0 条）：
 
 | 测试 | 所缺样本或环境 | 基线已有 / 本期新增 |
 |---|---|---|

@@ -1,0 +1,64 @@
+# 第四期收口后的开发路线图与执行准则
+
+状态：就绪（第四期十段真机回归 `passed`，`tty_verified = true`）
+日期：2026-11-30
+依据：`.kiro/specs/write-path-phase-4-branch-spamap/tasks.md`；十段真机回归存档 `D:\e3dio-regression\20261130-071855-72bcaa9f`；GitHub Issues `#1`、`#2`、`#3`、`#4`。
+
+## 1. 当前验证基线
+
+写路径第一至四期、提交期对齐、UDASTB 集合合并与分组容器写入均已合入本机 `main` 与 `write-path`。本轮十段全量回归在 `HEAD = ecfedd8ba708dc72f6c927c75d3f0a38413c14f7`、`PROPTEST_CASES=100` 下实测通过：
+
+1. `tests`：`1065 passed / 0 failed / 35 ignored / skip_messages 9`（1219.8 s）。
+2. 静态检查：`clippy` 警告 62（上限 63），`doc` 警告 24（上限 26），第四期新增与改动文件引入警告 0 条。
+3. 离线门禁自检：`q13-offline`、`q14-offline`、`q15-offline`、`q16-offline` 与 `regression_selfcheck`（57 项）全部 0 退出。
+4. 真 E3D 3.1 TTY 门禁：`write_gate` 45/45 全通过（258.9 s，含 `Q16` 至 `Q16e`），`alternate_write_gate` 5 轮与 `Q15`（`K = 170`）通过（72.1 s），`format0_gate` `E1` 至 `F5` 通过（10.6 s）。
+5. 读侧第二独立来源核对：`tools/e3d/branch_ppoint_probe.ps1` 覆盖 17 种可达 `Branch_Member` noun、44 个元素、338 个 P 点，最大单轴绝对差 `0.000049 mm`（阈值 `0.1 mm`）。
+6. 样本冻结守卫：`tools/mission/check-samples.ps1` 校验 575 个文件 SHA-256 全部一致。
+
+## 2. 后续开发优先级与触发门（对应 GitHub Issues）
+
+后续迭代不预先铺摊无调用方需求的功能，按以下四条可独立验收的轨道推进：
+
+### 轨道 A：第四期人工签收、远端推送与 #1 关闭（对应 Issue #1、#2）
+
+1. **人工确认项**：审阅并书面确认 `tasks.md` 7.13「目录不可达」成因表（默认 4 本 AMS 管道目录库下，`ams8000_0001` 不可达 334 处、`ams7999_0001` 不可达 7246 处，均由未挂载外部库引起）。
+2. **推送与归档**：人工确认后执行 `git push github main write-path`，随即关闭 Issue `#1`。
+3. **版本切发注意**：同机 `gen-model` 与 `e3d-model` 约 30 个工作树以路径依赖指向 `vendor/e3d-io` 并使用 `--locked` 构建。切发 `0.6.0` 前需同步更新下游主分支 `Cargo.lock`，避免破坏 `--locked` 任务。
+
+### 轨道 B：分支局部重算规则坐实（7.10 / 7.11，对应 Issue #2）
+
+1. **现状与收益**：当前 `spamap.branch.queue` 与 `spamap.branch.recompute` 按 D7 保守回退为 `WholeTree`，写出结果与真 E3D 完全一致，但在大分支（数十个管件）做单成员编辑时会重算整棵树并要求未改动成员也有可用 `k = 0` 框。任务 2.13 真机探针已验证「改中间成员 POS」只重记 `Itself`（`k = 0, 1`）与 `HeadwardNeighbour`（`k = 1`），「删中间成员」经 `MPDEL` 触发 `WholeTree`。
+2. **最小工作单元**：
+   - 用 `tools/ida/ib.ps1` 读清 `docs/evidence/2026-11-04-spamap-branch-recompute.md` 仅剩的两处未坐实调用点：`Branch_Member` 插入路径调用 `MLSADD` 的地址与行号，以及 `Branch_Owner` 祖先 `POS`/`ORI` 在 `MPBOX`（`0x102FB475`）到达 `BRAN`/`HTCOMP` 时的分派例程；
+   - 新增两条 `spamap_probe.ps1 -- branch-mode` 真机探针（插中间成员、改所属 `PIPE`/`ZONE` 或祖先 `EQUI` 的 `POS`）核验无冲突；
+   - 在 `src/core_rules.rs` 将 `spamap.branch.queue` 与 `spamap.branch.recompute` 填槽为 `Confirmed`（`src/write/spamap/plan.rs` 与 Property 13、Property 14 已实现局部 `Scope` 分派，无需重写规划器）。
+
+### 轨道 C：状态宿主跨目录参数求值与支架分支覆盖（对应 Issue #4）
+
+1. **触发场景**：当 `gen-model` 或写侧调用方需要读写挂载 `acp7320_0001` 的 MDS 支架分支（`HANG` 下的 `HELE`、`HROD`、`PCLA`、`SCLA`）或带 `ISPE` 保温层参数的管件时启动。
+2. **根因与量化**：`acp7320_0001` 中有 2604 条 P 点公式经 `ATTRIB RPRO PLOD` 读取管外径 `POD`。当前 `StateDesignHost` 只读单本设计库，跨到目录库时触发 `pipe_outside_diameter_miss()` 并安全返回 `BranchGeometryError::Unevaluable`。
+3. **最小工作单元**：
+   - 先在 `tests/spamap_branch_design_host_real.rs` 写出挂载 `acp7320_0001` 时 `StateDesignHost` 与 `DbElement` 对 `HELE`/`PCLA` 的求值差异红灯测试；
+   - 为 `StateDesignHost` 注入 `&CatalogueSource`，把跨库引用（`LSTU`、`LSRO`、`ISPE`、`CATR`）转发到已挂目录库求值；
+   - 跑通 Property 3 全库等价测试，并在 `tools/e3d/branch_ppoint_probe.ps1` 增挂 `acp7320_0001` 实测支架成员 P 点各轴绝对差不超过 `0.1 mm`。
+
+### 轨道 D：成员 `k = 0` 目录几何集包围盒自算（D1 备选 A，对应 Issue #3）
+
+1. **触发场景**：当上游调用方要求在未运行外部网格/包围盒求解器的情况下直接写入目录管件（覆盖 Corpus 中 99.62%、共 7049 个常规 `Branch_Member`）时启动。
+2. **最小工作单元**：
+   - 按 `member.md` 定位的 `Core3D.dll` `MBXCOM`（`0x102FD2BC`）-> `MBXCAT`（`0x1036CC5C`）与 `MBXGML` 反编译各 `GMSE` 原语及 `BEND` 圆弧的包围盒算式，先通过 `tools/ida/check_evidence.ps1`；
+   - 经 `src/core_rules.rs` 与 `BUILT_IN_MEMBER_CASES` 接入（保持 `Transaction::set_aabb` 显式给框优先）；
+   - 以四库 Corpus 最新会话 7049 个与会话 640 2306 个原 `member_given` 成员全部转入 `member_built_in` 且 11 字 `0` 反例作为唯一完成判据。
+
+## 3. pstack 工程纪律在本仓的落点
+
+后续每条轨道的开发继续执行以下五条经本轮验证的 `pstack` 原则：
+
+1. **Sequence Work into Verifiable Units（`principle-sequence-verifiable-units`）**：每次改动按「红灯测试 -> 最小实现 -> 单点门禁 -> 提交」成对推进，并在每段写侧改动后运行 `tests/write_stage11_off_compat` 守住 116 条无分支金样。跑 20 分钟全量 `regression.ps1` 之前，先单独跑通受影响的子门禁（如 `write_gate.ps1`、`alternate_write_gate.ps1`、`format0_gate.ps1`）。
+2. **Prove It Works（`principle-prove-it-works`）**：编译通过与离线单测不替代真机验证。凡涉及记录字节、索引页分裂或 `SPAMAP` 编码的改动，均须在隔离副本上由真 E3D 3.1 TTY 会话读回或 `SAVEWORK` 对拍（`tty_verified = true`）。
+3. **Fix Root Causes（`principle-fix-root-causes`）**：遇到缺陷时排查同构模块的全部同类写法。例如本轮修复 `index_cow.rs:184` 空子叶 `chunk[0]` 越界后，真机 `Q15` 进一步暴露同模板的 `named_cow.rs:172`，随后全仓扫描 `src/write/` 21 个文件确认无第三处残留。
+4. **Model the Domain（`principle-model-the-domain`）**：所有 E3D 内核规则统一编码在 `src/core_rules.rs` 的类型化槽位与 `BranchRow` 表中，未坐实行自动退化为 `WholeTree` 或 `NeedsUnconfirmed`，禁止在 `src/write/` 散落启发式条件分支或引用候选规则（由 `the_write_side_never_names_candidates` 强制守卫）。
+5. **Encode Lessons in Structure（`principle-encode-lessons-in-structure`）**：把踩过的环境陷阱固化进脚本与测试，而非口头叮嘱：
+   - 装机样本漂移 -> `tests/sample_roots.rs` 编译期静态拦截 + `tools/mission/check-samples.ps1` SHA-256 守卫；
+   - 隔离 `CARGO_TARGET_DIR` 下门禁找不到二进制 -> `q13_gate.ps1`、`q16_gate.ps1` 统一由 `cargo metadata` 的 `$targetDir` 解算路径；
+   - 非 `AvevaMarineSample` 目录名的冻结副本启动 E3D -> 门禁脚本自动归一化副本叶目录名为 `AvevaMarineSample` 并显式传递 `L3_E3D_PROJECT_NAME`。
