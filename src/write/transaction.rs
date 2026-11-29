@@ -432,7 +432,15 @@ impl<'a> Transaction<'a> {
             SpatialError::InvalidAabb { refno, axis }
         })?;
         let noun = self.draft_noun(refno, "set AABB")?;
-        if !matches!(crate::spatial::rules::imap_of(noun), 1 | 5 | 7) {
+        let is_geometric = matches!(crate::spatial::rules::imap_of(noun), 1 | 5 | 7)
+            || crate::spatial::rules::records_its_members(noun)
+            || match self.owner_of(refno)? {
+                Some(owner) if owner.is_valid() => self
+                    .draft_noun(owner, "set AABB")
+                    .is_ok_and(crate::spatial::rules::records_its_members),
+                _ => false,
+            };
+        if !is_geometric {
             return Err(SpatialError::NotGeometric { refno, noun }.into());
         }
         self.spatial_given.insert(refno, aabb);

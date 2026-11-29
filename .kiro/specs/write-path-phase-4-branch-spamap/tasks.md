@@ -312,7 +312,7 @@
     - `Transaction::catalogues()`；`SpatialStage.catalogue: Option<Rc<CatalogueSource>>`；`SpatialReport.catalogues`；`SpatialError::Catalogue(CatalogueMountError)`
     - `stage_batch` 把 `CatalogueSource` 交给 `SpatialStage`；`commit_observed` 遇 `Moved` 重 stage 时沿用同一个、会话号不变；本提交不改写出字节
     - _Requirements: 6.1, 6.3, 6.4, 6.5, 6.6_
-  - [ ] 9.3 放宽 `set_aabb` 并适配既有测试（`src/write/transaction.rs`）
+  - [x] 9.3 放宽 `set_aabb` 并适配既有测试（`src/write/transaction.rs`）
     - 对 Branch_Owner 不再返回 `NotGeometric`，照收；对 Branch_Member 不再看 IMAP；其余校验不变
     - 断言 BRAN 上 `NotGeometric` 的既有测试改为断言 `unused_aabb`，逐条记入 Spec_Ledger「测试适配清单」
     - _Requirements: 7.4, 10.3_
@@ -707,6 +707,7 @@
 
 | 测试或 Gate_Ops | 原因 | 改动 | 提交 |
 |---|---|---|---|
+| （无既有测试需改） | 全仓 `tests/` 搜 `NotGeometric` 仅命中 `tests/write_stage8_spamap_api.rs:20`（测 `ZONE`，非 `BRAN` / `HNGT`） | 0 条既有测试改名或改动；新增覆盖写在 `tests/write_stage11_catalogue_api.rs` | 9.3 |
 
 ### Golden 剔除键（1.2）
 
