@@ -382,7 +382,7 @@
   - [x] 10.12 Checkpoint - 第 10 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
-- [ ] 11. W3 `e3d-write apply --catalogue`（需求 8）
+- [x] 11. W3 `e3d-write apply --catalogue`（需求 8）
   - [x] 11.1 扩展 `src/bin/e3d-write.rs`
     - `--catalogue PATH` 可重复，可与 `--dry-run`、`--spatial`、`--base`、`--on-clash` 任意组合，写进 `USAGE`；缺值走 `Failure::Usage`（退出码 2）
     - 打开 `--db` 之后、应用第一条指令之前按命令行次序检查并挂载：不存在 / 打不开（经 `mount_catalogue`）、同一路径出现两次以上或与 `--db` 相同（规范化绝对路径比较），失败走 `Failure::Setup`（退出码 1），不写任何字节
@@ -393,14 +393,14 @@
     - 用既有的 `parse_args_from`；`--catalogue` 缺值、重复（两种写法）、与 `--db` 同一文件，与其他选项任意组合
     - **Property 23: CLI `--catalogue` 校验**
     - **Validates: Requirements 8.2, 8.3**
-  - [ ] 11.3 写真跑 bin 测试：`tests/write_stage11_branch_cli.rs`
+  - [x] 11.3 写真跑 bin 测试：`tests/write_stage11_branch_cli.rs`
     - 核对退出码、`--db` 与各目录库文件 SHA-256；`--report` 的 `branch_entries` 与读侧读回的差集逐条比对（11 字整体）；`--dry-run` 与真实提交报告相同；示例 8.1（USAGE 含 `--catalogue`、挂载次序）与 8.6（拒写退出码 1 与 refno 清单）
     - **Property 23: CLI `--catalogue` 校验**（真跑部分）
     - **Validates: Requirements 8.2, 8.3**
     - **Property 24: CLI 分支报告等于读回差集**
     - **Validates: Requirements 8.4**
     - _Requirements: 8.1, 8.5, 8.6_
-  - [ ] 11.4 Checkpoint - 第 11 组：Ensure all tests pass
+  - [x] 11.4 Checkpoint - 第 11 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 12. TTY_Gate Q16 组（需求 9，D5）
@@ -642,7 +642,7 @@
 |---|---|---|---|---|---|---|
 | W1 `Transaction::mount_catalogue` 与 `set_aabb` 放宽（第 9 组） | `c0f4d8e` | `bcc0503`（含 `813e4a8`） | 四份文档全部 `check_evidence.ps1` PASS、`compare-doc-xrefs.ps1` `missing=0`（`walk.md`、`member.md`、`tube.md`、`recompute.md`） | `CatalogueSource`（`catalogue.rs` 4 单测过）、`BranchGeometry`（`spamap_branch_geometry_real` 8/8 过、未跳过）、`BranchCodec`（`spamap_branch_codec_real` 5/5 过、未跳过）、`coverage_with_branches`（`spamap_coverage_real` 5/5 过、未跳过） | Q16–Q16e（待 12.5） | 本提交（9.6） |
 | W2 `plan` 接 `Branch_Codec` 与 `Recompute_Set ⑧`（第 10 组） | `24be66d` | `15ee7ac`（含 `813e4a8` 全部读侧祖先） | `walk` / `hngt_variants` / `atta_break` / `connect` / `member_box` / `tube_spec` / `tube_box` / `tube_condition` / `flags` 九条编码规则全部 `Confirmed`；`queue` / `recompute` 保持 `Unconfirmed` 按 D7 `WholeTree` 保守回退 | 同上（`confirmed()` 下四库最新会话与会话 640 `waiting = 0`、0 反例） | Q16–Q16e（待 12.5） | 本提交（10.12） |
-| W3 `e3d-write apply --catalogue` 与报告扩展（第 11 组） | （S4 首笔 11.1） | S3 完成提交（含 `813e4a8` 全部读侧祖先） | 同上 | 同上，另含 `spamap_branch_check_cli` 6/6 过、`branch_geometry_cli` 6/6 过 | Q16–Q16e（待 12.5） | 待 11.4 填 |
+| W3 `e3d-write apply --catalogue` 与报告扩展（第 11 组） | `0d54bee` | `3346e7c`（含 `813e4a8` 全部读侧祖先） | 同上 | 同上，另含 `spamap_branch_check_cli` 6/6 过、`branch_geometry_cli` 6/6 过 | Q16–Q16e（待 12.5） | 本提交（11.4） |
 
 说明（2026-11-29）：做 8.1 核查时要算进去的两笔。依赖一节写的是第 9–11 组（`src/write/` 与 `src/bin/e3d-write.rs`）排在 8.1 通过之后，但在那之前 `src/write/` 下已经有两笔本期提交，都只动 `src/write/spamap/end_state.rs`：
 
