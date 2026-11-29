@@ -100,22 +100,26 @@
     - 搜 `RuleId::ALL` 的用法（按数组长度 30 解构、`[RuleId; 30]` 类型标注、`.len() == 30` 之类）；结果记入 Spec_Ledger「下游检查」
     - 搜到任一处即停下，把清单交用户确认后再做 3.3
     - _Requirements: 10.3, 10.7_
-  - [ ] 3.2 建 `src/spatial/branch/mod.rs` 与读侧值类型
+  - [x] 3.2 建 `src/spatial/branch/mod.rs` 与读侧值类型
     - 按 design Data Models 定义 `PPoint`、`MemberEnds`、`EntryKind`（`#[non_exhaustive]`）、`TubeSpec`、`TubeSegment`、`SegmentFailure`、`CatalogueUnreachable`、`CatalogueBreak`、`BranchGeometryError`，以及候选签名要用的 `WalkPlan`、`MemberInputs`、`MemberGeometry`、`SpecInputs`、`SegmentEnds`、`SegmentFacts`、`BranchAttrs`
     - 在 `src/spatial/mod.rs` 注册子模块；不放在 `src/write/`、不引用 `src/write/`
+    - 补勾（2026-11-29，核对后）：16 个类型都在 `src/spatial/branch/mod.rs`，分三笔落下。`67ac557`：模块本身与 `CatalogueUnreachable`、`CatalogueBreak`；`a46d8fc`：`PPoint`、`MemberEnds`、`EntryKind`（`#[non_exhaustive]`）、`TubeSpec`、`TubeSegment`、`SegmentFailure`、`BranchGeometryError`；`cd22bae`：`WalkPlan`、`MemberInputs`、`MemberGeometry`、`SpecInputs`、`SegmentEnds`、`SegmentFacts`、`BranchAttrs`。`src/spatial/mod.rs` 有 `pub mod branch`；`src/spatial/branch/` 下没有引用 `crate::write`
     - _Requirements: 2.1, 2.2, 2.5, 2.6, 2.7_
-  - [ ] 3.3 在 `src/core_rules.rs` 登记 11 条规则
+  - [x] 3.3 在 `src/core_rules.rs` 登记 11 条规则
     - 新增 `RuleId` 变体 `SpamapBranchWalk` … `SpamapBranchRecompute`，`RuleId::ALL` 改为 `[RuleId; 41]`；`RULES` 新增 11 行，状态 `Unconfirmed`，`evidence` 指向 2.1 所建文档的对应节（`path#规则名`），附假设与输入类别
     - 11 个实现类型为空枚举；`RuleSet` 新增 11 个槽，`CONFIRMED` 与 `NOTHING_CONFIRMED` 中均为 `Slot::Pending`；`#[doc(hidden)] candidate::Branch*` 函数类型按 design 签名
     - 新增 `BranchChange`、`Scope`、`BranchRow`（均 `#[non_exhaustive]`）与 `branch_recompute_row`：两条重算规则都坐实前每行三种条目恒为 `(Trigger::Unconfirmed, [WholeTree])`
     - 既有 `const` 断言（槽非 `Pending` ⇒ Confirmed）覆盖新槽；`RuleSet::confirmed()` 的既有行为不变
+    - 补勾（2026-11-29）：前两条与第四条在 `5c97b29`，其中 `candidate::Branch*` 函数类型到 `cd22bae` 才加上。第三条当时没有做，`BranchChange`、`Scope`、`BranchRow` 与 `branch_recompute_row` 在 `93f3b8e` 补上：函数同时看 `spamap.branch.recompute` 与 `spamap.branch.queue` 两个槽，有一个还是 `Pending` 就返回回退行
     - _Requirements: 1.12, 1.14, 3.7, 5.6_
-  - [ ] 3.4 扩展 `tests/core_rules_registry.rs`
+  - [x] 3.4 扩展 `tests/core_rules_registry.rs`
     - 断言规则总数 41、名称唯一；Confirmed 规则的出处文件存在且「结论」节含规则名；Phase_4_Evidence_Doc 中每个标「未坐实」的节在 `RULES` 中有一条 `Unconfirmed` 规则、`evidence` 指向该文档；`src/write/` 下不出现 `candidates`
     - 此测试不可跳过（见 Notes）
+    - 补勾（2026-11-29，核对后）：`5c97b29` 与 `24169b3`。四条分别由 `the_registry_appends_the_eleven_branch_rules_and_leaves_the_first_thirty_alone` 与 `rule_names_are_unique`、`every_confirmed_rule_is_stated_in_the_conclusion_of_its_evidence`、`every_unconfirmed_marker_names_a_rule_that_reads_back_unconfirmed`（含 `evidence` 指向 `文件#规则名`）、`the_write_side_never_names_candidates` 承担；`cargo test --test core_rules_registry` 9 过
     - _Requirements: 1.12, 1.14, 3.7_
-  - [ ] 3.5 写 `branch_recompute_row` 回退单测（`src/core_rules.rs` 模块内）
+  - [x] 3.5 写 `branch_recompute_row` 回退单测（`src/core_rules.rs` 模块内）
     - 对每个 `BranchChange` 变体与五个 Branch_Owner noun 断言未坐实时返回 `(Unconfirmed, [WholeTree])` × 3
+    - 完成（2026-11-29）：`93f3b8e`，`core_rules::tests::every_branch_recompute_row_falls_back_to_the_whole_tree_while_unconfirmed`。9 个变体 × 5 个 noun × 3 种条目；测试先断言两个槽都是 `Pending`，规则坐实后它先在这里失败
     - _Requirements: 5.6_
   - [ ] 3.6 Checkpoint - 第 3 组：Ensure all tests pass
     - Ensure all tests pass, ask the user if questions arise.
@@ -202,8 +206,9 @@
     - **Validates: Requirements 3.8**
     - **Property 9: 单个目录断点只影响它与用到它 P 点的邻元素**
     - **Validates: Requirements 3.9**
-  - [ ] 5.8 实现 `coverage_with_branches`（`src/spatial/rules.rs`）
+  - [x] 5.8 实现 `coverage_with_branches`（`src/spatial/rules.rs`）
     - `coverage_by_imap` 签名不改；非 Branch_Owner 用其答案；Branch_Owner 在 `spamap.branch.tube_condition` 坐实后答「Head_Entry 成立」，未坐实时答 `None`
+    - 补勾（2026-11-29，核对后）：`0e6eb75`。`coverage_by_imap` 的签名没有动；非 Branch_Owner 直接用它的答案；Branch_Owner 经 `branch_owner_coverage` 问这棵树，头管成立与否答 `Some`，规则未坐实、目录不可达或缺输入答 `None`
     - _Requirements: 3.7, 4.5_
   - [x] 5.9 写 Branch_Codec Corpus 核对与固定样例：`tests/spamap_branch_codec_real.rs`
     - Corpus 各库最新会话（`ams8000_0001` 853、`ams7999_0001` 213、`ams251142_0001` 10、`TES023` 109）与 SPAMAP_Baseline（会话 640）全量遍历 E3D_Authored_Element、目录可达的 Branch_Element；反例只按第三期需求 4 第 17 条剔除；坐实前用 candidates 跑、只作取证数据
@@ -235,8 +240,9 @@
   - [x] 6.5 写 `spamap-check --catalogue` 示例测试：`tests/spamap_branch_check_cli.rs`
     - 真跑 bin：4.1 运行前后各目录库文件长度与内容逐字节相同；4.2 三种坏路径（不存在 / 不可读 / 非目录库）非零退出且无报告；4.12 同一参数运行两次标准输出逐字节相同
     - _Requirements: 4.1, 4.2, 4.12_
-  - [ ] 6.6 扩展覆盖对账：`tests/spamap_coverage_real.rs`
+  - [x] 6.6 扩展覆盖对账：`tests/spamap_coverage_real.rs`
     - 第三期 Property 7 改用 `coverage_with_branches`，目录集合取 Phase_4_Evidence_Doc「复现命令」所列；样本缺失经 `common::missing` 报 skip；坐实前只作取证数据
+    - 补勾（2026-11-29，核对后）：`0e6eb75`，`every_element_e3d_wrote_has_entries_exactly_when_the_branch_aware_coverage_says_so` 与 `only_branch_owners_are_answered_by_the_branch_rules`；目录集合取 `tests/common/catalogue.rs`。合进 `main` 后的离线回归里这个目标通过
     - **Property 11: 覆盖对账含分支**
     - **Validates: Requirements 4.5**
   - [ ] 6.7 用候选在 Corpus 上核对并回填证据
@@ -533,7 +539,8 @@
 | 核出并已处理：下游兼容 | `9dbaa87` 给 `DbElementParamEnv` 加的生命周期参数对下游是破坏性改动：e3d-model `main` 3 处、gen-model `refactor` 6 处（结构体字段与返回类型）编译不过。「下游检查」四行没有查过这个名字。`d11c9d8`：带生命周期的结构体改名 `DesignHostParamEnv<'d>`，`DbElementParamEnv` 留作它 `'static` 的别名，`tests/param_env_source_compat.rs` 钉住下游的四种写法。e3d-model 在 `vendor` 下的三个检出以 paths 覆盖指向本工作树，`cargo check --offline --locked` 通过。用户对这一项的确认：2026-11-29 问过，收到的是无人值守的自动回复，按推荐项做的，**待用户本人确认** |
 | 核出、未处理：`POD` 在状态宿主下 | 状态宿主只读一本库。管的目录件在目录库里时，`LSTU` 那条链在第一跳就出了状态，`ATTRIB POD` 按 `main` 的口径答顶替值（管件 0，支撑件是离开点口径）并留一笔 `pipe_outside_diameter_miss()`。`BranchGeometry` 不看这一笔。合并前 `POD` 不认识，这种公式是 `Unevaluable`；合并后可能带着顶替值算出一个 P 点。P 点公式是否引用 `POD` / `RPRO PLOD` 还没有在 Corpus 上普查。同一个限制对 `IPARAM`（`ISPE` 非空）与 `APAR` / `OPAR` 取目录件 `PARA` 也在，那两处是答不上，不是顶替值。状态宿主这几条路径的现状由 `f74f4dc` 的三条测试钉住 |
 | 其他提交 | `b641fe8` 把 PBOR 那条 CHANGELOG 从 0.5.0 一节挪到 Unreleased；`4dfb5a5` 清掉本期文件里的两条 clippy 警告（合并后 64 条，上限 63，现在 62） |
-| 没有做 | 真 E3D 的三段门禁；1.3 检查点；`ams7999_0001` 重钉（「ams7999_0001 钉板」一节钉下的 `F5EFB619…` 已不在；装机文件现在是 61 270 016 B、`3C5A8BFA…`，2026-11-23 写过）；`spamap-4-20\ams8000_0001` 的恢复；`tools/mission/sample-freeze.json` 没有重录，`check-samples.ps1` 没有跑（样本来源要先按计划的 Q3 定）；计划 P3.4 的台账校正（3.2、5.8、6.6 补勾，3.3、3.5）；没有推送 |
+| 没有做 | 真 E3D 的三段门禁；1.3 检查点；`ams7999_0001` 重钉（「ams7999_0001 钉板」一节钉下的 `F5EFB619…` 已不在；装机文件现在是 61 270 016 B、`3C5A8BFA…`，2026-11-23 写过）；`spamap-4-20\ams8000_0001` 的恢复；`tools/mission/sample-freeze.json` 没有重录，`check-samples.ps1` 没有跑（样本来源要先按计划的 Q3 定）；没有推送 |
+| 台账校正（计划 P3.4） | 3.2、3.4、5.8、6.6 核对后补勾并写了提交号；3.3 缺的 `BranchChange`、`Scope`、`BranchRow`、`branch_recompute_row` 与 3.5 的回退单测在 `93f3b8e` 补上，两项随之勾上；「取证门槛核查」下记了提前动过 `src/write/` 的两笔（`9dbaa87`、`14ce4b5`）。检查点 3.6、5.10、6.8 没有勾，留给用户 |
 
 ### 基线数字（1.1）
 
@@ -631,6 +638,13 @@
 
 | 写侧能力 | 首个写侧提交 | 父提交 | Phase_4_Evidence_Doc | 读侧代码与 Corpus 测试 | 门问 | 记为完成的提交 |
 |---|---|---|---|---|---|---|
+
+说明（2026-11-29）：做 8.1 核查时要算进去的两笔。依赖一节写的是第 9–11 组（`src/write/` 与 `src/bin/e3d-write.rs`）排在 8.1 通过之后，但在那之前 `src/write/` 下已经有两笔本期提交，都只动 `src/write/spamap/end_state.rs`：
+
+- `9dbaa87`（4.3）：给 `Snapshot` 与 `EndState` 加 `SpatialState::expression_words` 的实现，+16。
+- `14ce4b5`：加 `explicit_value` 的实现，并把 `Snapshot::extract` 拆成 `parsed` 与 `extract` 两步，+33 / −8。`extract` 是写侧 `value` 与 `changed_attrs` 用的。
+
+两笔都是给读侧的状态宿主补读口，没有加写入路径。写出的字节没有变的依据是 Off 金样：2026-11-29 在没有本期代码的 `main` 上重录、在合并后的代码上比对，116 条全部相同（见上文「2026-11-29 合进 main 与 Off 金样重录」）。`src/bin/e3d-write.rs` 本期没有改过。
 
 ### Built_In_AABB 成员情形（7.5，需求 3 第 6 条）
 
