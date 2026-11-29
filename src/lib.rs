@@ -45,6 +45,12 @@ pub use schema::{
 };
 pub mod noun_catalog;
 
+/// Where this crate's unit tests read the sample projects from: the same
+/// definition the integration tests use, so one pair of variables moves both.
+#[cfg(test)]
+#[path = "../tests/common/sample_roots.rs"]
+pub(crate) mod sample_roots;
+
 /// This crate's version as its manifest states it, for a report that has to
 /// say which reader produced it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

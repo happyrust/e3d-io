@@ -10,17 +10,17 @@ use e3d_io::refno::RefNo;
 use e3d_io::uda_catalog::{UdaCatalog, UdaDefaultResolution};
 use e3d_io::ReadOnlyEngine;
 
-const DICTIONARY_DB: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5100_0001";
+const DICTIONARY_DB: &str = common::ams000!("ams5100_0001");
 const DICVIR: &str = common::DICVIR;
 const ATTLIB: &str = common::ATTLIB;
 const BRAN: u32 = 808_220;
-const DESIGN_DB: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7999_0001";
+const DESIGN_DB: &str = common::ams000!("ams7999_0001");
 const DESVIR: &str = common::DESVIR;
 const DESIGN_TEMPLATE_TYPE: u32 = 0x000B_0692;
 
 /// ams7997 的风管支管 `/-CCV-S-2-L-1405`。E3D 的 `Q :HXYsize` 答 `675 600`
 /// （`_runs/ams-init-1112-7997-20260917-mc/e3d-hvac-all-121918/c4_hxysize.log`）。
-const HVAC_DESIGN_DB: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7997_0001";
+const HVAC_DESIGN_DB: &str = common::ams000!("ams7997_0001");
 const HVAC_BRAN: RefNo = RefNo::new(24_381, 59_287);
 
 mod common;
@@ -116,7 +116,7 @@ fn print_secondary_ams_dictionary_udas() {
     }
     let attlib = AttlibData::parse_file(ATTLIB).expect("parse attlib authority");
     let catalog = UdaCatalog::read(
-        r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5101_0001",
+        common::ams000!("ams5101_0001"),
         DICVIR,
         &attlib,
     )

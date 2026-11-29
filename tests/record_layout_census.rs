@@ -8,6 +8,8 @@
 //! Run with:
 //! `cargo test --test record_layout_census -- --ignored --nocapture`
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::env;
 use std::path::Path;
@@ -22,7 +24,7 @@ use e3d_io::record::element::ParsedElement;
 use e3d_io::record::read_element_record;
 use e3d_io::record::template::WIDE_LAYOUT_FLAG;
 
-const DEFAULT_DB: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7000_0001";
+const DEFAULT_DB: &str = common::ams000!("ams7000_0001");
 
 /// The format word lives at word 10 of the record, counting from the element
 /// header rather than from the first attribute slot.

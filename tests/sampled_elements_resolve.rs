@@ -32,7 +32,7 @@ use e3d_io::session::{DbView, SessionSelector};
 use e3d_io::ReadOnlyEngine;
 
 const SAMPLE: &str = "evidence/20260826-tty-sampling/sample.tsv";
-const AMS: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000";
+const AMS: &str = common::AMS000_DIR;
 
 mod common;
 

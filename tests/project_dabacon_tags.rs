@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -209,7 +211,7 @@ fn project_report_aggregates_latest_and_retained_session_tags() {
 
 #[test]
 fn installed_project_report_covers_every_primary_database() {
-    let root = Path::new(r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000");
+    let root = Path::new(common::AMS000_DIR);
     if !root.is_dir() {
         eprintln!("skipped: installed project is absent");
         return;

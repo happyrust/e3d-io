@@ -21,7 +21,7 @@ use e3d_io::ReadOnlyEngine;
 
 mod common;
 
-const DB: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7999_0001";
+const DB: &str = common::ams000!("ams7999_0001");
 const FIXTURES: &[&str] = &[DB];
 
 /// `:ROOM_NO` in the AMS Dictionary. The record carries it as

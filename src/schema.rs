@@ -1095,7 +1095,7 @@ mod tests {
     #[ignore = "requires the installed E3D 2.1 and 3.1 AvevaMarineSample projects"]
     fn live_comm_versions_are_diagnostic_and_never_select_a_schema() {
         let old = Path::new(r"D:\AVEVA\Projects\E3D2.1\AvevaMarineSample\ams000");
-        let new = Path::new(r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000");
+        let new = Path::new(crate::sample_roots::AMS000_DIR);
         let (old_sys_upgrade, _) = scan_version_fields(&old.join("amssys")).unwrap();
         let (new_sys_upgrade, _) = scan_version_fields(&new.join("amssys")).unwrap();
         assert_eq!(old_sys_upgrade, Some(12010401));
@@ -1107,7 +1107,7 @@ mod tests {
         assert_eq!(new_desi_upgrade, old_desi_upgrade);
 
         let current_clients =
-            project_version_evidence(r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000").unwrap();
+            project_version_evidence(crate::sample_roots::AMS000_DIR).unwrap();
         assert_eq!(current_clients.version, None);
         assert_eq!(
             current_clients.source,
@@ -1119,7 +1119,7 @@ mod tests {
         );
         assert!(current_clients.database.ends_with("amscom"));
         assert!(matches!(
-            detect_project_version(r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000"),
+            detect_project_version(crate::sample_roots::AMS000_DIR),
             Err(SchemaError::AutomaticVersionSelectionUnavailable { .. })
         ));
 
@@ -1133,11 +1133,11 @@ mod tests {
     #[test]
     #[ignore = "requires the installed E3D 3.1 AvevaMarineSample project"]
     fn live_comm_evidence_does_not_depend_on_the_directory_name() {
-        let source = Path::new(r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\amscom");
+        let source = crate::sample_roots::ams000("amscom");
         let dir = tempfile::tempdir().unwrap();
         let copied = dir.path().join("directory-called-E3D2.1").join("database");
         fs::create_dir_all(copied.parent().unwrap()).unwrap();
-        fs::copy(source, &copied).unwrap();
+        fs::copy(&source, &copied).unwrap();
         let evidence = project_version_evidence(copied.parent().unwrap()).unwrap();
         assert_eq!(evidence.version, None);
         assert_eq!(evidence.raw_text.as_deref(), Some("1.3.13.0, 3.1.9.0"));

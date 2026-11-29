@@ -17,7 +17,7 @@ use e3d_io::record::element::ParsedElement;
 use e3d_io::record::template::TemplateProvider;
 use e3d_io::ReadOnlyEngine;
 
-const DB: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7000_0001";
+const DB: &str = common::ams000!("ams7000_0001");
 mod common;
 
 const SHADOW: &str = common::SCHEMA_BINARIES;

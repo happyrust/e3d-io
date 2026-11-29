@@ -143,12 +143,12 @@ mod tests {
     #[test]
     fn pending_rules_choose_only_the_confirmed_sources() {
         use crate::core_rules::Slot;
-        let path = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001";
+        let path = crate::sample_roots::ams000("ams8000_0001");
         for (counter, order) in [(false, true), (true, false), (false, false)] {
             let mut rules = *RuleSet::confirmed();
             if !counter { rules.counter_semantics = Slot::Pending; }
             if !order { rules.index_order = Slot::Pending; }
-            let mut engine = ReadOnlyEngine::open(path).expect("required fixture");
+            let mut engine = ReadOnlyEngine::open(&path).expect("required fixture");
             let mut alloc = Allocator::open_with_rules(&mut engine, &rules).unwrap();
             assert_eq!(alloc.basis.open_fast_path, order);
             assert_eq!(alloc.basis.counter, if counter { CounterUse::NextAvailable } else { CounterUse::Unconfirmed });
@@ -163,8 +163,8 @@ mod tests {
 
     #[test]
     fn overflow_and_signed_limit_never_wrap() {
-        let path = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001";
-        let mut engine = ReadOnlyEngine::open(path).expect("required fixture");
+        let path = crate::sample_roots::ams000("ams8000_0001");
+        let mut engine = ReadOnlyEngine::open(&path).expect("required fixture");
         let mut alloc = Allocator::open_with_order(&mut engine, true).unwrap();
         assert!(matches!(alloc.seed(24384, Some(u32::MAX)), Err(TransactionError::RefnoExhausted { .. })));
         alloc.floors.insert(24384, i32::MAX as u32);
@@ -176,14 +176,14 @@ mod tests {
 
     #[test]
     fn unconfirmed_order_keeps_eager_scan_and_matches_lazy_numbers() {
-        let path = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001";
-        let mut model = ReadOnlyEngine::open(path).expect("required fixture");
+        let path = crate::sample_roots::ams000("ams8000_0001");
+        let mut model = ReadOnlyEngine::open(&path).expect("required fixture");
         let mut maxima = BTreeMap::new();
         for (r, _, _) in model.indexed_refnos().unwrap() {
             maxima.entry(r.word0).and_modify(|m: &mut u32| *m = (*m).max(r.word1)).or_insert(r.word1);
         }
-        let mut eager_engine = ReadOnlyEngine::open(path).unwrap();
-        let mut lazy_engine = ReadOnlyEngine::open(path).unwrap();
+        let mut eager_engine = ReadOnlyEngine::open(&path).unwrap();
+        let mut lazy_engine = ReadOnlyEngine::open(&path).unwrap();
         let mut eager = Allocator::open_with_order(&mut eager_engine, false).unwrap();
         let mut lazy = Allocator::open_with_order(&mut lazy_engine, true).unwrap();
         assert_eq!(eager.basis.extents.len(), maxima.len(), "fallback scans during open");

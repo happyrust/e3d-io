@@ -17,8 +17,8 @@ use e3d_io::session::{walk_chain, DbView, SessionPage};
 
 mod common;
 
-const E3D31_AMS7000: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7000_0001";
-const E3D31_AMS8000: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001";
+const E3D31_AMS7000: &str = common::ams000!("ams7000_0001");
+const E3D31_AMS8000: &str = common::ams000!("ams8000_0001");
 const E3D21_AMS8000: &str = r"D:\AVEVA\Projects\E3D2.1\AvevaMarineSample\ams000\ams8000_0001";
 
 fn retained_sessions(path: &str) -> Vec<SessionPage> {

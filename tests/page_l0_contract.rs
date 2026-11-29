@@ -16,7 +16,7 @@ use e3d_io::E3dReaderError;
 
 mod common;
 
-const DEFAULT_PROJECT: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000";
+const DEFAULT_PROJECT: &str = common::AMS000_DIR;
 const FIXTURES: &[&str] = &[DEFAULT_PROJECT];
 
 /// The page size every database of the sample project states.

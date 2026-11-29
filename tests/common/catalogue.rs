@@ -35,8 +35,8 @@ use e3d_io::ReadOnlyEngine;
 use super::write_fixture::SNAPSHOT_DIR;
 use super::{missing, ATTLIB, DESVIR};
 
-/// The installed catalogue project directory.
-pub const AMS_DIR: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000";
+/// The catalogue project directory: the Marine sample root the tests read.
+pub const AMS_DIR: &str = super::AMS000_DIR;
 
 /// The catalogue databases the branch read side is checked against: the
 /// Evidence_Doc's reproduction section names `ams5052_0001` and `ams7351_0001`

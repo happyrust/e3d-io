@@ -38,6 +38,19 @@ function Test-RegressionOverlap([string]$A,[string]$B) {
     $bPath=[IO.Path]::GetFullPath($B).TrimEnd('\','/')
     $aPath.Equals($bPath,[StringComparison]::OrdinalIgnoreCase) -or $aPath.StartsWith($bPath+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase) -or $bPath.StartsWith($aPath+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)
 }
+# The tests read `ams000` / `TES000` from roots compiled into them (tests/common/sample_roots.rs).
+# For a run that snapshots $Root, this is what $Variable has to hold while Cargo runs: nothing for
+# the installed root (the tests' own default, so nothing is rebuilt), $Root for any other. A variable
+# that already names another directory would have the tests read files the run does not snapshot.
+function Get-RegressionSampleRoot([string]$Variable,[string]$Root,[string]$Installed,[string]$Named) {
+    $full={ param($path) [IO.Path]::GetFullPath($path).TrimEnd('\','/') }
+    if(-not [string]::IsNullOrEmpty($Named)) {
+        if(-not (& $full $Named).Equals((& $full $Root),[StringComparison]::OrdinalIgnoreCase)) { throw "$Variable names $Named, but this run snapshots $Root" }
+        return $Named
+    }
+    if((& $full $Root).Equals((& $full $Installed),[StringComparison]::OrdinalIgnoreCase)) { return $null }
+    $Root
+}
 function Protect-RegressionText([string]$Text) {
     $Text -replace '(?i)SYSTEM/[^\s"''<>]+','SYSTEM/[REDACTED]'
 }

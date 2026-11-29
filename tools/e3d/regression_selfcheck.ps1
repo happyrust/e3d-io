@@ -14,6 +14,12 @@ foreach($text in @('command echo PASS Q1',"PASS Q1`nPASS Q1", "PASS Q1`nFAIL Q1"
 Assert (-not(Get-RegressionVerdicts 'PASS Q1' @('Q1') 1).ok) 'nonzero exit'
 Assert (Test-RegressionOverlap 'C:\source' 'C:\source\child') 'child overlap'
 Assert (-not(Test-RegressionOverlap 'C:\source' 'C:\source-other')) 'sibling safe'
+$installed='D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000'
+Assert ($null -eq (Get-RegressionSampleRoot 'V' $installed $installed $null)) 'installed root leaves the variable unset'
+Assert ((Get-RegressionSampleRoot 'V' 'D:\frozen\ams000' $installed '') -ceq 'D:\frozen\ams000') 'another root is handed to the tests'
+Assert ((Get-RegressionSampleRoot 'V' 'D:\frozen\ams000' $installed 'd:\FROZEN\ams000\') -ceq 'd:\FROZEN\ams000\') 'a variable naming the same root is kept as written'
+$refused=$false; try { $null=Get-RegressionSampleRoot 'V' $installed $installed 'D:\frozen\ams000' } catch { $refused=$true }
+Assert $refused 'a variable naming another root than the snapshot stops the run'
 Assert ((Protect-RegressionText 'des.exe ams SYSTEM/secret /ALL') -notmatch 'secret') 'credentials redacted'
 $stages=@('tests','clippy','doc','q13-offline','q14-offline','q15-offline','write','alternate','format0') | ForEach-Object { @{name=$_;status='passed'} }
 Assert ((Get-RegressionStatus $stages $false 0) -eq 'passed') 'full completion'
@@ -54,11 +60,15 @@ try {
     New-Item -ItemType Directory $shim | Out-Null
     [IO.File]::WriteAllText((Join-Path $shim 'cargo.cmd'),"@echo off`r`necho test result: FAILED. 0 passed; 1 failed; 0 ignored;`r`nexit /b 1`r`n")
     $out=Join-Path $temp 'runs'
-    foreach($iteration in 1..2) {
+    # The third run names a sample root other than the one it snapshots: it has to stop before it starts.
+    foreach($iteration in 1..3) {
         $psi=[Diagnostics.ProcessStartInfo]::new((Get-Command pwsh).Source)
         $psi.UseShellExecute=$false; $psi.RedirectStandardOutput=$true; $psi.RedirectStandardError=$true
         foreach($arg in @('-NoProfile','-File',(Join-Path $PSScriptRoot 'regression.ps1'),'-OfflineOnly','-OutputRoot',$out,'-AMSProject',(Join-Path $temp 'absent-ams'),'-TESProject',(Join-Path $temp 'absent-tes'))){$psi.ArgumentList.Add($arg)}
         $psi.Environment['PATH']=$shim+[IO.Path]::PathSeparator+$env:PATH
+        # An outer regression may have exported its own sample roots; these runs are not about samples.
+        foreach($variable in @('E3DIO_SAMPLES_AMS000','E3DIO_SAMPLES_TES000')){$null=$psi.Environment.Remove($variable)}
+        if($iteration -eq 3){$psi.Environment['E3DIO_SAMPLES_AMS000']=(Join-Path $temp 'elsewhere')}
         $proc=[Diagnostics.Process]::Start($psi)
         $stdout=$proc.StandardOutput.ReadToEndAsync();$stderr=$proc.StandardError.ReadToEndAsync()
         $proc.WaitForExit()
@@ -66,7 +76,7 @@ try {
         $null=$stdout.GetAwaiter().GetResult();$null=$stderr.GetAwaiter().GetResult()
     }
     $runs=@(Get-ChildItem $out -Directory)
-    Assert ($runs.Count -eq 2) 'unique failure runs'
+    Assert ($runs.Count -eq 2) 'unique failure runs, and no run for a sample root it would not snapshot'
     foreach($dir in $runs) {
         $result=Get-Content (Join-Path $dir.FullName 'results.json') -Raw | ConvertFrom-Json
         Assert ($result.status -eq 'failed' -and -not $result.tty_verified) 'failure evidence written'

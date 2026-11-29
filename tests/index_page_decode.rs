@@ -23,10 +23,10 @@ const ENTRY_DWORDS: usize = 4;
 const SENTINEL: u32 = 0x8000_0001;
 const CAPACITY: usize = (PAGE_DWORDS - HEADER_DWORDS) / ENTRY_DWORDS;
 
-const AMS8000: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001";
-const AMS7329: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7329_0001";
-const AMS5100: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5100_0001";
-const AMS_DIR: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000";
+const AMS8000: &str = common::ams000!("ams8000_0001");
+const AMS7329: &str = common::ams000!("ams7329_0001");
+const AMS5100: &str = common::ams000!("ams5100_0001");
+const AMS_DIR: &str = common::AMS000_DIR;
 
 /// Lays out an index page the way core.dll does, so a test can name the bytes
 /// it is judging instead of asserting against a hexdump.

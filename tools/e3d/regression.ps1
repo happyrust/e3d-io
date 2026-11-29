@@ -16,10 +16,19 @@ $crate=(Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 foreach ($source in @($AMSProject,$TESProject)) {
     if (Test-RegressionOverlap $OutputRoot $source) { throw 'OutputRoot must not overlap a source project' }
 }
+# The tests have to read the roots this run snapshots (tests/common/sample_roots.rs).
+$sampleRoots=[ordered]@{}; $sampleEnv=@{}
+foreach($sample in @(@('ams','E3DIO_SAMPLES_AMS000',(Join-Path $AMSProject 'ams000'),'D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000'),@('tes','E3DIO_SAMPLES_TES000',(Join-Path $TESProject 'TES000'),'D:\AVEVA\Projects\E3D3.1\TEST\TES000'))) {
+    $name,$variable,$root,$installed=$sample
+    $sampleEnv[$variable]=[Environment]::GetEnvironmentVariable($variable)
+    $value=Get-RegressionSampleRoot $variable $root $installed $sampleEnv[$variable]
+    if($value){[Environment]::SetEnvironmentVariable($variable,$value)}
+    $sampleRoots[$name]=$root
+}
 $run=Join-Path $OutputRoot ((Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Path $run | Out-Null
 $stageNames=@('tests','clippy','doc','q13-offline','q14-offline','q15-offline','write','alternate','format0')
-$results=[ordered]@{ schema='e3dio-regression/v1'; mode=$(if($OfflineOnly){'offline'}else{'full'}); started_at=[DateTimeOffset]::Now.ToString('o'); head=''; working_tree=@(); tools=@(); stages=@(); integrity=@{}; status='failed'; errors=@(); tty_verified=$false }
+$results=[ordered]@{ schema='e3dio-regression/v1'; mode=$(if($OfflineOnly){'offline'}else{'full'}); started_at=[DateTimeOffset]::Now.ToString('o'); head=''; working_tree=@(); samples=$sampleRoots; tools=@(); stages=@(); integrity=@{}; status='failed'; errors=@(); tty_verified=$false }
 foreach($name in $stageNames) { $results.stages+= [ordered]@{name=$name;status='not_run';exit_code=$null;command=$null;started_at=$null;ended_at=$null;elapsed_seconds=$null;details=$null} }
 function Write-Json($Value,[string]$Path) { [IO.File]::WriteAllText($Path,(ConvertTo-Json -InputObject $Value -Depth 30),[Text.UTF8Encoding]::new($false)) }
 function Invoke-RegressionStage([string]$Name,[string]$Exe,[string[]]$Arguments) {
@@ -139,7 +148,7 @@ finally {
         }
     }
     Write-Json $results (Join-Path $run 'results.json')
-    $summary=@('# E3D regression',"Status: $($results.status)","HEAD: $($results.head)","TTY verified: $($results.tty_verified)",'','| Stage | Status | Seconds |','|---|---|---|')
+    $summary=@('# E3D regression',"Status: $($results.status)","HEAD: $($results.head)","Samples: ams=$($results.samples.ams); tes=$($results.samples.tes)","TTY verified: $($results.tty_verified)",'','| Stage | Status | Seconds |','|---|---|---|')
     foreach($s in $results.stages){$summary+="| $($s.name) | $($s.status) | $($s.elapsed_seconds) |"}
     $tests=($results.stages | Where-Object name -eq 'tests').details
     $summary+=@('',"Tests: passed=$($tests.passed), failed=$($tests.failed), ignored=$($tests.ignored), sample skip messages=$($tests.skip_messages)",'Sample skip messages (not acceptance passes):')
@@ -148,6 +157,7 @@ finally {
     [IO.File]::WriteAllLines((Join-Path $run 'summary.md'),[string[]]$summary)
     $manifest=@(Get-ChildItem $run -File -Recurse | Where-Object { $_.FullName -notlike "$run\write\*" -and $_.FullName -notlike "$run\alternate\*" -and $_.FullName -notlike "$run\format0\*" -and $_.Name -ne 'manifest.json' } | Sort-Object FullName | ForEach-Object { @{path=[IO.Path]::GetRelativePath($run,$_.FullName);length=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName).Hash} })
     Write-Json $manifest (Join-Path $run 'manifest.json')
+    foreach($variable in $sampleEnv.Keys){[Environment]::SetEnvironmentVariable($variable,$sampleEnv[$variable])}
     Pop-Location
 }
 Write-Host "RESULT $($results.status): $run"

@@ -13,6 +13,8 @@
 //! Run with:
 //! `$env:E3D_PICK_DB='<db>'; cargo test --test tty_sample_pick -- --ignored --nocapture`
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::env;
 use std::path::Path;
@@ -27,7 +29,7 @@ use e3d_io::record::element::ParsedElement;
 use e3d_io::record::read_element_record;
 use e3d_io::record::template::WIDE_LAYOUT_FLAG;
 
-const DEFAULT_DB: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7000_0001";
+const DEFAULT_DB: &str = common::ams000!("ams7000_0001");
 const FORMAT_WORD_INDEX: usize = 10;
 
 fn format_word(parsed: &ParsedElement) -> Option<u32> {

@@ -15,8 +15,8 @@ use e3d_io::session::{DbView, SessionSelector};
 
 mod common;
 
-const AMS: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000";
-const AMS8000: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001";
+const AMS: &str = common::AMS000_DIR;
+const AMS8000: &str = common::ams000!("ams8000_0001");
 const FIXTURES: &[&str] = &[AMS8000];
 
 /// Session page word holding the session number.
@@ -565,7 +565,7 @@ fn the_engine_reports_the_whole_chain_from_the_newest_session() {
 /// and is refused with both edges of the hole named when it is not.
 #[test]
 fn a_merged_away_session_of_a_real_database_names_the_hole() {
-    const AMS5100: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5100_0001";
+    const AMS5100: &str = common::ams000!("ams5100_0001");
     if common::missing(&[AMS5100]) {
         return;
     }

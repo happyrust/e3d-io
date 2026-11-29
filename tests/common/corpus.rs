@@ -10,11 +10,11 @@
 
 #![allow(dead_code)]
 
-pub const AMS8000: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams8000_0001";
-pub const AMS7999: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7999_0001";
-pub const AMS7351: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7351_0001";
-pub const AMS251142: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams251142_0001";
-pub const TES023: &str = r"D:\AVEVA\Projects\E3D3.1\TEST\TES000\TES023";
+pub const AMS8000: &str = super::ams000!("ams8000_0001");
+pub const AMS7999: &str = super::ams000!("ams7999_0001");
+pub const AMS7351: &str = super::ams000!("ams7351_0001");
+pub const AMS251142: &str = super::ams000!("ams251142_0001");
+pub const TES023: &str = super::tes000!("TES023");
 
 /// The databases the requirements name.
 pub const CORPUS: &[&str] = &[AMS8000, AMS7999, AMS7351, AMS251142, TES023];
