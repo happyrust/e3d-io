@@ -433,15 +433,15 @@
     - Ensure all tests pass, ask the user if questions arise.
 
 - [ ] 13. 文档、回归与收尾（需求 10、11）
-  - [ ] 13.1 更新 `CHANGELOG.md` 的 `Unreleased`
+  - [x] 13.1 更新 `CHANGELOG.md` 的 `Unreleased`
     - 四条功能：分支树 SPAMAP 维护（Member_Entry、Tube_Entry、Head_Entry）、Catalogue_Source API 与 `--catalogue`、Built_In_AABB 新增情形（含 `MBXPOI` 点框）、挂目录后分支批次不再在默认策略下被整批拒写
     - 三条行为差异：「跳过」下未挂目录的分支批次删去旧条目、「要求」下拒写原因改为「未挂目录」、`set_aabb` 对 Branch_Owner 改为成功
     - 兼容例外与迁移方法：`RuleId::ALL` 改为 `[RuleId; 41]`（按切片 `&RuleId::ALL[..]` 使用）、`MissingReason` / `RecomputeCause` 改为 `#[non_exhaustive]`（`match` 加通配分支）、`Checked.branch`（字面量改用 `..Default::default()`）、`set_aabb` 放宽；9.3 等处改名或改断言的基线测试逐条列原名与替代名
     - _Requirements: 10.1, 10.3, 10.4_
-  - [ ] 13.2 更新 `MISSION.md`
+  - [x] 13.2 更新 `MISSION.md`
     - 改写 Out of scope 中「Built_In_AABB 之外的几何求解……」一行：Tube_Entry 与 Head_Entry 由 e3d-io 依目录 P_Point 与管径自算，须用目录几何集 GMRE / GMSE 原语的 Member_Entry 框由调用方给出；继续列出不做：目录几何集原语包围盒求解、目录库自动发现、目录库改动触发的 SPAMAP_Recompute、模型生成与渲染
     - _Requirements: 10.5_
-  - [ ] 13.3 更新 `README.md`
+  - [x] 13.3 更新 `README.md`
     - TTY_Gate 门问数写为发布提交上实际 PASS 的数，逐个列出 Q16 与 Q16a–Q16e；`e3d-write apply` 旗标清单加 `--catalogue PATH`；以仓内相对路径引用四份 Phase_4_Evidence_Doc，每个路径指向存在的文件
     - _Requirements: 10.6_
   - [ ] 13.4 跑 Build_Checks 与全量回归并与基线对照
@@ -734,13 +734,13 @@
 
 | 条款 | 不做项 | 触发条件（谁 · 在哪里 · 看到什么） | 核实者 | 下一件事 | 状态 |
 |---|---|---|---|---|---|
-| 11.1 | `Transaction::delete` 删除整棵子树 | | | | |
-| 11.1 | 类型 17 逐槽三方合并与冲突 576 | | | | |
-| 11.1 | `AttrValue` 加 `TextList` | | | | |
-| 11.1 | 外部输入（含目录库，D4）改动后重算引用它的元素 | | | | |
-| 11.1 | 在 Branch_Tree 之外新增 Built_In_AABB noun | | | | |
-| 11.2 | 目录几何集（GMRE / GMSE 原语）的包围盒自算 | | | | |
-| 11.3 | 由 MDB / 系统库自动发现目录库 | | | | |
+| 11.1 | `Transaction::delete` 删除整棵子树 | 调用方在工单或代码评审中书面要求随父元素自动递归删除其全部后代记录与表项 | `e3d-io` 维护者与调用方共同核实 `core.dll` 级联删除语义 | `write-path-cascade-delete` | 未触发 |
+| 11.1 | 类型 17 逐槽三方合并与冲突 576 | 一次 `Merge_Commit` 中本批与 `Merge_Latest` 同时修改同一元素的同一个类型 17 引用数组属性（如 `HCREF` / `TCREF`）且需要按槽合并 | `e3d-io` 维护者对照 `core.dll` 冲突码 576 实测核实 | `write-path-type17-slot-merge` | 未触发 |
+| 11.1 | `AttrValue` 加 `TextList` | 调用方书面要求通过高层 `AttrValue` 直接读写类型 19 文本列表属性 | `e3d-io` 维护者核实上下游解码面影响 | `attrvalue-textlist-variant` | 未触发 |
+| 11.1 | 外部输入（含目录库，D4）改动后重算引用它的元素 | `Phase_4_Evidence_Doc` 坐实 `E3D_Core` 在目录库改动的同一会话内自动重算设计库 `SPAMAP` 条目，或某道真 E3D 门问因 D4 失败 | `e3d-io` 维护者以 IDA + 真 E3D 会话核实 | `cross-db-catalogue-recompute` | 未触发 |
+| 11.1 | 在 `Branch_Tree` 之外新增 `Built_In_AABB` noun | 调用方书面提出某个非分支 noun（如 `PYRA`、`EXTR`、`SCTN`）的闭式包围盒自算需求，或第三期 D1 改选备选 B | `e3d-io` 维护者与用户共同核实 IDA `BOXELE` 公式与语料覆盖 | `write-path-builtin-aabb-phase2` | 未触发 |
+| 11.2 | 目录几何集（`GMRE` / `GMSE` 原语）的包围盒自算 | 用户在 `6.7` / 后续阶段书面改选 D1 备选 A（要求 `e3d-io` 直接解释 `MBXCAT` / `MBXGML` 目录原语算成员 `k = 0` 框） | 用户与 `e3d-io` 维护者共同裁决 | `write-path-catalogue-gmse-aabb` | 未触发（W-Q4-A 维持 D1 默认） |
+| 11.3 | 由 MDB / 系统库自动发现目录库 | 调用方书面提出不显式传 `mount_catalogue` / `--catalogue`、由项目 `amssys` / MDB 自动解析并挂载目录库的需求 | 用户与 `e3d-io` 维护者核实 `amssys` 库表布局后裁决 | `catalogue-mdb-autodiscovery` | 未触发（维持 D2 默认） |
 
 ### skip 清单（1.1、13.4）
 
