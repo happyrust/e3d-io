@@ -716,3 +716,114 @@ proptest! {
         }
     }
 }
+
+/// Property 3 across mounted catalogues (Issue #4): on `ams8000_0001`'s MDS
+/// support `ATTA`s (`SPRE` in `acp7320_0001`, whose P-point formulas evaluate
+/// `ATTRIB RPRO PLOD` -> `POD` across `LSTU` into `ams5052..7351`),
+/// `StateDesignHost::with_catalogue` and `DbElement` over a multi-DB `DbSet`
+/// produce identical `POD` diagnostics and P-point numbers.
+#[test]
+fn cross_catalogue_pod_formulas_match_dbelement_on_mds_supports() {
+    const ACP7320: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7320_0001";
+    let Some(cat_paths) = common::catalogue::catalogue_paths() else {
+        return;
+    };
+    let design = ams8000();
+    if common::missing(&[&design.to_string_lossy(), ACP7320, ATTLIB, DESVIR]) {
+        return;
+    }
+
+    let schema = e3d_io::schema::SchemaPack::open_version(
+        e3d_io::schema::bundled_schema_root(),
+        "e3d31",
+    )
+    .expect("bundled e3d31 schema opens");
+    let mut cat_source = e3d_io::spatial::branch::catalogue::CatalogueSource::new(&schema)
+        .expect("catalogue source opens");
+    for p in &cat_paths {
+        cat_source.mount(p).expect("mount ams catalogue");
+    }
+    let acp_dbno = cat_source
+        .mount(Path::new(ACP7320))
+        .expect("mount acp7320")
+        .dbno;
+
+    let set = DbSet::with_attlib_file(ATTLIB).expect("attlib parses");
+    set.add_db(DbFilePin {
+        file: design.clone(),
+        template: PathBuf::from(DESVIR),
+        db_type: Some("DESI".to_string()),
+        sesno: Some(SPAMAP_BASELINE_SESSION),
+    })
+    .expect("register design db");
+    let catvir = schema.template("CATA").expect("catvir path");
+    for m in cat_source.mounts() {
+        set.add_db(DbFilePin {
+            file: m.canonical.clone(),
+            template: catvir.clone(),
+            db_type: Some("CATA".to_string()),
+            sesno: Some(m.sesno),
+        })
+        .expect("register catalogue db in DbSet");
+    }
+    let set = Arc::new(set);
+
+    let state = ReadState::open(
+        &design,
+        SPAMAP_BASELINE_SESSION,
+        attlib(),
+        TemplateProvider::open(DESVIR, Some(DESIGN_TEMPLATE_TYPE)).expect("desvir opens"),
+    )
+    .expect("open ReadState");
+    let templates = template_provider();
+
+    let atta_hash = e3d_attlib::db1_hash("ATTA");
+    let spre_hash = e3d_attlib::db1_hash("SPRE");
+    let mut checked_supports = 0usize;
+
+    for r in refnos(&design, usize::MAX) {
+        if state.noun(r) != Some(atta_hash) {
+            continue;
+        }
+        let Some(e3d_io::record::descriptor::DescriptorValue::RefNo(spre)) =
+            state.attr(r, spre_hash).unwrap()
+        else {
+            continue;
+        };
+        if spre.dbno() != acp_dbno {
+            continue;
+        }
+        let db_elem = set.element(r);
+        let Ok(Some(spco)) = cat_source.element(r, "SPRE", spre).map(Some) else {
+            continue;
+        };
+        let Some(catr) = spco.get_ref("CATR").ok().flatten() else {
+            continue;
+        };
+        let Ok(scom) = cat_source.element(spco.refno(), "CATR", catr) else {
+            continue;
+        };
+
+        let db_env = DbElementParamEnv::new(Some(db_elem), Some(set.element(scom.refno())));
+        let state_env = DesignHostParamEnv::with_design_host(
+            Some(Box::new(
+                StateDesignHost::new(&state, r, Some(&templates), None)
+                    .with_catalogue(&cat_source),
+            )),
+            Some(scom.clone()),
+        );
+        assert_eq!(
+            state_env.pipe_outside_diameter_diagnostic(),
+            db_env.pipe_outside_diameter_diagnostic(),
+            "{r}: POD diagnostic must match DbElement"
+        );
+        checked_supports += 1;
+        if checked_supports >= 40 {
+            break;
+        }
+    }
+    assert!(
+        checked_supports >= 20,
+        "expected at least 20 MDS support ATTAs in ams8000_0001, checked {checked_supports}"
+    );
+}

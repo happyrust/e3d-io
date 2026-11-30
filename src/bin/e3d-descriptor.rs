@@ -2959,6 +2959,7 @@ fn branch_members_command(mut args: impl Iterator<Item = String>) -> Result<(), 
         with_points: usize,
         zero_points: usize,
         unreachable: usize,
+        first_error: Option<String>,
         samples: Vec<Value>,
     }
 
@@ -3002,8 +3003,11 @@ fn branch_members_command(mut args: impl Iterator<Item = String>) -> Result<(), 
             Ok(_) => {
                 bucket.zero_points += 1;
             }
-            Err(_) => {
+            Err(err) => {
                 bucket.unreachable += 1;
+                if bucket.first_error.is_none() {
+                    bucket.first_error = Some(format!("{r}: {err}"));
+                }
             }
         }
     }
@@ -3018,6 +3022,7 @@ fn branch_members_command(mut args: impl Iterator<Item = String>) -> Result<(), 
                     "with_points": b.with_points,
                     "zero_points": b.zero_points,
                     "unreachable": b.unreachable,
+                    "first_error": b.first_error,
                     "samples": b.samples,
                 }),
             )

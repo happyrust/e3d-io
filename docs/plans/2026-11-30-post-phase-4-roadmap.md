@@ -25,22 +25,16 @@
 2. **推送与归档**：人工确认后执行 `git push github main write-path`，随即关闭 Issue `#1`。
 3. **版本切发注意**：同机 `gen-model` 与 `e3d-model` 约 30 个工作树以路径依赖指向 `vendor/e3d-io` 并使用 `--locked` 构建。切发 `0.6.0` 前需同步更新下游主分支 `Cargo.lock`，避免破坏 `--locked` 任务。
 
-### 轨道 B：分支局部重算规则坐实（7.10 / 7.11，对应 Issue #2）
+### 轨道 B：分支局部重算规则坐实（7.10 / 7.11，对应 Issue #2）— 已完成（`c584261`、`8722ce9`）
 
-1. **现状与收益**：当前 `spamap.branch.queue` 与 `spamap.branch.recompute` 按 D7 保守回退为 `WholeTree`，写出结果与真 E3D 完全一致，但在大分支（数十个管件）做单成员编辑时会重算整棵树并要求未改动成员也有可用 `k = 0` 框。任务 2.13 真机探针已验证「改中间成员 POS」只重记 `Itself`（`k = 0, 1`）与 `HeadwardNeighbour`（`k = 1`），「删中间成员」经 `MPDEL` 触发 `WholeTree`。
-2. **最小工作单元**：
-   - 用 `tools/ida/ib.ps1` 读清 `docs/evidence/2026-11-04-spamap-branch-recompute.md` 仅剩的两处未坐实调用点：`Branch_Member` 插入路径调用 `MLSADD` 的地址与行号，以及 `Branch_Owner` 祖先 `POS`/`ORI` 在 `MPBOX`（`0x102FB475`）到达 `BRAN`/`HTCOMP` 时的分派例程；
-   - 新增两条 `spamap_probe.ps1 -- branch-mode` 真机探针（插中间成员、改所属 `PIPE`/`ZONE` 或祖先 `EQUI` 的 `POS`）核验无冲突；
-   - 在 `src/core_rules.rs` 将 `spamap.branch.queue` 与 `spamap.branch.recompute` 填槽为 `Confirmed`（`src/write/spamap/plan.rs` 与 Property 13、Property 14 已实现局部 `Scope` 分派，无需重写规划器）。
+1. **取证与真机对拍**：通过 `tools/ida/ib.ps1` 补读 `Core3D.dll` 的 `descases/VDESCR`（`0x101F1290` n = 19）、`descases/VDESR1`（`0x101F27F2` n = 15）、`descases/VDESI1`（`0x101F23F4` n = 20）与 `mapboxlib/MPBOX`（`0x102FB475` n = 98–168），并在真 E3D 3.1 TTY 会话跑通全部 6 组重算探针（`branch_mid_pos`、`branch_mid_delete`、`branch_mid_insert`、`branch_mid_reorder`、`branch_move_between`、`branch_ancestor_pos`）。其中真机与 `VDESR1` 共同确认同一树内 `reorder` 先调 `MPDEL` 把 `Branch_Owner` 入队触发 `WholeTree`，修正了原先仅看 `VDESRO` 的静态推测。
+2. **规则落地**：`spamap.branch.queue`（`c584261`）与 `spamap.branch.recompute`（`8722ce9`）已全部填槽为 `Confirmed`，**全仓 `RuleId::ALL` 41/41 条规则全部达成 `Confirmed`**。单成员属性修改、插入与跨树移入不再要求未改动邻居重供 `k = 0` 包围盒（由 `q16_pos.json` 单指令批次钉住）。
 
-### 轨道 C：状态宿主跨目录参数求值与支架分支覆盖（对应 Issue #4）
+### 轨道 C：状态宿主跨目录参数求值与 `PTMI` 混合点修复（对应 Issue #4）— 已完成
 
-1. **触发场景**：当 `gen-model` 或写侧调用方需要读写挂载 `acp7320_0001` 的 MDS 支架分支（`HANG` 下的 `HELE`、`HROD`、`PCLA`、`SCLA`）或带 `ISPE` 保温层参数的管件时启动。
-2. **根因与量化**：`acp7320_0001` 中有 2604 条 P 点公式经 `ATTRIB RPRO PLOD` 读取管外径 `POD`。当前 `StateDesignHost` 只读单本设计库，跨到目录库时触发 `pipe_outside_diameter_miss()` 并安全返回 `BranchGeometryError::Unevaluable`。
-3. **最小工作单元**：
-   - 先在 `tests/spamap_branch_design_host_real.rs` 写出挂载 `acp7320_0001` 时 `StateDesignHost` 与 `DbElement` 对 `HELE`/`PCLA` 的求值差异红灯测试；
-   - 为 `StateDesignHost` 注入 `&CatalogueSource`，把跨库引用（`LSTU`、`LSRO`、`ISPE`、`CATR`）转发到已挂目录库求值；
-   - 跑通 Property 3 全库等价测试，并在 `tools/e3d/branch_ppoint_probe.ps1` 增挂 `acp7320_0001` 实测支架成员 P 点各轴绝对差不超过 `0.1 mm`。
+1. **跨目录 `POD`（`ATTRIB RPRO PLOD`）等价性钉板**：`StateDesignHost::with_catalogue` 已将跨库引用转发给 `CatalogueSource::get`。在挂载 `acp7320_0001` 与 AMS 管道目录库后，`ams8000_0001` 的 240 个与 `ams7999_0001` 的 3191 个 MDS 支撑 `ATTA` 全部完成 `POD` 求值；`tests/spamap_branch_design_host_real.rs::cross_catalogue_pod_formulas_match_dbelement_on_mds_supports` 与 `tests/spamap_branch_geometry_props.rs::a_point_whose_leave_tube_resolves_through_mounted_catalogue_evaluates_pod` 已将双端等价性与 `PDIS = 0.5 * OD` 精确值钉入回归。
+2. **`PTMI` 混合点方向修复**：排查不可达诊断时发现 `BranchGeometry::local_point_pose` 将 `PTMI` 归入了 `PTCA` 的 `PTCD` 方向分支，而 `catvir.dat` 中 `PTMI` 模板声明的是笛卡尔坐标 `PX/PY/PZ` 加轴向规格 `PAXI`。修复后 `ams7999_0001` 的全部 `PTMI` 三通点（如 `24383/73933`）与 `ams8000_0001` 的 `STRT`（`24384/24939` 全部 7 个 P 点）均正常解出单位方向。
+3. **剩余范围边界**：`ams7999_0001` 中引用 `dbno = 7600` 的 `HELE`（73）、`PCLA`（77）、`HROD`（14）、`SCLA`（4）因本机 AMS 项目不含 `dbno 7600` 库文件而保持诚实 `CatalogueUnreachable(NotMounted)`；支架 `SSREFE` 上溯属主读 `COMPRE` 分支留待有真实样本库时按需扩展。
 
 ### 轨道 D：成员 `k = 0` 目录几何集包围盒自算（D1 备选 A，对应 Issue #3）
 

@@ -641,6 +641,88 @@ fn a_point_that_needs_an_unreachable_tube_is_a_refusal_and_not_a_stand_in() {
     assert_eq!(point.bore_mm.to_bits(), 300.0f64.to_bits(), "PBOR = PARAM 1 of PARA [300, 324, ...]");
 }
 
+#[test]
+fn a_point_whose_leave_tube_resolves_through_mounted_catalogue_evaluates_pod() {
+    const ACP7320: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7320_0001";
+    let ams5052 = std::path::Path::new(common::catalogue::AMS_DIR).join("ams5052_0001");
+    if common::missing(&[ACP7320, &ams5052.to_string_lossy(), common::ATTLIB, common::DESVIR]) {
+        return;
+    }
+    let schema = e3d_io::schema::SchemaPack::open_version(e3d_io::schema::bundled_schema_root(), "e3d31")
+        .expect("the shipped schema pack opens");
+    let mut source = CatalogueSource::new(&schema).expect("the source opens");
+    source
+        .mount(std::path::Path::new(ACP7320))
+        .expect("the MDS support catalogue mounts");
+    source
+        .mount(&ams5052)
+        .expect("ams5052 mounts so LSTU resolves");
+    let templates = catalogue::templates();
+    let rules = RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let reader = pinned_reader(rules, &source, &composer, &templates);
+
+    // `13244/108774` in `ams5052_0001` has `PARA[2] = 21.3` mm, so
+    // `SCOM /AN02-12.300` point 10 (`PDIS = 0.5 * ATTRIB RPRO PLOD`) resolves
+    // across `StateDesignHost::with_catalogue` to `10.65` mm (`[-10.65, 0, 0]`).
+    let component = RefNo::new(15_512, 4_390);
+    let leave_tube = RefNo::new(13_244, 108_774);
+    let tree = tree_with_members(1, component, Pose::ORIGIN, Pose::ORIGIN, Pose::ORIGIN)
+        .with_attribute(MEMBERS[0], "LSTU", DescriptorValue::RefNo(leave_tube));
+
+    let p10 = reader
+        .p_point(&tree, MEMBERS[0], 10)
+        .expect("mounted leave_tube resolves POD without stand-in miss");
+    let dist = (p10.position_mm[0].powi(2)
+        + p10.position_mm[1].powi(2)
+        + p10.position_mm[2].powi(2))
+    .sqrt();
+    assert!(
+        (dist - 10.65).abs() < 1e-6,
+        "expected PDIS = 0.5 * 21.3 = 10.65 mm, got {dist} ({:?})",
+        p10.position_mm
+    );
+}
+
+#[test]
+fn ptmi_point_resolves_cartesian_position_and_paxi_direction() {
+    let Some(source) = catalogue::source() else {
+        return;
+    };
+    let ams7999 = common::write_fixture::copy_source(common::corpus::AMS7999);
+    if common::missing(&[&ams7999.to_string_lossy(), common::ATTLIB, common::DESVIR]) {
+        return;
+    }
+    let attlib = e3d_attlib::AttlibData::parse_file(common::ATTLIB).expect("attlib parses");
+    let state_templates =
+        TemplateProvider::open(common::DESVIR, Some(0x000B_0692)).expect("desvir opens");
+    let state = e3d_io::spatial::state::ReadState::open(
+        &ams7999,
+        e3d_io::session::SessionSelector::Latest,
+        attlib,
+        state_templates,
+    )
+    .expect("ams7999 opens");
+    let templates = catalogue::templates();
+    let rules = RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let reader = pinned_reader(rules, &source, &composer, &templates);
+
+    // `24383/73933` (`TEE` in `ams7999_0001`) has a `PTMI` point (`13245/519885`
+    // in `ams5053_0001`) whose template carries `PX`, `PY`, `PZ` and `PAXI`.
+    let points = reader
+        .p_points(&state, RefNo::new(24_383, 73_933))
+        .expect("PTMI point resolves PX/PY/PZ and PAXI direction");
+    assert!(!points.is_empty());
+    for pt in &points {
+        let len = (pt.direction[0].powi(2)
+            + pt.direction[1].powi(2)
+            + pt.direction[2].powi(2))
+        .sqrt();
+        assert!((len - 1.0).abs() < 1e-6, "unit direction on {:?}", pt);
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 

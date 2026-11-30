@@ -679,13 +679,23 @@ impl<'r> BranchGeometry<'r> {
                 text: error.to_string(),
             })?;
         match noun.as_str() {
-            "PTCA" | "PTMI" => {
+            "PTCA" => {
                 let own = [
                     self.number(point, "PX", env)?,
                     self.number(point, "PY", env)?,
                     self.number(point, "PZ", env)?,
                 ];
                 Ok((own, self.point_direction(point, env)?))
+            }
+            "PTMI" => {
+                let own = [
+                    self.number(point, "PX", env)?,
+                    self.number(point, "PY", env)?,
+                    self.number(point, "PZ", env)?,
+                ];
+                let (_, axis) =
+                    self.axis_origin_and_direction(member, component, point, "PAXI", env, depth)?;
+                Ok((own, axis))
             }
             "PTAX" => {
                 let distance = self.number(point, "PDIS", env)?;
