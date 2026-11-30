@@ -471,7 +471,9 @@ fn operand_value(operand: &Operand, env: &dyn ParamEnv) -> Option<f64> {
 /// (degrees-to-radians plus division by two). Thus the functions are
 /// `left * tan(angle/2)`, `left * sin(angle/2)`, and `left * cos(angle/2)`.
 fn apply_function(name: &str, left: f64, right: f64) -> Option<f64> {
-    let half_angle_radians = right.to_radians() * 0.5;
+    // Core3D `pplib/SPARAM` (`0x103C4DA5`, `qword_10B6FAA0`): `360 / (2 * pi)`.
+    const HALF_ANGLE_DEG_PER_RAD: f64 = f64::from_bits(0x405C_A5DC_1A63_C1F8);
+    let half_angle_radians = right / HALF_ANGLE_DEG_PER_RAD;
     match name {
         "SUM" => Some(left + right),
         "DIFFERENCE" => Some(left - right),
@@ -481,8 +483,15 @@ fn apply_function(name: &str, left: f64, right: f64) -> Option<f64> {
             // half-angle tangent singularity: it writes numeric zero when the
             // cosine guard fails.  Returning `None` here used to discard the
             // whole catalogue primitive instead.
+            //
+            // Use `tan` rather than `sin / cos`: on 64-bit Windows UCRT,
+            // `sin(0x3fe921fb54442d18)` (45°) rounds 1 ULP high to equal `cos`,
+            // giving `sin / cos == 1.0`, whereas 32-bit Core3D (`msvcrt`/x87)
+            // and exact IEEE-754 `tan` both yield `0x3fefffffffffffff` (< 1.0),
+            // deciding the 0.1 mm half-integer boundary on 90° elbows such as
+            // `ams7999_0001` `24383/68036` (`200.55 + TANF(152, 90)` -> `3525`).
             Some(if cosine.abs() >= 1.0e-6 {
-                left * half_angle_radians.sin() / cosine
+                left * half_angle_radians.tan()
             } else {
                 0.0
             })
@@ -561,6 +570,9 @@ mod tests {
             100.0 * (45.0f64.to_radians() * 0.5).cos(),
         );
         assert_eq!(apply_function("TANF", 10.0, 180.0), Some(0.0));
+        let pdis = apply_function("TANF", 152.0, 90.0).expect("TANF(152, 90)");
+        assert!(pdis < 152.0, "TANF(152, 90) must stay below 152.0 like Core3D SPARAM, got {pdis}");
+        assert_eq!(((200.55 + pdis) * 10.0).round() as i64, 3525);
     }
 
     /// What it must refuse to number: a spelled name, an out-of-range parameter
