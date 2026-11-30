@@ -27,7 +27,7 @@ use e3d_io::spatial::branch::codec::{
     BranchCodec, BranchElementOutcome, KDisposition,
 };
 use e3d_io::spatial::state::ReadState;
-use e3d_io::spatial::{AabbSource, SpatialPolicy, WorldAabb};
+use e3d_io::spatial::{AabbSource, RecomputeCause, SpatialPolicy, WorldAabb};
 use e3d_io::write::{MemberPosition, Transaction};
 use e3d_io::{ReadOnlyEngine, RefNo};
 use proptest::prelude::*;
@@ -530,13 +530,6 @@ proptest! {
 
         // 3. Property 17: verify new SPAMAP table via independent read-side `ReadState` + `BranchCodec`!
         let after_table = table(&db_path);
-        let recomputed_refs: BTreeSet<RefNo> = committed
-            .spatial
-            .elements
-            .keys()
-            .copied()
-            .collect();
-
         let new_sesno = ReadOnlyEngine::open(&db_path).unwrap().session().sesno;
         let read_state =
             ReadState::open(&db_path, new_sesno, shared_attlib().clone(), provider()).unwrap();
@@ -544,27 +537,74 @@ proptest! {
         let rules = RuleSet::confirmed();
         let composer = ChainComposer::new(rules);
         let branch_codec = BranchCodec::new(rules, source, &composer);
+        let spamap_codec = e3d_io::spatial::codec::SpamapCodec::new(rules);
+
+        let skipped_refs: BTreeSet<RefNo> =
+            committed.spatial.skipped.iter().map(|s| s.refno).collect();
+        let mut recomputed_ks: BTreeSet<(RefNo, u32)> = BTreeSet::new();
+        for (&r, elem_spatial) in &committed.spatial.elements {
+            use e3d_io::spatial::SpatialState;
+            if read_state.noun(r).is_none() || skipped_refs.contains(&r) {
+                recomputed_ks.insert((r, 0));
+                recomputed_ks.insert((r, 1));
+                continue;
+            }
+            for cause in &elem_spatial.causes {
+                match cause {
+                    RecomputeCause::Branch { kinds, .. } => {
+                        for kind in kinds {
+                            recomputed_ks.insert((r, kind.k()));
+                        }
+                    }
+                    _ => {
+                        recomputed_ks.insert((r, 0));
+                        recomputed_ks.insert((r, 1));
+                    }
+                }
+            }
+        }
+
+        let mut before_k0_box: BTreeMap<RefNo, WorldAabb> = BTreeMap::new();
+        for e in &seeded.before_table {
+            if e.k() == 0 {
+                if let Ok(words) = spamap_codec.decode_words(&e.aabb_words()) {
+                    let mm = words.map(|w| w as f64 / 10.0);
+                    if let Ok(bx) = WorldAabb::new([mm[0], mm[1], mm[2]], [mm[3], mm[4], mm[5]]) {
+                        before_k0_box.insert(e.refno(), bx);
+                    }
+                }
+            }
+        }
+        let dummy_box = WorldAabb::from_mm([0.0, 0.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
 
         let mut expected_table: Vec<SpamapEntry> = seeded
             .before_table
             .iter()
             .copied()
-            .filter(|e| !recomputed_refs.contains(&e.refno()))
+            .filter(|e| !recomputed_ks.contains(&(e.refno(), e.k())))
             .collect();
 
         for &bran in &seeded.seed_brans {
             let encoded = branch_codec
-                .encode_tree(&read_state, bran, &|m| given_map.get(&m).copied())
+                .encode_tree(&read_state, bran, &|m| {
+                    if recomputed_ks.contains(&(m, 0)) {
+                        given_map.get(&m).copied()
+                    } else {
+                        before_k0_box.get(&m).copied().or(Some(dummy_box))
+                    }
+                })
                 .expect("read-side BranchCodec walks committed tree");
             for &el in &encoded.order {
-                if !recomputed_refs.contains(&el) {
+                if skipped_refs.contains(&el) {
                     continue;
                 }
                 if let Some(BranchElementOutcome::Entries { by_k, .. }) = encoded.elements.get(&el)
                 {
-                    for disp in by_k.values() {
-                        if let KDisposition::Write(entry) = disp {
-                            expected_table.push(*entry);
+                    for (&k, disp) in by_k {
+                        if recomputed_ks.contains(&(el, k)) {
+                            if let KDisposition::Write(entry) = disp {
+                                expected_table.push(*entry);
+                            }
                         }
                     }
                 }

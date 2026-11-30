@@ -166,6 +166,7 @@ const fn confirmed(evidence: &'static str) -> RuleStatus {
 /// A rule whose evidence has read it without confirming it: `assumption` is
 /// what a candidate assumes, `inputs` the inputs that need it, `evidence` the
 /// section that looked at it. The branch rules start here (`tasks.md` 3.3).
+#[allow(dead_code)]
 const fn unconfirmed(
     assumption: &'static str,
     inputs: &'static str,
@@ -421,12 +422,7 @@ pub const RULES: &[Rule] = &[
         id: RuleId::SpamapBranchRecompute,
         name: "spamap.branch.recompute",
         governs: "which change recomputes which entry kind, and over what scope",
-        status: unconfirmed(
-            "the Branch_Recompute_Rows values the recompute section reads hold; the Branch_Owner ancestor POS / ORI row \
-             and the member insertion row are not settled, and the session measurement (2.13) is not filled in",
-            "every change to a Branch_Element or to an element of a Branch_Tree",
-            "docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.recompute",
-        ),
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.recompute"),
     },
 ];
 
@@ -1107,7 +1103,13 @@ pub enum BranchQueue {
 
 /// `spamap.branch.recompute`: which change recomputes which entry kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BranchRecompute {}
+pub enum BranchRecompute {
+    /// [`branch_recompute_row`]: the 9 confirmed `Branch_Recompute_Rows`
+    /// (`MLSADD` @ `0x10220F82`, `VDEMPR` @ `0x102208C7`, `MPDEL` @ `0x10220D21`,
+    /// `MPBOX` @ `0x102FB475`, `VDESCR` @ `0x101F1290`, `VDESR1` @ `0x101F27F2`,
+    /// `VDESI1` @ `0x101F23F4`, `VDESIR` @ `0x101F2755`).
+    ByMlsaddAndVdempr,
+}
 
 /// One implementation slot per rule.
 #[derive(Debug, Clone, Copy)]
@@ -1201,7 +1203,7 @@ const CONFIRMED: RuleSet = RuleSet {
     branch_flags: Slot::Confirmed(BranchFlags::ByThreeBits),
     branch_hngt_variants: Slot::Confirmed(BranchHngtVariants::ByOwnerNoun),
     branch_queue: Slot::Confirmed(BranchQueue::ByMpbxbrAndMbxpar),
-    branch_recompute: Slot::Pending,
+    branch_recompute: Slot::Confirmed(BranchRecompute::ByMlsaddAndVdempr),
 };
 
 static CONFIRMED_SET: RuleSet = CONFIRMED;
@@ -1558,8 +1560,15 @@ pub struct BranchRow {
 /// wider than E3D_Core may go, and an entry rewritten to the value it already
 /// had is no edit.
 pub fn branch_recompute_row(owner_noun: u32, change: BranchChange) -> BranchRow {
-    let _ = (owner_noun, change);
-    match (CONFIRMED.branch_recompute, CONFIRMED.branch_queue) {
+    branch_recompute_row_in(&CONFIRMED, owner_noun, change)
+}
+
+pub(crate) fn branch_recompute_row_in(
+    rules: &RuleSet,
+    owner_noun: u32,
+    change: BranchChange,
+) -> BranchRow {
+    match (rules.branch_recompute, rules.branch_queue) {
         (Slot::Pending, _) | (_, Slot::Pending) => {
             let whole_tree = || (Trigger::Unconfirmed, vec![Scope::WholeTree]);
             BranchRow {
@@ -1568,7 +1577,44 @@ pub fn branch_recompute_row(owner_noun: u32, change: BranchChange) -> BranchRow 
                 head: whole_tree(),
             }
         }
-        (Slot::Confirmed(rule), Slot::Confirmed(_)) => match rule {},
+        (
+            Slot::Confirmed(BranchRecompute::ByMlsaddAndVdempr),
+            Slot::Confirmed(BranchQueue::ByMpbxbrAndMbxpar),
+        ) => {
+            let local_queue = |t: Trigger| BranchRow {
+                member: (t, vec![Scope::Itself]),
+                tube: (t, vec![Scope::Itself, Scope::HeadwardNeighbour]),
+                head: (t, vec![Scope::OwnerHead]),
+            };
+            let whole = |t: Trigger| BranchRow {
+                member: (t, vec![Scope::WholeTree]),
+                tube: (t, vec![Scope::WholeTree]),
+                head: (t, vec![Scope::WholeTree]),
+            };
+            let none = || BranchRow {
+                member: (Trigger::DoesNotTrigger, Vec::new()),
+                tube: (Trigger::DoesNotTrigger, Vec::new()),
+                head: (Trigger::DoesNotTrigger, Vec::new()),
+            };
+            match change {
+                BranchChange::MemberAttr { attr } => match recompute_row(0, attr) {
+                    Trigger::DoesNotTrigger => none(),
+                    t => local_queue(t),
+                },
+                BranchChange::OwnerAttr { attr } => match recompute_row(owner_noun, attr) {
+                    Trigger::DoesNotTrigger => none(),
+                    t => whole(t),
+                },
+                BranchChange::MemberInserted | BranchChange::MovedIn => {
+                    local_queue(Trigger::Triggers)
+                }
+                BranchChange::MemberDeleted
+                | BranchChange::MemberReordered
+                | BranchChange::MovedOut
+                | BranchChange::OwnerPose
+                | BranchChange::AncestorPose => whole(Trigger::Triggers),
+            }
+        }
         (Slot::Candidate(none), _) | (_, Slot::Candidate(none)) => match none {},
     }
 }
@@ -1656,14 +1702,9 @@ mod tests {
     /// three kinds of entry, whatever the change and whichever Branch_Owner.
     #[test]
     fn every_branch_recompute_row_falls_back_to_the_whole_tree_while_unconfirmed() {
-        // This is the fallback's test. Once either rule is confirmed the rows
-        // differ by change, and the expectations below have to follow the
-        // evidence instead.
-        assert_eq!(
-            RuleSet::confirmed().state(RuleId::SpamapBranchRecompute),
-            SlotState::Pending,
-            "spamap.branch.recompute"
-        );
+        for id in [RuleId::SpamapBranchRecompute, RuleId::SpamapBranchQueue] {
+            assert_eq!(NOTHING_CONFIRMED.state(id), SlotState::Pending, "{}", id.name());
+        }
 
         let hash = e3d_attlib::db1_hash;
         let changes = [
@@ -1696,10 +1737,70 @@ mod tests {
         let whole_tree = (Trigger::Unconfirmed, vec![Scope::WholeTree]);
         for owner in ["BRAN", "HANG", "LUG", "SUPC", "TRUNNI"] {
             for change in changes {
-                let row = branch_recompute_row(hash(owner), change);
+                let row = branch_recompute_row_in(&NOTHING_CONFIRMED, hash(owner), change);
                 assert_eq!(row.member, whole_tree, "{owner} {change:?}: Member_Entry");
                 assert_eq!(row.tube, whole_tree, "{owner} {change:?}: Tube_Entry");
                 assert_eq!(row.head, whole_tree, "{owner} {change:?}: Head_Entry");
+            }
+        }
+    }
+
+    #[test]
+    fn confirmed_branch_recompute_rows_match_evidence_for_all_owner_nouns() {
+        for id in RuleId::ALL {
+            assert_eq!(
+                RuleSet::confirmed().state(id),
+                SlotState::Confirmed,
+                "every registered rule in RuleId::ALL is now Confirmed: {}",
+                id.name()
+            );
+        }
+
+        let hash = e3d_attlib::db1_hash;
+        let local_member = (Trigger::Triggers, vec![Scope::Itself]);
+        let local_tube = (Trigger::Triggers, vec![Scope::Itself, Scope::HeadwardNeighbour]);
+        let local_head = (Trigger::Triggers, vec![Scope::OwnerHead]);
+        let whole = (Trigger::Triggers, vec![Scope::WholeTree]);
+        let no_trigger = (Trigger::DoesNotTrigger, Vec::<Scope>::new());
+
+        for owner in ["BRAN", "HANG", "LUG", "SUPC", "TRUNNI"] {
+            let owner_h = hash(owner);
+            for local_change in [
+                BranchChange::MemberAttr { attr: hash("POS") },
+                BranchChange::MemberAttr { attr: hash("SPRE") },
+                BranchChange::MemberAttr { attr: hash("LSTU") },
+                BranchChange::MemberInserted,
+                BranchChange::MovedIn,
+            ] {
+                let row = branch_recompute_row(owner_h, local_change);
+                assert_eq!(row.member, local_member, "{owner} {local_change:?}");
+                assert_eq!(row.tube, local_tube, "{owner} {local_change:?}");
+                assert_eq!(row.head, local_head, "{owner} {local_change:?}");
+            }
+
+            for whole_change in [
+                BranchChange::OwnerAttr { attr: hash("HPOS") },
+                BranchChange::OwnerAttr { attr: hash("TPOS") },
+                BranchChange::MemberDeleted,
+                BranchChange::MemberReordered,
+                BranchChange::MovedOut,
+                BranchChange::OwnerPose,
+                BranchChange::AncestorPose,
+            ] {
+                let row = branch_recompute_row(owner_h, whole_change);
+                assert_eq!(row.member, whole, "{owner} {whole_change:?}");
+                assert_eq!(row.tube, whole, "{owner} {whole_change:?}");
+                assert_eq!(row.head, whole, "{owner} {whole_change:?}");
+            }
+
+            for non_geom in [
+                BranchChange::MemberAttr { attr: hash("DESC") },
+                BranchChange::OwnerAttr { attr: hash("DESC") },
+            ] {
+                let row = branch_recompute_row(owner_h, non_geom);
+                assert_eq!(row.member, no_trigger, "{owner} {non_geom:?}");
+                assert_eq!(row.tube, no_trigger, "{owner} {non_geom:?}");
+                assert_eq!(row.head, no_trigger, "{owner} {non_geom:?}");
             }
         }
     }

@@ -279,10 +279,12 @@
     - _Requirements: 1.14, 2.9, 3.2, 3.3, 3.7_
   - [x] 7.9 坐实 `spamap.branch.flags`
     - _Requirements: 1.9, 1.14, 3.4_
-  - [ ] 7.10 坐实 `spamap.branch.queue`
+  - [x] 7.10 坐实 `spamap.branch.queue`
+    - 完成（2026-11-30）：`c584261`（`ByMpbxbrAndMbxpar`）
     - _Requirements: 1.6, 1.14_
-  - [ ] 7.11 坐实 `spamap.branch.recompute`：Branch_Recompute_Rows 落进 `branch_recompute_row`
+  - [x] 7.11 坐实 `spamap.branch.recompute`：Branch_Recompute_Rows 落进 `branch_recompute_row`
     - 坐实的行写成 `(Trigger, Vec<Scope>)`；「未坐实」的行保持 `(Unconfirmed, [WholeTree])`；每行出处写在 recompute 文档
+    - 完成（2026-11-30）：补读 `VDESCR` / `VDESR1` / `VDESI1` / `MPBOX` 并跑通 6 个真 E3D 探针后填槽 `ByMlsaddAndVdempr`，达成 `RuleId::ALL` 41/41 全部 `Confirmed`
     - _Requirements: 1.14, 5.1, 5.2, 5.3, 5.5_
   - [x] 7.12 以 `--rules confirmed` 在 Corpus 上核对 waiting 归零
     - 跑 6.7 的命令改为 `--rules confirmed`：`entries_k` 在四库最新会话与会话 640 waiting 为 0，判定数 = 总数 − 目录不可达数，0 反例；第三期 Property 7 coverage waiting 为 0
@@ -640,8 +642,8 @@
 | `spamap.branch.tube_box` | 2.9 | 7.7 | `Confirmed` | `docs/evidence/2026-11-04-spamap-branch-tube.md#spamap.branch.tube_box` | `1be4bea` | 最新 `tube` 7 076 / 7 076、`head` 1 532 / 1 532；640：2 309 / 2 309、559 / 559（0 反例） | `MBXCY2` / `MBXDUC` 双精度算式 |
 | `spamap.branch.tube_condition` | 2.5 | 7.8 | `Confirmed` | `docs/evidence/2026-11-04-spamap-branch-walk.md#spamap.branch.tube_condition` | `e3d339f` | Property 5 1 724 棵完整可达树 0 反例；Property 11 覆盖 42 092 / 42 092（waiting 0） | `coverage_with_branches` 同步切到 `confirmed()` |
 | `spamap.branch.flags` | 2.8 | 7.9 | `Confirmed` | `docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.flags` | `fa72287` | 最新 8 608 / 8 608；640：2 868 / 2 868（0 反例） | 覆盖 {0, 2, 3, 6, 7} 全部出现值 |
-| `spamap.branch.queue` | 2.11 | 7.10 | `Unconfirmed` | `docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.queue` | `93f3b8e`（槽位保持 `Pending`） | `2.13` E3D_Session（1156→1157）实测 0 冲突 | 因插入 / 祖先位姿两行未坐实，按 D7 保持 `WholeTree` 保守回退 |
-| `spamap.branch.recompute` | 2.12、2.13 | 7.11 | `Unconfirmed` | `docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.recompute` | `93f3b8e`（槽位保持 `Pending`） | `2.13` E3D_Session（1156→1157）改 POS / 删成员均 0 冲突 | 因「五、祖先位姿」「六、成员插入」未坐实，`branch_recompute_row` 保持 `(Unconfirmed, [WholeTree])` |
+| `spamap.branch.queue` | 2.11 | 7.10 | `Confirmed` | `docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.queue` | `c584261` | 6.7 全量 8 608 / 8 608；2.13 真机 6 探针 0 冲突 | `ByMpbxbrAndMbxpar`：队列模式 `Itself` / `Itself + HeadwardNeighbour` / `OwnerHead` |
+| `spamap.branch.recompute` | 2.12、2.13 | 7.11 | `Confirmed` | `docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.recompute` | 7.11 提交 | 6 组真 E3D 3.1 探针（改 POS / 删 / 插 / 重排 / 跨树移动 / 祖先 POS）0 冲突 | `ByMlsaddAndVdempr`：9 行全部坐实，全仓 41/41 规则 `Confirmed` |
 
 ### 取证门槛核查（8.1；另见 12.5）
 

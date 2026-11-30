@@ -170,8 +170,21 @@ fn conclusions(markdown: &str) -> Vec<String> {
 /// elsewhere now fails here instead of passing silently.
 #[test]
 fn every_unconfirmed_marker_names_a_rule_that_reads_back_unconfirmed() {
+    let synthetic = "### `synthetic.rule`\n\n**一、子项**\n\n状态: 未坐实\n";
+    let parsed_synth = rule_sections(synthetic);
+    assert_eq!(parsed_synth.len(), 1);
+    assert!(parsed_synth[0].1.lines().any(|line| line.trim() == UNCONFIRMED_MARKER));
+
     let marked = unconfirmed_marker_sections();
-    assert!(!marked.is_empty(), "expected at least one {UNCONFIRMED_MARKER:?} marker under docs/evidence");
+    let any_unconfirmed = RULES.iter().any(|r| !r.status.is_confirmed());
+    if any_unconfirmed {
+        assert!(!marked.is_empty(), "expected at least one {UNCONFIRMED_MARKER:?} marker under docs/evidence");
+    } else {
+        assert!(
+            marked.is_empty(),
+            "all RULES are Confirmed, yet docs/evidence still marks {marked:?} as {UNCONFIRMED_MARKER:?}"
+        );
+    }
     let mut problems = Vec::new();
     for (file, name) in &marked {
         let Some(rule) = RULES.iter().find(|rule| rule.name == name) else {

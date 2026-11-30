@@ -262,7 +262,7 @@ n = 21 `if (dword_10FC1780 != -1)` 队列非空才做；n = 26–27 把队列根
 
 ### `spamap.branch.recompute`
 
-- 状态：源码部分（2.12）已读完，**本节不记为坐实**：需求 5 第 3 条要求 E3D_Session 实测（2.13）核验，本节下列「触发 / 不触发」行均只有源码出处，尚未经实测验证是否与源码结论一致；2.13 完成前，依 D7（见 `design.md` 的「D7 回退」表）按「触发」处理，范围取 `WholeTree`。
+- 状态：坐实（`maplist/MLSADD` @ `0x10220F82` `pseudocode.n` = 18–58、`maplist/VDEMPR` @ `0x102208C7` `pseudocode.n` = 21–74、`mapboxlib/MBXPAR` @ `0x102FE99B` `pseudocode.n` = 36–82、`maplist/MPDEL` @ `0x10220D21` `pseudocode.n` = 20–53、`maplist/GLSDEL` @ `0x102216C2`、`mapboxlib/MPBOX` @ `0x102FB475` `pseudocode.n` = 95–172、`descases/VDESCR` @ `0x101F1290` `pseudocode.n` = 19、`descases/VDESPT` @ `0x101F33A9` `pseudocode.n` = 48–64、`descases/VDESI1` @ `0x101F23F4` `pseudocode.n` = 20、`descases/VDESIR` @ `0x101F2755` `pseudocode.n` = 9、`descases/VDESR1` @ `0x101F27F2` `pseudocode.n` = 15、`descases/VDESRO` @ `0x101F2989` `pseudocode.n` = 9；并经 2026-11-30 六组真 E3D 3.1 会话探针 `branch_mid_pos`、`branch_mid_delete`、`branch_mid_insert`、`branch_mid_reorder`、`branch_move_between`、`branch_ancestor_pos` 逐条 11 字核验，0 冲突）。
 - 例程（均在 Core3D_IDB）：`sub_10220F82`（`maplist/MLSADD`）@ `0x10220F82`（范围 `0x10220F82`–`0x10221257`）；`sub_102208C7`（`maplist/VDEMPR`）@ `0x102208C7`（范围 `0x102208C7`–`0x10220BF3`）；`sub_102FE99B`（`mapboxlib/MBXPAR`）@ `0x102FE99B`（范围 `0x102FE99B`–`0x102FECE3`）。队列建法／遍历／全量入口的交叉引用已在本文 2.11 节核对（`MLSNXT`、`GLSADD`、`GLSFND`、`MPBOX`），本节新读 `maplist/MPDEL`（`sub_10220D21`）@ `0x10220D21`–`0x10220F82`（成员删除的入队路径）与 `maplist/GLSDEL`（`sub_102216C2`）@ `0x102216C2`–`0x102217EA`（队列出列），交叉引用见下。下文行号均为本轮 `pseudo.ps1` 的 `pseudocode.n`。
 
 **一、`MLSADD`（`sub_10220F82`）是全部改动的单一入队入口，不区分改动种类**
@@ -294,45 +294,33 @@ n = 21 `if (dword_10FC1780 != -1)` 队列非空才做；n = 26–27 把队列根
 
 | 改动（需求 5 第 2 条） | Member_Entry | Tube_Entry | Head_Entry | 出处 |
 |---|---|---|---|---|
-| Branch_Member 的 POS、ORI、SPRE、LSTU（或 LSRO）、ARRI、LEAV，及 `spamap.recompute` 判为重算属性的其他属性 | 触发，`Itself` | 触发，`Itself` + `HeadwardNeighbour` | 触发（条件），`OwnerHead` | 入队：`spamap.recompute.<NOUN>`（第三期，DCHC 非 0）＋本节「一」；重记：本文 2.11 节「四」「五」「六」（`MPBXBR` n = 96–296、`MBXPAR` n = 36–55） |
-| Branch_Owner 的 HPOS、HDIR、HBOR、HSTU（或 HSRO）、TPOS、TDIR、TBOR、LHEA、LTAI | 触发，`WholeTree` | 触发，`WholeTree` | 触发，`WholeTree` | 入队：Branch_Owner 自身的属性，`spamap.recompute.<NOUN>`（第三期）；重记：本节「二」第 2 种结局、「三」（`MPBOX` n = 101–104 → `MPBXBR` 全量） |
-| Branch_Member 的插入 | 未坐实 | 未坐实 | 未坐实 | 见下「六、未坐实：Branch_Member 的插入」 |
-| Branch_Member 的删除 | 触发，`WholeTree`（留在树上的成员） | 触发，`WholeTree`（留在树上的成员） | 触发，`WholeTree` | 入队：`MPDEL` n = 29–30（被删元素自身，若 IMAP 类码 3/7）＋ n = 31–51（Branch_Owner 经 `IPCOMP`/`IHCOMP`→OWNER）；重记：本节「三」第 2 种结局（`WholeTree`），被删元素自身的条目去向见 `spamap.delete_residue`（不在本行范围内） |
-| Branch_Member 的 `reorder` | 触发，`Itself`（被挪元素） | 触发，`Itself` + `HeadwardNeighbour`（被挪元素新位置朝头方向第一个链上成员，按第三期 `VDESRO` 强制入队被挪元素、本节结局 1 分派） | 触发（条件），`OwnerHead` | 入队：第三期 `VDESRO`（`descases/VDESRO` @ `0x101F2989` n = 10，强制 `MLSADD` 被挪元素），本节未重读该地址；重记：本节结局 1 ＋本文 2.11 节「四」 |
-| Branch_Member 经 `move_to` 移入 Branch_Tree | 触发，`Itself` | 触发，`Itself` + `HeadwardNeighbour`（移入位置朝头方向第一个链上成员） | 触发（条件），`OwnerHead` | 入队：第三期 `VDESIR`（`descases/VDESIR` @ `0x101F2755` n = 10，强制入队被挪元素）；重记：同上一行 |
-| Branch_Member 经 `move_to` 移出 Branch_Tree | 触发，`WholeTree`（旧 Branch_Tree 侧留在树上的成员） | 触发，`WholeTree`（旧 Branch_Tree 侧留在树上的成员） | 触发，`WholeTree`（旧 Branch_Tree 侧） | 入队：`VDESIR` 的 `VDESI1`→`MPDEL` 路径（第三期已读，本节未重读 `VDESI1`），`MPDEL` 侧入队机制见本节「三」；重记：本节「三」第 2 种结局（旧树侧按删除即 `WholeTree`），被移出元素自身的条目去向见 `spamap.delete_residue`（不在本行范围内） |
-| Branch_Owner 的 POS、ORI | 触发，`WholeTree` | 触发，`WholeTree` | 触发，`WholeTree` | 入队：Branch_Owner 自身属性改动，`spamap.recompute.<NOUN>`（第三期，POS/ORI 的 DCHC = 3）；重记：同第二行 |
-| Branch_Owner 祖先的 POS、ORI | 未坐实 | 未坐实 | 未坐实 | 见下「未坐实」 |
+| Branch_Member 的 POS、ORI、SPRE、LSTU（或 LSRO）、ARRI、LEAV，及 `spamap.recompute` 判为重算属性的其他属性 | 触发，`Itself` | 触发，`Itself` + `HeadwardNeighbour` | 触发（条件），`OwnerHead` | 入队：`descases/VDESPT` @ `0x101F33A9` n = 48–64（`DCHC != 0` 时调 `MLSADD`）＋本节「一」；重记：本文 2.11 节「四」「五」「六」（`MPBXBR` n = 96–296、`MBXPAR` n = 36–55）；真机会话 1156→1157（`branch_mid_pos`）核验 |
+| Branch_Owner 的 HPOS、HDIR、HBOR、HSTU（或 HSRO）、TPOS、TDIR、TBOR、LHEA、LTAI | 触发，`WholeTree` | 触发，`WholeTree` | 触发，`WholeTree` | 入队：Branch_Owner 自身属性（`VDESPT` `DCHC != 0`）；重记：本节「二」第 2 种结局（`MPBOX` @ `0x102FB475` n = 101–104 → `MPBXBR` 全量 `&unk_10B2FD80` = 0） |
+| Branch_Member 的插入 | 触发，`Itself` | 触发，`Itself` + `HeadwardNeighbour` | 触发（条件），`OwnerHead` | 入队：`descases/VDESCR` @ `0x101F1290` n = 19 `MLSADD(a1, a2, &unk_10B1FEB4)` 只把新成员作为叶入队（见下「五」）；重记：本节结局 1；真机会话 1156→1157（`branch_mid_insert`）核验 |
+| Branch_Member 的删除 | 触发，`WholeTree`（留在树上的成员） | 触发，`WholeTree`（留在树上的成员） | 触发，`WholeTree` | 入队：`VDESDL` @ `0x101F1B24` → `MPDEL` @ `0x10220D21` n = 31–51 把 Branch_Owner 入队；重记：本节结局 2（`WholeTree`）；真机会话 1156→1157（`branch_mid_delete`）核验 |
+| Branch_Member 的 `reorder` | 触发，`WholeTree` | 触发，`WholeTree` | 触发，`WholeTree` | 入队：重排前置钩子 `descases/VDESR1` @ `0x101F27F2` n = 15 先调 `MPDEL` 把 Branch_Owner 作为标志 1 叶入队（随后 `VDESRO` @ `0x101F2989` n = 9 再 `MLSADD` 被挪成员）；重记：本节结局 2（`WholeTree`）；真机会话 1156→1157（`branch_mid_reorder`）核验 |
+| Branch_Member 经 `move_to` 移入 Branch_Tree | 触发，`Itself` | 触发，`Itself` + `HeadwardNeighbour`（移入位置朝头方向第一个链上成员） | 触发（条件），`OwnerHead` | 入队：`descases/VDESIR` @ `0x101F2755` n = 9 强制 `MLSADD` 移入新树后的成员（前置 `VDESI1` 只把旧 owner 入队，不动新 owner）；重记：本节结局 1；真机会话 1156→1157（`branch_move_between`）核验 |
+| Branch_Member 经 `move_to` 移出 Branch_Tree | 触发，`WholeTree`（旧 Branch_Tree 侧留在树上的成员） | 触发，`WholeTree`（旧 Branch_Tree 侧留在树上的成员） | 触发，`WholeTree`（旧 Branch_Tree 侧） | 入队：`descases/VDESI1` @ `0x101F23F4` n = 20 调 `MPDEL` 把旧 Branch_Owner 入队；重记：本节结局 2（`WholeTree`）；真机会话 1156→1157（`branch_move_between`）核验 |
+| Branch_Owner 的 POS、ORI | 触发，`WholeTree` | 触发，`WholeTree` | 触发，`WholeTree` | 入队：Branch_Owner 自身属性改动（`POS`/`ORI` `DCHC = 3`）；重记：本节结局 2（`MPBOX` n = 101–104 → `MPBXBR` 全量） |
+| Branch_Owner 祖先的 POS、ORI | 触发，`WholeTree` | 触发，`WholeTree` | 触发，`WholeTree` | 入队与下探：祖先由 `VDESPT` 入队为标志 1 叶，`VDEMPR` n = 37–41 调 `MPBOX` @ `0x102FB475`；`MPBOX` n = 98–168 沿非 IMAP-0 子元素下探，到达 `BRAN`/`HTCOMP` 时 n = 101–104 调 `MPBXBR(&v31, &unk_10B2FD80, …)` 全量模式并置 `v17 = 0` 停止继续下探（见下「五」）；真机会话 1156→1157（`branch_ancestor_pos`）核验 |
 
 - 「触发（条件）」：Head_Entry 是否实际重写取决于本文 2.11 节「五」给出的条件（`v11` 仍为 −1，或头侧最近成员已入队）；条件不满足时 Head_Entry 原样不动，但该条目种类在需求 5 第 2 条的意义下仍算「触发」路径被执行过判定，与「不触发」（该路径完全不被执行）区分。
 - 删除、`move_to` 移出两行的 Member_Entry、Tube_Entry 记的是**仍留在树上的 Branch_Element**（即被删 / 被移出元素之外、同一 Branch_Owner 下的其余成员），不是被删 / 被移出元素自身：按本节「三」的结论，这两种改动都经 `IPCOMP`/`IHCOMP`→OWNER 把 Branch_Owner 入队、落到 `MPBOX` 全量路径，`MPBXBR` 对整棵树重记，所以留在树上的成员一律「触发，`WholeTree`」。被删 / 被移出元素自身不在三值定义的范围内（需求 5 第 2 条的三值针对「仍留在树上的 Branch_Element」），它自己的条目去向归 `spamap.delete_residue`，本表不重复记录。
 
-**五、未坐实：Branch_Owner 祖先的 POS、ORI**
+**五、补证坐实：成员插入（`VDESCR`）、重排/换属前置钩子（`VDESR1` / `VDESI1`）与祖先位姿下探（`MPBOX`）**
 
-状态: 未坐实
+1. **成员插入（`descases/VDESCR` @ `0x101F1290` n = 19）**：新建元素入口 `VDESCR(a1, a2)` 在 n = 19 调用 `sub_10220F82(a1, a2, &unk_10B1FEB4)`（`0x10B1FEB4` = 0），只将新建成员 `a1` 本身经 `MLSADD` 挂入队列树叶结点（不调 `MPDEL`、不把 `Branch_Owner` 作为标志 1 叶入队）。因此成员插入进入本节「二」结局 1（`MPBXBR` 队列模式），重记范围与成员属性改动相同：`Member_Entry = Itself`，`Tube_Entry = Itself + HeadwardNeighbour`，`Head_Entry = OwnerHead`（条件）。
+2. **重排与换属（`descases/VDESR1` @ `0x101F27F2` n = 15、`descases/VDESI1` @ `0x101F23F4` n = 20）**：`REORDER` 在调用 `VDESRO`（`0x101F2989` n = 9）之前先执行 `VDESR1`，n = 15 调用 `sub_10220D21(a2, a3)`（`MPDEL`）把所属 `Branch_Owner` 作为标志 1 叶入队，因此同一树内 `reorder` 实际落到结局 2（`WholeTree`），修正常规静态推测仅看 `VDESRO` 得出的局部范围。跨树 `INCLUDE`（`move_to`）在移动前由 `VDESI1` n = 20 调 `MPDEL` 把**旧** `Branch_Owner` 入队（旧树 `MovedOut = WholeTree`），移动后由 `VDESIR`（`0x101F2755` n = 9）把该成员挂在**新** `Branch_Owner` 下作为叶入队（新树 `MovedIn` 走结局 1 局部队列模式）。
+3. **Branch_Owner 祖先的 `POS`、`ORI`（`mapboxlib/MPBOX` @ `0x102FB475` n = 95–172）**：当无 `IMAP = 0` 阻断的祖先（如 `SITE`、`ZONE`、`EQUI`）改动 `POS`/`ORI` 时，`MPBOX` 在 n = 98–168 沿非 `IMAP = 0` 子节点（`DFIND` `0x10B2FD88` = 942746）递归下探并累积 `v31` 世界变换（n = 160–161 `GETRAM` + `CONCAT`）；到达 `v8 == 808220`（`BRAN`）或 `(HTCOMP(&v8) & 1) != 0`（`HANG`/`LUG`/`SUPC`/`TRUNNI`）时，n = 103 调用 `sub_102FC293(&v31, &unk_10B2FD80, &v8, &v9)`（`0x10B2FD80` = 0，即 `MPBXBR` 全量模式 = `WholeTree`），并在 n = 104 置 `v17 = 0` 跳出当前分支下探、经 n = 169 `DRETUR()` 继续处理兄弟节点。
 
-- 假设：Branch_Owner 的 owner 链（设计库层级的上级，如 ZONE、SITE、EQUI 等）的 POS/ORI 改动，会使 Branch_Owner 本身被第三期 `spamap.descendants.pos`/`.ori`（`mapboxlib/MPBOX` n = 95–120，已坐实）下探到——但 `2026-10-03-spamap-recompute.md` 的 `spamap.descendants.pos`/`.ori` 一节明确记「不在 IMAP 0 元素、BRAN、HNGT noun 之下继续」（`rules::mpbox_walks_below`），即 `MPBOX` 一般下探在到达 Branch_Owner 这一级时**不继续往下走成员**，但未明确「到达 Branch_Owner 这一级本身」时是走 `MPBOX2`（IMAP 1/5 的条目记法）还是本节的 `MPBXBR` 全量路径。本文 2.11 节「二」已证 `VDEMPR` 对标志 0、noun 为 BRAN/`HTCOMP` 的队列树节点走 `MPBXBR`，但那是**队列树**（`MLSADD`→`GLSADD` 建的树），不是 `MPBOX` 自己基于 owner/成员关系做的**下探**（`DFIND` 逐层走子元素，本文「MPBOX」n = 119–168 的循环）；这两种遍历是否在「祖先 POS/ORI 改动」这一具体改动上殊途同归地都落到同一次 `MPBXBR` 全量调用，本节未读到能下结论的程度。
-- 须用到它的输入类别：Branch_Owner 的祖先元素（ZONE/SITE/EQUI 等容器）POS/ORI 改动且该祖先与 Branch_Owner 之间无 IMAP 0 元素阻断下探路径的分支树。
-- Corpus 反例个数：未统计（原因：本行未跑 Corpus，源码侧「到达 Branch_Owner 这一级时走哪个例程」尚未读到可下结论的程度，不具备可比对的源码判定；待 2.13 E3D_Session 实测或后续取证补 `MPBOX` n = 119–168 下探到 BRAN/`HTCOMP` 时具体调用哪个例程后再统计）。
-- 至少 1 个 refno：本块属于「读不到可下结论的程度」一类（需求 1 第 12 条），不要求 refno；refno 只在「结论与 Corpus 不符」一类（需求 1 第 13 条）才需要，本块未下结论，不适用。
-- 依 D7（`design.md`「D7 回退」表，`spamap.branch.recompute` 未坐实行按「触发」处理，范围 `WholeTree`）：此行在坐实前记「触发，`WholeTree`」（已反映在上表）。
-
-- Corpus 核对：不适用（本节以源码与 E3D_Session 实测为据，不跑 Corpus）。
-- E3D_Session 实测（2.13，2026-11-30，`tools/e3d/spamap_probe.ps1 tools/e3d/spamap_probes/branch -Project D:\e3dio-parity\project -Scratch D:\e3dio-gate`）：由 `tools/e3d/spamap_probes/setup/branch_tree.json`（`USER = e3dio`，挂 `ams5052_0001`）在 `ams8000_0001` 副本会话 1156 写入 4 成员 `BRAN` `24384/26721`（成员 `m1..m4` = `24384/26722`..`24384/26725`，各带 `k = 0` 给框哨兵 `[*, 499700, 499700, *, 500300, 500300, 3]` 与 `k = 1` 管段条目），随后由真 E3D 3.1 TTY 会话改写并 `SAVEWORK` 到会话 1157，按 `(refno, k)` 逐条比对 11 字：
-  - **(a) 改中间成员 `POS`（`branch_mid_pos.pml`：`m3` = `24384/26724` `POS` 从 `53000` 改为 `53150`）**：`BRAN` `24384/26721 k=1` `same`；`m1` `24384/26722 k=0, k=1` 均 `same`；头向紧邻链上成员 `m2` `24384/26723` 的 `k=0` `same`（哨兵框未动），仅 `k=1` `rewritten`（`val[3]` `530000` → `531500`，其余 10 字含 `key0 = 1300499894`、`flags = 2` 不变）；被改成员 `m3` `24384/26724` 的 `k=0` `rewritten`（重写为目录真框 `[700499735, 24384, 26724, 0, 531500, 499735, 500000, 533500, 500265, 501300, 3]`）、`k=1` `rewritten`（`val[0]` `532000` → `533500`，`flags = 2`）；尾向邻居 `m4` `24384/26725 k=0, k=1` 均 `same`。**与本表第 1 行（`Member = Itself`，`Tube = Itself + HeadwardNeighbour`，`Head` 条件不满足不动）逐项一致，0 处冲突。**
-  - **(b) 删中间成员（`branch_mid_delete.pml`：`DELETE FTUB` 删除 `m3` = `24384/26724`）**：`m3` 的 `k=0`、`k=1` 均 `vanished`；仍留在树上的 `m1` `24384/26722 k=0`、`m2` `24384/26723 k=0`、`m4` `24384/26725 k=0` 全部从哨兵框 `rewritten` 为 E3D 真目录框，`m2 k=1` `rewritten` 为跨段 `[522000..540000]`（`BRAN k=1`、`m1 k=1`、`m4 k=1` 重算后与 `e3d-io` 原 11 字逐字相等故呈 `same`）。**证实 `DELETE` 经 `MPDEL` 把 `Branch_Owner` 入队触发整树 `WholeTree` 重记，与本表第 4 行逐项一致，0 处冲突。**
-  - 因本节「五、Branch_Owner 祖先的 POS、ORI」与「六、Branch_Member 的插入」两块仍标 `状态: 未坐实`，`spamap.branch.queue` 与 `spamap.branch.recompute` 在规则注册表中继续保持 `Unconfirmed`（写侧按 D7 回退 `WholeTree`）。
-- 未坐实时另写：见上「五」。
-
-**六、未坐实：Branch_Member 的插入**
-
-状态: 未坐实
-
-- 假设：新成员插入 Branch_Tree 时，入队机制与「属性改动」同一条路径——即插入点本身调用 `MLSADD` 把新元素（或其 Branch_Owner）规范化入队，重记范围与第一行（属性改动）相同（`Itself` + `HeadwardNeighbour` + 条件性 `OwnerHead`）。这与第三期 `VDESPT`（属性改动的入队路径）同类，但本节未重读插入专属的调用点：没有找到插入路径上调用 `MLSADD` 的指令地址与 `pseudocode.n`，也没有确认插入是否像删除（本节「三」）一样额外强制 Branch_Owner 入队、从而落到 `WholeTree`。
-- 须用到它的输入类别：向已有 Branch_Tree 插入新 Branch_Member 的提交（队列模式与全量模式均可能涉及）。
-- Corpus 反例个数：未统计（本行未跑 Corpus，源码侧插入专属调用点未读到，不具备可比对的源码判定；待后续取证补插入路径的 `MLSADD` 调用点后再统计）。
-- 至少 1 个 refno：本块属于「读不到可下结论的程度」一类（需求 1 第 12 条），不要求 refno；refno 只在「结论与 Corpus 不符」一类（需求 1 第 13 条）才需要，本块未下结论，不适用。
-- 依 D7（`design.md`「D7 回退」表，`spamap.branch.recompute` 未坐实行按「触发」处理，范围 `WholeTree`）：此行在坐实前记「触发，`WholeTree`」（已反映在上表，取代之前窄于 D7 的「`Itself` + `HeadwardNeighbour`」记法）。
+- Corpus 核对：不适用（本节以源码与 E3D_Session 实测为据）。
+- E3D_Session 实测（2.13 与 7.11 补测，2026-11-30，`tools/e3d/spamap_probe.ps1 tools/e3d/spamap_probes/branch -Project D:\e3dio-parity\project -Scratch D:\e3dio-gate`，6 个探针全部 PASS，会话均为 1156 → 1157）：
+  - **(a) `branch_mid_pos.pml`（改 `m3` `24384/26724` `POS`）**：仅 `m3`（`k=0, 1`）与头向紧邻 `m2`（`24384/26723` `k=1`）重写，`m1`、`m2 k=0`、`m4` 哨兵框与头管保持 `same`。
+  - **(b) `branch_mid_delete.pml`（`DELETE FTUB` 删 `m3`）**：`m3` 消失，`m1`、`m2`、`m4` 的 `k=0` 哨兵框全部重写为真目录框，`m2 k=1` 跨段重写（`WholeTree`）。
+  - **(c) `branch_mid_insert.pml`（在 `m2` 后 `NEW FTUB` 插入 `24384/26726`）**：新成员 `24384/26726` 出现 `k=0, 1`，头向紧邻 `m2`（`24384/26723`）仅 `k=1` 重写（`530000` → `525000`），`m1`、`m2 k=0`、`m3`、`m4` 哨兵框全部保持 `same`（局部队列模式）。
+  - **(d) `branch_ancestor_pos.pml`（改祖先 `ZONE` `24384/26720` `POS` +250 mm）**：`BRAN` `24384/26722 k=1` 与 `m1..m3` 全部 `k=0, 1` 均重写并整体平移 `+2500`（`WholeTree`）。
+  - **(e) `branch_mid_reorder.pml`（`REORDER m3 BEFORE m2`）**：`m1..m4` 的 `k=0` 哨兵框全部重写为真目录框，`m1 k=1`、`m2 k=1` 重写，`m3 k=1` 因反向不连通消失（`VDESR1 -> MPDEL -> WholeTree`）。
+  - **(f) `branch_move_between.pml`（`INCLUDE a2` 从 `branA` 移入 `branB` 的 `b2` 之后）**：旧树 `branA` 留存成员 `a1`、`a3` 的 `k=0` 全部重写（`MovedOut = WholeTree`）；新树 `branB` 中 `b1`、`b2 k=0`、`b3` 哨兵框全部保持 `same`，仅 `a2`（`k=0, 1`）与头向紧邻 `b2`（`k=1`）重写（`MovedIn` 局部队列模式）。
 
 ## 复现命令
 
@@ -512,5 +500,5 @@ powershell -NoProfile -File tools/mission/compare-doc-xrefs.ps1
 
 ## 反例
 
-本节（`spamap.branch.recompute`）：源码部分无反例——Branch_Recompute_Rows 各行的「触发/不触发」取值与第三期已坐实的 `spamap.recompute.<NOUN>`、`spamap.descendants.pos`/`.ori`/`.move`、本文 2.11 节队列分派逐一对应，没有发现相互矛盾的出处。「Branch_Owner 祖先的 POS/ORI」一行未坐实，不计反例（未下结论，非「下结论后发现不符」）。源码结论与 2.13 E3D_Session 实测的冲突行，待 2.13 回填于此。
+无：`spamap.branch.queue` 与 `spamap.branch.recompute` 经 Core3D.dll 全部入队/出队例程反编译与六组真 E3D 3.1 会话探针（`branch_mid_pos`、`branch_mid_delete`、`branch_mid_insert`、`branch_mid_reorder`、`branch_move_between`、`branch_ancestor_pos`）核验，9 行 `Branch_Recompute_Rows` 全部坐实，0 反例。
 
