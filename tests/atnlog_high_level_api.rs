@@ -1,7 +1,7 @@
 //! Slice 4 step 7 — high-level `decode_attribute_by_hash` API on fixture.
 //!
-//! Exercises the new ergonomic entry point that combines attlib lookup
-//! + EXMAP dispatch + SYNO chain fallback in one call, and reports how
+//! Exercises the new ergonomic entry point that combines attlib lookup,
+//! EXMAP dispatch, and SYNO chain fallback in one call, and reports how
 //! many attributes on a real fixture element resolve directly vs via
 //! the SYNO chain pointer.
 

@@ -428,7 +428,9 @@ impl<'r> BranchGeometry<'r> {
         ins_used: &mut bool,
     ) {
         const INS_ATTRS: &[&str] = &[
-            "PDIA", "PBDI", "PTDI", "PRAD", "ORAD", "PXLE", "PYLE", "PZLE", "PHEI", "PDIS", "PCON",
+            "PDIA", "PBDI", "PTDI", "PBDM", "PTDM", "PRAD", "ORAD", "PXLE", "PYLE", "PZLE",
+            "PHEI", "PDIS", "PCON", "PBTP", "PCTP", "PBBT", "PCBT", "PTOF", "PBOF", "PCOF",
+            "POFF", "PWID", "PTOP", "PBOT",
         ];
         for prim in primitives {
             match prim.attribute("OBST").ok().flatten() {
@@ -872,7 +874,24 @@ impl<'r> BranchGeometry<'r> {
                 return Err(unevaluable(text.unwrap_or_else(|| "unresolved".to_string())))
             }
             Ok(AttributeNumber::Unset) => return Err(unevaluable("unset".to_string())),
-            Ok(AttributeNumber::NotNumeric) => return Err(unevaluable("not a number".to_string())),
+            Ok(AttributeNumber::NotNumeric) => {
+                // Catalogue P-point slots (e.g. `PBOR` on non-piping support
+                // points in `acp7320_0001`) store an all-zero word tuple for an
+                // explicit numeric zero when no negated-hash formula exists.
+                // `DbElement::get_number` checks the formula stream before
+                // returning `NotNumeric`, so this never masks an unresolved
+                // formula.
+                let is_zero_tuple = matches!(
+                    point.attribute(attr),
+                    Ok(Some(DescriptorValue::RawWords(words)))
+                        if !words.is_empty() && words.iter().all(|&word| word == 0)
+                );
+                if is_zero_tuple {
+                    0.0
+                } else {
+                    return Err(unevaluable("not a number".to_string()));
+                }
+            }
             Err(error) => return Err(unevaluable(error.to_string())),
         };
         Self::refuse_tube_stand_in(env, point.refno(), attr)?;

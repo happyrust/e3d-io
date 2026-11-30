@@ -35,7 +35,7 @@ fn scan_attlib_pages() {
     let mut header_str = String::new();
     for i in (0..80).step_by(4) {
         let ch = r32(&buf, i);
-        if ch >= 32 && ch < 127 {
+        if (32..127).contains(&ch) {
             header_str.push(ch as u8 as char);
         }
     }
@@ -60,7 +60,7 @@ fn scan_attlib_pages() {
             let mut ascii = String::new();
             for i in (0..40.min(PAGE_SIZE)).step_by(4) {
                 let ch = r32(&buf, i);
-                if ch >= 32 && ch < 127 {
+                if (32..127).contains(&ch) {
                     ascii.push(ch as u8 as char);
                 } else if ch == 0 {
                     ascii.push('.');
@@ -87,7 +87,7 @@ fn scan_attlib_pages() {
         let mut atnain_str = String::new();
         for i in (0..24.min(PAGE_SIZE)).step_by(4) {
             let ch = r32(&buf, i);
-            if ch >= 32 && ch < 127 {
+            if (32..127).contains(&ch) {
                 atnain_str.push(ch as u8 as char);
             }
         }

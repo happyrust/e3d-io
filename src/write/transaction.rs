@@ -1724,8 +1724,10 @@ impl<'a> Transaction<'a> {
                 // 及 `RecordDraft::encode` 一致），此处必须用 `from_be_bytes`。
                 let words: Vec<u32> = parsed
                     .implicit_data
-                    .chunks_exact(4)
-                    .map(|chunk| u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|chunk| u32::from_be_bytes(*chunk))
                     .collect();
                 Ok((end <= words.len()).then(|| words[word_offset..end].to_vec()))
             }

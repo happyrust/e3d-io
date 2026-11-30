@@ -199,8 +199,8 @@ pub fn decode_value_by_exptype(
         }
         ExpType::Orientation => {
             let mut arr = [0f64; 9];
-            for i in 0..9 {
-                arr[i] = attrs::read_f64(&parsed.implicit_data, word_off_u32 + i as u32 * 2)?;
+            for (i, slot) in arr.iter_mut().enumerate() {
+                *slot = attrs::read_f64(&parsed.implicit_data, word_off_u32 + i as u32 * 2)?;
             }
             Some(AttrValue::Orientation(arr))
         }

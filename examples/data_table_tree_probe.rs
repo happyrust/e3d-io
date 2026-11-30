@@ -143,10 +143,12 @@ fn main() {
         .collect();
     files.sort();
 
-    let mut total = Tally::default();
-    total.session_word_hits = vec![0; PROBE_WORDS];
-    total.descriptor_word_hits = vec![0; PROBE_WORDS];
-    total.live_height_min = u32::MAX;
+    let mut total = Tally {
+        session_word_hits: vec![0; PROBE_WORDS],
+        descriptor_word_hits: vec![0; PROBE_WORDS],
+        live_height_min: u32::MAX,
+        ..Tally::default()
+    };
     for path in &files {
         probe(path, &mut total);
     }
@@ -380,19 +382,19 @@ fn probe(path: &Path, total: &mut Tally) {
     }
 
     if let Ok(session_data) = pages.get(session.page).map(<[u8]>::to_vec) {
-        for slot in 0..PROBE_WORDS {
+        for (slot, hit) in total.session_word_hits.iter_mut().enumerate().take(PROBE_WORDS) {
             if let Some(v) = word(&session_data, slot * 4) {
                 if lands_on_data(pages, v) {
-                    total.session_word_hits[slot] += 1;
+                    *hit += 1;
                 }
             }
         }
     }
     if let Ok(desc_data) = pages.get(PageId::new(ext, 0)).map(<[u8]>::to_vec) {
-        for slot in 0..PROBE_WORDS {
+        for (slot, hit) in total.descriptor_word_hits.iter_mut().enumerate().take(PROBE_WORDS) {
             if let Some(v) = word(&desc_data, slot * 4) {
                 if lands_on_data(pages, v) {
-                    total.descriptor_word_hits[slot] += 1;
+                    *hit += 1;
                 }
             }
         }
@@ -498,6 +500,7 @@ struct Tree {
     leaves: usize,
     keys: BTreeSet<(u32, u32)>,
     /// `(refno, value_dword1)` per leaf entry — value_dword0 is always 0.
+    #[allow(dead_code)]
     key_values: Vec<((u32, u32), u32)>,
     value0_nonzero: u64,
     value1_max: u32,
@@ -599,7 +602,7 @@ fn decode_relaxed(page: &[u8]) -> Option<RelaxedNode> {
     }
     let stride = key_dwords + value_dwords;
     let used = usable - free_dwords;
-    if stride == 0 || used % stride != 0 {
+    if stride == 0 || !used.is_multiple_of(stride) {
         return None;
     }
     let count = used / stride;

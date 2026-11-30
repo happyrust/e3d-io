@@ -176,9 +176,11 @@ fn auto_populated_default_pool_substitutes_on_fixture() {
             }
             let bytes = &parsed.implicit_data[byte_off..byte_off + 4];
             let raw = u32::from_be_bytes(bytes.try_into().unwrap());
-            if raw == RAW_USE_DEFAULT && def.default_value.is_some() {
-                found = Some((refno, def.hash, def.default_value.unwrap(), parsed));
-                break;
+            if raw == RAW_USE_DEFAULT {
+                if let Some(default_val) = def.default_value {
+                    found = Some((refno, def.hash, default_val, parsed));
+                    break;
+                }
             }
         }
         if found.is_some() {

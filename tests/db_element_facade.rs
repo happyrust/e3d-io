@@ -69,7 +69,7 @@ fn identity_and_navigation_agree_with_the_engine() {
 
     // A. 身份
     assert!(!element.is_null());
-    assert_eq!(element.exists().unwrap(), true);
+    assert!(element.exists().unwrap());
     assert_eq!(element.db_no(), 8000);
     assert_eq!(element.noun_hash().unwrap(), truth.noun_hash);
     let type_name = element.element_type().unwrap();
@@ -244,7 +244,7 @@ fn typed_getters_agree_with_descriptor_extraction() {
         matches!(error, DbElementError::UnknownAttribute { .. }),
         "{error}"
     );
-    assert_eq!(element.has_attribute("ZZZZNOPE").unwrap(), false);
+    assert!(!element.has_attribute("ZZZZNOPE").unwrap());
 }
 
 /// E 组：名字查找与存储名往返。原生语义没有 name 索引，这条就是一次全树扫。
@@ -336,14 +336,14 @@ fn a_cross_db_reference_jumps_through_the_resolver() {
     let target = element.get_element(&attr_name).unwrap().expect("引用非空");
     assert_eq!(target.refno(), expected_target);
     assert_eq!(target.db_no(), 5052);
-    assert_eq!(target.exists().unwrap(), true, "跨库目标在 5052 的索引里");
+    assert!(target.exists().unwrap(), "跨库目标在 5052 的索引里");
     let target_type = target.element_type().unwrap();
     assert!(!target_type.is_empty());
     assert!(
         set.db_numbers().contains(&5052),
         "resolver 应已把 5052 开进池"
     );
-    assert_eq!(set.pinned_sesno(5052).is_some(), true);
+    assert!(set.pinned_sesno(5052).is_some());
 }
 
 /// 拿错模板开库必须当场报错——用 desvir 抽 CATA 库读出来的是别人的 schema。

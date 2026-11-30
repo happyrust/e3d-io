@@ -219,7 +219,7 @@ fn crossdb(db: PathBuf, sample: usize) {
             continue;
         };
         let mut left = false;
-        for pair in parsed.implicit_data[24..].chunks_exact(8) {
+        for pair in parsed.implicit_data[24..].as_chunks::<8>().0 {
             let candidate = RefNo::new(
                 u32::from_be_bytes(pair[0..4].try_into().unwrap()),
                 u32::from_be_bytes(pair[4..8].try_into().unwrap()),

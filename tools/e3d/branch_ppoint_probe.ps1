@@ -28,7 +28,11 @@ param(
     [string]$InstallDir = 'E:\reverse\e3d\shadow_e3d31_gen_model_test',
     [int]$PerNoun = 2,
     [double]$ToleranceMm = 0.1,
-    [int]$QuitGraceSeconds = 20
+    [int]$QuitGraceSeconds = 20,
+    [string[]]$ExtraCatalogues = @(
+        'D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7320_0001',
+        'D:\AVEVA\Projects\E3D3.1\ZDJ\ZDJ000\zdj7600_0001'
+    )
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,8 +76,40 @@ foreach ($dbName in $pinnedDbs) {
 $catNames = @('ams5052_0001', 'ams5053_0001', 'ams5054_0001', 'ams6890_0001', 'ams7000_0001', 'ams7351_0001')
 $catArgs = @()
 foreach ($cn in $catNames) {
+    $srcCat = Join-Path $Project "ams000\$cn"
+    if (Test-Path $srcCat) { $beforeHashes[$srcCat] = (Get-FileHash $srcCat -Algorithm SHA256).Hash }
     $cp = Join-Path $copy "ams000\$cn"
     $catArgs += @('--catalogue', $cp)
+}
+$extraEvars = New-Object Collections.Generic.List[string]
+foreach ($extra in $ExtraCatalogues) {
+    if (-not ($extra -and (Test-Path $extra))) { continue }
+    $beforeHashes[$extra] = (Get-FileHash $extra -Algorithm SHA256).Hash
+    $dbDir = Split-Path $extra -Parent
+    $dbLeaf = Split-Path $dbDir -Leaf
+    $projDir = Split-Path $dbDir -Parent
+    $projLeaf = Split-Path $projDir -Leaf
+    $dstProj = Join-Path $Scratch $projLeaf
+    $dstDbDir = Join-Path $dstProj $dbLeaf
+    New-Item -ItemType Directory -Force $dstDbDir | Out-Null
+    $dbFile = Split-Path $extra -Leaf
+    $dstDb = Join-Path $dstDbDir $dbFile
+    if (-not (Test-Path $dstDb) -or (Get-Item $dstDb).Length -ne (Get-Item $extra).Length) {
+        Copy-Item $extra $dstDb -Force
+    }
+    foreach ($ctrl in @(Get-ChildItem $dbDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(com|sys)$' })) {
+        $dstCtrl = Join-Path $dstDbDir $ctrl.Name
+        if (-not (Test-Path $dstCtrl) -or (Get-Item $dstCtrl).Length -ne $ctrl.Length) {
+            Copy-Item $ctrl.FullName $dstCtrl -Force
+        }
+    }
+    $srcEvar = Get-ChildItem $projDir -File -Filter 'evars*.bat' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($srcEvar) {
+        $dstEvar = Join-Path $dstProj $srcEvar.Name
+        Copy-Item $srcEvar.FullName $dstEvar -Force
+        if (-not $extraEvars.Contains($dstEvar)) { $extraEvars.Add($dstEvar) }
+    }
+    $catArgs += @('--catalogue', $dstDb)
 }
 
 New-Item -ItemType Directory -Force $runDir | Out-Null
@@ -187,6 +223,13 @@ $driverOut = Join-Path $runDir 'driver-out'
 New-Item -ItemType Directory -Force $driverOut | Out-Null
 $targetDb = Join-Path $copy 'ams000\ams8000_0001'
 $driverArgs = @('--check-driver', $macroPath, '--project-dir', $copy, '--output', $driverOut, '--target-db-file', $targetDb, '--aios-project', 'e3dio-ppoint-probe')
+if ($extraEvars.Count -gt 0) {
+    $probeEvars = Join-Path $runDir 'probe_evars.bat'
+    $evLines = @("call `"$(Join-Path $copy "evars$copyLeaf.bat")`"")
+    foreach ($ev in $extraEvars) { $evLines += "call `"$ev`"" }
+    Set-Content -Path $probeEvars -Value ($evLines -join "`r`n") -Encoding ASCII
+    $driverArgs += @('--project-evar', $probeEvars)
+}
 $driverStdout = Join-Path $runDir 'driver.stdout.txt'
 $driverStderr = Join-Path $runDir 'driver.stderr.txt'
 $prevAllow = $env:L3_ALLOW_EXISTING_E3D_SESSION

@@ -1828,7 +1828,7 @@ mod tests {
         let set = Arc::new(DbSet::new(Arc::new(e3d_attlib::AttlibData::default())));
         let element = set.element(RefNo::new(0, 0));
         assert!(element.is_null());
-        assert_eq!(element.exists().unwrap(), false);
+        assert!(!element.exists().unwrap());
     }
 
     /// 模板文件名从库类型派生；GLOB 保留 AVEVA 的历史文件名 glbvir.dat。

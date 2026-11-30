@@ -488,7 +488,7 @@ mod tests {
         let primary = db_file(dir.path(), "ams1000_0001", 32, 4);
         let second = db_file(dir.path(), "elsewhere.db", 32, 4);
         let mut bytes = std::fs::read(&second).unwrap();
-        bytes[1 * 128] = 0xCD;
+        bytes[128] = 0xCD;
         std::fs::write(&second, &bytes).unwrap();
 
         let mut reader = PageReader::open(&primary).unwrap();

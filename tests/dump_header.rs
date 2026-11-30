@@ -34,7 +34,7 @@ fn dump_raw_header() {
 
     for ps in [128, 256, 512, 1024, 2048, 4096, 8192, 11168] {
         let pages = file_size / ps;
-        if file_size % ps == 0 {
+        if file_size.is_multiple_of(ps) {
             println!("  page_size={}: {} pages (exact)", ps, pages);
         }
     }

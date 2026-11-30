@@ -827,3 +827,532 @@ fn cross_catalogue_pod_formulas_match_dbelement_on_mds_supports() {
         "expected at least 20 MDS support ATTAs in ams8000_0001, checked {checked_supports}"
     );
 }
+
+fn ams7999_path() -> PathBuf {
+    let pinned = Path::new(SNAPSHOT_DIR).join("ams7999_0001");
+    if pinned.is_file() {
+        pinned
+    } else {
+        common::sample_roots::ams000("ams7999_0001")
+    }
+}
+
+fn walk_to_scom(start: &DbElement) -> Option<DbElement> {
+    let mut cursor = start.clone();
+    for _ in 0..8 {
+        match cursor.element_type().ok()?.as_str() {
+            "SPCO" | "GPART" | "PRTELE" => cursor = cursor.get_element("CATR").ok()??,
+            "TABITE" => cursor = cursor.get_element("PRTREF").ok()??,
+            _ => return Some(cursor),
+        }
+    }
+    None
+}
+
+/// Property 3 across mounted support catalogues (`acp7320_0001`, `zdj7600_0001`,
+/// and the AMS catalogues): `StateDesignHost::with_catalogue` and `DbElement`
+/// evaluate every P-point coordinate/distance/bore formula on `ams7999_0001`
+/// support branch members (`HELE`, `HROD`, `PCLA`, `SCLA`, plus `ATTA` under
+/// `ams6890`/`acp7320`) bit-for-bit identically.
+#[test]
+fn support_branch_members_with_mounted_catalogues_agree_with_db_element() {
+    use e3d_io::core_rules::RuleSet;
+    use e3d_io::schema::SchemaPack;
+    use e3d_io::spatial::aabb::ChainComposer;
+    use e3d_io::spatial::branch::catalogue::CatalogueSource;
+    use e3d_io::spatial::branch::geometry::BranchGeometry;
+
+    const ACP7320: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7320_0001";
+    const ZDJ7600: &str = r"D:\AVEVA\Projects\E3D3.1\ZDJ\ZDJ000\zdj7600_0001";
+
+    let db_path = ams7999_path();
+    let cat_paths: Vec<PathBuf> = [
+        common::sample_roots::ams000("ams5052_0001"),
+        common::sample_roots::ams000("ams5053_0001"),
+        common::sample_roots::ams000("ams5054_0001"),
+        common::sample_roots::ams000("ams6890_0001"),
+        common::sample_roots::ams000("ams7000_0001"),
+        common::sample_roots::ams000("ams7351_0001"),
+        PathBuf::from(ACP7320),
+        PathBuf::from(ZDJ7600),
+    ]
+    .into_iter()
+    .collect();
+
+    let mut required: Vec<String> = vec![
+        db_path.to_string_lossy().into_owned(),
+        ATTLIB.to_string(),
+        DESVIR.to_string(),
+        common::CATVIR.to_string(),
+    ];
+    required.extend(cat_paths.iter().map(|p| p.to_string_lossy().into_owned()));
+    let req_refs: Vec<&str> = required.iter().map(String::as_str).collect();
+    if common::missing(&req_refs) {
+        return;
+    }
+
+    let state = ReadState::open(
+        &db_path,
+        e3d_io::session::SessionSelector::Latest,
+        attlib(),
+        TemplateProvider::open(DESVIR, Some(DESIGN_TEMPLATE_TYPE)).expect("desvir opens"),
+    )
+    .expect("open ams7999 ReadState");
+    let templates = template_provider();
+
+    let schema = SchemaPack::open(common::SCHEMA_PACK).expect("schema pack opens");
+    let mut catalogue = CatalogueSource::new(&schema).expect("catalogue source opens");
+    for path in &cat_paths {
+        catalogue.mount(path).expect("mount catalogue");
+    }
+
+    let db_set = DbSet::with_attlib_file(ATTLIB).expect("attlib parses");
+    db_set
+        .add_db(DbFilePin {
+            file: db_path.clone(),
+            template: PathBuf::from(DESVIR),
+            db_type: Some("DESI".to_string()),
+            sesno: None,
+        })
+        .expect("open ams7999 in DbSet");
+    for path in &cat_paths {
+        db_set
+            .add_db(DbFilePin {
+                file: path.clone(),
+                template: PathBuf::from(common::CATVIR),
+                db_type: Some("CATA".to_string()),
+                sesno: None,
+            })
+            .expect("open catalogue in DbSet");
+    }
+    let db_set = Arc::new(db_set);
+
+    let rules = RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let reader = BranchGeometry::new(rules, &catalogue, &composer).with_templates(&templates);
+
+    let samples = [
+        ("HELE", RefNo::new(24_383, 68_870)),
+        ("HELE", RefNo::new(24_383, 68_992)),
+        ("HELE", RefNo::new(24_383, 69_030)),
+        ("HROD", RefNo::new(24_383, 69_032)),
+        ("HROD", RefNo::new(24_383, 69_074)),
+        ("PCLA", RefNo::new(24_383, 68_783)),
+        ("PCLA", RefNo::new(24_383, 68_813)),
+        ("SCLA", RefNo::new(24_383, 70_744)),
+        ("SCLA", RefNo::new(24_383, 71_774)),
+        ("ATTA", RefNo::new(24_383, 98_077)),
+    ];
+
+    let mut total_points = 0usize;
+    for (expected_noun, refno) in samples {
+        let db_el = db_set.element(refno);
+        assert_eq!(db_el.element_type().unwrap(), expected_noun, "{refno}");
+        let spre = db_el.get_element("SPRE").unwrap().expect("SPRE resolves");
+        let scom = walk_to_scom(&spre).expect("SCOM resolves");
+        let ptse = scom.get_element("PTRE").unwrap().expect("PTRE resolves");
+
+        let db_env = DbElementParamEnv::new(Some(db_el.clone()), Some(scom.clone()));
+        let state_env = DesignHostParamEnv::with_design_host(
+            Some(Box::new(
+                StateDesignHost::new(&state, refno, Some(&templates), None)
+                    .with_catalogue(&catalogue),
+            )),
+            Some(scom.clone()),
+        );
+
+        let points = reader
+            .p_points(&state, refno)
+            .unwrap_or_else(|e| panic!("{expected_noun} {refno} p_points failed: {e}"));
+        assert!(!points.is_empty(), "{expected_noun} {refno} has P-points");
+        total_points += points.len();
+
+        for pt in ptse.members().expect("PTSE members") {
+            for attr in ["PX", "PY", "PZ", "PDIS", "PBOR"] {
+                if !pt.has_attribute(attr).unwrap_or(false) {
+                    continue;
+                }
+                let a = pt.get_number(attr, &db_env).expect("db_env get_number");
+                let b = pt.get_number(attr, &state_env).expect("state_env get_number");
+                assert_eq!(
+                    number_tag(&a),
+                    number_tag(&b),
+                    "{expected_noun} {refno} pt {} attr {attr}: db={a:?} state={b:?}",
+                    pt.refno()
+                );
+                if let (Some(va), Some(vb)) = (a.value(), b.value()) {
+                    assert_eq!(
+                        va.to_bits(),
+                        vb.to_bits(),
+                        "{expected_noun} {refno} pt {} attr {attr} bit mismatch",
+                        pt.refno()
+                    );
+                }
+            }
+        }
+    }
+    assert!(total_points >= 50, "expected >= 50 support P-points, got {total_points}");
+}
+
+/// Property 3 for cross-database `ATTRIB RPRO PLOD` (`POD` via `COMPRE` Form A
+/// `ELBO.LSTU` and Form B `BRAN.HSTU`) plus zero-tuple `[0, 0, 0, 0]` `PBOR` on
+/// MDS support catalogue `acp7320_0001`.
+#[test]
+fn anci_rpro_plod_via_compre_matches_db_element_and_resolves_zero_tuple_pbor() {
+    use e3d_io::core_rules::RuleSet;
+    use e3d_io::schema::SchemaPack;
+    use e3d_io::spatial::aabb::ChainComposer;
+    use e3d_io::spatial::branch::catalogue::CatalogueSource;
+    use e3d_io::spatial::branch::geometry::BranchGeometry;
+
+    const APS250104: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaPlantSample\aps000\aps250104_0001";
+    const APS250132: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaPlantSample\aps000\aps250132_0001";
+    const ACP7320: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7320_0001";
+    const ACP7000: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7000_0001";
+
+    if common::missing(&[
+        APS250104,
+        APS250132,
+        ACP7320,
+        ACP7000,
+        ATTLIB,
+        DESVIR,
+        common::CATVIR,
+    ]) {
+        return;
+    }
+
+    let state = ReadState::open(
+        APS250104,
+        e3d_io::session::SessionSelector::Latest,
+        attlib(),
+        TemplateProvider::open(DESVIR, Some(DESIGN_TEMPLATE_TYPE)).expect("desvir opens"),
+    )
+    .expect("open aps250104 ReadState");
+    let templates = template_provider();
+
+    let schema = SchemaPack::open(common::SCHEMA_PACK).expect("schema pack opens");
+    let mut catalogue = CatalogueSource::new(&schema).expect("catalogue source opens");
+    catalogue.mount(ACP7320).expect("mount acp7320");
+    catalogue.mount(ACP7000).expect("mount acp7000");
+    catalogue.mount(APS250132).expect("mount aps250132");
+
+    let db_set = DbSet::with_attlib_file(ATTLIB).expect("attlib parses");
+    for (file, tpl, kind) in [
+        (APS250104, DESVIR, "DESI"),
+        (APS250132, DESVIR, "DESI"),
+        (ACP7320, common::CATVIR, "CATA"),
+        (ACP7000, common::CATVIR, "CATA"),
+    ] {
+        db_set
+            .add_db(DbFilePin {
+                file: PathBuf::from(file),
+                template: PathBuf::from(tpl),
+                db_type: Some(kind.to_string()),
+                sesno: None,
+            })
+            .expect("open db in DbSet");
+    }
+    let db_set = Arc::new(db_set);
+
+    let rules = RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let reader = BranchGeometry::new(rules, &catalogue, &composer).with_templates(&templates);
+
+    for (refno, expected_plod) in [
+        (RefNo::new(2_013_286_648, 1256), 114.3_f64),
+        (RefNo::new(2_013_286_648, 1016), 323.85_f64),
+    ] {
+        let db_el = db_set.element(refno);
+        assert_eq!(db_el.element_type().unwrap(), "ANCI");
+        let spre = db_el.get_element("SPRE").unwrap().expect("SPRE resolves");
+        let scom = walk_to_scom(&spre).expect("SCOM resolves");
+
+        let db_env = DbElementParamEnv::new(Some(db_el.clone()), Some(scom.clone()));
+        let state_env = DesignHostParamEnv::with_design_host(
+            Some(Box::new(
+                StateDesignHost::new(&state, refno, Some(&templates), None)
+                    .with_catalogue(&catalogue),
+            )),
+            Some(scom.clone()),
+        );
+
+        assert_eq!(db_env.rpro("PLOD"), Some(expected_plod), "{refno} db PLOD");
+        assert_eq!(
+            state_env.rpro("PLOD").map(f64::to_bits),
+            Some(expected_plod.to_bits()),
+            "{refno} state PLOD must match DbElement bit-for-bit"
+        );
+        assert!(
+            state_env.pipe_outside_diameter_miss().is_none(),
+            "{refno} should have no POD miss when peer DB and catalogue are mounted"
+        );
+
+        let points = reader
+            .p_points(&state, refno)
+            .unwrap_or_else(|e| panic!("ANCI {refno} p_points failed: {e}"));
+        assert_eq!(points.len(), 9, "ANCI {refno} should resolve all 9 P-points");
+        let p40 = points
+            .iter()
+            .find(|p| p.number == 40)
+            .expect("P40 present with zero-tuple PBOR");
+        assert_eq!(p40.bore_mm, 0.0, "zero-tuple PBOR evaluates to 0.0");
+
+        let p1 = points.iter().find(|p| p.number == 1).expect("P1 present");
+        let p10 = points.iter().find(|p| p.number == 10).expect("P10 present");
+        let dist_p1_p10 = ((p10.position_mm[0] - p1.position_mm[0]).powi(2)
+            + (p10.position_mm[1] - p1.position_mm[1]).powi(2)
+            + (p10.position_mm[2] - p1.position_mm[2]).powi(2))
+        .sqrt();
+        assert!(
+            (dist_p1_p10 - 0.5 * expected_plod).abs() < 1e-6,
+            "ANCI {refno} |P10 - P1| = {dist_p1_p10}, expected 0.5 * {expected_plod}"
+        );
+    }
+}
+
+/// Property 3 for cross-catalogue `IPARAM` (`ISPE -> SPEC -> SELE -> SPCO -> CATR -> SCOM.PARA`)
+/// on insulated reducer `REDU 24383/73963` (`LSNO.PTDM` / `LSNO.PBDM`), plus
+/// regression check that `BranchCodec` emits SPAMAP insulation bit 2 (`flags == 6`).
+#[test]
+fn insulated_reducer_iparam_and_gmse_flags_match_db_element() {
+    use e3d_io::core_rules::RuleSet;
+    use e3d_io::record::catalogue_eval::{ParamArray, ParamEnv};
+    use e3d_io::schema::SchemaPack;
+    use e3d_io::spatial::aabb::ChainComposer;
+    use e3d_io::spatial::branch::catalogue::CatalogueSource;
+    use e3d_io::spatial::branch::codec::{BranchCodec, BranchElementOutcome, KDisposition};
+    use e3d_io::spatial::WorldAabb;
+
+    let db_path = ams7999_path();
+    let ams5053 = common::sample_roots::ams000("ams5053_0001");
+    let ams7000 = common::sample_roots::ams000("ams7000_0001");
+    if common::missing(&[
+        &db_path.to_string_lossy(),
+        &ams5053.to_string_lossy(),
+        &ams7000.to_string_lossy(),
+        ATTLIB,
+        DESVIR,
+        common::CATVIR,
+    ]) {
+        return;
+    }
+
+    let state = ReadState::open(
+        &db_path,
+        e3d_io::session::SessionSelector::Latest,
+        attlib(),
+        TemplateProvider::open(DESVIR, Some(DESIGN_TEMPLATE_TYPE)).expect("desvir opens"),
+    )
+    .expect("open ams7999 ReadState");
+    let templates = template_provider();
+
+    let schema = SchemaPack::open(common::SCHEMA_PACK).expect("schema pack opens");
+    let mut catalogue = CatalogueSource::new(&schema).expect("catalogue source opens");
+    catalogue.mount(&ams5053).expect("mount ams5053");
+    catalogue.mount(&ams7000).expect("mount ams7000");
+
+    let db_set = DbSet::with_attlib_file(ATTLIB).expect("attlib parses");
+    db_set
+        .add_db(DbFilePin {
+            file: db_path.clone(),
+            template: PathBuf::from(DESVIR),
+            db_type: Some("DESI".to_string()),
+            sesno: None,
+        })
+        .expect("open ams7999");
+    for path in [&ams5053, &ams7000] {
+        db_set
+            .add_db(DbFilePin {
+                file: path.clone(),
+                template: PathBuf::from(common::CATVIR),
+                db_type: Some("CATA".to_string()),
+                sesno: None,
+            })
+            .expect("open catalogue");
+    }
+    let db_set = Arc::new(db_set);
+
+    let redu = RefNo::new(24_383, 73_963);
+    let db_el = db_set.element(redu);
+    assert_eq!(db_el.element_type().unwrap(), "REDU");
+    let spre = db_el.get_element("SPRE").unwrap().expect("SPRE resolves");
+    let scom = walk_to_scom(&spre).expect("SCOM resolves");
+    let lsno = db_set.element(RefNo::new(15_192, 349_214));
+    assert_eq!(lsno.element_type().unwrap(), "LSNO");
+
+    let db_env = DbElementParamEnv::new(Some(db_el.clone()), Some(scom.clone()));
+    let state_env = DesignHostParamEnv::with_design_host(
+        Some(Box::new(
+            StateDesignHost::new(&state, redu, Some(&templates), None).with_catalogue(&catalogue),
+        )),
+        Some(scom.clone()),
+    );
+    let state_bare = DesignHostParamEnv::with_design_host(
+        Some(Box::new(
+            StateDesignHost::new(&state, redu, Some(&templates), None).with_catalogue(&catalogue),
+        )),
+        Some(scom.clone()),
+    )
+    .without_insulation();
+
+    let ip1_db = db_env.parameter(ParamArray::IPar, 1).expect("db IPARAM 1");
+    let ip1_state = state_env
+        .parameter(ParamArray::IPar, 1)
+        .expect("state IPARAM 1");
+    assert!(ip1_db > 0.0, "insulated REDU has positive IPARAM 1");
+    assert_eq!(
+        ip1_state.to_bits(),
+        ip1_db.to_bits(),
+        "StateDesignHost IPARAM 1 must match DbElement bit-for-bit"
+    );
+
+    for attr in ["PTDM", "PBDM"] {
+        let v_db = lsno
+            .get_number(attr, &db_env)
+            .unwrap()
+            .value()
+            .expect("db value");
+        let v_state = lsno
+            .get_number(attr, &state_env)
+            .unwrap()
+            .value()
+            .expect("state value");
+        let v_bare = lsno
+            .get_number(attr, &state_bare)
+            .unwrap()
+            .value()
+            .expect("bare value");
+        assert_eq!(v_state.to_bits(), v_db.to_bits(), "LSNO.{attr} parity");
+        assert!(
+            v_state > v_bare,
+            "LSNO.{attr} insulated ({v_state}) must exceed bare ({v_bare})"
+        );
+    }
+
+    let owner = state.owner(redu).expect("REDU has BRAN owner");
+    let rules = RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let codec = BranchCodec::new(rules, &catalogue, &composer).with_templates(&templates);
+    let stub_box = WorldAabb::new([0.0, 0.0, 0.0], [100.0, 100.0, 100.0]).unwrap();
+    let outcomes = codec
+        .encode_tree(&state, owner, &|_| Some(stub_box))
+        .expect("encode_tree succeeds");
+    match outcomes.elements.get(&redu) {
+        Some(BranchElementOutcome::Entries { by_k, .. }) => match by_k.get(&0) {
+            Some(KDisposition::Write(k0)) => {
+                assert_eq!(
+                    k0.flags(), 6,
+                    "insulated REDU k=0 SPAMAP flags must include bit 1 (OBST=2) and bit 2 (insulation)"
+                );
+            }
+            other => panic!("expected KDisposition::Write at k=0 for {redu}, got {other:?}"),
+        },
+        other => panic!("expected Entries for insulated REDU {redu}, got {other:?}"),
+    }
+}
+
+/// Property 3 for cross-catalogue `APAR` (`CREF -> SPRE -> SCOM.PARA`) and
+/// `OPAR` (owner `SCTN -> SPRE -> SCOM.PARA`) through `StateDesignHost::with_catalogue`.
+#[test]
+fn related_apar_and_opar_resolve_through_mounted_catalogue_like_db_element() {
+    use e3d_io::record::catalogue_eval::{ParamArray, ParamEnv};
+    use e3d_io::record::descriptor::DescriptorValue;
+    use e3d_io::schema::SchemaPack;
+    use e3d_io::spatial::branch::catalogue::CatalogueSource;
+    use e3d_io::spatial::UndecodableAttr;
+
+    let ams5053 = common::sample_roots::ams000("ams5053_0001");
+    let ams7000 = common::sample_roots::ams000("ams7000_0001");
+    if common::missing(&[
+        &ams5053.to_string_lossy(),
+        &ams7000.to_string_lossy(),
+        ATTLIB,
+        common::CATVIR,
+    ]) {
+        return;
+    }
+
+    let schema = SchemaPack::open(common::SCHEMA_PACK).expect("schema pack opens");
+    let mut catalogue = CatalogueSource::new(&schema).expect("catalogue source opens");
+    catalogue.mount(&ams5053).expect("mount ams5053");
+    catalogue.mount(&ams7000).expect("mount ams7000");
+
+    // Known catalogue SPCO `/VMC1/CPR00959:RE,80,50` (`13245/855325` in ams5053)
+    // -> CATR `15192/349242` (`SCOM /AARE200LJ` in ams7000) with PARA[1]=80, PARA[2]=50.
+    let spre = RefNo::new(13_245, 855_325);
+    let scom = RefNo::new(15_192, 349_242);
+
+    let db_set = DbSet::with_attlib_file(ATTLIB).expect("attlib parses");
+    for path in [&ams5053, &ams7000] {
+        db_set
+            .add_db(DbFilePin {
+                file: path.clone(),
+                template: PathBuf::from(common::CATVIR),
+                db_type: Some("CATA".to_string()),
+                sesno: None,
+            })
+            .expect("open catalogue");
+    }
+    let db_set = Arc::new(db_set);
+    let expected_para: Vec<f64> = match db_set.element(scom).attribute("PARA").unwrap() {
+        Some(DescriptorValue::RealArray(v)) => v,
+        other => panic!("expected PARA RealArray on {scom}, got {other:?}"),
+    };
+    assert!(expected_para.len() >= 2);
+
+    struct PairState {
+        host_section: RefNo,
+        fixing: RefNo,
+        spre: RefNo,
+    }
+    impl SpatialState for PairState {
+        fn noun(&self, refno: RefNo) -> Option<u32> {
+            if refno == self.host_section {
+                Some(e3d_attlib::db1_hash("GENSEC"))
+            } else if refno == self.fixing {
+                Some(e3d_attlib::db1_hash("FIXING"))
+            } else {
+                None
+            }
+        }
+        fn owner(&self, refno: RefNo) -> Option<RefNo> {
+            (refno == self.fixing).then_some(self.host_section)
+        }
+        fn attr(&self, refno: RefNo, hash: u32) -> Result<Option<DescriptorValue>, UndecodableAttr> {
+            if refno == self.host_section && hash == e3d_attlib::db1_hash("SPRE") {
+                return Ok(Some(DescriptorValue::RefNo(self.spre)));
+            }
+            if refno == self.fixing && hash == e3d_attlib::db1_hash("CREF") {
+                return Ok(Some(DescriptorValue::RefNo(self.host_section)));
+            }
+            Ok(None)
+        }
+    }
+
+    let pair = PairState {
+        host_section: RefNo::new(24_383, 1),
+        fixing: RefNo::new(24_383, 2),
+        spre,
+    };
+    let env = DesignHostParamEnv::with_design_host(
+        Some(Box::new(
+            StateDesignHost::new(&pair, pair.fixing, None, None).with_catalogue(&catalogue),
+        )),
+        None,
+    );
+
+    for (slot, want) in expected_para.iter().take(4).enumerate() {
+        let idx = (slot + 1) as i32;
+        assert_eq!(
+            env.parameter(ParamArray::APar, idx).map(f64::to_bits),
+            Some(want.to_bits()),
+            "APAR[{idx}] mismatch"
+        );
+        assert_eq!(
+            env.parameter(ParamArray::OPar, idx).map(f64::to_bits),
+            Some(want.to_bits()),
+            "OPAR[{idx}] mismatch"
+        );
+    }
+}

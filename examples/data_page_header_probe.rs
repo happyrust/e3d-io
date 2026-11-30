@@ -122,9 +122,11 @@ fn main() {
         .collect();
     files.sort();
 
-    let mut total = Tally::default();
-    total.session_slots = vec![BTreeSet::new(); SESSION_WORDS];
-    total.element_w1_lo_min = u32::MAX;
+    let mut total = Tally {
+        session_slots: vec![BTreeSet::new(); SESSION_WORDS],
+        element_w1_lo_min: u32::MAX,
+        ..Tally::default()
+    };
     for path in &files {
         probe(path, &mut total);
     }
@@ -250,9 +252,9 @@ fn probe(path: &Path, total: &mut Tally) {
         }
         if w0 == PAGE_KIND_SESSION {
             total.session_pages += 1;
-            for slot in 0..SESSION_WORDS {
+            for (slot, set) in total.session_slots.iter_mut().enumerate().take(SESSION_WORDS) {
                 if let Some(value) = word(data, slot * 4) {
-                    total.session_slots[slot].insert(value);
+                    set.insert(value);
                 }
             }
         }

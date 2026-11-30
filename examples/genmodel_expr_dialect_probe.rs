@@ -262,7 +262,7 @@ fn scan(
                 refno.word0,
                 refno.word1,
                 attribute.name,
-                text.replace('\t', " ").replace('\n', " ")
+                text.replace(['\t', '\n'], " ")
             );
         }
     }

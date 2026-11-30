@@ -141,7 +141,8 @@ fn census_record_layout_by_format_word() {
     );
 
     // Any noun whose records do not all agree on one (layout, length) shape.
-    let mut split_nouns: Vec<(String, u32, &BTreeMap<(bool, i32), usize>)> = census
+    type SplitNoun<'a> = (String, u32, &'a BTreeMap<(bool, i32), usize>);
+    let mut split_nouns: Vec<SplitNoun<'_>> = census
         .iter()
         .filter(|(_, by_shape)| by_shape.len() > 1)
         .map(|(&hash, by_shape)| {

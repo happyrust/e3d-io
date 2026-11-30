@@ -677,7 +677,7 @@ impl ReadOnlyEngine {
         let mut visited: Vec<RefNo> = Vec::with_capacity(max_chain_depth as usize + 1);
 
         for hop in 0..=max_chain_depth {
-            if visited.iter().any(|r| *r == current) {
+            if visited.contains(&current) {
                 return Err(ResolveError::ChainCycle { at: current });
             }
             visited.push(current);
@@ -687,7 +687,7 @@ impl ReadOnlyEngine {
                 .map_err(ResolveError::Io)?
                 .ok_or(ResolveError::ElementNotFound(current))?;
             let parsed = ParsedElement::parse_as(&view.raw_bytes, self.text_format())
-                .map_err(|e| ResolveError::ParseFailed(format!("{e}")))?;
+                .map_err(|e| ResolveError::ParseFailed(e.to_string()))?;
 
             let value = match decode_attribute_by_hash(
                 &parsed,
@@ -744,7 +744,7 @@ impl ReadOnlyEngine {
             .map_err(ResolveError::Io)?
             .ok_or(ResolveError::ElementNotFound(refno))?;
         let parsed = ParsedElement::parse_as(&view.raw_bytes, self.text_format())
-            .map_err(|e| ResolveError::ParseFailed(format!("{e}")))?;
+            .map_err(|e| ResolveError::ParseFailed(e.to_string()))?;
 
         let mut attributes = Vec::new();
         let mut skipped = Vec::new();
@@ -875,7 +875,7 @@ impl ReadOnlyEngine {
             .map_err(ResolveError::Io)?
             .ok_or(ResolveError::ElementNotFound(refno))?;
         let parsed = ParsedElement::parse_as(&view.raw_bytes, self.text_format())
-            .map_err(|e| ResolveError::ParseFailed(format!("{e}")))?;
+            .map_err(|e| ResolveError::ParseFailed(e.to_string()))?;
         let noun_hash = parsed.noun_hash;
         let noun_name = e3d_attlib::db1_dehash(noun_hash);
 
@@ -1038,7 +1038,7 @@ impl ReadOnlyEngine {
             .map_err(ResolveError::Io)?
             .ok_or(ResolveError::ElementNotFound(refno))?;
         let parsed = ParsedElement::parse_as(&view.raw_bytes, self.text_format())
-            .map_err(|e| ResolveError::ParseFailed(format!("{e}")))?;
+            .map_err(|e| ResolveError::ParseFailed(e.to_string()))?;
         self.summarize_parsed_element_with_template(refno, &parsed, attlib, template)
     }
 
@@ -1054,7 +1054,7 @@ impl ReadOnlyEngine {
             .map_err(ResolveError::Io)?
             .ok_or(ResolveError::ElementNotFound(refno))?;
         let parsed = record::element::ParsedElement::parse_as(&view.raw_bytes, self.text_format())
-            .map_err(|e| ResolveError::ParseFailed(format!("{e}")))?;
+            .map_err(|e| ResolveError::ParseFailed(e.to_string()))?;
         let template = provider
             .template_for(parsed.noun_hash)
             .map_err(ResolveError::TemplateLoad)?

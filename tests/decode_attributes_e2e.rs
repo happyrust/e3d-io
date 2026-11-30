@@ -84,14 +84,13 @@ fn schema_driven_attribute_decode_first_element() {
         println!("    (no schema entries — likely heuristic miss in pre-rewrite parser)");
     } else {
         println!(
-            "    {:>3}  {:<8} {:<6} {:>4} {:<14} {:<26} {}",
+            "    {:>3}  {:<8} {:<6} {:>4} {:<14} {:<26} byte_offset_guess",
             "#",
             "hash",
             "len",
             "size",
             "type(code→label)",
             "system_lookup_name",
-            "byte_offset_guess"
         );
 
         let mut byte_off: usize = 24; // skip header

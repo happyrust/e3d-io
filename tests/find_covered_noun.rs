@@ -64,7 +64,7 @@ fn report_attlib_coverage_and_find_decodable_noun() {
             covered_nouns.push((*noun_hash, noun_name, covered, total));
         }
     }
-    covered_nouns.sort_by(|a, b| b.2.cmp(&a.2));
+    covered_nouns.sort_by_key(|a| std::cmp::Reverse(a.2));
 
     println!(
         "\n=== Nouns with ANY attr_def coverage ({}) — top 15 ===",

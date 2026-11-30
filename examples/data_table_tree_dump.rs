@@ -30,7 +30,8 @@ fn main() {
         .unwrap_or(30);
 
     // Live element facts: refno -> (noun_hash, owner, has_name).
-    let mut facts: BTreeMap<(u32, u32), (u32, (u32, u32), bool)> = BTreeMap::new();
+    type ElementFact = (u32, (u32, u32), bool);
+    let mut facts: BTreeMap<(u32, u32), ElementFact> = BTreeMap::new();
     let mut live_keys: BTreeSet<(u32, u32)> = BTreeSet::new();
     let mut owners_referenced: BTreeSet<(u32, u32)> = BTreeSet::new();
     {
@@ -267,7 +268,7 @@ fn decode_relaxed(page: &[u8]) -> Option<RelaxedNode> {
     }
     let stride = key_dwords + value_dwords;
     let used = usable - free_dwords;
-    if stride == 0 || used % stride != 0 {
+    if stride == 0 || !used.is_multiple_of(stride) {
         return None;
     }
     let count = used / stride;

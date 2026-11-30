@@ -746,7 +746,7 @@ fn parse_position(value: &str) -> Option<[f64; 3]> {
         return None;
     }
     let mut out = [0.0; 3];
-    for pair in tokens.chunks_exact(2) {
+    for pair in tokens.as_chunks::<2>().0 {
         let magnitude = parse_leading_number(pair[1])?;
         let (axis, sign) = match pair[0].to_ascii_uppercase().as_str() {
             "E" => (0, 1.0),
@@ -782,16 +782,14 @@ fn parse_direction(value: &str) -> Option<[f64; 3]> {
     if let [single] = tokens[..] {
         return compass_axis(single);
     }
-    let Some(start) = tokens.first() else {
-        return None;
-    };
+    let start = tokens.first()?;
     if tokens.len() < 3 || tokens.len() % 2 == 0 {
         return None;
     }
     // `W 5 S 0.0083 D` first turns five degrees from west towards south,
     // then tilts that horizontal direction 0.0083 degrees down.
     let mut direction = compass_axis(start)?;
-    for pair in tokens[1..].chunks_exact(2) {
+    for pair in tokens[1..].as_chunks::<2>().0 {
         let angle = parse_leading_number(pair[0])?.to_radians();
         let end = compass_axis(pair[1])?;
         let dot = direction.iter().zip(end).map(|(a, b)| a * b).sum::<f64>();

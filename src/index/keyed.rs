@@ -66,7 +66,7 @@ pub(crate) enum KeyedPageError {
 /// value dwords. Checks the header and the live region; key order is the
 /// caller's, since the tables differ on whether equal keys may follow.
 pub(crate) fn decode<const V: usize>(data: &[u8], name_hash: u32) -> Result<KeyedNode<V>, KeyedPageError> {
-    if data.len() % DWORD != 0 {
+    if !data.len().is_multiple_of(DWORD) {
         return Err(KeyedPageError::PageNotDwordAligned { len: data.len() });
     }
     if data.len() < HEADER_DWORDS * DWORD {
@@ -99,7 +99,7 @@ pub(crate) fn decode<const V: usize>(data: &[u8], name_hash: u32) -> Result<Keye
     }
     let stride_dwords = u64::from(key_dwords) + if level == 0 { V as u64 } else { u64::from(CHILD_DWORDS) };
     let used_dwords = usable_dwords as u64 - u64::from(free_dwords);
-    if used_dwords % stride_dwords != 0 {
+    if !used_dwords.is_multiple_of(stride_dwords) {
         return Err(KeyedPageError::FreeSpaceNotEntryAligned { used_dwords, stride_dwords });
     }
 

@@ -238,7 +238,7 @@ impl<'a> IndexDiff<'a> {
     /// Traverse both roots completely before returning any applyable result.
     pub fn finish(mut self) -> Result<CompletedIndexDiff, IndexTreeError> {
         let mut changes = Vec::new();
-        while let Some(change) = self.next() {
+        for change in self.by_ref() {
             changes.push(change?.candidate());
         }
         Ok(CompletedIndexDiff {
