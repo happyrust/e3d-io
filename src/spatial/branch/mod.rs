@@ -358,11 +358,14 @@ pub struct ConnectInputs {
     pub previous: PPoint,
     pub previous_pos_ok: bool,
     pub previous_ori_ok: bool,
-    pub previous_spec: Option<RefNo>,
     pub this: PPoint,
     pub this_pos_ok: bool,
     pub this_ori_ok: bool,
-    pub this_spec: Option<RefNo>,
+    /// `sub_108C7410(&v32) && sub_108C5EE0(&v32)` in `build/LIMPOK`
+    /// (`0x1025B49F` n = 51–57): true only for `HVAC` branches whose
+    /// `ATT_HDSHAP` is non-empty and whose adjacent duct shapes/dimensions
+    /// match; always false for piping and hanger branches.
+    pub hvac_duct_shapes_match: bool,
 }
 
 /// Everything a candidate for `spamap.branch.tube_condition` judges.

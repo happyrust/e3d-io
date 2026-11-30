@@ -1356,3 +1356,78 @@ fn related_apar_and_opar_resolve_through_mounted_catalogue_like_db_element() {
         );
     }
 }
+
+/// `build/LIMPOK` (`0x1025B49F` n = 49–60) + `sub_108C7410` / `sub_108D13F0`:
+/// on piping branches (outside `NOUN_HVAC`), `v13` is always 0, so a bore
+/// mismatch (`100 mm` ATTA leave vs `200 mm` BEND arrive) must reject the
+/// implied tube even when both members share the same `LSTU`.
+#[test]
+fn piping_atta_with_bore_mismatch_does_not_emit_tube_despite_same_lstu() {
+    use e3d_io::core_rules::RuleSet;
+    use e3d_io::schema::SchemaPack;
+    use e3d_io::spatial::aabb::ChainComposer;
+    use e3d_io::spatial::branch::catalogue::CatalogueSource;
+    use e3d_io::spatial::branch::codec::{BranchCodec, BranchElementOutcome, KDisposition};
+    use e3d_io::spatial::state::ReadState;
+    use e3d_io::spatial::WorldAabb;
+
+    const ACP7320: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7320_0001";
+    let design = common::sample_roots::ams000("ams7999_0001");
+    let ams5052 = common::sample_roots::ams000("ams5052_0001");
+    if common::missing(&[
+        &design.to_string_lossy(),
+        &ams5052.to_string_lossy(),
+        ACP7320,
+        ATTLIB,
+        DESVIR,
+    ]) {
+        return;
+    }
+
+    let schema = SchemaPack::open(common::SCHEMA_PACK).expect("schema pack opens");
+    let mut catalogue = CatalogueSource::new(&schema).expect("catalogue source opens");
+    for path in [ams5052.as_path(), Path::new(ACP7320)] {
+        catalogue.mount(path).expect("mount catalogue");
+    }
+
+    let state = ReadState::open(
+        &design,
+        e3d_io::session::SessionSelector::Latest,
+        attlib(),
+        TemplateProvider::open(DESVIR, Some(DESIGN_TEMPLATE_TYPE)).expect("desvir opens"),
+    )
+    .expect("read state opens");
+    let tmpl_cell = template_provider();
+
+    let rules = RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let codec = BranchCodec::new(rules, &catalogue, &composer).with_templates(&tmpl_cell);
+    let stub = WorldAabb::new([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]).unwrap();
+
+    for (bran, attas) in [
+        (
+            RefNo::new(24_383, 98_057),
+            [RefNo::new(24_383, 98_077), RefNo::new(24_383, 98_073)],
+        ),
+        (
+            RefNo::new(24_383, 98_095),
+            [RefNo::new(24_383, 98_122), RefNo::new(24_383, 98_118)],
+        ),
+    ] {
+        let encoded = codec
+            .encode_tree(&state, bran, &|_| Some(stub))
+            .expect("encode_tree succeeds");
+        for atta in attas {
+            match encoded.elements.get(&atta) {
+                Some(BranchElementOutcome::Entries { by_k, .. }) => {
+                    assert!(
+                        matches!(by_k.get(&1), Some(KDisposition::Remove) | None),
+                        "ATTA {atta} (bore 100 vs BEND bore 200) must not emit k=1 tube, got {:?}",
+                        by_k.get(&1)
+                    );
+                }
+                other => panic!("expected Entries for ATTA {atta}, got {other:?}"),
+            }
+        }
+    }
+}

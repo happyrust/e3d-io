@@ -807,8 +807,9 @@ pub fn atta_breaks_by_its_spkbrk(
 
 /// `build/LIMPOK` @ `0x1025B49F` (`docs/evidence/2026-11-04-spamap-branch-tube.md`,
 /// `spamap.branch.connect`): four position/orientation flags, bore match within
-/// 0.005 mm (or identical spec), non-degenerate segment, two direction sines
-/// below 0.001, two perpendicular offsets below 1.0 mm, and facing directions.
+/// 0.005 mm (or `HVAC` duct shape/dimension match via `sub_108C7410` +
+/// `sub_108C5EE0`), non-degenerate segment, two direction sines below 0.001,
+/// two perpendicular offsets below 1.0 mm, and facing directions.
 pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> Option<bool> {
     if !(inputs.this_pos_ok
         && inputs.previous_pos_ok
@@ -818,8 +819,7 @@ pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> 
         return Some(false);
     }
     let bore_ok = (inputs.this.bore_mm - inputs.previous.bore_mm).abs() < 0.005;
-    let spec_ok = inputs.this_spec.is_some() && inputs.this_spec == inputs.previous_spec;
-    if !(bore_ok || spec_ok) {
+    if !(bore_ok || inputs.hvac_duct_shapes_match) {
         return Some(false);
     }
     let previous = &inputs.previous;
@@ -1469,5 +1469,34 @@ mod tests {
             coverage_with_branches(OWNER, &tree, &confirmed_branch).unwrap(),
             Some(false)
         );
+    }
+
+    #[test]
+    fn limpok_rejects_bore_mismatch_unless_hvac_duct_shapes_match() {
+        use super::super::branch::{ConnectInputs, PPoint};
+
+        let make = |hvac_duct_shapes_match: bool| ConnectInputs {
+            previous: PPoint {
+                number: 1,
+                catalogue: RefNo::new(1, 1),
+                position_mm: [1000.0, 0.0, 0.0],
+                direction: [-1.0, 0.0, 0.0],
+                bore_mm: 200.0,
+            },
+            previous_pos_ok: true,
+            previous_ori_ok: true,
+            this: PPoint {
+                number: 2,
+                catalogue: RefNo::new(1, 2),
+                position_mm: [0.0, 0.0, 0.0],
+                direction: [1.0, 0.0, 0.0],
+                bore_mm: 100.0,
+            },
+            this_pos_ok: true,
+            this_ori_ok: true,
+            hvac_duct_shapes_match,
+        };
+        assert_eq!(connects_by_limpoks_quantities(&make(false)), Some(false));
+        assert_eq!(connects_by_limpoks_quantities(&make(true)), Some(true));
     }
 }

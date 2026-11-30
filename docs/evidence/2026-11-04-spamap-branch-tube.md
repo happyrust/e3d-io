@@ -139,6 +139,24 @@
 - `0x10665960`（`PDMS_TubiElement::isOrthogonal`）：`PASS xrefs 0x10665960 helper=17 sql=17 (complete)`
 - `0x10681A80`（`PDMS_HVACTubiElement::isOrthogonal`）：`PASS xrefs 0x10681A80 helper=9 sql=9 (complete)`
 
+### 本轮（2026-11-30，`spamap.branch.connect` 量一 `sub_108C7410` 的 `NOUN_HVAC` 前置核实）
+
+在 `ams7999_0001` 挂齐全部 8 本目录库后，4 只管道 `ATTA`（`24383/98077`、`24383/98073`、`24383/98122`、`24383/98118`；`SPKBRK = true`、通径 100 mm、相邻 `BEND` 通径 200 mm、但共享同一 `LSTU = 13244/109240`）盘上均不写 `k = 1`。补读 `sub_108C7410` 内部调用的 `sub_108D13F0` 与空串比较 `sub_10434CC0` / `byte_10AF2AD0`，核实 `v13` 仅在元素位于 `NOUN_HVAC` 下且属主 `BRAN` 的 `ATT_HDSHAP` 非空时才可能置位；非 `HVAC` 分支（管道与支吊架）恒为 0，不存在「同 `LSTU` 放行通径失配」路径。
+
+| 项 | 值 |
+|---|---|
+| Core3D_IDB | `D:\ida_scratch\plant3\Core3D.dll.i64` |
+| Core3D_IDB SHA-256（首条调用前） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| IDA 版本 | 9.2 |
+| HEAD（本轮首末均为此值） | `99cff4ec104749c20b1a4139ff6db454e049d793` |
+| Core3D_IDB SHA-256（末条调用后） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+
+首末哈希相同，本轮有效。沿用 bridge 上已打开的 Core3D_IDB 实例，未另起实例。本轮新引用子例程的函数范围（`end_ea` 不含）与 `check_xrefs.ps1` 结果（Core3D_IDB）：
+
+- `sub_108D13F0` @ `0x108D13F0`（`0x108D13F0`–`0x108D14B0`，`NOUN_HVAC` 属主链判定）：`PASS xrefs 0x108D13F0 helper=2 sql=2 (complete)`
+- `sub_10434CC0` @ `0x10434CC0`（`0x10434CC0`–`0x10434D2F`，字符串相等比较）：`PASS xrefs 0x10434CC0 helper=1266 sql=1266 (complete)`
+- 常数读：`0x10AF2AD0` 首字节 = `0`（空串 `""`）。
+
 ## 结论
 
 `spamap.branch.tube_box` 已由 2.9 读完、`spamap.branch.connect` 已由 2.10 读完（下，均源码一级）。每节取证后按模板填 Corpus 核对（6.7 用候选跑出后回填）。
@@ -223,8 +241,8 @@
 **量一　名义通径 / 规格一致（内部为「或」，LIMPOK n = 49–60）**：
 
 - `CNOMBO(a4, &c1, &k)`、`CNOMBO(a9, &c2, &k)` 把两端通径换算为名义通径 `c1`、`c2`（`k` = `0x10B260CC` 处常数 531805，CNOMBO 的换算选择子）。比较 `fabs(c1 − c2) < 0.005`：运算符 `<`，阈值 0.005（`0x10B260A8` = `0x3F747AE147AE147B`；`andpd` fabs 掩码 `0x10B25F60` 低 qword = `0x7FFFFFFFFFFFFFFF`），单位为名义通径（mm）。
-- 或 `v13`：`v13 = (sub_108C7410 & 1) ∧ (sub_108C5EE0 & 1)`（n = 49–57）。先 `DGETI(TYPE 642215)`（`0x10B260C4`）、`DGETF(REF 535968)`（`0x10B260C8`）取当前库游标元素引用，`sub_108C7410` 比较 `ATT_HDSHAP` 头形状串、`sub_108C5EE0` 比较端形状串与端尺寸（`ATT_LEASHA` / `ATT_ARRSHA` / `ATT_TDSHAP` 及 `ATT_LEAWID` / `ATT_LEAHEI` 等）；两谓词皆真即两端规格 / 形状 / 尺寸相同。
-- 本量即「名义通径差 < 0.005 mm **或** 两端规格相同」；二者居一才继续，否则 `*a12 = 0`。
+- 或 `v13`：`v13 = (sub_108C7410 & 1) ∧ (sub_108C5EE0 & 1)`（n = 49–57）。先 `DGETI(TYPE 642215)`（`0x10B260C4`）、`DGETF(REF 535968)`（`0x10B260C8`）取当前库游标元素引用。`sub_108C7410` 先置 `v1 = 1`，仅在 `sub_108D13F0` @ `0x108D13F0` 判当前元素为 `NOUN_HVAC` 或存在 `NOUN_HVAC` 祖先时才继续取自身或属主 `BRAN` 的 `ATT_HDSHAP` 并以 `sub_10434CC0` @ `0x10434CC0` 与 `0x10AF2AD0`（空串 `""`）判等，末行返回 `v1 - 1`；故非 `HVAC` 元素（全部管道 `PIPE`/`BRAN` 与支吊架 `HANG`/`LUG`/`SUPC`/`TRUNNI`）或 `ATT_HDSHAP` 为空时 `sub_108C7410` 恒返回 `0`，`v13` 恒为 `0`。仅在 `HVAC` 风管分支 `ATT_HDSHAP` 非空时才调用 `sub_108C5EE0` 比较端形状串与端尺寸（`ATT_LEASHA` / `ATT_ARRSHA` / `ATT_TDSHAP` 及端宽/端高）。因此管道/支吊架分支不存在以 `LSTU` 规格引用相同绕过通径差检查的分支。
+- 本量即「名义通径差 < 0.005 mm **或**（处于 `NOUN_HVAC` 下且 `ATT_HDSHAP` 非空且相邻风管截面形状/尺寸一致）」；二者居一才继续，否则 `*a12 = 0`。
 
 **量二　段方向可归一（LIMPOK n = 62–65）**：`VDIFF(&seg, a7, a2)` 得段向量 `seg = pos_prev − pos_cur`，`VCOPY` + `VNORM` 归一为单位向量 `u`；`VNORM` 退化状态须为 0（`if (!v18)`，指令 @ `0x1025B684`）才继续——两端点不重合、段非零长。无数值阈值。
 
@@ -446,6 +464,19 @@ powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x10665960 --target-idb D:
 powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x10681A80 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
 powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
 powershell -NoProfile -File tools/ida/ib.ps1 env
+```
+
+### 本轮（2026-11-30，`sub_108D13F0` / `sub_10434CC0` 核实）命令
+
+```powershell
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x108D13F0
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x10434CC0 1 40
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT name, printf('0x%X', start_ea) AS ea, printf('0x%X', end_ea) AS end_ea FROM funcs WHERE start_ea IN (0x108D13F0, 0x10434CC0) ORDER BY start_ea"
+powershell -NoProfile -File tools/ida/sql.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 "SELECT printf('0x%X', 0x10AF2AD0) AS ea, read_u8(0x10AF2AD0) AS byte0"
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x108D13F0 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x10434CC0 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
 ```
 
 ### 一次性机械核对（VAL-EVID-002，地址 ⊆ xref 记录，`evidence-scrutiny-fixes-round1`，仅比结论节）

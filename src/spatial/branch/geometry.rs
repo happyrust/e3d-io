@@ -1003,7 +1003,7 @@ impl<'r> BranchGeometry<'r> {
         let mut prev_pos_ok = ltai;
         let mut prev_ori_ok = ltai && tail_has_dir;
         let mut prev_valid = true;
-        let mut prev_spec: Option<RefNo> = None;
+        let hvac_duct_bypass = Self::hvac_has_duct_shape(state, owner);
 
         let mut out = Vec::with_capacity(order.len());
         for &(element, kind) in order {
@@ -1015,24 +1015,24 @@ impl<'r> BranchGeometry<'r> {
                     branch_attrs.member_spec,
                     POSF_HASH,
                     ORIF_HASH,
+                    hvac_duct_bypass,
                     &mut walk,
                     &mut prev_point,
                     &mut prev_pos_ok,
                     &mut prev_ori_ok,
                     &mut prev_valid,
-                    &mut prev_spec,
                 ),
                 EntryKind::Head => self.step_head(
                     state,
                     owner,
                     &owner_frame,
                     branch_attrs.head_spec,
+                    hvac_duct_bypass,
                     &mut walk,
                     &prev_point,
                     prev_pos_ok,
                     prev_ori_ok,
                     prev_valid,
-                    prev_spec,
                 ),
                 EntryKind::Member => unreachable!("walk_order yields Tube and Head only"),
             };
@@ -1045,6 +1045,35 @@ impl<'r> BranchGeometry<'r> {
         Ok(out)
     }
 
+    /// `sub_108C7410` + `sub_108D13F0` @ `0x108D13F0` (`Core3D.dll`): true
+    /// only when `owner` is inside an `HVAC` hierarchy AND has a non-empty
+    /// `HDSHAP`. Non-`HVAC` (piping / hanger) branches always return `false`.
+    fn hvac_has_duct_shape(state: &dyn SpatialState, owner: RefNo) -> bool {
+        let hvac = db1_hash("HVAC");
+        let mut cur = Some(owner);
+        let mut under_hvac = false;
+        for _ in 0..64 {
+            let Some(r) = cur else {
+                break;
+            };
+            if state.noun(r) == Some(hvac) {
+                under_hvac = true;
+                break;
+            }
+            cur = state.owner(r);
+        }
+        if !under_hvac {
+            return false;
+        }
+        matches!(
+            state.attr(owner, db1_hash("HDSHAP")),
+            Ok(Some(DescriptorValue::Text(s))) if !s.is_empty()
+        ) || matches!(
+            state.attr(owner, db1_hash("HDSHAP")),
+            Ok(Some(DescriptorValue::Word { raw, .. })) if raw != 0
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn step_member(
         &self,
@@ -1053,12 +1082,12 @@ impl<'r> BranchGeometry<'r> {
         spec_attr: &'static str,
         posf_hash: u32,
         orif_hash: u32,
+        hvac_duct_bypass: bool,
         walk: &mut Walk,
         prev_point: &mut PPoint,
         prev_pos_ok: &mut bool,
         prev_ori_ok: &mut bool,
         prev_valid: &mut bool,
-        prev_spec: &mut Option<RefNo>,
     ) -> Result<TubeSegment, BranchGeometryError> {
         let member_noun = state.noun(member).unwrap_or(0);
         let tube_component = if member_noun == db1_hash("ATTA") {
@@ -1146,7 +1175,6 @@ impl<'r> BranchGeometry<'r> {
                             *prev_valid = true;
                             *prev_pos_ok = cur_pos_ok;
                             *prev_ori_ok = cur_ori_ok;
-                            *prev_spec = Self::optional_ref_attr(state, member, spec_attr)?;
                         } else {
                             *prev_valid = false;
                         }
@@ -1167,7 +1195,6 @@ impl<'r> BranchGeometry<'r> {
         let prev_pos_snapshot = *prev_pos_ok;
         let prev_ori_snapshot = *prev_ori_ok;
         let prev_valid_snapshot = *prev_valid;
-        let prev_spec_snapshot = *prev_spec;
 
         if let Some(arri) = arri_opt {
             *prev_point = arri;
@@ -1177,7 +1204,6 @@ impl<'r> BranchGeometry<'r> {
         }
         *prev_pos_ok = cur_pos_ok;
         *prev_ori_ok = cur_ori_ok;
-        *prev_spec = member_spec_ref;
 
         let mut ends_mm = None;
         let mut connected = false;
@@ -1202,11 +1228,10 @@ impl<'r> BranchGeometry<'r> {
                     previous: prev_pt_snapshot,
                     previous_pos_ok: prev_pos_snapshot,
                     previous_ori_ok: prev_ori_snapshot,
-                    previous_spec: prev_spec_snapshot,
                     this: leav,
                     this_pos_ok: cur_pos_ok,
                     this_ori_ok: cur_ori_ok,
-                    this_spec: member_spec_ref,
+                    hvac_duct_shapes_match: hvac_duct_bypass,
                 };
                 let Some(is_conn) = connect_fn(&conn_in) else {
                     walk.need(RuleId::SpamapBranchConnect);
@@ -1252,12 +1277,12 @@ impl<'r> BranchGeometry<'r> {
         owner: RefNo,
         owner_frame: &WorldFrame,
         head_spec_attr: &'static str,
+        hvac_duct_bypass: bool,
         walk: &mut Walk,
         prev_point: &PPoint,
         prev_pos_ok: bool,
         prev_ori_ok: bool,
         prev_valid: bool,
-        prev_spec: Option<RefNo>,
     ) -> Result<TubeSegment, BranchGeometryError> {
         let Some(cond_fn) = walk.take(
             RuleId::SpamapBranchTubeCondition,
@@ -1318,11 +1343,10 @@ impl<'r> BranchGeometry<'r> {
             previous: *prev_point,
             previous_pos_ok: prev_pos_ok,
             previous_ori_ok: prev_ori_ok,
-            previous_spec: prev_spec,
             this: head_point,
             this_pos_ok: lhea,
             this_ori_ok: lhea && head_has_dir,
-            this_spec: head_spec_ref,
+            hvac_duct_shapes_match: hvac_duct_bypass,
         };
         let Some(connected) = connect_fn(&conn_in) else {
             walk.need(RuleId::SpamapBranchConnect);
