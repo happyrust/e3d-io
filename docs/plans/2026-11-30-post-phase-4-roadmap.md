@@ -36,13 +36,10 @@
 2. **`PTMI` 混合点方向修复**：排查不可达诊断时发现 `BranchGeometry::local_point_pose` 将 `PTMI` 归入了 `PTCA` 的 `PTCD` 方向分支，而 `catvir.dat` 中 `PTMI` 模板声明的是笛卡尔坐标 `PX/PY/PZ` 加轴向规格 `PAXI`。修复后 `ams7999_0001` 的全部 `PTMI` 三通点（如 `24383/73933`）与 `ams8000_0001` 的 `STRT`（`24384/24939` 全部 7 个 P 点）均正常解出单位方向。
 3. **剩余范围边界**：`ams7999_0001` 中引用 `dbno = 7600` 的 `HELE`（73）、`PCLA`（77）、`HROD`（14）、`SCLA`（4）因本机 AMS 项目不含 `dbno 7600` 库文件而保持诚实 `CatalogueUnreachable(NotMounted)`；支架 `SSREFE` 上溯属主读 `COMPRE` 分支留待有真实样本库时按需扩展。
 
-### 轨道 D：成员 `k = 0` 目录几何集包围盒自算（D1 备选 A，对应 Issue #3）
+### 轨道 D：成员 `k = 0` 目录几何集包围盒自算（D1 备选 A，对应 Issue #3）— 已完成
 
-1. **触发场景**：当上游调用方要求在未运行外部网格/包围盒求解器的情况下直接写入目录管件（覆盖 Corpus 中 99.62%、共 7049 个常规 `Branch_Member`）时启动。
-2. **最小工作单元**：
-   - 按 `member.md` 定位的 `Core3D.dll` `MBXCOM`（`0x102FD2BC`）-> `MBXCAT`（`0x1036CC5C`）与 `MBXGML` 反编译各 `GMSE` 原语及 `BEND` 圆弧的包围盒算式，先通过 `tools/ida/check_evidence.ps1`；
-   - 经 `src/core_rules.rs` 与 `BUILT_IN_MEMBER_CASES` 接入（保持 `Transaction::set_aabb` 显式给框优先）；
-   - 以四库 Corpus 最新会话 7049 个与会话 640 2306 个原 `member_given` 成员全部转入 `member_built_in` 且 11 字 `0` 反例作为唯一完成判据。
+1. **取证与实现**：完整读穿 `Core3D.dll` `dbboxlib/MBXCAT`（`0x1036CC5C`，两趟 `OBST` 遍历）→ `dbboxlib/MBXCPR`（`0x10370AF4`）→ `pplib/Q*` / `dbboxlib/MBXSXT` / `MBXVER` / `QPPOS` / `QPDIR` / `DPARAM` 与 Core.dll `MBXADD` / `MBXPOI` / `MBXDSH` / `MBXSPH` / `MBXTOR` / `MBXSEC` / `MBXPYR` / `MBXSNO` / `MBXBOX` / `ORIMAT` / `ORTHOG` / `MTPOSE`，落于 `src/spatial/branch/cat_box.rs` 并接入 `BUILT_IN_MEMBER_CASES`（`mbxcat_catalogue_geometry`，保持 `Transaction::set_aabb` 显式给框优先，不改 `Transaction` 公开签名）。同步修正 `rules::sincos` 与 `axis_spec` 在 x64 Windows UCRT 下 `sin(±45°)` 1 ULP 偏差。
+2. **全量对拍与真实 E3D 3.1 TTY 验收**：`e3d-descriptor spamap-check --rules confirmed` 逐 11 字核对全部达成 `0` 反例、`member_given = 0`：4 目录 Corpus 最新会话 `member_built_in` **7 076 / 7 076**（会话 640 **2 309 / 2 309**），全 8 目录挂载 `ams8000` **2 635 / 2 635**、`ams7999` **11 488 / 11 489**（唯一 1 条 waiting 为 `HELE 24383/72901` `DESP[3]` 缺失）。`tools/e3d/write_gate_ops/q16_{control,branch,pos,delete}.json` 移除人工 `aabb` 后，真实 AVEVA E3D 3.1 TTY `write_gate.ps1`（`Q0`–`Q16e` 全部 PASS，含 `Q16e` E3D `SAVEWORK` 后 `member_built_in 2/2` 11 字完全一致）与 `q16_selfcheck.ps1`（`96/96`）均一次通过。Corpus 中无 `GMRE` 的 `BEND` 为 `0` 例，保留 `BEND` `MBXGML` 路径诚实要求调用方给框。
 
 ## 3. pstack 工程纪律在本仓的落点
 
