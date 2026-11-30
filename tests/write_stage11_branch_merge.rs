@@ -288,46 +288,110 @@ fn given_member_box_is_invalidated_when_committed_session_moves_ancestor() {
         return;
     }
     let seeded = shared_seeded_merge();
-    let temp = tempfile::tempdir().unwrap();
-    let db_path = temp.path().join("ams251142_0001");
-    fs::write(&db_path, &seeded.base_bytes).unwrap();
 
-    // Writer B opens at base and supplies a caller box on `m_b1`.
-    let mut tb = provider();
-    let mut tx_b = Transaction::open(&db_path, &mut tb)
-        .unwrap()
-        .with_spatial(SpatialPolicy::Require);
-    mount_two(&mut tx_b);
-    tx_b.set(seeded.bran_b, "TPOS", "1000 0 2500").unwrap();
-    tx_b.set_aabb(seeded.m_b1, [980.0, -20.0, 580.0, 1020.0, 20.0, 620.0])
-        .unwrap();
-
-    // Meanwhile Writer A moves ancestor `zone`'s `POS`, invalidating B's world-frame `set_aabb`!
+    // Case A (`GMRE`-backed `FTUB` under `MBXCAT`): Writer A moving ancestor
+    // `zone` invalidates Writer B's stale `set_aabb`, so `plan.rs` drops it
+    // and `MBXCAT` recomputes the fresh world-frame box automatically.
     {
-        let mut ta = provider();
-        let mut tx_a = Transaction::open(&db_path, &mut ta)
-            .unwrap()
-            .with_spatial(SpatialPolicy::Off);
-        tx_a.set(seeded.zone, "POS", "500 0 0").unwrap();
-        tx_a.commit(&request()).expect("writer A moves ancestor zone");
-    }
-    let after_a = fs::read(&db_path).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("ams251142_0001");
+        fs::write(&db_path, &seeded.base_bytes).unwrap();
 
-    let err = tx_b
-        .commit(&request())
-        .expect_err("invalidated caller box on catalogue member must refuse under Require");
-    match err {
-        TransactionError::Spatial(SpatialError::MissingAabb(missing)) => {
-            let item = missing
-                .iter()
-                .find(|m| m.refno == seeded.m_b1)
-                .expect("m_b1 listed in missing");
-            assert_eq!(
-                item.reasons,
-                vec![MissingReason::Invalidated, MissingReason::MemberBoxNeeded]
-            );
+        let mut tb = provider();
+        let mut tx_b = Transaction::open(&db_path, &mut tb)
+            .unwrap()
+            .with_spatial(SpatialPolicy::Require);
+        mount_two(&mut tx_b);
+        tx_b.set(seeded.bran_b, "TPOS", "1000 0 2500").unwrap();
+        tx_b.set_aabb(seeded.m_b1, [980.0, -20.0, 580.0, 1020.0, 20.0, 620.0])
+            .unwrap();
+
+        {
+            let mut ta = provider();
+            let mut tx_a = Transaction::open(&db_path, &mut ta)
+                .unwrap()
+                .with_spatial(SpatialPolicy::Off);
+            tx_a.set(seeded.zone, "POS", "500 0 0").unwrap();
+            tx_a.commit(&request()).expect("writer A moves ancestor zone");
         }
-        other => panic!("expected MissingAabb with Invalidated, got {other:?}"),
+
+        let committed = tx_b
+            .commit_reporting(&request())
+            .expect("GMRE-backed member falls back to fresh MBXCAT box after caller box invalidation");
+        let elem = committed
+            .spatial
+            .elements
+            .get(&seeded.m_b1)
+            .expect("m_b1 recorded");
+        assert_eq!(elem.aabb, e3d_io::spatial::AabbSource::BuiltIn);
+        let k0 = entries(&db_path, seeded.m_b1)
+            .into_iter()
+            .find(|e| e.k() == 0)
+            .expect("m_b1 k=0 written");
+        // Moved `zone` shifted `m_b1` from X=1000 to X=1500, so stale X=980..1020 was NOT written.
+        assert!((k0.aabb_words()[0] as i32) >= 14_000, "expected shifted X >= 1400mm, got {:?}", k0.aabb_words());
     }
-    assert_eq!(fs::read(&db_path).unwrap(), after_a);
+
+    // Case B (`GMRE`-less `BEND` on `MBXGML` path): no built-in box exists, so
+    // invalidating Writer B's caller box refuses with `[Invalidated, MemberBoxNeeded]`.
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("ams251142_0001");
+        fs::write(&db_path, &seeded.base_bytes).unwrap();
+
+        // Seed a `GMRE`-less `BEND` under `bran_b` first.
+        let bend = {
+            let mut ts = provider();
+            let mut tx_s = Transaction::open(&db_path, &mut ts)
+                .unwrap()
+                .with_spatial(SpatialPolicy::Require);
+            mount_two(&mut tx_s);
+            let b = tx_s
+                .insert(seeded.bran_b, db1_hash("BEND"), None, |_, _| Ok(()))
+                .unwrap();
+            tx_s.set(b, "POS", "1000 0 800").unwrap();
+            tx_s.set(b, "SPRE", "=13244/109762").unwrap();
+            tx_s.set_aabb(b, [980.0, -20.0, 780.0, 1020.0, 20.0, 820.0])
+                .unwrap();
+            tx_s.commit(&request()).expect("seed GMRE-less BEND");
+            b
+        };
+
+        let mut tb = provider();
+        let mut tx_b = Transaction::open(&db_path, &mut tb)
+            .unwrap()
+            .with_spatial(SpatialPolicy::Require);
+        mount_two(&mut tx_b);
+        tx_b.set(seeded.bran_b, "TPOS", "1000 0 2600").unwrap();
+        tx_b.set_aabb(bend, [980.0, -20.0, 780.0, 1020.0, 20.0, 820.0])
+            .unwrap();
+
+        {
+            let mut ta = provider();
+            let mut tx_a = Transaction::open(&db_path, &mut ta)
+                .unwrap()
+                .with_spatial(SpatialPolicy::Off);
+            tx_a.set(seeded.zone, "POS", "500 0 0").unwrap();
+            tx_a.commit(&request()).expect("writer A moves ancestor zone");
+        }
+        let after_a = fs::read(&db_path).unwrap();
+
+        let err = tx_b
+            .commit(&request())
+            .expect_err("invalidated caller box on GMRE-less BEND must refuse under Require");
+        match err {
+            TransactionError::Spatial(SpatialError::MissingAabb(missing)) => {
+                let item = missing
+                    .iter()
+                    .find(|m| m.refno == bend)
+                    .expect("bend listed in missing");
+                assert_eq!(
+                    item.reasons,
+                    vec![MissingReason::Invalidated, MissingReason::MemberBoxNeeded]
+                );
+            }
+            other => panic!("expected MissingAabb with Invalidated, got {other:?}"),
+        }
+        assert_eq!(fs::read(&db_path).unwrap(), after_a);
+    }
 }

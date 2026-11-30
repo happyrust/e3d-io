@@ -10,6 +10,7 @@
 //! from [`super::SpatialState`], or the write side would read the previous
 //! session instead of the batch's end state.
 
+pub(crate) mod cat_box;
 pub mod catalogue;
 pub mod check;
 pub mod codec;
@@ -289,6 +290,9 @@ pub struct MemberInputs<'s> {
     /// Whether `MBXCOM` produced a valid catalogue / GML box (`*a12 != 0`).
     /// `MBXPOI` runs only when this is `false`.
     pub has_catalogue_box: bool,
+    /// World AABB in millimetres computed by `dbboxlib/MBXCAT` (`0x1036CC5C`)
+    /// over `SCOM -> GMRE -> GMSE`, when available.
+    pub catalogue_box_mm: Option<[f64; 6]>,
 }
 
 impl std::fmt::Debug for MemberInputs<'_> {
@@ -298,6 +302,7 @@ impl std::fmt::Debug for MemberInputs<'_> {
             .field("noun", &self.noun)
             .field("origin_mm", &self.origin_mm)
             .field("has_catalogue_box", &self.has_catalogue_box)
+            .field("catalogue_box_mm", &self.catalogue_box_mm)
             .finish_non_exhaustive()
     }
 }

@@ -32,13 +32,21 @@ use crate::spatial::WorldAabb;
 /// The built-in cases: member k = 0 boxes e3d-io works out itself, each with
 /// the rule it rests on and the Evidence_Doc section that states it.
 ///
-/// Under D1's default, `MBXPOI` (world-origin point box when no catalogue / GML
-/// geometry box applies) is the single closed-form member case (`tasks.md` 7.5).
-pub const BUILT_IN_MEMBER_CASES: &[MemberCase] = &[MemberCase {
-    name: "mbxpoi_point_box",
-    rule: RuleId::SpamapBranchMemberBox,
-    evidence: "docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.member_box",
-}];
+/// Covers `dbboxlib/MBXCAT` (`0x1036CC5C`, `SCOM -> GMRE -> GMSE` catalogue
+/// geometry sets) and `boxlib/MBXPOI` (`0x55FB7B4`, world-origin point box
+/// when no catalogue / GML box applies).
+pub const BUILT_IN_MEMBER_CASES: &[MemberCase] = &[
+    MemberCase {
+        name: "mbxcat_catalogue_geometry",
+        rule: RuleId::SpamapBranchMemberBox,
+        evidence: "docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.member_box",
+    },
+    MemberCase {
+        name: "mbxpoi_point_box",
+        rule: RuleId::SpamapBranchMemberBox,
+        evidence: "docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.member_box",
+    },
+];
 
 /// One member case e3d-io works out itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,6 +206,7 @@ mod tests {
             state,
             origin_mm,
             has_catalogue_box: false,
+            catalogue_box_mm: None,
         }
     }
 
@@ -261,8 +270,31 @@ mod tests {
 
     #[test]
     fn the_built_in_list_is_the_single_place_d1_names() {
-        assert_eq!(BUILT_IN_MEMBER_CASES.len(), 1);
-        assert_eq!(BUILT_IN_MEMBER_CASES[0].name, "mbxpoi_point_box");
+        assert_eq!(BUILT_IN_MEMBER_CASES.len(), 2);
+        assert_eq!(BUILT_IN_MEMBER_CASES[0].name, "mbxcat_catalogue_geometry");
         assert_eq!(BUILT_IN_MEMBER_CASES[0].rule, RuleId::SpamapBranchMemberBox);
+        assert_eq!(BUILT_IN_MEMBER_CASES[1].name, "mbxpoi_point_box");
+        assert_eq!(BUILT_IN_MEMBER_CASES[1].rule, RuleId::SpamapBranchMemberBox);
+    }
+
+    #[test]
+    fn mbxcat_box_answers_built_in_while_caller_given_still_wins() {
+        let (state, refno) = member("ELBO");
+        let cat_mm = [-50.0, -50.0, -50.0, 50.0, 50.0, 50.0];
+        let mut inp = inputs(&state, refno, Some([0.0, 0.0, 0.0]));
+        inp.has_catalogue_box = true;
+        inp.catalogue_box_mm = Some(cat_mm);
+        assert_eq!(
+            member_box(RuleSet::confirmed(), &inp, None),
+            MemberBox::BuiltIn(
+                WorldAabb::from_mm(cat_mm).unwrap(),
+                "mbxcat_catalogue_geometry",
+            )
+        );
+        let given = a_box();
+        assert_eq!(
+            member_box(RuleSet::confirmed(), &inp, Some(&given)),
+            MemberBox::Given(given)
+        );
     }
 }

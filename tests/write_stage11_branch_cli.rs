@@ -484,8 +484,9 @@ fn refusal_reasons_list_refnos_in_chinese_and_unmounted_non_branch_batch_has_emp
     );
     assert_eq!(sha256_file(&db_path), before_refuse_hash);
 
-    // 3. Branch batch WITH `--catalogue`, missing caller box (`"成员框须调用方给出"`)
-    //    and unmounted `SPRE` (`"目录不可达: SPRE = 15512/100"`) -> both listed!
+    // 3. Branch batch WITH `--catalogue`, missing caller box on a `GMRE`-less
+    //    `BEND` (`"成员框须调用方给出"`, `MBXGML` path) and unmounted `SPRE`
+    //    (`"目录不可达: SPRE = 15512/100"`) -> both listed!
     let cat0 = Path::new(AMS_DIR).join(CATALOGUE_DBS[0]);
     let ops_two_faults = json!([
         {"op": "insert", "id": "p", "owner": seeded.zone.to_string(), "noun": "PIPE"},
@@ -500,8 +501,8 @@ fn refusal_reasons_list_refnos_in_chinese_and_unmounted_non_branch_batch_has_emp
         {
             "op": "insert",
             "owner": "@b",
-            "noun": "FTUB",
-            "attrs": { "SPRE": format!("={}", seeded.spre) }
+            "noun": "BEND",
+            "attrs": { "SPRE": "=13244/109762" }
         }
     ]);
     let (code, rep_faults, _, stderr) = run_cli(
@@ -515,4 +516,27 @@ fn refusal_reasons_list_refnos_in_chinese_and_unmounted_non_branch_batch_has_emp
     assert!(err_msg.contains("目录不可达: SPRE = 15512/100"), "{err_msg}");
     assert!(stderr.contains("成员框须调用方给出"), "{stderr}");
     assert_eq!(sha256_file(&db_path), before_refuse_hash);
+
+    // 4. With `MBXCAT` built-in (Issue #3 / D1 Option A), inserting a `GMRE`-backed
+    //    `FTUB` WITHOUT `aabb` succeeds automatically under `--spatial require`.
+    let ops_mbxcat = json!([
+        {"op": "insert", "id": "p", "owner": seeded.zone.to_string(), "noun": "PIPE"},
+        {"op": "insert", "id": "b", "owner": "@p", "noun": "BRAN"},
+        {
+            "op": "insert",
+            "owner": "@b",
+            "noun": "FTUB",
+            "attrs": { "SPRE": format!("={}", seeded.spre) }
+        }
+    ]);
+    let (code_ok, rep_ok, _, stderr_ok) = run_cli(
+        &db_path,
+        &ops_mbxcat,
+        &["--catalogue".into(), cat0.to_string_lossy().into_owned()],
+    );
+    assert_eq!(code_ok, 0, "stderr={stderr_ok}");
+    assert!(
+        rep_ok["branch_entries"].as_array().is_some_and(|a| !a.is_empty()),
+        "MBXCAT must write k=0 entry automatically: {rep_ok}"
+    );
 }

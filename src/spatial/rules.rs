@@ -283,7 +283,21 @@ pub fn sincos(degrees: f64) -> (f64, f64) {
         (0.0, -1.0)
     } else {
         let radians = degrees / 57.29577951308232;
-        (radians.sin(), radians.cos())
+        (core3d_sin(radians), radians.cos())
+    }
+}
+
+/// Correctly-rounded `sin(radians)` at `±45°` (`0x3fe921fb54442d18`): 64-bit
+/// Windows UCRT rounds `sin(0x3fe921fb54442d18)` 1 ULP high to equal `cos`,
+/// making `sin² + cos² > 1` (`1 + 1 ULP`), whereas 32-bit Core3D (`msvcrt`/x87)
+/// and exact IEEE-754 both yield `0x3fe6a09e667f3bcc`.
+fn core3d_sin(radians: f64) -> f64 {
+    const RAD_45_BITS: u64 = 0x3FE9_21FB_5444_2D18;
+    const SIN_45_EXACT: f64 = f64::from_bits(0x3FE6_A09E_667F_3BCC);
+    if radians.abs().to_bits() == RAD_45_BITS {
+        SIN_45_EXACT.copysign(radians)
+    } else {
+        radians.sin()
     }
 }
 
@@ -861,16 +875,19 @@ pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> 
     )
 }
 
-/// `MBXPOI`'s point box (`docs/evidence/2026-11-04-spamap-branch-member.md`,
-/// `spamap.branch.member_box`): the member's world origin with no extension,
-/// taken only when `MBXCOM` produced no valid catalogue / GML box (`*a12 == 0`).
-/// A valid catalogue box (`GMRE` / `GMSE` primitives through `MBXCAT`, or
-/// `MBXGML` for a `BEND`) reads catalogue geometry and is not closed form, so
-/// under D1 this rule returns `None` there.
+/// `dbboxlib/MBXCAT` (`0x1036CC5C`) and `boxlib/MBXPOI` (`0x55FB7B4`)
+/// (`docs/evidence/2026-11-04-spamap-branch-member.md`,
+/// `spamap.branch.member_box`): returns the world AABB computed over the
+/// member's `SCOM -> GMRE -> GMSE` primitives when `MBXCAT` produced one;
+/// returns `None` (caller-supplied) when `MBXCOM` needs cached GML geometry
+/// (`BEND` without `GMRE`); and otherwise falls back to `MBXPOI`'s zero-extent
+/// world-origin point box.
 pub fn member_box_from_catalogue(
     inputs: &super::branch::MemberInputs<'_>,
 ) -> Option<super::branch::MemberGeometry> {
-    if inputs.has_catalogue_box {
+    if let Some(aabb_mm) = inputs.catalogue_box_mm {
+        Some(super::branch::MemberGeometry::Box(aabb_mm))
+    } else if inputs.has_catalogue_box {
         None
     } else {
         inputs.origin_mm.map(super::branch::MemberGeometry::Point)
@@ -1176,7 +1193,7 @@ pub fn flags_by_the_three_bits(inputs: &super::branch::FlagInputs) -> Option<u32
     match inputs.kind {
         super::branch::EntryKind::Member => {
             if inputs.member_point_box {
-                Some(0)
+                Some(inputs.member_raw_flags.unwrap_or(0))
             } else {
                 inputs.member_raw_flags
             }

@@ -354,14 +354,15 @@ impl<'r> BranchGeometry<'r> {
     }
 
     /// Inspect `member`'s `SPRE → SCOM → GMRE` (and `BEND` fallback) for
-    /// `MBXCOM`: returns `(has_catalogue_box, raw_flags)` (`member.md` 2.6, 2.8).
+    /// `MBXCOM`: returns `(has_catalogue_box, catalogue_box_mm, raw_flags)`
+    /// (`member.md` 2.6, 2.8, `dbboxlib/MBXCAT` @ `0x1036CC5C`).
     pub(crate) fn inspect_member_box(
         &self,
         state: &dyn SpatialState,
         member: RefNo,
-    ) -> Result<(bool, u32), BranchGeometryError> {
+    ) -> Result<(bool, Option<[f64; 6]>, u32), BranchGeometryError> {
         let Some(spre) = Self::optional_ref_attr(state, member, SPRE)? else {
-            return Ok((false, 0));
+            return Ok((false, None, 0));
         };
         let scom = self.resolve_component(member, SPRE, spre)?;
         if let Some(gmre) = scom
@@ -387,79 +388,22 @@ impl<'r> BranchGeometry<'r> {
                     .ok()
                     .flatten()
                     .is_some();
-                let mut bit0 = false;
-                let mut bit1 = false;
-                let mut ins_used = false;
-                if has_ispe {
-                    let env = self.param_env(state, member, &scom);
-                    let env_bare = self.param_env(state, member, &scom).without_insulation();
-                    Self::scan_gmse_flags(
-                        &primitives,
-                        Some((&env, &env_bare)),
-                        &mut bit0,
-                        &mut bit1,
-                        &mut ins_used,
-                    );
-                } else {
-                    Self::scan_gmse_flags(
-                        &primitives,
-                        None,
-                        &mut bit0,
-                        &mut bit1,
-                        &mut ins_used,
-                    );
+                let frame = self.member_frame(state, member)?;
+                let res = self.mbxcat_box(state, member, &scom, &primitives, &frame, has_ispe)?;
+                if let Some(aabb_mm) = res.aabb_mm {
+                    return Ok((true, Some(aabb_mm), res.flags));
                 }
-                let bit2 = ins_used && (bit0 || bit1);
-                let flags = u32::from(bit0) | (u32::from(bit1) << 1) | (u32::from(bit2) << 2);
-                return Ok((true, flags));
+                // `MBXCAT` pass 1 & pass 2 produced no box (`*a5 = -1` -> `MBXCOM`
+                // `*a12 = 0`): `MPBXBR` falls back to `MBXPOI` point box while
+                // preserving any `OBST` flag bits `MBXCAT` already wrote into
+                // `v52` (e.g. `ams7999` `BEND 24383/75444`, `ANGL = 0.156°`).
+                return Ok((false, None, res.flags));
             }
         }
         if state.noun(member) == Some(db1_hash("BEND")) {
-            return Ok((true, 2));
+            return Ok((true, None, 2));
         }
-        Ok((false, 0))
-    }
-
-    fn scan_gmse_flags(
-        primitives: &[DbElement],
-        envs: Option<(&DesignHostParamEnv<'_>, &DesignHostParamEnv<'_>)>,
-        bit0: &mut bool,
-        bit1: &mut bool,
-        ins_used: &mut bool,
-    ) {
-        const INS_ATTRS: &[&str] = &[
-            "PDIA", "PBDI", "PTDI", "PBDM", "PTDM", "PRAD", "ORAD", "PXLE", "PYLE", "PZLE",
-            "PHEI", "PDIS", "PCON", "PBTP", "PCTP", "PBBT", "PCBT", "PTOF", "PBOF", "PCOF",
-            "POFF", "PWID", "PTOP", "PBOT",
-        ];
-        for prim in primitives {
-            match prim.attribute("OBST").ok().flatten() {
-                Some(DescriptorValue::Int(1)) | Some(DescriptorValue::Word { raw: 1, .. }) => {
-                    *bit0 = true;
-                }
-                Some(DescriptorValue::Int(2)) | Some(DescriptorValue::Word { raw: 2, .. }) => {
-                    *bit1 = true;
-                }
-                _ => {}
-            }
-            if !*ins_used {
-                if let Some((env, env_bare)) = envs {
-                    for &name in INS_ATTRS {
-                        let ins = prim.get_number(name, env);
-                        if let Ok(AttributeNumber::Evaluated { value: a, .. }) = ins {
-                            if let Ok(AttributeNumber::Evaluated { value: b, .. }) =
-                                prim.get_number(name, env_bare)
-                            {
-                                if (a - b).abs() > 0.0 {
-                                    *ins_used = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        Ok((false, None, 0))
     }
 
     /// The member's world frame, by the phase-3 composer.
@@ -581,7 +525,7 @@ impl<'r> BranchGeometry<'r> {
     }
 
     /// The point of the set whose `NUMB` is `number`.
-    fn point_element(
+    pub(super) fn point_element(
         &self,
         member: RefNo,
         component: &DbElement,
@@ -772,7 +716,7 @@ impl<'r> BranchGeometry<'r> {
 
     /// An axis specification as `(origin_mm, unit_direction)`, resolving `Pn` /
     /// `-Pn` against the same component's `PTSE` (`pplib/NAXIS` + `PTAXIS`).
-    fn axis_origin_and_direction(
+    pub(super) fn axis_origin_and_direction(
         &self,
         member: RefNo,
         component: &DbElement,
@@ -941,7 +885,7 @@ impl<'r> BranchGeometry<'r> {
     /// design element answers `ANGL` / `RADI` / `DESP`, the component answers
     /// `PARA` — and requirement 2.4 says to reuse it rather than write a second
     /// evaluator.
-    fn param_env<'s>(
+    pub(super) fn param_env<'s>(
         &'s self,
         state: &'s dyn SpatialState,
         member: RefNo,

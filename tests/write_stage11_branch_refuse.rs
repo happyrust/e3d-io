@@ -122,7 +122,7 @@ fn shared_seeded_refuse() -> &'static SeededRefuse {
         let mut ms = Vec::new();
         for i in 0..4i32 {
             let m = tx
-                .insert(bran, db1_hash("FTUB"), None, |_, _| Ok(()))
+                .insert(bran, db1_hash("BEND"), None, |_, _| Ok(()))
                 .unwrap();
             let z = (i + 1) * 300;
             tx.set(m, "POS", &format!("0 0 {z}")).unwrap();
@@ -244,8 +244,9 @@ proptest! {
                             tx.set_aabb(m, [-10.0, -10.0, -10.0, 10.0, 10.0, 10.0])
                                 .unwrap();
                         }
-                        // 2: Valid catalogue `SPRE` (`GMRE`), NO `set_aabb` -> `MemberBoxNeeded`
+                        // 2: `BEND` with `GMRE`-less `SPRE` (`MBXGML` path), NO `set_aabb` -> `MemberBoxNeeded`
                         2 => {
+                            tx.set(m, "SPRE", "=13244/109762").unwrap();
                             tx.set(m, "POS", &format!("10 0 {}", (i as i32 + 1) * 300))
                                 .unwrap();
                         }
