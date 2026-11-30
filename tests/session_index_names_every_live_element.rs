@@ -58,7 +58,7 @@ fn the_session_index_names_the_bran_the_record_scan_was_written_for() {
         .expect("load BRAN descriptor")
         .expect("BRAN descriptor exists");
     let extraction = engine
-        .extract_parsed_element_with_descriptors(target, &parsed, &attlib, &template)
+        .extract_parsed_element_with_descriptors(target, &parsed, &attlib, template)
         .expect("extract BRAN");
     let name = extraction
         .attributes

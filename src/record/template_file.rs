@@ -140,7 +140,7 @@ impl TemplateChild {
 
     /// True when chunk `i` has any data to read.
     pub fn chunk_present(&self, i: usize) -> bool {
-        self.chunks.get(i).map_or(false, |(_, sz)| *sz > 0)
+        self.chunks.get(i).is_some_and(|(_, sz)| *sz > 0)
     }
 
     /// Total data dwords across all three chunks.
@@ -210,8 +210,8 @@ impl TemplateFile {
                 source: e,
             })?;
         let mut words = [0u32; PAGE_WORDS];
-        for (i, chunk) in buf.chunks_exact(4).enumerate() {
-            words[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (i, chunk) in buf.as_chunks::<4>().0.iter().enumerate() {
+            words[i] = u32::from_be_bytes(*chunk);
         }
         Ok(words)
     }
@@ -284,7 +284,7 @@ impl TemplateFile {
         let total_dwords = header.child_count.saturating_mul(7);
         let words = self.read_chunked(header.chunk1_token, total_dwords)?;
         let mut children = Vec::with_capacity(header.child_count as usize);
-        for c in words.chunks_exact(7) {
+        for c in words.as_chunks::<7>().0 {
             children.push(TemplateChild {
                 hash: c[0],
                 chunks: [(c[1], c[2]), (c[3], c[4]), (c[5], c[6])],
@@ -294,7 +294,7 @@ impl TemplateFile {
     }
 
     /// Find a child by hash using binary search. Returns `None` when not present.
-    pub fn find_child<'a>(children: &'a [TemplateChild], hash: u32) -> Option<&'a TemplateChild> {
+    pub fn find_child(children: &[TemplateChild], hash: u32) -> Option<&TemplateChild> {
         children
             .binary_search_by(|c| c.hash.cmp(&hash))
             .ok()
@@ -379,9 +379,7 @@ mod tests {
             page[i * 4..i * 4 + 4].copy_from_slice(&bytes);
         }
         // Padding: 0xFF in unused bytes (clearly distinct from valid data).
-        for i in (words.len() * 4)..PAGE_BYTES {
-            page[i] = 0xFF;
-        }
+        page[(words.len() * 4)..PAGE_BYTES].fill(0xFF);
         page
     }
 

@@ -161,8 +161,7 @@ fn probe(path: &Path, total: &mut Tally) {
         }
         at.1 += impl_words as usize * 4;
 
-        loop {
-            let Ok(page) = pages.get(at.0) else { break };
+        while let Ok(page) = pages.get(at.0) {
             let Some(header) = word(page, at.1) else {
                 break;
             };

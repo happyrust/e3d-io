@@ -216,7 +216,7 @@ impl<'a> IndexNode<'a> {
     /// tree walk in [`cursor`] both come here, so "is this an index page" has
     /// one answer.
     pub fn decode(page: &'a [u8]) -> Result<Self, IndexPageError> {
-        if page.len() % DWORD != 0 {
+        if !page.len().is_multiple_of(DWORD) {
             return Err(IndexPageError::PageNotDwordAligned { len: page.len() });
         }
         if page.len() < HEADER_DWORDS * DWORD {
@@ -270,7 +270,7 @@ impl<'a> IndexNode<'a> {
 
         let stride_dwords = key_dwords as u64 + value_dwords as u64;
         let used_dwords = usable_dwords as u64 - free_dwords as u64;
-        if used_dwords % stride_dwords != 0 {
+        if !used_dwords.is_multiple_of(stride_dwords) {
             return Err(IndexPageError::FreeSpaceNotEntryAligned {
                 used_dwords,
                 stride_dwords,
@@ -425,7 +425,7 @@ pub fn choose_child(entries: impl IntoIterator<Item = IndexEntry>, target: RefNo
     let mut leftmost: Option<IndexEntry> = None;
     for entry in entries {
         if entry.is_start_marker() {
-            if leftmost.map_or(true, |left| !left.is_start_marker()) {
+            if leftmost.is_none_or(|left| !left.is_start_marker()) {
                 leftmost = Some(entry);
             }
             continue;
@@ -436,7 +436,7 @@ pub fn choose_child(entries: impl IntoIterator<Item = IndexEntry>, target: RefNo
         if cmp_refno(entry.refno, target) == Ordering::Greater {
             continue;
         }
-        if best.map_or(true, |b| {
+        if best.is_none_or(|b| {
             cmp_refno(entry.refno, b.refno) == Ordering::Greater
         }) {
             best = Some(entry);

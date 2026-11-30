@@ -401,7 +401,8 @@ fn facts(
     let members = slot(header, 32);
     let implicit_end = at + implicit_words as usize * 4;
 
-    let mut blocks: Vec<(u32, usize, u16, usize, Option<(u32, usize)>)> = Vec::new();
+    type RecordBlock = (u32, usize, u16, usize, Option<(u32, usize)>);
+    let mut blocks: Vec<RecordBlock> = Vec::new();
     let mut seen: Vec<(u32, usize)> = Vec::new();
     for start in [members, explicit].into_iter().flatten() {
         let mut cursor = start;

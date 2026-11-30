@@ -92,7 +92,8 @@ fn pick_tty_sample_elements() {
     let entries = leaf_entries(&mut cache, page_count);
 
     // (noun_hash, is_wide) -> chosen refnos
-    let mut picked: BTreeMap<(u32, bool), Vec<(u32, u32, i32)>> = BTreeMap::new();
+    type PickedSamples = BTreeMap<(u32, bool), Vec<(u32, u32, i32)>>;
+    let mut picked: PickedSamples = BTreeMap::new();
 
     for entry in &entries {
         let Ok(view) = read_element_record(&mut cache, e3d_io::page::PageId::PRIMARY, entry) else {

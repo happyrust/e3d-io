@@ -170,8 +170,7 @@ fn probe(path: &Path, total: &mut Tally) {
 
         let mut adjacent = Found::new();
         let mut cursor = (page, at + impl_words as usize * 4);
-        loop {
-            let Ok(data) = pages.get(cursor.0) else { break };
+        while let Ok(data) = pages.get(cursor.0) {
             let Some(block) = block_at(data, cursor.1, refno) else {
                 break;
             };

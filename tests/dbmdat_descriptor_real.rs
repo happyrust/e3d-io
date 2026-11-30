@@ -69,7 +69,7 @@ fn dbmdat_descriptor_decodes_its_two_internal_explicit_attributes() {
     };
     let engine = ReadOnlyEngine::open(DB).expect("open engine context");
     let extraction = engine
-        .extract_parsed_element_with_descriptors(refno, &parsed, &attlib, &template)
+        .extract_parsed_element_with_descriptors(refno, &parsed, &attlib, template)
         .expect("extract DBMDAT");
 
     assert_eq!(extraction.attributes.len(), 2);

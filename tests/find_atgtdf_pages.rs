@@ -85,7 +85,7 @@ fn locate_atgtdf_pages() {
         }
     }
 
-    candidate_pages.sort_by(|a, b| b.1.cmp(&a.1));
+    candidate_pages.sort_by_key(|a| std::cmp::Reverse(a.1));
     println!(
         "\nFound {} candidate pages with max_run >= 5",
         candidate_pages.len()

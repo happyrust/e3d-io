@@ -47,6 +47,7 @@ impl Key {
 struct Entry {
     key: Key,
     page_no: u32,
+    #[allow(dead_code)]
     packed: u32,
 }
 
@@ -367,7 +368,7 @@ fn survey_header_field(db: &mut Db) -> (usize, usize, usize) {
         let value = be32(&page, 0x18) as usize;
         if value <= usable {
             plausible_free += 1;
-            if (usable - value) % ENTRY_DWORDS == 0 {
+            if (usable - value).is_multiple_of(ENTRY_DWORDS) {
                 exact_multiple += 1;
             }
         }

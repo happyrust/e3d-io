@@ -112,7 +112,7 @@ fn report_per_noun_summarize_quality() {
 
     // Sort by descending element count so the most populous nouns
     // surface first.
-    rows.sort_by(|a, b| b.2.cmp(&a.2));
+    rows.sort_by_key(|a| std::cmp::Reverse(a.2));
 
     println!(
         "{:<10} {:<12} {:>10} {:>6} {:>6} {:>9} {:>4}",
