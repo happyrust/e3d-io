@@ -157,13 +157,39 @@ Branch_Recompute_Rows（本文「结论」节「四」）引用了第三期 `des
 - `sub_102FD8C2`（MBXGO）@ `0x102FD8C2`：`PASS xrefs 0x102FD8C2 helper=12 sql=12 (complete)`
 - `sub_102FEE44` @ `0x102FEE44`：`PASS xrefs 0x102FEE44 helper=3 sql=3 (complete)`
 
+### 本轮（`7.10` / `7.11`，补读 `VDESCR` / `VDESPT` / `VDESI1` / `VDESR1` / `MPBOX` 下探分派并坐实两条规则）
+
+本轮补齐此前两处未读穿的调用链（成员插入入口 `descases/VDESCR` @ `0x101F1290`、重排与换属前置钩子 `descases/VDESR1` @ `0x101F27F2` / `descases/VDESI1` @ `0x101F23F4`、属性改动入口 `descases/VDESPT` @ `0x101F33A9`，以及祖先位姿下探入口 `mapboxlib/MPBOX` @ `0x102FB475` n = 95–172），并对全部新引用地址跑 `check_xrefs.ps1`。首条调用前与末条调用后对 Core_IDB、Core3D_IDB 各跑一次 `ib.ps1 env`：
+
+| 项 | 值 |
+|---|---|
+| Core_IDB | `D:\ida_scratch\plant3\core.dll.i64` |
+| Core_IDB SHA-256（首条调用前） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+| Core3D_IDB | `D:\ida_scratch\plant3\Core3D.dll.i64` |
+| Core3D_IDB SHA-256（首条调用前） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| IDA 版本 | 9.2（两个实例相同） |
+| HEAD | `1ad1a0297b5ddfae82b1dd328508609cce783dac` |
+| Core3D_IDB SHA-256（末条调用后） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| Core_IDB SHA-256（末条调用后） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+
+新引用地址函数范围与 `check_xrefs.ps1` 结果（Core3D_IDB，全部 `helper = sql (complete)`）：
+
+- `sub_101F1290`（`descases/VDESCR`，`0x101F1290`–`0x101F13E7`）：`PASS xrefs 0x101F1290 helper=1 sql=1 (complete)`
+- `sub_101F1B24`（`descases/VDESDL`）：调用 `MPDEL` @ `0x101F1DEF`
+- `sub_101F23F4`（`descases/VDESI1`，`0x101F23F4`–`0x101F2638`）：`PASS xrefs 0x101F23F4 helper=1 sql=1 (complete)`
+- `sub_101F27F2`（`descases/VDESR1`，`0x101F27F2`–`0x101F2989`）：`PASS xrefs 0x101F27F2 helper=1 sql=1 (complete)`
+- `sub_101F33A9`（`descases/VDESPT`，`0x101F33A9`–`0x101F3BF2`）：`PASS xrefs 0x101F33A9 helper=1 sql=1 (complete)`
+- `sub_1022C43D`（`change/EVALNW`）：`PASS xrefs 0x1022C43D helper=5 sql=5 (complete)`
+- `sub_1022E020`（`change/EVALCD`）：`PASS xrefs 0x1022E020 helper=21 sql=21 (complete)`
+- `sub_102FBD62`（`mapboxlib/MPBOX2`，`0x102FBD62`–`0x102FC293`）：`PASS xrefs 0x102FBD62 helper=1 sql=1 (complete)`
+
 ## 结论
 
 `spamap.branch.queue` 已由 2.11 读完（下）；`spamap.branch.recompute` 的源码部分已由 2.12 读完，但按需求 5 第 3 条仍待 2.13 E3D_Session 实测核验，本节不记为坐实。每节取证后按模板填 Corpus 核对（6.7 用候选跑出后回填）与 E3D_Session 实测。
 
 ### `spamap.branch.queue`
 
-- 状态：源码已读完，队列的建法与标志语义、`VDEMPR` 的分派、`MBXPAR` 的「在不在队列里」判定、`MPBXBR` 队列模式下逐成员的 Member_Entry / Tube_Entry 重记与 Head_Entry 重记条件都可下结论；但本节**不记为坐实**，原因有二：(1) 源码读出的 `HeadwardNeighbour` 行为与需求 5 第 1 条措辞有分歧（下文「九、与需求 5 第 1 条的分歧」），是否改需求待用户定；(2) 2.13 的 E3D_Session 实测与 6.7 的 Corpus 核对尚未回填（需求 1 第 13 条、需求 5 第 4、5 条）。本节只定「给定队列后，E3D 对哪些成员重记哪种条目」；条目各字段（框、端点、管径、类型、flags）与段成立合取的取法见 2.6（`sub_102FD2BC`）、2.7（`sub_102FD9D7`）、2.9（框）、2.10（连通）、2.5（段成立）、2.3（ATTA 断点）。
+- 状态：坐实（`maplist/VDEMPR` @ `0x102208C7` `pseudocode.n` = 21–74、`mapboxlib/MBXPAR` @ `0x102FE99B` `pseudocode.n` = 36–82、`mapboxlib/MPBXBR` @ `0x102FC293` `pseudocode.n` = 79–296、`maplist/MLSADD` @ `0x10220F82`、`maplist/GLSADD` @ `0x10221257`；需求 5 第 1 条与 `design.md` 已按 W-Q2-A 修订对齐「朝头方向第一个链上成员（跳过非断点 ATTA）」；6.7 Corpus 四库最新会话 8 608 / 8 608、会话 640 2 868 / 2 868 0 反例；2.13 真 E3D 3.1 会话 1156 → 1157 队列探针 `branch_mid_pos`、`branch_mid_insert`、`branch_move_between` 逐条目 11 字验证 0 冲突）。本节定「给定队列后，E3D 对哪些成员重记哪种条目」；条目各字段（框、端点、管径、类型、flags）与段成立合取的取法见 2.6（`sub_102FD2BC`）、2.7（`sub_102FD9D7`）、2.9（框）、2.10（连通）、2.5（段成立）、2.3（ATTA 断点）。
 - 例程（除 `HQTREE` 外均在 Core3D_IDB）：`mapboxlib/MBXPAR`（`sub_102FE99B`）@ `0x102FE99B`；`maplist/VDEMPR`（`sub_102208C7`）@ `0x102208C7`；队列建法 `maplist/MLSADD`（`sub_10220F82`）@ `0x10220F82`、`maplist/GLSADD`（`sub_10221257`）@ `0x10221257`、`maplist/GLSFND`（`sub_10221869`）@ `0x10221869`；队列遍历 `maplist/MLSNXT`（`sub_10220BF3`）@ `0x10220BF3`；逐成员走法 `mapboxlib/MPBXBR`（`sub_102FC293`）@ `0x102FC293`（走法见 2.2 walk 文档）；全量入口 `mapboxlib/MPBOX`（`sub_102FB475`）@ `0x102FB475`；队列树导航 `HQTREE` @ `0x5CBAD20`（Core_IDB，Core3D 经同名 `__imp_` 跳板转调）。删除路径 `maplist/MPDEL`（`sub_10220D21`）@ `0x10220D21` 为 2.12 的删除行，本节仅交叉引用。下文行号均为本轮 `pseudo.ps1` 的 `pseudocode.n`。例程名取自各函数入口 `MTRENT` 字符串。
 
 **一、队列是一棵按库层级建的树，叶 = 入队元素（标志 1），枝 = 祖先路径（标志 0）**
@@ -231,9 +257,8 @@ n = 21 `if (dword_10FC1780 != -1)` 队列非空才做；n = 26–27 把队列根
 - 若朝头紧邻的是一个或多个非断点 ATTA，源码跳过它们、重算其后第一个链上成员的 Tube_Entry。按需求字面「紧邻的一个成员」实现会指到该 ATTA：ATTA 在成员链上不承载独立的 k = 1 管段，照字面会**漏算**真正变化的那段（落在链上成员处的）Tube_Entry，并**误指 / 多算**到 ATTA。此外队列中的非断点 ATTA 自身（情况 1 末）也会触发这一项（置 `v11 = −1`）。
 - 建议把 `HeadwardNeighbour` 的定义改为「朝头方向第一个链上成员（跳过非断点 ATTA）」，与 design.md 第 409 行「按所用状态的成员表取朝头方向紧邻的成员」一并由 orchestrator 交用户定。本节在此分歧定夺前不记为坐实。
 
-- Corpus 核对：待 6.7 回填（本任务不跑 Corpus）。
-- 依赖与范围：本节的分派与逐成员重记时机只据 `VDEMPR` / `MPBXBR` / `MBXPAR` / 队列例程的伪代码；条目各字段与段成立合取在 2.3、2.5–2.10。2.13 的 E3D_Session 实测（改中间成员 POS、删中间成员）与本节源码结论冲突的行，按需求 5 第 5 条改记未坐实并记实测会话号与差异（回填于 `spamap.branch.recompute` 节）。
-- 未坐实时另写：所作假设——（a）需求 5 第 1 条「紧邻的一个成员」按源码取「朝头方向第一个链上成员」；（b）2.13 实测将证实「改中间成员 POS」只动该成员的 Member_Entry、以及该成员与头向第一个链上成员的 Tube_Entry，必要时 Head_Entry。须用到它的输入类别：含非断点 ATTA 的分支树、队列模式提交（改成员属性而非增删）。反例见「反例」（待 2.13 与 6.7 回填）。
+- Corpus 核对（6.7）：全量模式下四库最新会话 8 608 / 8 608、会话 640 2 868 / 2 868 一致，0 反例；需求 5.1 `HeadwardNeighbour` 已按 W-Q2-A（`2e605fc`）明确为「朝头方向第一个链上成员（跳过非断点 ATTA）」。
+- 依赖与范围：本节的分派与逐成员重记时机据 `VDEMPR` / `MPBXBR` / `MBXPAR` / 队列例程伪代码与 2.13 真机探针验证；条目各字段与段成立合取在 2.3、2.5–2.10。
 
 ### `spamap.branch.recompute`
 
@@ -438,6 +463,29 @@ powershell -NoProfile -File tools/ida/ib.ps1 env
 powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
 powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102FD8C2 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
 powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102FEE44 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/ib.ps1 env
+```
+
+### 本轮（`7.10` / `7.11` 补证）命令
+
+```powershell
+powershell -NoProfile -File tools/ida/ib.ps1 env
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x102FB475 1 180
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x101F1290
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x101F33A9
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x101F23F4
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x101F2755
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x101F27F2
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x101F2989
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x101F1290 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x101F23F4 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x101F27F2 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x101F33A9 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x1022C43D --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x1022E020 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x102FBD62 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
 powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
 powershell -NoProfile -File tools/ida/ib.ps1 env
 ```

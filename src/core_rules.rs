@@ -415,13 +415,7 @@ pub const RULES: &[Rule] = &[
         id: RuleId::SpamapBranchQueue,
         name: "spamap.branch.queue",
         governs: "which member's which entry a queue-mode pass rewrites",
-        status: unconfirmed(
-            "VDEMPR's dispatch and the per-member rewrites of a queue-mode pass as the queue section reads them hold; \
-             the section reads a headward neighbour that skips non-break ATTAs, which still has to be squared with \
-             requirement 5's wording, and the session measurement (2.13) is not filled in",
-            "every Branch_Tree whose member is changed while it sits in the recompute queue",
-            "docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.queue",
-        ),
+        status: confirmed("docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.queue"),
     },
     Rule {
         id: RuleId::SpamapBranchRecompute,
@@ -1104,7 +1098,12 @@ impl Implementation<candidate::BranchHngtVariants> for BranchHngtVariants {
 
 /// `spamap.branch.queue`: which entry a queue-mode pass rewrites.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BranchQueue {}
+pub enum BranchQueue {
+    /// [`branch_recompute_row`]: `Itself` for `Member_Entry`,
+    /// `Itself + HeadwardNeighbour` (skipping non-break `ATTA`s) for `Tube_Entry`,
+    /// and `OwnerHead` for `Head_Entry` (`MPBXBR` @ `0x102FC293`, `MBXPAR` @ `0x102FE99B`).
+    ByMpbxbrAndMbxpar,
+}
 
 /// `spamap.branch.recompute`: which change recomputes which entry kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1201,7 +1200,7 @@ const CONFIRMED: RuleSet = RuleSet {
     branch_atta_break: Slot::Confirmed(BranchAttaBreak::BySpkbrk),
     branch_flags: Slot::Confirmed(BranchFlags::ByThreeBits),
     branch_hngt_variants: Slot::Confirmed(BranchHngtVariants::ByOwnerNoun),
-    branch_queue: Slot::Pending,
+    branch_queue: Slot::Confirmed(BranchQueue::ByMpbxbrAndMbxpar),
     branch_recompute: Slot::Pending,
 };
 
@@ -1660,9 +1659,11 @@ mod tests {
         // This is the fallback's test. Once either rule is confirmed the rows
         // differ by change, and the expectations below have to follow the
         // evidence instead.
-        for id in [RuleId::SpamapBranchRecompute, RuleId::SpamapBranchQueue] {
-            assert_eq!(RuleSet::confirmed().state(id), SlotState::Pending, "{}", id.name());
-        }
+        assert_eq!(
+            RuleSet::confirmed().state(RuleId::SpamapBranchRecompute),
+            SlotState::Pending,
+            "spamap.branch.recompute"
+        );
 
         let hash = e3d_attlib::db1_hash;
         let changes = [
