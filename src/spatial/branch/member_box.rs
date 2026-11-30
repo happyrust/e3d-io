@@ -32,13 +32,28 @@ use crate::spatial::WorldAabb;
 /// The built-in cases: member k = 0 boxes e3d-io works out itself, each with
 /// the rule it rests on and the Evidence_Doc section that states it.
 ///
-/// Under D1's default, `MBXPOI` (world-origin point box when no catalogue / GML
-/// geometry box applies) is the single closed-form member case (`tasks.md` 7.5).
-pub const BUILT_IN_MEMBER_CASES: &[MemberCase] = &[MemberCase {
-    name: "mbxpoi_point_box",
-    rule: RuleId::SpamapBranchMemberBox,
-    evidence: "docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.member_box",
-}];
+/// Under D1 Alternative A (`docs/evidence/2026-11-30-spamap-branch-gmse-aabb.md`),
+/// e3d-io computes:
+/// - `mbxpoi_point_box`: world-origin point box when no catalogue / GML box applies;
+/// - `mbxcat_gmse`: `dbboxlib/MBXCAT` (`GMRE` / `GMSE` two-pass `OBST` primitive union);
+/// - `mbxgml_bend`: `cachegml/MBXGML` smooth `BEND` circular torus fallback when `GMRE` is unset.
+pub const BUILT_IN_MEMBER_CASES: &[MemberCase] = &[
+    MemberCase {
+        name: "mbxpoi_point_box",
+        rule: RuleId::SpamapBranchMemberBox,
+        evidence: "docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.member_box",
+    },
+    MemberCase {
+        name: "mbxcat_gmse",
+        rule: RuleId::SpamapBranchMemberBox,
+        evidence: "docs/evidence/2026-11-30-spamap-branch-gmse-aabb.md#spamap.branch.member_box",
+    },
+    MemberCase {
+        name: "mbxgml_bend",
+        rule: RuleId::SpamapBranchMemberBox,
+        evidence: "docs/evidence/2026-11-30-spamap-branch-gmse-aabb.md#spamap.branch.member_box",
+    },
+];
 
 /// One member case e3d-io works out itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,9 +113,11 @@ pub fn member_box(
         SlotState::Confirmed | SlotState::Candidate => match member_geometry(rules, inputs) {
             Some(MemberGeometry::Point(origin)) => MemberBox::PointBox(origin),
             Some(MemberGeometry::Box(aabb_mm)) => {
-                let name = BUILT_IN_MEMBER_CASES
-                    .first()
-                    .map_or("member_box", |case| case.name);
+                let name = inputs
+                    .catalogue_box
+                    .map(|(_, case_name)| case_name)
+                    .or_else(|| BUILT_IN_MEMBER_CASES.first().map(|case| case.name))
+                    .unwrap_or("member_box");
                 MemberBox::BuiltIn(
                     WorldAabb::from_mm(aabb_mm).expect("a case's box is a box"),
                     name,
@@ -198,6 +215,7 @@ mod tests {
             state,
             origin_mm,
             has_catalogue_box: false,
+            catalogue_box: None,
         }
     }
 
@@ -261,8 +279,12 @@ mod tests {
 
     #[test]
     fn the_built_in_list_is_the_single_place_d1_names() {
-        assert_eq!(BUILT_IN_MEMBER_CASES.len(), 1);
+        assert_eq!(BUILT_IN_MEMBER_CASES.len(), 3);
         assert_eq!(BUILT_IN_MEMBER_CASES[0].name, "mbxpoi_point_box");
-        assert_eq!(BUILT_IN_MEMBER_CASES[0].rule, RuleId::SpamapBranchMemberBox);
+        assert_eq!(BUILT_IN_MEMBER_CASES[1].name, "mbxcat_gmse");
+        assert_eq!(BUILT_IN_MEMBER_CASES[2].name, "mbxgml_bend");
+        for case in BUILT_IN_MEMBER_CASES {
+            assert_eq!(case.rule, RuleId::SpamapBranchMemberBox);
+        }
     }
 }

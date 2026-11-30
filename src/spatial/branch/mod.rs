@@ -16,6 +16,7 @@ pub mod codec;
 #[doc(hidden)]
 pub mod design_host;
 pub mod geometry;
+pub(crate) mod gmse_box;
 pub mod member_box;
 
 use std::fmt;
@@ -289,6 +290,9 @@ pub struct MemberInputs<'s> {
     /// Whether `MBXCOM` produced a valid catalogue / GML box (`*a12 != 0`).
     /// `MBXPOI` runs only when this is `false`.
     pub has_catalogue_box: bool,
+    /// Built-in world AABB (in mm) and its [`member_box::MemberCase::name`]
+    /// when `MBXCAT` (`GMRE` / `GMSE`) or `MBXGML` (`BEND`) evaluated cleanly.
+    pub catalogue_box: Option<([f64; 6], &'static str)>,
 }
 
 impl std::fmt::Debug for MemberInputs<'_> {
@@ -298,6 +302,7 @@ impl std::fmt::Debug for MemberInputs<'_> {
             .field("noun", &self.noun)
             .field("origin_mm", &self.origin_mm)
             .field("has_catalogue_box", &self.has_catalogue_box)
+            .field("catalogue_box", &self.catalogue_box)
             .finish_non_exhaustive()
     }
 }

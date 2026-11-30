@@ -30,5 +30,5 @@
 
 ## Out of scope
 
-- 目录几何集原语（`GMRE` / `GMSE`）的包围盒自算、由 MDB / 系统库自动发现目录库、目录库改动触发的 `SPAMAP_Recompute`、模型生成与下游渲染。写侧按 `SpatialPolicy::Require`（默认）/ `Skip` / `Off` 维护 `SPAMAP`：普通几何元素优先取调用方世界框，其次自算 `BOX` / `CYLI` 与已坐实的 `IMAP 3` 成员聚合；分支树（`BRAN` 及 `HNGT` 为真的 `HANG`、`LUG`、`SUPC`、`TRUNNI`）在显式挂载只读 `CatalogueSource` 后，由 `e3d-io` 依目录 `P_Point` 与管子规格管径自算 `Tube_Entry` 与 `Head_Entry`（及无目录几何集时的 `MBXPOI` 世界原点点框 `Member_Entry`），须用目录几何集 `GMRE` / `GMSE` 原语（或 `BEND` 缓存几何）的 `Member_Entry` 框由调用方给出（D1）。
+- 由 MDB / 系统库自动发现目录库、目录库改动触发的 `SPAMAP_Recompute`、二维型材目录截面原语（`SREC` / `SANN` / `SPRO`）包围盒自算、模型生成与下游渲染。写侧按 `SpatialPolicy::Require`（默认）/ `Skip` / `Off` 维护 `SPAMAP`：普通几何元素优先取调用方世界框，其次自算 `BOX` / `CYLI` 与已坐实的 `IMAP 3` 成员聚合；分支树（`BRAN` 及 `HNGT` 为真的 `HANG`、`LUG`、`SUPC`、`TRUNNI`）在显式挂载只读 `CatalogueSource` 后，由 `e3d-io` 自算 `Tube_Entry`、`Head_Entry` 以及 `Member_Entry`（调用方给框优先，其次 `MBXPOI` 世界原点点框、`dbboxlib/MBXCAT` 目录几何集 `GMRE` / `GMSE` 原语包围盒与光滑 `BEND` 的 `cachegml/MBXGML` 圆环包围盒；二维型材截面原语与斜接 / 缺参无几何集 `BEND` 仍由调用方给框，D1 备选 A）。
 - E3D 2.10 及其他版本的常量差异；写侧只写 3.1 单 extent 文件。

@@ -340,7 +340,7 @@ pub fn cone_by_end_circles(frame: &WorldFrame, heig_mm: f64, dtop_mm: f64, dbot_
 /// `(xoff, yoff, h) / 2` in the frame, the bottom one's at its negation, each
 /// bounded by `MBXCIR` at `r·√(1 − z_i²)` per world axis, the bottom disc
 /// joined to the top one.
-fn snout_by_end_circles(frame: &WorldFrame, heig_mm: f64, offset_mm: [f64; 2], top_mm: f64, bottom_mm: f64) -> [f64; 6] {
+pub(crate) fn snout_by_end_circles(frame: &WorldFrame, heig_mm: f64, offset_mm: [f64; 2], top_mm: f64, bottom_mm: f64) -> [f64; 6] {
     let half = [offset_mm[0] * 0.5, offset_mm[1] * 0.5, heig_mm * 0.5];
     let ends = [(half, top_mm * 0.5), (half.map(|value| -value), bottom_mm * 0.5)];
     let mut aabb = [0.0; 6];
@@ -861,17 +861,21 @@ pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> 
     )
 }
 
-/// `MBXPOI`'s point box (`docs/evidence/2026-11-04-spamap-branch-member.md`,
-/// `spamap.branch.member_box`): the member's world origin with no extension,
-/// taken only when `MBXCOM` produced no valid catalogue / GML box (`*a12 == 0`).
-/// A valid catalogue box (`GMRE` / `GMSE` primitives through `MBXCAT`, or
-/// `MBXGML` for a `BEND`) reads catalogue geometry and is not closed form, so
-/// under D1 this rule returns `None` there.
+/// `mapboxlib/MBXCOM` (`0x102FD2BC`) + `dbboxlib/MBXCAT` (`0x1036CC5C`) +
+/// `cachegml/MBXGML` (`0x10342683`) + `boxlib/MBXPOI` (`0x108EB156`)
+/// (`docs/evidence/2026-11-04-spamap-branch-member.md` and
+/// `docs/evidence/2026-11-30-spamap-branch-gmse-aabb.md`,
+/// `spamap.branch.member_box`): when `MBXCOM` produces a valid catalogue
+/// `GMRE` / `GMSE` box or `BEND` GML box, returns that `MemberGeometry::Box`
+/// (or `None` when a 2D structural profile / mitred `BEND` needs a caller box);
+/// when `*a12 == 0`, returns `MBXPOI`'s world-origin point box.
 pub fn member_box_from_catalogue(
     inputs: &super::branch::MemberInputs<'_>,
 ) -> Option<super::branch::MemberGeometry> {
     if inputs.has_catalogue_box {
-        None
+        inputs
+            .catalogue_box
+            .map(|(aabb, _)| super::branch::MemberGeometry::Box(aabb))
     } else {
         inputs.origin_mm.map(super::branch::MemberGeometry::Point)
     }

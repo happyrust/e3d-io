@@ -38,6 +38,7 @@ struct SeededMerge {
     m_a1: RefNo,
     m_a2: RefNo,
     m_b1: RefNo,
+    m_b_bend: RefNo,
     spre: RefNo,
     lstu: RefNo,
 }
@@ -65,6 +66,28 @@ fn mount_two(tx: &mut Transaction<'_>) {
         tx.mount_catalogue(Path::new(AMS_DIR).join(name), schema)
             .unwrap();
     }
+}
+
+fn find_gmre_less_scom(source: &CatalogueSource) -> RefNo {
+    for name in &CATALOGUE_DBS[..2] {
+        let p = Path::new(AMS_DIR).join(name);
+        let mut eng = ReadOnlyEngine::open(&p).unwrap();
+        let scom_hash = db1_hash("SCOM");
+        for el in eng
+            .scan_elements(e3d_io::engine::ScanTier::Header)
+            .unwrap()
+            .filter_map(Result::ok)
+        {
+            if el.noun_hash == scom_hash {
+                if let Ok(scom) = source.element(el.refno, "SPRE", el.refno) {
+                    if matches!(scom.get_ref("GMRE"), Ok(None)) {
+                        return el.refno;
+                    }
+                }
+            }
+        }
+    }
+    panic!("expected at least one SCOM with GMRE = 0/0 in CATALOGUE_DBS[..2]");
 }
 
 fn shared_seeded_merge() -> &'static SeededMerge {
@@ -136,6 +159,13 @@ fn shared_seeded_merge() -> &'static SeededMerge {
         tx.set_aabb(m_b1, [980.0, -20.0, 580.0, 1020.0, 20.0, 620.0])
             .unwrap();
 
+        let gmre_less_scom = find_gmre_less_scom(source);
+        let m_b_bend = tx.insert(bran_b, db1_hash("BEND"), None, |_, _| Ok(())).unwrap();
+        tx.set(m_b_bend, "POS", "1000 0 1200").unwrap();
+        tx.set(m_b_bend, "SPRE", &format!("={gmre_less_scom}")).unwrap();
+        tx.set_aabb(m_b_bend, [980.0, -20.0, 1180.0, 1020.0, 20.0, 1220.0])
+            .unwrap();
+
         tx.commit(&request()).expect("seed merge commit");
         SeededMerge {
             base_bytes: fs::read(&copy.path).unwrap(),
@@ -145,6 +175,7 @@ fn shared_seeded_merge() -> &'static SeededMerge {
             m_a1,
             m_a2,
             m_b1,
+            m_b_bend,
             spre,
             lstu,
         }
@@ -292,7 +323,9 @@ fn given_member_box_is_invalidated_when_committed_session_moves_ancestor() {
     let db_path = temp.path().join("ams251142_0001");
     fs::write(&db_path, &seeded.base_bytes).unwrap();
 
-    // Writer B opens at base and supplies a caller box on `m_b1`.
+    // Writer B opens at base and supplies caller boxes on `m_b1` (`GMRE` FTUB,
+    // which has a built-in `mbxcat_gmse` fallback) and `m_b_bend` (`BEND` on a
+    // `GMRE = 0/0` SCOM with `RADI = 0`, which still requires a caller box).
     let mut tb = provider();
     let mut tx_b = Transaction::open(&db_path, &mut tb)
         .unwrap()
@@ -300,6 +333,8 @@ fn given_member_box_is_invalidated_when_committed_session_moves_ancestor() {
     mount_two(&mut tx_b);
     tx_b.set(seeded.bran_b, "TPOS", "1000 0 2500").unwrap();
     tx_b.set_aabb(seeded.m_b1, [980.0, -20.0, 580.0, 1020.0, 20.0, 620.0])
+        .unwrap();
+    tx_b.set_aabb(seeded.m_b_bend, [980.0, -20.0, 1180.0, 1020.0, 20.0, 1220.0])
         .unwrap();
 
     // Meanwhile Writer A moves ancestor `zone`'s `POS`, invalidating B's world-frame `set_aabb`!
@@ -315,13 +350,17 @@ fn given_member_box_is_invalidated_when_committed_session_moves_ancestor() {
 
     let err = tx_b
         .commit(&request())
-        .expect_err("invalidated caller box on catalogue member must refuse under Require");
+        .expect_err("invalidated caller box on GMRE-less BEND must refuse under Require");
     match err {
         TransactionError::Spatial(SpatialError::MissingAabb(missing)) => {
+            assert!(
+                missing.iter().all(|m| m.refno != seeded.m_b1),
+                "GMRE FTUB falls back to built-in mbxcat_gmse after caller box invalidation: {missing:?}"
+            );
             let item = missing
                 .iter()
-                .find(|m| m.refno == seeded.m_b1)
-                .expect("m_b1 listed in missing");
+                .find(|m| m.refno == seeded.m_b_bend)
+                .expect("m_b_bend listed in missing");
             assert_eq!(
                 item.reasons,
                 vec![MissingReason::Invalidated, MissingReason::MemberBoxNeeded]

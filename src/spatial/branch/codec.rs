@@ -443,27 +443,29 @@ impl<'r> BranchCodec<'r> {
                 .world_origin(state, segment.element)
                 .ok()
                 .flatten();
-            let (has_catalogue_box, raw_flags) = match self.geometry.inspect_member_box(state, segment.element) {
-                Ok((has_box, flags)) => (has_box, Some(flags)),
-                Err(BranchGeometryError::Catalogue(unreachable)) => {
-                    if facts.missing.is_none() {
-                        facts.missing = Some(BranchMissing::Catalogue(unreachable));
+            let (has_catalogue_box, raw_flags, catalogue_box) =
+                match self.geometry.inspect_member_box(state, segment.element) {
+                    Ok((has_box, flags, cat_box)) => (has_box, Some(flags), cat_box),
+                    Err(BranchGeometryError::Catalogue(unreachable)) => {
+                        if facts.missing.is_none() {
+                            facts.missing = Some(BranchMissing::Catalogue(unreachable));
+                        }
+                        (false, None, None)
                     }
-                    (false, None)
-                }
-                Err(other) => {
-                    if facts.missing.is_none() {
-                        facts.missing = Some(BranchMissing::Unreadable(other.to_string()));
+                    Err(other) => {
+                        if facts.missing.is_none() {
+                            facts.missing = Some(BranchMissing::Unreadable(other.to_string()));
+                        }
+                        (false, None, None)
                     }
-                    (false, None)
-                }
-            };
+                };
             let inputs = MemberInputs {
                 member: segment.element,
                 noun: state.noun(segment.element).unwrap_or(0),
                 state,
                 origin_mm,
                 has_catalogue_box,
+                catalogue_box,
             };
             let given_box = given(segment.element);
             if self.rules.state(RuleId::SpamapBranchMemberBox)
