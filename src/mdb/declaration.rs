@@ -73,6 +73,9 @@ pub struct DeclaredDb {
     /// 直接列在 `CURD` 里是 `None`；经 DBSET 带进来的是那条链，只作诊断。
     pub via: Option<String>,
     pub dbno: u32,
+    /// 文件号：库文件名里的那个数。`FINO` 非零时是它，为零或缺席时等于 `DBNO`。两者不同是常事：TEST 项目
+    /// `/工艺` 的 54 个库里有 15 个（`*MASTER/HVACCATA` 库号 7002、文件 `TES003`）。
+    pub file_number: u32,
     /// `STYP`（1 DESI、2 CATA、8 DICT……）。缺失或不是整数时为 `None`，并记一条问题。
     pub styp: Option<i64>,
     /// `PROJ` 拼出的项目代号（大写）。`None` = 声明它的项目自己的库。
@@ -173,6 +176,30 @@ impl MdbDeclaration {
         self.undecoded == 0
     }
 
+    /// `sys` 里全部 MDB 的元素与名字（`MDBW` 成员序）。拿不准 MDB 名时先问它。
+    pub fn mdb_names(
+        schema: &SchemaPack,
+        sys: &Path,
+    ) -> Result<Vec<(RefNo, String)>, DeclarationError> {
+        let db_error = |source| DeclarationError::Db {
+            sys: sys.to_path_buf(),
+            source,
+        };
+        let sys_db = SysDb::open(schema, sys, &mut Vec::new())?;
+        let mdbw = sys_db.set.element(SYS_MDB_WORLD);
+        let mdb_noun = e3d_attlib::db1_hash("MDB");
+        let mut out = Vec::new();
+        for refno in mdbw.member_refnos().map_err(db_error)? {
+            let member = sys_db.set.element(refno);
+            if member.noun_hash().map_err(db_error)? != mdb_noun {
+                continue;
+            }
+            let name = member.get_string("NAME").map_err(db_error)?;
+            out.push((refno, name.unwrap_or_default()));
+        }
+        Ok(out)
+    }
+
     /// 读 `sys` 里名为 `mdb`（带 `/`，如 `/ALL`）的 MDB 声明。
     ///
     /// `Ok(None)`：这个 SYS 里没有叫这个名字的 MDB，调用方可以接着问下一个候选 SYS。名字对得上却没有一个可用、
@@ -271,6 +298,7 @@ impl MdbDeclaration {
                 element,
                 via: entry.via,
                 dbno,
+                file_number: fields.fino.filter(|fino| *fino != 0).unwrap_or(dbno),
                 styp: fields.styp,
                 project_code,
                 name: fields.name,
@@ -310,6 +338,7 @@ struct SysDb {
 /// 一个 `DB` 声明元素上读到的字段，还没裁决。
 struct DbFields {
     dbno: Option<u32>,
+    fino: Option<u32>,
     styp: Option<i64>,
     proj: Option<DescriptorValue>,
     name: String,
@@ -422,6 +451,10 @@ impl SysDb {
             .as_ref()
             .and_then(integer)
             .and_then(|value| u32::try_from(value).ok());
+        let fino = optional("FINO")?
+            .as_ref()
+            .and_then(integer)
+            .and_then(|value| u32::try_from(value).ok());
         let styp = optional("STYP")?.as_ref().and_then(integer);
         let proj = element.attribute("PROJ")?;
         let name = element
@@ -438,6 +471,7 @@ impl SysDb {
         };
         Ok(Some(DbFields {
             dbno,
+            fino,
             styp,
             proj,
             name,
