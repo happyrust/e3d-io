@@ -126,12 +126,25 @@ pub struct DeclaredDb {
     pub access: DbAccess,
 }
 
+/// 和 SYS 同目录、按文件头登记的一个项目元数据库（SYS/COM/MIS/GLB）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetadataFile {
+    /// 文件头自报的库号。
+    pub dbno: u32,
+    /// 文件头自报的库类型（`SYST`、`COMM`、`MISC`，Global 的是 `GLOB`）。
+    pub db_type: String,
+    pub file: PathBuf,
+}
+
 /// 一个 MDB 的声明：它在 SYS 里的元素、`CURD` 展开后的库，以及读的时候碰到的问题。
 #[derive(Debug, Clone)]
 pub struct MdbDeclaration {
     pub sys: PathBuf,
     /// SYS 库钉住的会话（打开时的最新会话）。
     pub sys_sesno: Option<u32>,
+    /// 和 SYS 同目录、按文件头登记的元数据库，库号序，SYS 自己也在里面。跨库的 `DB` 元素（Global 项目的
+    /// GLB）从这里补开。
+    pub metadata_files: Vec<MetadataFile>,
     pub mdb: String,
     /// 选中的 MDB 元素。同名的不止一个时取 `CURD` 最长的：目录 SYS 也声明 `/ALL`，`CURD` 常常几乎是空的，
     /// 任选一个会惄悄收窄范围。
@@ -358,6 +371,7 @@ impl MdbDeclaration {
         Ok(Some(Self {
             sys: sys.to_path_buf(),
             sys_sesno: sys_db.set.pinned_sesno(sys_db.dbno),
+            metadata_files: sys_db.metadata_files,
             mdb: mdb.to_string(),
             root,
             named_matches,
@@ -374,6 +388,7 @@ impl MdbDeclaration {
 struct SysDb {
     set: Arc<DbSet>,
     dbno: u32,
+    metadata_files: Vec<MetadataFile>,
 }
 
 /// 一个 `DB` 声明元素上读到的字段，还没裁决。
@@ -410,6 +425,7 @@ impl SysDb {
             .map(|name| name.to_string())
             .ok_or_else(not_a_database)?;
         let resolver = SiblingResolver::discover(templates, sys, problems)?;
+        let metadata_files = resolver.metadata_files();
         let set = Arc::new(
             DbSet::with_attlib_file_and_resolver(
                 templates.attlib().map_err(DeclarationError::Template)?,
@@ -427,7 +443,11 @@ impl SysDb {
                 sesno: None,
             })
             .map_err(db_error)?;
-        Ok(Self { set, dbno })
+        Ok(Self {
+            set,
+            dbno,
+            metadata_files,
+        })
     }
 
     /// 存的 `NAME` 恰好是 `name` 的 MDB 元素，经 `MDBW` 的成员表找（见模块头）。
@@ -846,6 +866,17 @@ impl SiblingResolver {
             }
         }
         Ok(Self { by_dbno })
+    }
+
+    fn metadata_files(&self) -> Vec<MetadataFile> {
+        self.by_dbno
+            .iter()
+            .map(|(dbno, pin)| MetadataFile {
+                dbno: *dbno,
+                db_type: pin.db_type.clone().unwrap_or_default(),
+                file: pin.file.clone(),
+            })
+            .collect()
     }
 }
 

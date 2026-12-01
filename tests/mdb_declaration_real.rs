@@ -1,6 +1,7 @@
 //! The Marine sample's `/ALL` read from its SYS database, against what
 //! gen-model's `[SYS 解析]` reported for the same file on 2026-12-01: root
-//! `24575/2178`, 71 `CURD` entries, all 71 decoded, none skipped.
+//! `24575/2178`, 71 `CURD` entries, all 71 decoded, none skipped, and the
+//! metadata databases next to it (`MISC` 8189, `COMM` 8190, `SYST` 8191).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -29,6 +30,27 @@ fn ams_all_declares_seventy_one_databases() {
     assert_eq!(declaration.curd_entries, 71);
     assert_eq!(declaration.databases.len(), 71);
     assert!(declaration.complete(), "{:#?}", declaration.problems);
+
+    let metadata: Vec<_> = declaration
+        .metadata_files
+        .iter()
+        .map(|file| {
+            let name = file.file.file_name().and_then(|name| name.to_str());
+            (
+                file.dbno,
+                file.db_type.as_str(),
+                name.unwrap_or_default().to_ascii_lowercase(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        metadata,
+        [
+            (8189, "MISC", "amsmis".to_string()),
+            (8190, "COMM", "amscom".to_string()),
+            (8191, "SYST", "amssys".to_string()),
+        ]
+    );
 
     let mut by_styp: BTreeMap<Option<i64>, usize> = BTreeMap::new();
     for database in &declaration.databases {
