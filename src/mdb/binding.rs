@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::declaration::{DeclaredDb, MdbDeclaration};
 use super::locate::{locate_code, RootScan, DEFAULT_ROOT_SCAN_TIMEOUT};
@@ -30,6 +30,30 @@ use crate::schema::SchemaPack;
 
 /// 单个库目录的枚举限时，与搜索根扫描同值。
 pub const DIR_SCAN_TIMEOUT: Duration = DEFAULT_ROOT_SCAN_TIMEOUT;
+
+/// 绑定时一个库目录的枚举进度（[`MdbBinding::bind_located_observed`]）。掉线的共享盘上 `read_dir` 会挂住，
+/// 开始一条、结论一条，才指得出停在哪个目录。
+#[derive(Debug, Clone)]
+pub enum DirScanEvent<'a> {
+    Started {
+        project: &'a str,
+        dir: &'a Path,
+    },
+    Finished {
+        project: &'a str,
+        dir: &'a Path,
+        /// 目录里的文件数。
+        entries: usize,
+        /// 其中文件名解得成库文件的数。
+        db_files: usize,
+        elapsed: Duration,
+    },
+    Failed {
+        project: &'a str,
+        dir: &'a Path,
+        reason: &'a str,
+    },
+}
 
 /// 一条声明绑到的文件。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,13 +191,35 @@ impl MdbBinding {
         projects: Vec<BoundProject>,
         declaration_complete: bool,
     ) -> Result<Self, BindError> {
+        Self::bind_located_observed(
+            databases,
+            declaring,
+            projects,
+            declaration_complete,
+            &mut |_| {},
+        )
+    }
+
+    /// [`Self::bind_located`]，每个库目录枚举前后各报一次进度（[`DirScanEvent`]）。
+    pub fn bind_located_observed(
+        databases: &[DeclaredDb],
+        declaring: &str,
+        projects: Vec<BoundProject>,
+        declaration_complete: bool,
+        observer: &mut dyn FnMut(&DirScanEvent<'_>),
+    ) -> Result<Self, BindError> {
         let mut problems = Vec::new();
         let inventories: Vec<(String, DirInventory)> = projects
             .iter()
             .map(|project| {
                 (
                     project.code.clone(),
-                    DirInventory::from_dirs(&project.db_dirs, DIR_SCAN_TIMEOUT),
+                    DirInventory::from_dirs(
+                        &project.code,
+                        &project.db_dirs,
+                        DIR_SCAN_TIMEOUT,
+                        &mut *observer,
+                    ),
                 )
             })
             .collect();
@@ -362,14 +408,23 @@ struct DirInventory {
 }
 
 impl DirInventory {
-    /// 逐个目录各枚举一遍。单个目录失败只让它自己缺席并记问题。
-    fn from_dirs(dirs: &[PathBuf], timeout: Duration) -> Self {
+    /// 逐个目录各枚举一遍，前后各报一次进度。单个目录失败只让它自己缺席并记问题。
+    fn from_dirs(
+        project: &str,
+        dirs: &[PathBuf],
+        timeout: Duration,
+        observer: &mut dyn FnMut(&DirScanEvent<'_>),
+    ) -> Self {
         let mut inventory = Self::default();
         for dir in dirs {
+            observer(&DirScanEvent::Started { project, dir });
+            let started = Instant::now();
             match scan_db_dir(dir, timeout) {
                 Ok(paths) => {
+                    let entries = paths.len();
+                    let mut db_files = 0;
                     inventory.dirs_scanned += 1;
-                    inventory.entries += paths.len();
+                    inventory.entries += entries;
                     for path in paths {
                         let Some(parsed) = path
                             .file_name()
@@ -378,16 +433,31 @@ impl DirInventory {
                         else {
                             continue;
                         };
+                        db_files += 1;
                         inventory
                             .by_number
                             .entry(parsed.number)
                             .or_default()
                             .push((parsed.extract, path));
                     }
+                    observer(&DirScanEvent::Finished {
+                        project,
+                        dir,
+                        entries,
+                        db_files,
+                        elapsed: started.elapsed(),
+                    });
                 }
-                Err(error) => inventory
-                    .problems
-                    .push(format!("库目录 {} 枚举失败：{error}", dir.display())),
+                Err(error) => {
+                    observer(&DirScanEvent::Failed {
+                        project,
+                        dir,
+                        reason: &error,
+                    });
+                    inventory
+                        .problems
+                        .push(format!("库目录 {} 枚举失败：{error}", dir.display()));
+                }
             }
         }
         inventory
@@ -548,7 +618,41 @@ mod tests {
     }
 
     fn inventory(dir: &Path) -> DirInventory {
-        DirInventory::from_dirs(&[dir.to_path_buf()], DIR_SCAN_TIMEOUT)
+        DirInventory::from_dirs("TEST", &[dir.to_path_buf()], DIR_SCAN_TIMEOUT, &mut |_| {})
+    }
+
+    #[test]
+    fn every_directory_reports_its_start_and_its_outcome() {
+        let root = tempfile::tempdir().unwrap();
+        files(root.path(), &["ams7999_0001", "notes.txt"]);
+        let missing = root.path().join("missing");
+        let mut events = Vec::new();
+        DirInventory::from_dirs(
+            "AMS",
+            &[root.path().to_path_buf(), missing.clone()],
+            DIR_SCAN_TIMEOUT,
+            &mut |event| {
+                events.push(match event {
+                    DirScanEvent::Started { dir, .. } => format!("start {}", dir.display()),
+                    DirScanEvent::Finished {
+                        dir,
+                        entries,
+                        db_files,
+                        ..
+                    } => format!("done {} {entries} {db_files}", dir.display()),
+                    DirScanEvent::Failed { dir, .. } => format!("fail {}", dir.display()),
+                })
+            },
+        );
+        assert_eq!(
+            events,
+            [
+                format!("start {}", root.path().display()),
+                format!("done {} 2 1", root.path().display()),
+                format!("start {}", missing.display()),
+                format!("fail {}", missing.display()),
+            ]
+        );
     }
 
     fn declared(dbno: u32, file_number: u32, project_code: Option<&str>) -> DeclaredDb {
