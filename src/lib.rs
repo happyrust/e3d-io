@@ -7,6 +7,7 @@ pub mod element_name;
 pub mod engine;
 pub mod error;
 pub mod index;
+pub mod mdb;
 pub mod meta;
 pub mod page;
 pub mod picture;
