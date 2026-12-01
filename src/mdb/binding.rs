@@ -146,7 +146,28 @@ impl MdbBinding {
                 )),
             }
         }
+        let mut binding = Self::bind_located(
+            &declaration.databases,
+            &declaring,
+            projects,
+            declaration.complete(),
+        )?;
+        problems.append(&mut binding.problems);
+        binding.problems = problems;
+        Ok(binding)
+    }
 
+    /// [`Self::bind`] 的后半：项目已经定位好，只绑文件。调用方自己定位、自己缓存项目目录时用。
+    ///
+    /// `declaring` 是 `projects` 里声明项目那一项的 `code`，比较不分大小写。`PROJ` 非空的声明按文件名里的代号选，
+    /// 所以 `code` 写代号还是写项目目录名都行。
+    pub fn bind_located(
+        databases: &[DeclaredDb],
+        declaring: &str,
+        projects: Vec<BoundProject>,
+        declaration_complete: bool,
+    ) -> Result<Self, BindError> {
+        let mut problems = Vec::new();
         let inventories: Vec<(String, DirInventory)> = projects
             .iter()
             .map(|project| {
@@ -169,9 +190,9 @@ impl MdbBinding {
             );
         }
 
-        let mut databases = Vec::with_capacity(declaration.databases.len());
-        for declared in &declaration.databases {
-            let found = locate_declared(&inventories, &declaring, declared, &header_dbno)?;
+        let mut bound = Vec::with_capacity(databases.len());
+        for declared in databases {
+            let found = locate_declared(&inventories, declaring, declared, &header_dbno)?;
             let (path, project) = match found.located {
                 Some((project, path)) => (Some(path), Some(project)),
                 None => {
@@ -192,7 +213,7 @@ impl MdbBinding {
                     (None, None)
                 }
             };
-            databases.push(BoundDb {
+            bound.push(BoundDb {
                 declared: declared.clone(),
                 path,
                 project,
@@ -200,13 +221,13 @@ impl MdbBinding {
             });
         }
         Ok(Self {
-            declaring,
+            declaring: declaring.to_string(),
             projects,
-            databases,
+            databases: bound,
             problems,
             dirs_scanned,
             entries,
-            declaration_complete: declaration.complete(),
+            declaration_complete,
         })
     }
 
