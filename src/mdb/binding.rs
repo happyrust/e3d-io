@@ -277,7 +277,7 @@ impl MdbBinding {
 }
 
 /// 文件页 0 的描述符；读不出或解不出是 `None`。
-fn descriptor(path: &Path) -> Option<DbDescriptor> {
+pub(super) fn descriptor(path: &Path) -> Option<DbDescriptor> {
     let mut header = [0u8; 0x40];
     std::fs::File::open(path)
         .and_then(|mut file| file.read_exact(&mut header))

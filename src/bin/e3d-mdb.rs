@@ -4,20 +4,23 @@
 //! e3d-mdb locate --root <搜索根> [--root <搜索根>]... <项目码或项目目录名>...
 //! e3d-mdb mdbs --schema <schema 包目录> --sys <SYS 库文件>
 //! e3d-mdb declare --schema <schema 包目录> --sys <SYS 库文件> <MDB 名>
-//! e3d-mdb bind --schema <schema 包目录> --root <搜索根>... --project <项目码或目录名> <MDB 名>
+//! e3d-mdb bind --schema <schema 包目录> --root <搜索根>... --project <项目码或目录名> [--name <元素名>]... <MDB 名>
 //! ```
 //!
 //! `locate`：在搜索根里按 `<code>000` 找项目。给的名字先当项目码找，找不到再当项目目录名找。
 //! `mdbs`：列出 SYS 库里全部 MDB。
 //! `declare`：读 SYS 库里那个 MDB 的 `CURD` 声明（带 `/`，如 `/ALL`）。
-//! `bind`：定位项目、读它 SYS 里的声明、把声明的库绑到文件，并核对每个文件头自报的库号。
+//! `bind`：定位项目、读它 SYS 里的声明、把声明的库绑到文件，并核对每个文件头自报的库号；再列出 WORLD 下的
+//! SITE（`SITE n of WORLD` 的 n），并按 `--name` 在设计库里找元素。
 
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Instant;
 
+use e3d_io::db_element::DbSet;
 use e3d_io::mdb::{
     locate_code, locate_project_folder, scan_roots, MdbBinding, MdbDeclaration,
     DEFAULT_ROOT_SCAN_TIMEOUT,
@@ -30,7 +33,7 @@ const USAGE: &str = "用法：
   e3d-mdb locate --root <搜索根> [--root <搜索根>]... <项目码或项目目录名>...
   e3d-mdb mdbs --schema <schema 包目录> --sys <SYS 库文件>
   e3d-mdb declare --schema <schema 包目录> --sys <SYS 库文件> <MDB 名>
-  e3d-mdb bind --schema <schema 包目录> --root <搜索根>... --project <项目码或目录名> <MDB 名>";
+  e3d-mdb bind --schema <schema 包目录> --root <搜索根>... --project <项目码或目录名> [--name <元素名>]... <MDB 名>";
 
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
@@ -383,6 +386,46 @@ fn bind(args: Args) -> ExitCode {
     let (resolver, resolver_problems) = binding.resolver(&pack);
     let resolver_pins = resolver.dbnos().count();
 
+    let started = Instant::now();
+    let names: Vec<Value> = args
+        .named
+        .get("name")
+        .into_iter()
+        .flatten()
+        .map(|name| {
+            let (hits, problems) = binding.find_named(name);
+            let hits: Vec<String> = hits.iter().map(ToString::to_string).collect();
+            json!({ "name": name, "hits": hits, "problems": problems })
+        })
+        .collect();
+    let names_ms = millis(started);
+
+    let started = Instant::now();
+    let opened = pack
+        .attlib()
+        .map_err(|error| error.to_string())
+        .and_then(|attlib| {
+            DbSet::with_attlib_file_and_resolver(attlib, Box::new(resolver))
+                .map_err(|error| error.to_string())
+        });
+    let sites = match opened.and_then(|set| {
+        binding
+            .site_roots(&Arc::new(set))
+            .map_err(|error| error.to_string())
+    }) {
+        Ok(sites) => json!(sites
+            .iter()
+            .map(|site| json!({
+                "ordinal": site.ordinal,
+                "dbno": site.dbno,
+                "site": site.site.to_string(),
+                "name": site.name,
+            }))
+            .collect::<Vec<_>>()),
+        Err(error) => json!({ "error": error }),
+    };
+    let sites_ms = millis(started);
+
     let projects: Vec<Value> = binding
         .projects
         .iter()
@@ -400,11 +443,16 @@ fn bind(args: Args) -> ExitCode {
         "entries": binding.entries,
         "problems": binding.problems,
         "resolver": { "pins": resolver_pins, "problems": resolver_problems },
+        "design_databases": binding.design_databases().len(),
+        "names": names,
+        "sites": sites,
         "elapsed_ms": {
             "locate": locate_ms,
             "declare": declare_ms,
             "bind": bind_ms,
             "header_check": check_ms,
+            "names": names_ms,
+            "sites": sites_ms,
         },
     });
     report["databases"] = json!(databases);

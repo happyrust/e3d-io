@@ -9,10 +9,12 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use e3d_io::db_element::{DbFileResolver, DbSet};
 use e3d_io::mdb::{scan_roots, MdbBinding, MdbDeclaration, DEFAULT_ROOT_SCAN_TIMEOUT};
 use e3d_io::meta::DbDescriptor;
+use e3d_io::refno::RefNo;
 use e3d_io::SchemaPack;
 
 mod common;
@@ -107,6 +109,39 @@ fn every_bound_database_opens_through_the_resolver() {
     }
     assert!(resolver.outside_mdb(9999));
     assert!(!resolver.outside_mdb(binding.databases[0].declared.dbno));
+}
+
+#[test]
+fn names_and_sites_are_read_across_the_mdb_world() {
+    if common::missing(&[AMSSYS, common::ATTLIB, common::PLANT_PADD_DIR]) {
+        return;
+    }
+    let schema = SchemaPack::open(common::SCHEMA_PACK).expect("open the E3D 3.1 schema pack");
+    let binding = bind(AMSSYS, "/ALL", "AMS", common::AMS000_DIR);
+
+    let (axis, problems) = binding.find_named("/1AXIS");
+    assert!(problems.is_empty(), "{problems:#?}");
+    assert_eq!(axis, [RefNo::new(24383, 80151)]);
+    let (hangers, _) = binding.find_named("/MDS/HANGERS");
+    for refno in [RefNo::new(23710, 1), RefNo::new(23711, 1), RefNo::new(23717, 2)] {
+        assert!(hangers.contains(&refno), "{hangers:?}");
+    }
+
+    let (resolver, _) = binding.resolver(&schema);
+    let set = Arc::new(
+        DbSet::with_attlib_file_and_resolver(schema.attlib().unwrap(), Box::new(resolver))
+            .unwrap(),
+    );
+    let sites = binding.site_roots(&set).unwrap();
+    assert!(sites
+        .iter()
+        .enumerate()
+        .all(|(index, site)| site.ordinal == index + 1));
+    let axis_site = sites
+        .iter()
+        .find(|site| site.site == RefNo::new(24383, 80151))
+        .expect("/1AXIS is a SITE under a WORL");
+    assert_eq!(axis_site.name.as_deref(), Some("/1AXIS"));
 }
 
 #[test]
