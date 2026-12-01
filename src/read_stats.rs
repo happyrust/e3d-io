@@ -230,10 +230,20 @@ pub(crate) fn note_index_point_lookup() {
 // ---- 按需开的「读了哪些元素」记录器（线程局部、可嵌套） ---------------------
 
 /// 一层作用域：去重集 + 首次读到的顺序。
-#[derive(Default)]
 struct TraceFrame {
     seen: HashSet<RefNo>,
     order: Vec<RefNo>,
+    propagate_to_outer: bool,
+}
+
+impl TraceFrame {
+    fn new(propagate_to_outer: bool) -> Self {
+        Self {
+            seen: HashSet::new(),
+            order: Vec::new(),
+            propagate_to_outer,
+        }
+    }
 }
 
 thread_local! {
@@ -262,14 +272,23 @@ pub struct ReadTrace {
 /// 与池级缓存命中的那几次（缓存命中仍是一次读，只是没花 I/O）；只造了句柄
 /// （[`DbSet::element`](crate::db_element::DbSet::element) / `get_element`）没读它的不算，
 /// 索引里没有的 refno（悬空引用，`NotFound`）也不算——它不是一个元素。
-pub fn trace_element_reads() -> ReadTrace {
+fn push_trace_frame(propagate_to_outer: bool) -> ReadTrace {
     let depth = TRACE_FRAMES.with(|frames| {
         let mut frames = frames.borrow_mut();
-        frames.push(TraceFrame::default());
+        frames.push(TraceFrame::new(propagate_to_outer));
         frames.len()
     });
     TRACE_DEPTH.with(|d| d.set(depth));
     ReadTrace { depth }
+}
+
+pub fn trace_element_reads() -> ReadTrace {
+    push_trace_frame(true)
+}
+
+/// 在当前线程开一段隔离的「记录读到的元素」作用域，不向更外层作用域传播。
+pub fn trace_element_reads_isolated() -> ReadTrace {
+    push_trace_frame(false)
 }
 
 impl ReadTrace {
@@ -312,9 +331,12 @@ pub(crate) fn note_element_read(refno: RefNo) {
         return;
     }
     TRACE_FRAMES.with(|frames| {
-        for frame in frames.borrow_mut().iter_mut() {
+        for frame in frames.borrow_mut().iter_mut().rev() {
             if frame.seen.insert(refno) {
                 frame.order.push(refno);
+            }
+            if !frame.propagate_to_outer {
+                break;
             }
         }
     });
@@ -416,6 +438,23 @@ mod tests {
         assert_eq!(TRACE_DEPTH.with(|d| d.get()), 1);
         note_element_read(refno(7000, 8));
         assert_eq!(outer.finish(), vec![refno(7000, 9), refno(7000, 8)]);
+        assert_eq!(TRACE_DEPTH.with(|d| d.get()), 0);
+    }
+
+    #[test]
+    fn isolated_trace_does_not_leak_to_outer_frame() {
+        let outer = trace_element_reads();
+        note_element_read(refno(7000, 1));
+        {
+            let isolated = trace_element_reads_isolated();
+            note_element_read(refno(8000, 2));
+            let inner = trace_element_reads();
+            note_element_read(refno(8000, 3));
+            assert_eq!(inner.finish(), vec![refno(8000, 3)]);
+            assert_eq!(isolated.finish(), vec![refno(8000, 2), refno(8000, 3)]);
+        }
+        note_element_read(refno(7000, 4));
+        assert_eq!(outer.finish(), vec![refno(7000, 1), refno(7000, 4)]);
         assert_eq!(TRACE_DEPTH.with(|d| d.get()), 0);
     }
 

@@ -279,9 +279,62 @@ impl OpenDb {
 ///
 /// 并发姿势与 `DirectStore` 相同：池表锁与会话锁分离，拿到 `Arc` 就放掉表锁，
 /// 任何路径不得在持有会话锁时写池表。
+struct DbSlot {
+    db: Mutex<OpenDb>,
+    templates: RwLock<HashMap<u32, Option<Arc<crate::record::template::NounTemplate>>>>,
+}
+
+impl DbSlot {
+    fn new(opened: OpenDb) -> Self {
+        Self {
+            db: Mutex::new(opened),
+            templates: RwLock::new(HashMap::new()),
+        }
+    }
+
+    fn template_for(
+        &self,
+        refno: RefNo,
+        noun_hash: u32,
+    ) -> Result<Arc<crate::record::template::NounTemplate>, DbElementError> {
+        if let Some(entry) = self
+            .templates
+            .read()
+            .map_err(|_| DbElementError::Poisoned)?
+            .get(&noun_hash)
+            .cloned()
+        {
+            return entry.ok_or(DbElementError::Extract {
+                refno,
+                source: ResolveError::TemplateMissing(noun_hash),
+            });
+        }
+        let loaded = {
+            let mut db = self.db.lock().map_err(|_| DbElementError::Poisoned)?;
+            db.provider
+                .template_for(noun_hash)
+                .map_err(|source| DbElementError::Extract {
+                    refno,
+                    source: ResolveError::TemplateLoad(source),
+                })?
+                .cloned()
+                .map(Arc::new)
+        };
+        self.templates
+            .write()
+            .map_err(|_| DbElementError::Poisoned)?
+            .entry(noun_hash)
+            .or_insert_with(|| loaded.clone());
+        loaded.ok_or(DbElementError::Extract {
+            refno,
+            source: ResolveError::TemplateMissing(noun_hash),
+        })
+    }
+}
+
 pub struct DbSet {
     attlib: Arc<e3d_attlib::AttlibData>,
-    dbs: RwLock<HashMap<u32, Arc<Mutex<OpenDb>>>>,
+    dbs: RwLock<HashMap<u32, Arc<DbSlot>>>,
     resolver: Option<Box<dyn DbFileResolver>>,
     element_cache: Option<RwLock<DbElementCaches>>,
     /// 池级元素缓存最多装多少个元素（全池、跨库合计；0 = 不限）。见 [`DbSet::with_element_cache_limit`]。
@@ -293,7 +346,28 @@ pub struct DbSet {
     uda: Option<Arc<UdaCatalog>>,
 }
 
-type DbElementCaches = HashMap<u32, Arc<RwLock<ElementCache>>>;
+const ELEMENT_CACHE_SHARDS: usize = 32;
+
+struct ShardedElementCache {
+    shards: [RwLock<ElementCache>; ELEMENT_CACHE_SHARDS],
+}
+
+impl Default for ShardedElementCache {
+    fn default() -> Self {
+        Self {
+            shards: std::array::from_fn(|_| RwLock::new(ElementCache::default())),
+        }
+    }
+}
+
+impl ShardedElementCache {
+    fn shard(&self, refno: RefNo) -> &RwLock<ElementCache> {
+        let idx = ((refno.word1.wrapping_mul(2_654_435_761)) >> 27) as usize;
+        &self.shards[idx]
+    }
+}
+
+type DbElementCaches = HashMap<u32, Arc<ShardedElementCache>>;
 
 /// 池级元素缓存（默认关，见 [`DbSet::with_element_cache`]）。
 ///
@@ -464,7 +538,7 @@ impl DbSet {
         self.dbs
             .write()
             .map_err(|_| DbElementError::Poisoned)?
-            .insert(dbno, Arc::new(Mutex::new(opened)));
+            .insert(dbno, Arc::new(DbSlot::new(opened)));
         // 换库 = 换时点，该库此前解析出来的记录全部作废。少了这一步，池级缓存会
         // 把上一个会话的树一直喂下去，而且两边都不报错。
         self.forget_cached_db(dbno);
@@ -479,10 +553,12 @@ impl DbSet {
             return;
         };
         if let Some(forgotten) = cache.remove(&dbno) {
-            let parsed = forgotten
-                .read()
+            let parsed: usize = forgotten
+                .shards
+                .iter()
+                .filter_map(|shard| shard.read().ok())
                 .map(|cache| cache.parsed.len())
-                .unwrap_or(0);
+                .sum();
             // 饱和减：`store_parsed` 在锁外并发加，计数本就是近似的，减到负数才是真错。
             let mut current = self
                 .element_cache_entries
@@ -548,7 +624,8 @@ impl DbSet {
             .map(|databases| {
                 databases
                     .values()
-                    .filter_map(|cache| cache.read().ok())
+                    .flat_map(|db_cache| db_cache.shards.iter())
+                    .filter_map(|shard| shard.read().ok())
                     .map(|cache| cache.parsed.len())
                     .sum()
             })
@@ -573,7 +650,8 @@ impl DbSet {
             .map(|databases| {
                 databases
                     .values()
-                    .filter_map(|cache| cache.read().ok())
+                    .flat_map(|db_cache| db_cache.shards.iter())
+                    .filter_map(|shard| shard.read().ok())
                     // Extraction always parses first, so parsed is the key union.
                     .map(|cache| cache.parsed.len())
                     .sum()
@@ -605,7 +683,11 @@ impl DbSet {
         else {
             return stats;
         };
-        for cache in databases.values().filter_map(|cache| cache.read().ok()) {
+        for cache in databases
+            .values()
+            .flat_map(|db_cache| db_cache.shards.iter())
+            .filter_map(|shard| shard.read().ok())
+        {
             stats.parsed_entries += cache.parsed.len();
             stats.extraction_entries += cache.extraction.len();
             stats.approx_bytes += cache
@@ -628,7 +710,7 @@ impl DbSet {
         stats
     }
 
-    fn cache_of(&self, dbno: u32) -> Option<Arc<RwLock<ElementCache>>> {
+    fn cache_of(&self, dbno: u32) -> Option<Arc<ShardedElementCache>> {
         let caches = self.element_cache.as_ref()?;
         if let Some(cache) = caches.read().ok()?.get(&dbno) {
             return Some(cache.clone());
@@ -638,6 +720,7 @@ impl DbSet {
 
     fn cached_parsed(&self, refno: RefNo) -> Option<Arc<ParsedElement>> {
         self.cache_of(refno.dbno())?
+            .shard(refno)
             .read()
             .ok()?
             .parsed
@@ -659,7 +742,7 @@ impl DbSet {
         let Some(cache) = self.cache_of(refno.dbno()) else {
             return;
         };
-        if let Ok(mut cache) = cache.write() {
+        if let Ok(mut cache) = cache.shard(refno).write() {
             if cache.parsed.insert(refno, parsed).is_none() {
                 self.element_cache_entries
                     .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -669,6 +752,7 @@ impl DbSet {
 
     fn cached_extraction(&self, refno: RefNo) -> Option<Arc<ElementExtraction>> {
         self.cache_of(refno.dbno())?
+            .shard(refno)
             .read()
             .ok()?
             .extraction
@@ -680,7 +764,7 @@ impl DbSet {
         let Some(cache) = self.cache_of(refno.dbno()) else {
             return;
         };
-        if let Ok(mut cache) = cache.write() {
+        if let Ok(mut cache) = cache.shard(refno).write() {
             cache.extraction.insert(refno, extraction);
         };
     }
@@ -727,6 +811,7 @@ impl DbSet {
             .into_iter()
             .map(|(dbnum, slot)| {
                 let source = slot
+                    .db
                     .lock()
                     .map_err(|_| DbElementError::Poisoned)?
                     .source
@@ -752,7 +837,7 @@ impl DbSet {
     /// 实际钉住的会话号。对拍时要把它跟每条比对记在一起：时点差不是读错。
     pub fn pinned_sesno(&self, dbno: u32) -> Option<u32> {
         let slot = self.dbs.read().ok()?.get(&dbno)?.clone();
-        let sesno = slot.lock().ok()?.pinned_sesno;
+        let sesno = slot.db.lock().ok()?.pinned_sesno;
         Some(sesno)
     }
 
@@ -763,7 +848,7 @@ impl DbSet {
     /// 没注册、描述符的类型字解不出 db1 名，都回 `None`。
     pub fn db_type(&self, dbno: u32) -> Option<String> {
         let slot = self.dbs.read().ok()?.get(&dbno)?.clone();
-        let db = slot.lock().ok()?;
+        let db = slot.db.lock().ok()?;
         db.engine.descriptor().db_type_name()
     }
 
@@ -810,7 +895,7 @@ impl DbSet {
         })
     }
 
-    fn db_slot(&self, dbno: u32) -> Result<Arc<Mutex<OpenDb>>, DbElementError> {
+    fn db_slot(&self, dbno: u32) -> Result<Arc<DbSlot>, DbElementError> {
         if let Some(hit) = self
             .dbs
             .read()
@@ -850,7 +935,7 @@ impl DbSet {
                 actual: opened.dbno,
             });
         }
-        let fresh = Arc::new(Mutex::new(opened));
+        let fresh = Arc::new(DbSlot::new(opened));
         let mut map = self.dbs.write().map_err(|_| DbElementError::Poisoned)?;
         Ok(map.entry(dbno).or_insert(fresh).clone())
     }
@@ -861,7 +946,7 @@ impl DbSet {
         run: impl FnOnce(&mut OpenDb) -> Result<R, DbElementError>,
     ) -> Result<R, DbElementError> {
         let slot = self.db_slot(dbno)?;
-        let mut db = slot.lock().map_err(|_| DbElementError::Poisoned)?;
+        let mut db = slot.db.lock().map_err(|_| DbElementError::Poisoned)?;
         run(&mut db)
     }
 }
@@ -1546,23 +1631,18 @@ impl DbElement {
         let refno = self.refno;
         let dbno = self.db_no();
         let attlib = self.set.attlib.clone();
+        let slot = self.set.db_slot(dbno)?;
         let started = std::time::Instant::now();
-        let extraction = self.set.with_db(dbno, |db| {
-            let template = db
-                .provider
-                .template_for(parsed.noun_hash)
-                .map_err(|source| DbElementError::Extract {
-                    refno,
-                    source: ResolveError::TemplateLoad(source),
-                })?
-                .ok_or(DbElementError::Extract {
-                    refno,
-                    source: ResolveError::TemplateMissing(parsed.noun_hash),
-                })?;
-            db.engine
-                .extract_parsed_element_with_descriptors(refno, &parsed, &attlib, template)
-                .map_err(|source| DbElementError::Extract { refno, source })
-        });
+        let extraction = (|| -> Result<ElementExtraction, DbElementError> {
+            let template = slot.template_for(refno, parsed.noun_hash)?;
+            crate::engine::extract_parsed_element_with_descriptors(
+                refno,
+                &parsed,
+                &attlib,
+                &template,
+            )
+            .map_err(|source| DbElementError::Extract { refno, source })
+        })();
         crate::read_stats::note_extract_miss(started.elapsed());
         let mut extraction = extraction?;
         if let Some(catalog) = self.set.uda.as_ref() {
