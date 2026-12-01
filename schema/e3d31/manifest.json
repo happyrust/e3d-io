@@ -18,7 +18,12 @@
       "DESI": "desvir.dat",
       "CATA": "catvir.dat",
       "DICT": "dicvir.dat",
-      "PADD": "padvir.dat"
+      "PADD": "padvir.dat",
+      "SYST": "sysvir.dat",
+      "COMM": "comvir.dat",
+      "MISC": "misvir.dat",
+      "GLB": "glbvir.dat",
+      "GLOB": "glbvir.dat"
     }
   },
   "catalog": {
