@@ -123,14 +123,17 @@ fn names_and_sites_are_read_across_the_mdb_world() {
     assert!(problems.is_empty(), "{problems:#?}");
     assert_eq!(axis, [RefNo::new(24383, 80151)]);
     let (hangers, _) = binding.find_named("/MDS/HANGERS");
-    for refno in [RefNo::new(23710, 1), RefNo::new(23711, 1), RefNo::new(23717, 2)] {
+    for refno in [
+        RefNo::new(23710, 1),
+        RefNo::new(23711, 1),
+        RefNo::new(23717, 2),
+    ] {
         assert!(hangers.contains(&refno), "{hangers:?}");
     }
 
     let (resolver, _) = binding.resolver(&schema);
     let set = Arc::new(
-        DbSet::with_attlib_file_and_resolver(schema.attlib().unwrap(), Box::new(resolver))
-            .unwrap(),
+        DbSet::with_attlib_file_and_resolver(schema.attlib().unwrap(), Box::new(resolver)).unwrap(),
     );
     let sites = binding.site_roots(&set).unwrap();
     assert!(sites
