@@ -203,6 +203,15 @@ fn declaration_json(declaration: &MdbDeclaration) -> Value {
     json!({
         "sys": declaration.sys.display().to_string(),
         "sys_sesno": declaration.sys_sesno,
+        "metadata_files": declaration
+            .metadata_files
+            .iter()
+            .map(|file| json!({
+                "dbno": file.dbno,
+                "db_type": file.db_type,
+                "file": file.file.display().to_string(),
+            }))
+            .collect::<Vec<_>>(),
         "mdb": declaration.mdb,
         "root": declaration.root.to_string(),
         "named_matches": declaration.named_matches,

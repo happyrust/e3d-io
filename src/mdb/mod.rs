@@ -13,8 +13,8 @@ pub use binding::{
     BindError, BoundDb, BoundProject, DirScanEvent, MdbBinding, MdbResolver, DIR_SCAN_TIMEOUT,
 };
 pub use declaration::{
-    DbAccess, DeclarationError, DeclaredDb, MdbDeclaration, TemplateDir, TemplateSource,
-    SYS_MDB_WORLD,
+    DbAccess, DeclarationError, DeclaredDb, MdbDeclaration, MetadataFile, TemplateDir,
+    TemplateSource, SYS_MDB_WORLD,
 };
 pub use locate::{
     locate_code, locate_project_folder, scan_roots, DbDirHit, LocateFailure, ProjectLocation,
