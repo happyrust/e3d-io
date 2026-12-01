@@ -10,7 +10,10 @@ pub mod locate;
 pub mod world;
 
 pub use binding::{BindError, BoundDb, BoundProject, MdbBinding, MdbResolver, DIR_SCAN_TIMEOUT};
-pub use declaration::{DbAccess, DeclarationError, DeclaredDb, MdbDeclaration, SYS_MDB_WORLD};
+pub use declaration::{
+    DbAccess, DeclarationError, DeclaredDb, MdbDeclaration, TemplateDir, TemplateSource,
+    SYS_MDB_WORLD,
+};
 pub use locate::{
     locate_code, locate_project_folder, scan_roots, DbDirHit, LocateFailure, ProjectLocation,
     RootScan, DEFAULT_ROOT_SCAN_TIMEOUT,

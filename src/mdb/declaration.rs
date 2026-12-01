@@ -24,14 +24,55 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::db_element::{DbElementError, DbFilePin, DbFileResolver, DbSet};
+use crate::db_element::{template_file_for, DbElementError, DbFilePin, DbFileResolver, DbSet};
 use crate::meta::{DbDescriptor, FileInfo};
 use crate::record::descriptor::DescriptorValue;
 use crate::refno::RefNo;
-use crate::schema::{SchemaError, SchemaPack};
+use crate::schema::SchemaPack;
 
 /// SYS 库的 MDB 世界 `MDBW`（名 `/*M`）。`24575 = 8191 | 0x4000`：系统元素落在库的第 2 个 extent。
 pub const SYS_MDB_WORLD: RefNo = RefNo::new(24575, 7);
+
+/// 开 SYS 库要的 attlib 与模板从哪里来。
+pub trait TemplateSource {
+    fn attlib(&self) -> Result<PathBuf, String>;
+    /// 一种库类型（`SYST`、`COMM`……）的 `*vir.dat`。
+    fn template(&self, db_type: &str) -> Result<PathBuf, String>;
+}
+
+impl TemplateSource for SchemaPack {
+    fn attlib(&self) -> Result<PathBuf, String> {
+        SchemaPack::attlib(self).map_err(|error| error.to_string())
+    }
+
+    fn template(&self, db_type: &str) -> Result<PathBuf, String> {
+        SchemaPack::template(self, db_type).map_err(|error| error.to_string())
+    }
+}
+
+/// 没有清单的模板目录：`attlib.dat` 加按 E3D 命名法的 `<三字母>vir.dat`（[`template_file_for`]）。
+#[derive(Debug, Clone)]
+pub struct TemplateDir(pub PathBuf);
+
+impl TemplateSource for TemplateDir {
+    fn attlib(&self) -> Result<PathBuf, String> {
+        let attlib = self.0.join("attlib.dat");
+        if attlib.is_file() {
+            Ok(attlib)
+        } else {
+            Err(format!("{} 不存在", attlib.display()))
+        }
+    }
+
+    fn template(&self, db_type: &str) -> Result<PathBuf, String> {
+        let template = template_file_for(&self.0, db_type).map_err(|error| error.to_string())?;
+        if template.is_file() {
+            Ok(template)
+        } else {
+            Err(format!("{} 不存在", template.display()))
+        }
+    }
+}
 
 /// 和 SYS 同目录、按文件头登记的项目元数据库类型（Global 的文件头自报 `GLOB`）。
 const RUNTIME_SYS_TYPES: [&str; 5] = ["SYST", "COMM", "MISC", "GLB", "GLOB"];
@@ -114,8 +155,8 @@ pub struct MdbDeclaration {
 /// 读声明失败：每种都说清是哪个文件、哪个元素。
 #[derive(Debug, thiserror::Error)]
 pub enum DeclarationError {
-    #[error(transparent)]
-    Schema(#[from] SchemaError),
+    #[error("模板：{0}")]
+    Template(String),
     #[error("读 {path} 的文件头: {source}")]
     Header {
         path: PathBuf,
@@ -178,14 +219,14 @@ impl MdbDeclaration {
 
     /// `sys` 里全部 MDB 的元素与名字（`MDBW` 成员序）。拿不准 MDB 名时先问它。
     pub fn mdb_names(
-        schema: &SchemaPack,
+        templates: &impl TemplateSource,
         sys: &Path,
     ) -> Result<Vec<(RefNo, String)>, DeclarationError> {
         let db_error = |source| DeclarationError::Db {
             sys: sys.to_path_buf(),
             source,
         };
-        let sys_db = SysDb::open(schema, sys, &mut Vec::new())?;
+        let sys_db = SysDb::open(templates, sys, &mut Vec::new())?;
         let mdbw = sys_db.set.element(SYS_MDB_WORLD);
         let mdb_noun = e3d_attlib::db1_hash("MDB");
         let mut out = Vec::new();
@@ -205,7 +246,7 @@ impl MdbDeclaration {
     /// `Ok(None)`：这个 SYS 里没有叫这个名字的 MDB，调用方可以接着问下一个候选 SYS。名字对得上却没有一个可用、
     /// `CURD` 非空却一条也解不出、`PROJ` 不是代号，都是错误。单条声明读不出只计入 `undecoded` 并记问题。
     pub fn read(
-        schema: &SchemaPack,
+        templates: &impl TemplateSource,
         sys: &Path,
         mdb: &str,
     ) -> Result<Option<Self>, DeclarationError> {
@@ -214,7 +255,7 @@ impl MdbDeclaration {
             source,
         };
         let mut problems = Vec::new();
-        let sys_db = SysDb::open(schema, sys, &mut problems)?;
+        let sys_db = SysDb::open(templates, sys, &mut problems)?;
 
         let named = sys_db.mdbs_named(mdb, &mut problems).map_err(db_error)?;
         let named_matches = named.len();
@@ -347,7 +388,7 @@ struct DbFields {
 
 impl SysDb {
     fn open(
-        schema: &SchemaPack,
+        templates: &impl TemplateSource,
         sys: &Path,
         problems: &mut Vec<String>,
     ) -> Result<Self, DeclarationError> {
@@ -368,15 +409,20 @@ impl SysDb {
             .db_type_name()
             .map(|name| name.to_string())
             .ok_or_else(not_a_database)?;
-        let resolver = SiblingResolver::discover(schema, sys, problems)?;
+        let resolver = SiblingResolver::discover(templates, sys, problems)?;
         let set = Arc::new(
-            DbSet::with_attlib_file_and_resolver(schema.attlib()?, Box::new(resolver))
-                .map_err(db_error)?,
+            DbSet::with_attlib_file_and_resolver(
+                templates.attlib().map_err(DeclarationError::Template)?,
+                Box::new(resolver),
+            )
+            .map_err(db_error)?,
         );
         let dbno = set
             .add_db(DbFilePin {
                 file: sys.to_path_buf(),
-                template: schema.template(&db_type)?,
+                template: templates
+                    .template(&db_type)
+                    .map_err(DeclarationError::Template)?,
                 db_type: Some(db_type),
                 sesno: None,
             })
@@ -714,7 +760,7 @@ struct SiblingResolver {
 
 impl SiblingResolver {
     fn discover(
-        schema: &SchemaPack,
+        templates: &impl TemplateSource,
         sys: &Path,
         problems: &mut Vec<String>,
     ) -> Result<Self, DeclarationError> {
@@ -774,7 +820,7 @@ impl SiblingResolver {
                 problems.push(format!("{} 自报库号 0，已跳过", path.display()));
                 continue;
             }
-            let template = match schema.template(&db_type) {
+            let template = match templates.template(&db_type) {
                 Ok(template) => template,
                 Err(error) => {
                     problems.push(format!(
