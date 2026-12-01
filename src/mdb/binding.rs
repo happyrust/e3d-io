@@ -24,7 +24,9 @@ use std::time::Duration;
 
 use super::declaration::{DeclaredDb, MdbDeclaration};
 use super::locate::{locate_code, RootScan, DEFAULT_ROOT_SCAN_TIMEOUT};
+use crate::db_element::{template_file_for, DbFilePin, DbFileResolver};
 use crate::meta::DbDescriptor;
+use crate::schema::SchemaPack;
 
 /// 单个库目录的枚举限时，与搜索根扫描同值。
 pub const DIR_SCAN_TIMEOUT: Duration = DEFAULT_ROOT_SCAN_TIMEOUT;
@@ -67,6 +69,35 @@ pub struct MdbBinding {
     pub dirs_scanned: usize,
     /// 枚举到的文件条目总数。
     pub entries: usize,
+    /// 声明是不是读全了（[`MdbDeclaration::complete`]）。不全时不能断言某个库号不在 MDB 里。
+    pub declaration_complete: bool,
+}
+
+/// 绑好的 MDB 当 [`DbFileResolver`] 用：库号 → 绑上的文件与它类型的模板，会话钉最新。
+#[derive(Debug, Clone, Default)]
+pub struct MdbResolver {
+    pins: BTreeMap<u32, DbFilePin>,
+    declared: BTreeSet<u32>,
+    complete: bool,
+}
+
+impl MdbResolver {
+    /// 能给出文件的库号。
+    pub fn dbnos(&self) -> impl Iterator<Item = u32> + '_ {
+        self.pins.keys().copied()
+    }
+}
+
+impl DbFileResolver for MdbResolver {
+    fn resolve(&self, dbno: u32) -> Option<DbFilePin> {
+        self.pins.get(&dbno).cloned()
+    }
+
+    /// 声明读全了、这个号又不在里面，才答「不在 MDB 里」。声明了却没绑上的库答 `false`：那是部署问题，
+    /// 调用方要报错，不能当成 E3D 自己也读不到的引用。
+    fn outside_mdb(&self, dbno: u32) -> bool {
+        self.complete && !self.declared.contains(&dbno)
+    }
 }
 
 /// 绑定失败。
@@ -175,7 +206,65 @@ impl MdbBinding {
             problems,
             dirs_scanned,
             entries,
+            declaration_complete: declaration.complete(),
         })
+    }
+
+    /// 拿去开库的 resolver。模板按每个文件头自报的库类型选：schema 包登记了的用它登记的，没登记的在包的
+    /// 二进制目录里按 E3D 的命名法找（[`template_file_for`]）。类型读不出或找不到模板的库不进表，原因在第二项。
+    pub fn resolver(&self, schema: &SchemaPack) -> (MdbResolver, Vec<String>) {
+        let mut problems = Vec::new();
+        let binaries = schema
+            .attlib()
+            .ok()
+            .and_then(|attlib| attlib.parent().map(Path::to_path_buf));
+        let mut resolver = MdbResolver {
+            declared: self
+                .databases
+                .iter()
+                .map(|database| database.declared.dbno)
+                .collect(),
+            complete: self.declaration_complete,
+            ..MdbResolver::default()
+        };
+        for database in &self.databases {
+            let Some(path) = &database.path else {
+                continue;
+            };
+            let Some(db_type) = descriptor(path)
+                .and_then(|descriptor| descriptor.db_type_name().map(|name| name.to_string()))
+            else {
+                problems.push(format!(
+                    "{} 的文件头读不出库类型，库号 {} 不进 resolver",
+                    path.display(),
+                    database.declared.dbno
+                ));
+                continue;
+            };
+            let template = schema.template(&db_type).ok().or_else(|| {
+                binaries
+                    .as_deref()
+                    .and_then(|dir| template_file_for(dir, &db_type).ok())
+                    .filter(|template| template.is_file())
+            });
+            let Some(template) = template else {
+                problems.push(format!(
+                    "库号 {} 的类型 {db_type} 在 schema 包里没有模板，不进 resolver",
+                    database.declared.dbno
+                ));
+                continue;
+            };
+            resolver.pins.insert(
+                database.declared.dbno,
+                DbFilePin {
+                    file: path.clone(),
+                    template,
+                    db_type: Some(db_type),
+                    sesno: None,
+                },
+            );
+        }
+        (resolver, problems)
     }
 
     /// 声明了却没绑上文件的库数。
@@ -187,15 +276,18 @@ impl MdbBinding {
     }
 }
 
-/// 文件页 0 自报的库号；读不出或解不出是 `None`。
-fn header_dbno(path: &Path) -> Option<u32> {
+/// 文件页 0 的描述符；读不出或解不出是 `None`。
+fn descriptor(path: &Path) -> Option<DbDescriptor> {
     let mut header = [0u8; 0x40];
     std::fs::File::open(path)
         .and_then(|mut file| file.read_exact(&mut header))
         .ok()?;
-    DbDescriptor::parse(&header)
-        .ok()
-        .map(|descriptor| descriptor.db_mark)
+    DbDescriptor::parse(&header).ok()
+}
+
+/// 文件页 0 自报的库号。
+fn header_dbno(path: &Path) -> Option<u32> {
+    descriptor(path).map(|descriptor| descriptor.db_mark)
 }
 
 /// 库文件名 `<代号><文件号>` 或 `<代号><文件号>_<NNNN>`。

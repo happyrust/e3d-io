@@ -380,6 +380,8 @@ fn bind(args: Args) -> ExitCode {
         })
         .collect();
     let check_ms = millis(started);
+    let (resolver, resolver_problems) = binding.resolver(&pack);
+    let resolver_pins = resolver.dbnos().count();
 
     let projects: Vec<Value> = binding
         .projects
@@ -397,6 +399,7 @@ fn bind(args: Args) -> ExitCode {
         "dirs_scanned": binding.dirs_scanned,
         "entries": binding.entries,
         "problems": binding.problems,
+        "resolver": { "pins": resolver_pins, "problems": resolver_problems },
         "elapsed_ms": {
             "locate": locate_ms,
             "declare": declare_ms,
@@ -406,11 +409,14 @@ fn bind(args: Args) -> ExitCode {
     });
     report["databases"] = json!(databases);
     print(&report);
-    if binding.unbound() > 0
-        || !report["header_mismatches"]
+    let clean = binding.unbound() == 0
+        && report["header_mismatches"]
             .as_array()
             .is_some_and(Vec::is_empty)
-    {
+        && report["resolver"]["problems"]
+            .as_array()
+            .is_some_and(Vec::is_empty);
+    if !clean {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

@@ -8,7 +8,7 @@ pub mod binding;
 pub mod declaration;
 pub mod locate;
 
-pub use binding::{BindError, BoundDb, BoundProject, MdbBinding, DIR_SCAN_TIMEOUT};
+pub use binding::{BindError, BoundDb, BoundProject, MdbBinding, MdbResolver, DIR_SCAN_TIMEOUT};
 pub use declaration::{DbAccess, DeclarationError, DeclaredDb, MdbDeclaration, SYS_MDB_WORLD};
 pub use locate::{
     locate_code, locate_project_folder, scan_roots, DbDirHit, LocateFailure, ProjectLocation,

@@ -10,6 +10,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use e3d_io::db_element::{DbFileResolver, DbSet};
 use e3d_io::mdb::{scan_roots, MdbBinding, MdbDeclaration, DEFAULT_ROOT_SCAN_TIMEOUT};
 use e3d_io::meta::DbDescriptor;
 use e3d_io::SchemaPack;
@@ -84,6 +85,28 @@ fn ams_all_binds_every_declaration_across_five_projects() {
         .map(|project| project.code.as_str())
         .collect();
     assert_eq!(codes, ["AMS", "ACP", "APS", "SCB", "ZDJ"]);
+}
+
+#[test]
+fn every_bound_database_opens_through_the_resolver() {
+    if common::missing(&[AMSSYS, common::ATTLIB, common::PLANT_PADD_DIR]) {
+        return;
+    }
+    let schema = SchemaPack::open(common::SCHEMA_PACK).expect("open the E3D 3.1 schema pack");
+    let binding = bind(AMSSYS, "/ALL", "AMS", common::AMS000_DIR);
+    let (resolver, problems) = binding.resolver(&schema);
+    assert!(problems.is_empty(), "{problems:#?}");
+    let set = DbSet::with_attlib_file(schema.attlib().unwrap()).unwrap();
+    for bound in &binding.databases {
+        let dbno = bound.declared.dbno;
+        let pin = resolver
+            .resolve(dbno)
+            .unwrap_or_else(|| panic!("database {dbno} resolves"));
+        assert_eq!(Some(&pin.file), bound.path.as_ref());
+        assert_eq!(set.add_db(pin).unwrap(), dbno);
+    }
+    assert!(resolver.outside_mdb(9999));
+    assert!(!resolver.outside_mdb(binding.databases[0].declared.dbno));
 }
 
 #[test]

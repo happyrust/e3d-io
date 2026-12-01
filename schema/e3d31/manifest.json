@@ -23,7 +23,8 @@
       "COMM": "comvir.dat",
       "MISC": "misvir.dat",
       "GLB": "glbvir.dat",
-      "GLOB": "glbvir.dat"
+      "GLOB": "glbvir.dat",
+      "NSEQ": "nsqvir.dat"
     }
   },
   "catalog": {
