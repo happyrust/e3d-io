@@ -1,48 +1,56 @@
-# 计划：整库写出（从零建库，把我们的数据写成 E3D 3.1 数据库文件）
+# 计划：写出 E3D 3.1 数据库文件（先把追加写入与 E3D 对拍做全，再从零建库整库写出）
 
-状态：草稿，待评审。本文件只是计划，没有实现。执行等用户明确说开始。
+状态：草稿第 2 版，待评审。本文件只是计划，没有实现。执行等用户明确说开始。
 日期：2026-12-03
-分支 / worktree：`write-path` @ `D:\work\plant-code\old\vendor\e3d-io-write`，HEAD `b9bdd17`，树与 `main`（`ff6682a`）相同。
-依据：`README.md` 的「Write path」与「Not written」；`docs/adr/0001-e3d21-to-31-verified-carry-over.md`（「e3d-io 不能建库」）；`docs/plans/2026-09-21-write-path-next-steps.md` §1.3 与 §2 C；`.kiro/specs/write-path-phase-4-branch-spamap/tasks.md` 的「本期不做与触发条件」；本次的只读探查（§1.2）与规模探针实测（§1.3）。
+分支 / worktree：`write-path` @ `D:\work\plant-code\old\vendor\e3d-io-write`，树在计划文件之外与 `main`（`ff6682a`）相同。
+依据：`README.md` 的「Write path」与「Not written」；`.kiro/specs/write-path-commit-parity/`；`tools/e3d/parity_gate.ps1` 与 `tools/e3d/parity_exempt.tsv`；`docs/adr/0001-e3d21-to-31-verified-carry-over.md`（「e3d-io 不能建库」）；`.kiro/specs/write-path-phase-4-branch-spamap/tasks.md` 的「本期不做与触发条件」；本次的只读探查与规模探针实测（§1）。
 流程：pstack 的 Multi-phase plan。一个 PR 一个改动，各带自己的证据。
+改版记录：第 1 版把从零建库排在最前。用户 2026-12-03 改定顺序：先做追加写入，并拿 E3D TTY 用 PML 操作后写出的内容做对比验证。第 2 版据此分成阶段 A 与阶段 B。
 
 ---
 
 ## 0. 改什么
 
-今天 `e3d_io::write` 只能往 E3D 建好的库上追加会话。本计划补三样：
+**阶段 A（先做）：追加写入的 PML 对拍。** 追加写入仓库里已经有。缺的是成体系的对比：同一个操作，一边由 e3d-io 写，一边在 E3D TTY 里用 PML 做完再 `SAVEWORK`，比较两边这一个会话写出的全部内容。现在这样的对拍只有一个场景，只比会话页和页 0。阶段 A 把它扩成一张矩阵，并把查出的差异逐条修掉或定论。
 
-1. 从零建一个空库。
-2. 把一批元素按流灌进去。
-3. 用「读出再重写」证明整库写出是对的。
+**阶段 B（后做）：从零建库与整库写出。** 从零建一个空库，把一批元素按流灌进去，用「读出再重写」证明整库写出是对的。
 
-做完以后，调用方给出元素流，e3d-io 写出一个真 E3D 3.1 打得开的库文件，不需要任何 E3D 建的文件做起点。
+**阶段 A 的完成判据（可证伪）**。对拍矩阵里每个场景要么 PASS，即两边写出的内容除豁免表里的字以外没有不同；要么在状态矩阵里有一行结论：已修、豁免并附证据、或拒写。没有「不同但没人管」的格子。
 
-**完成判据（可证伪）**。对固定样本里的每本 DESI 库做「读出最新会话、从零建库、灌入、比对」：
-
-- 读侧逻辑比对 0 处不同。
-- 真 E3D 3.1 在项目副本里打开重写出的库，抽样元素的 `Q ATT` 输出与原库逐行相同。
-- `spamap-check --rules confirmed` 的各项计数与原库相同。
+**阶段 B 的完成判据（可证伪）**。对固定样本里的每本 DESI 库做「读出最新会话、从零建库、灌入、比对」：读侧逻辑比对 0 处不同；真 E3D 3.1 打开重写出的库，抽样元素的 `Q ATT` 输出与原库逐行相同；`spamap-check --rules confirmed` 的各项计数与原库相同。
 
 ---
 
 ## 1. 现状
 
-### 1.1 有什么，缺什么
+### 1.1 现有对拍覆盖到哪
+
+| 门禁 | 做什么 | 是不是「同一操作两边写」 |
+|---|---|---|
+| `tools/e3d/parity_gate.ps1` | E3D TTY 在副本上 `NEW EQUI /E3DIO-PARITY` 并 `SAVEWORK`，`e3d-write` 在逐字节相同的另一份副本上提交同一个插入，`e3d-descriptor session-diff` 逐字比较两个会话页和页 0 | 是。只有这 1 个场景。记录、各张表、页 1 不比 |
+| `tools/e3d/write_gate.ps1`（45 问） | e3d-io 写，真 E3D 读回 | 否，单向读回 |
+| `tools/e3d/alternate_write_gate.ps1` | 两个写者轮流在同一文件上写 | 否，验的是互相能接着写 |
+| `tools/e3d/spamap_probe.ps1` | E3D 改一处再 `SAVEWORK`，看它重算了哪些 `SPAMAP` 条目。探针 43 个：`branch` 6、`d2` 35、`d3` 2 | 一半。只看 E3D 一边，只看 `SPAMAP` |
+| `tools/e3d/format0_gate.ps1` | e3d-io 在 `FORMAT` 0 的库里写中文，真 E3D 读回 | 否 |
+
+豁免表 `tools/e3d/parity_exempt.tsv` 现有 17 个字：会话页 13 个（时间戳 8、引擎标记 2、`RUNUM`、`LASTSP`、`CLAIM` 根页号），页 0 4 个（`LSPGNO`、`CLCCNT`、`EXPNG`、`HCCNT`，都因为 E3D 退出时多写一个 meta 会话）。表头写明了纪律：只有两边都对、但确实写不出同一个值的字才能豁免。
+
+`e3d-write apply` 能表达的操作：`insert`、`set`、`rename`、`delete`、`move`、`reorder`、`reference`、`unreference`。对拍矩阵的操作维度以这 8 种为准。
+
+### 1.2 写侧有什么，缺什么
 
 | 能力 | 现状 | 依据 |
 |---|---|---|
 | 往已有库追加会话（增删改、`NAME`、`TYPEX`、反向引用表、`CLAIM`、`SPAMAP`、三方合并） | 有 | `README.md`「Write path」 |
+| 同一操作与 E3D 写出内容的成体系对比 | 只有 1 个场景 | §1.1 |
 | 从零建库 | 没有 | ADR 0001；`src` 里搜建库函数 0 命中 |
-| 整库灌入的入口（元素流或转储文件） | 没有。`e3d-write apply` 一次吃一个指令文件 | `src/bin/e3d-write.rs` |
-| 读侧整库转储 | 没有。`e3d-descriptor extract` 一次一个 refno | `e3d-descriptor` 用法 |
-| 两本库的逻辑比对 | 没有。现有的是同一本库两个会话之间的 `diff` 与 `session-diff` | 同上 |
+| 整库灌入的入口、读侧整库转储、两本库的逻辑比对 | 没有 | `e3d-write` 与 `e3d-descriptor` 的用法 |
 | 门面上按给定 refno 插入 | 没有。原语 `write_element_session_with` 可以，但它不维护页 1 与 `SPAMAP` | `README.md` |
 | 多 extent、UDA 三张表、extract 模型、compact 布局 | 拒写或不写 | `README.md`「Not written」 |
 
-装机的 3.1 项目里 `_0002` 及以上的库文件是 0 个（实测）。所以多 extent 没有任何样本可以对照。
+装机的 3.1 项目里 `_0002` 及以上的库文件是 0 个（实测）。多 extent 没有样本可以对照。
 
-### 1.2 E3D 新建的空库长什么样（只读探查）
+### 1.3 E3D 新建的空库长什么样（只读探查，阶段 B 用）
 
 标本：`D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams0001_0001`。DESI，dbno 1，20 480 B，即 10 页、每页 2048 B。2026-08-28 由本机的 E3D 建出。
 
@@ -64,11 +72,9 @@
 
 整个文件非零字 211 个。建库是一个可以逐字对账的小目标。树页、会话页、数据页现有写侧都会写。缺的是页 0、页 1，和这两个会话的固定内容。
 
-另有只含会话 1 的库可作第二类标本：`ams251423_0001`（NSEQ，16 384 B）、`amsmis`（MISC，14 336 B）。
+另有只含会话 1 的库可作第二类标本：`ams251423_0001`（NSEQ，16 384 B）、`amsmis`（MISC，14 336 B）。现有证据文档里没有建库路径的取证。
 
-现有证据文档里没有建库路径的取证（在 `docs/evidence` 里搜 `Create Initial`、建库例程名，0 命中）。
-
-### 1.3 规模基线（实测）
+### 1.4 规模基线（实测）
 
 `b9bdd17`，release，源是固定样本 `D:\e3dio-fixtures\phase3\ams8000_0001` 的临时副本，每档 3 轮取中位数。命令：`cargo run --release --example write_scale_probe -- --source <库> --n 10000,100000 --runs 3 --spatial off|require`。
 
@@ -81,9 +87,9 @@
 
 推断：门面逐个插入已经够快，整库灌入不必另写批量构树器。这只量到 10 万，100 万没有量。限制因素没有做剖析，`Require` 比 `Off` 慢 9.3 倍的那部分按页数看是 `SPAMAP` 树（1 万元素时 250 页、高 3）。
 
-### 1.4 环境问题，会挡住每个 PR 的验收
+### 1.5 环境问题，会挡住每个 PR 的验收
 
-- 冻结副本 `D:\e3dio-parity\project\ams000` 与 `D:\e3dio-fixtures` 在 12-02 又被整目录删掉。`phase3` 已从 `e3d-io-backup-20261129\fixtures-phase3.zip` 恢复，6 个文件的 SHA-256 与 `sample-freeze.json` 一致。冻结的 `ams000` 没有第二份。
+- 冻结副本 `D:\e3dio-parity\project\ams000` 与 `D:\e3dio-fixtures` 在 12-02 又被整目录删掉。`phase3` 已从 `e3d-io-backup-20261129\fixtures-phase3.zip` 恢复，6 个文件的 SHA-256 与 `sample-freeze.json` 一致。冻结的 `ams000` 没有第二份。注意 `D:\e3dio-parity` 同时是 `parity_gate.ps1` 的默认工作目录，冻结副本放在门禁的工作目录下面本身就不稳。仓内脚本里没有找到删这两个根目录的语句，是谁删的还不知道。
 - E3D 2.1 的装机样本 `D:\AVEVA\Projects\E3D2.1\AvevaMarineSample\ams000\ams8000_0001` 在 12-01 00:05 多了会话 20、21（备注 `collab acc lc create` / `delete`）。`tests/header_diagnostics_real.rs` 与 `tests/session_date_real.rs` 各有一条因此失败。离线回归 `20261202-231609-5eed24f6`：1100 过 / 2 败 / 35 忽略。
 - `tools/e3d/q16_selfcheck.ps1` 的默认目录库路径指向不存在的冻结副本，真实批次那一段被静默跳过，报 `checks=64`。改指装机目录后是 `checks=96`。
 
@@ -93,69 +99,168 @@
 
 落地顺序即下表顺序。每个 PR 从 `main` 开分支，除非「依赖」一列写着它要等谁。
 
+### 阶段 A：追加写入的 PML 对拍
+
 | PR | 一句话 | 依赖 | 可碰的文件 | 等用户评审 |
 |---|---|---|---|---|
-| W0 | 样本与门禁环境修好 | 无 | `tools/golden/`、`tools/mission/`、`tools/e3d/q16_selfcheck.ps1`、`tests/common/`、两条失败的测试 | 否 |
-| WM | 写侧实现状态矩阵 | 无，独立 | `docs/write-status-matrix.md`、`tools/mission/status-matrix.ps1`、`README.md` | 否 |
-| W1 | 建库取证与 ADMIN 探针 | W0 | `docs/evidence/`、`tools/e3d/create_probe.ps1`、`tools/e3d/create_probes/` | 否 |
-| W2 | 页 0、页 1 的构造（解析的逆） | W0，可与 W1 并行 | `src/meta/`、`tests/meta_roundtrip_real.rs` | 否 |
-| W3 | `write::create` 与 `e3d-write create` | W1、W2 | `src/write/create.rs`、`src/write/mod.rs`、`src/write/session_page.rs`、`src/bin/e3d-write.rs`、`tests/write_stage12_create.rs`、`tools/e3d/create_gate.ps1` | 是 |
-| W4 | 元素流格式、`dump` 与 `load` | W3 | `src/write/load.rs`、`src/write/transaction.rs`、`src/session/dump.rs`、两个 bin、`tests/write_stage12_load.rs`、`docs/dump-format.md` | 是 |
-| W5 | 整库重写往返与 `compare-db` | W4 | `src/session/compare.rs`、`src/bin/e3d-descriptor.rs`、`tests/rewrite_roundtrip_real.rs`、`tools/e3d/rewrite_gate.ps1`、`docs/evidence/` | 否 |
-| W6 | 整库的 `SPAMAP` | W5 | `src/session/dump.rs`、`src/write/load.rs`、`tests/rewrite_spamap_real.rs`、`tools/e3d/rewrite_gate.ps1` | 否 |
-| W7 | e3d-sdk 门面 | W4 | 仓库 `vendor/e3d-sdk`：`src/database/workspace.rs`、`src/database/transaction.rs`、`tests/` | 是 |
+| A0 | 样本与门禁环境修好 | 无 | `tools/golden/`、`tools/mission/`、`tools/e3d/q16_selfcheck.ps1`、`tools/e3d/parity_gate.ps1`（只改默认目录）、`tests/common/`、两条失败的测试 | 否 |
+| A1 | 对拍比较器：比较一个会话写出的全部内容 | A0 | `src/session/content_diff.rs`（新）、`src/bin/e3d-descriptor.rs`、`tests/session_content_diff.rs`（新）、`tools/e3d/parity_exempt.tsv` | 是 |
+| A2 | 对拍矩阵运行器与 5 个冒烟场景 | A1 | `tools/e3d/parity_matrix.ps1`（新）、`tools/e3d/parity_matrix_selfcheck.ps1`（新）、`tools/e3d/parity_cases/smoke/`（新）、`tools/e3d/regression.ps1` | 是 |
+| AM | 写侧实现状态矩阵 | A2 | `docs/write-status-matrix.md`（新）、`tools/mission/status-matrix.ps1`（新）、`README.md` | 否 |
+| A3 | 场景族：建元素 | A2 | `tools/e3d/parity_cases/create/` | 否 |
+| A4 | 场景族：改属性，每种存储类型一例 | A2 | `tools/e3d/parity_cases/attrs/` | 否 |
+| A5 | 场景族：结构操作（删、移、重排、改名） | A2 | `tools/e3d/parity_cases/structure/` | 否 |
+| A6 | 场景族：引用表与分组 | A2 | `tools/e3d/parity_cases/references/` | 否 |
+| A7 | 场景族：分支树与 `SPAMAP` | A2 | `tools/e3d/parity_cases/branch/` | 否 |
+| A8 | 场景族：中文与字符集 | A2 | `tools/e3d/parity_cases/text/` | 否 |
+| AF-n | 每条查出的差异一个修复 PR：先落失败的对拍场景，再修 | 对应的场景族 | `src/write/` 里对应的文件 | 改写出字节的都要 |
 
 ```
-W0 ─┬─> W1 ─┐
-    └─> W2 ─┴─> W3 ─> W4 ─┬─> W5 ─> W6
-                          └─> W7
-WM（独立，随 W5 的计数回填）
+A0 ─> A1 ─> A2 ─┬─> AM
+                ├─> A3 ─┐
+                ├─> A4 ─┤
+                ├─> A5 ─┼─> AF-n（查出差异才有）
+                ├─> A6 ─┤
+                ├─> A7 ─┤
+                └─> A8 ─┘
 ```
 
-W1 只动文档与探针脚本，W2 只动 `src/meta/`，两者没有共同文件。W5 与 W7 在不同仓库。其余都是串行。
+A3 至 A8 各占一个场景目录，没有共同文件，可以并行。修复 PR 改 `src/write/`，改同一个文件的要串行。真 E3D 同一时刻只跑一个门禁，所以 live 那一框排队跑。
 
-有触发条件才开的三项见 §4。
+### 阶段 B：从零建库与整库写出
+
+| PR | 一句话 | 依赖 | 可碰的文件 | 等用户评审 |
+|---|---|---|---|---|
+| B1 | 建库取证与 ADMIN 探针 | A0 | `docs/evidence/`、`tools/e3d/create_probe.ps1`、`tools/e3d/create_probes/` | 否 |
+| B2 | 页 0、页 1 的构造（解析的逆） | A0，可与 B1 并行 | `src/meta/`、`tests/meta_roundtrip_real.rs` | 否 |
+| B3 | `write::create` 与 `e3d-write create` | B1、B2 | `src/write/create.rs`、`src/write/mod.rs`、`src/write/session_page.rs`、`src/bin/e3d-write.rs`、`tests/write_stage12_create.rs`、`tools/e3d/create_gate.ps1` | 是 |
+| B4 | 元素流格式、`dump` 与 `load` | B3 | `src/write/load.rs`、`src/write/transaction.rs`、`src/session/dump.rs`、两个 bin、`tests/write_stage12_load.rs`、`docs/dump-format.md` | 是 |
+| B5 | 整库重写往返与 `compare-db` | B4、A1 | `src/session/compare.rs`、`src/bin/e3d-descriptor.rs`、`tests/rewrite_roundtrip_real.rs`、`tools/e3d/rewrite_gate.ps1`、`docs/evidence/` | 否 |
+| B6 | 整库的 `SPAMAP` | B5 | `src/session/dump.rs`、`src/write/load.rs`、`tests/rewrite_spamap_real.rs`、`tools/e3d/rewrite_gate.ps1` | 否 |
+| B7 | e3d-sdk 门面 | B4 | 仓库 `vendor/e3d-sdk`：`src/database/workspace.rs`、`src/database/transaction.rs`、`tests/` | 是 |
+
+```
+A0 ─┬─> B1 ─┐
+    └─> B2 ─┴─> B3 ─> B4 ─┬─> B5 ─> B6
+                          └─> B7
+```
+
+阶段 B 在阶段 A 的 A2 过了之后才开工。B5 复用 A1 的比较器。有触发条件才开的三项见 §5。
 
 ---
 
-## 3. 各 PR
+## 3. 阶段 A 各 PR
 
 每个 PR 只有在 unit、live、perf 三个框都勾上时才算验证过。某一框确实不适用时写 `n/a` 和原因，不删。
 
-### W0 样本与门禁环境
+### A0 样本与门禁环境
 
-- [ ] 依赖：无。需要用户先答 Q5。
-- [ ] 文件：`tools/golden/snapshot.ps1`、`tools/mission/sample-freeze.json`、`tools/mission/check-samples.ps1`、`tools/e3d/q16_selfcheck.ps1`、`tests/common/sample_roots.rs`、`tests/header_diagnostics_real.rs`、`tests/session_date_real.rs`。
-- [ ] 改动：样本根搬到不会被清掉的位置并重新记录冻结清单。空库标本 `ams0001_0001` 与两个只含会话 1 的库钉进固定样本。两条读 E3D 2.1 装机样本的测试改读钉住的副本；找不到未被写过的原件时，把断言限定到会话 19 及以前，并在测试里写明原因。自检脚本找不到目录库时报错退出，不再静默跳过。
+- [ ] 依赖：无。需要用户先答 QA1。
+- [ ] 文件：`tools/golden/snapshot.ps1`、`tools/mission/sample-freeze.json`、`tools/mission/check-samples.ps1`、`tools/e3d/q16_selfcheck.ps1`、`tools/e3d/parity_gate.ps1`、`tests/common/sample_roots.rs`、`tests/header_diagnostics_real.rs`、`tests/session_date_real.rs`。
+- [ ] 改动：样本根搬到不会被清掉的位置并重新记录冻结清单，门禁的工作目录与冻结样本分开。两条读 E3D 2.1 装机样本的测试改读钉住的副本；找不到未被写过的原件时，把断言限定到会话 19 及以前，并在测试里写明原因。自检脚本找不到目录库时报错退出，不再静默跳过。
 - [ ] 看到的结果：`check-samples.ps1` 退出码 0。
 - [ ] unit：`cargo test --test sample_roots --test header_diagnostics_real --test session_date_real`，0 失败。
-- [ ] live：`tools/e3d/regression.ps1 -OfflineOnly` 状态 `offline_passed`；`q16_selfcheck.ps1` 输出 `checks=96`。
+- [ ] live：`tools/e3d/regression.ps1 -OfflineOnly` 状态 `offline_passed`；`q16_selfcheck.ps1` 输出 `checks=96`；`parity_gate.ps1` 在真 E3D 上重跑一次仍是 PASS，证明对拍的底座还能用。
 - [ ] perf：n/a，只动样本与脚本。
 
-### WM 写侧实现状态矩阵
+### A1 对拍比较器
 
-- [ ] 依赖：无。
+- [ ] 依赖：A0。
+- [ ] 文件：`src/session/content_diff.rs`（新）、`src/bin/e3d-descriptor.rs`、`tests/session_content_diff.rs`（新）、`tools/e3d/parity_exempt.tsv`。
+- [ ] 改动：`e3d-descriptor session-diff` 加 `--content`。输入是两份起点逐字节相同的库副本，和各自要比的那个会话。比五样：
+  1. 这个会话改动的元素集合（插入、删除、重写）及新元素的 refno。
+  2. 每条改动记录的字，逐字比：记录头、隐式区、显式项、成员表。
+  3. 各张表在这个会话上的内容，按键值集合比，不比页号：`NAME`、`TYPEX`、类型 16 与 17 的反向引用表、`CLAIM`、`SPAMAP`。
+  4. 页 1 桶表的计数器。
+  5. 会话页与页 0，沿用现有的逐字比较。
+  豁免表加三个作用域：`record`、`table`、`page1`。纪律不变，每行要有理由。
+- [ ] 看到的结果：一份 JSON 报告，按作用域给出不同数与未豁免数。退出码 0 当且仅当未豁免数为 0。
+- [ ] unit：同一个文件与自己比，0 处不同。种三处差异，各报恰好 1 处：翻转一条记录的一个字；去掉一个 `NAME` 键；改一条 `SPAMAP` 值。
+- [ ] live：`parity_gate.ps1` 改用 `--content` 在真 E3D 上跑现有的 `NEW EQUI` 场景。结果要么 PASS 且豁免表不增加，要么每条新差异都列成发现（这个场景以前只比过会话页和页 0，记录与表是第一次比）。
+- [ ] perf：n/a，一次比一个会话。
+- 等用户评审：`e3d-descriptor` 的新旗标与报告格式。
+
+### A2 对拍矩阵运行器与冒烟场景
+
+- [ ] 依赖：A1。
+- [ ] 文件：`tools/e3d/parity_matrix.ps1`（新）、`tools/e3d/parity_matrix_selfcheck.ps1`（新）、`tools/e3d/parity_cases/smoke/`（新）、`tools/e3d/regression.ps1`。
+- [ ] 改动：把 `parity_gate.ps1` 的一个场景推广成按目录跑。一个场景一个目录，里面三个文件：
+  - `e3d.pml`：E3D 在 `SAVEWORK` 之前执行的 PML，指令行写法沿用 `spamap_probe.ps1` 的 `-- setup:`、`{{SETUP0}}`。
+  - `ops.json`：同一个操作写给 `e3d-write apply` 的指令。
+  - `setup.json`（可选）：两份副本都先由 e3d-io 写入的前置状态。
+  运行器对每个场景：从钉住的样本重置两份副本，写前置状态，E3D 一边经 `l3_suite --check-driver` 执行，e3d-io 一边 `apply`，然后 `session-diff --content`。输出每个场景的 PASS 或 FAIL 与一份 `results.json`。`regression.ps1` 的全量模式加一段 `parity`。
+  冒烟场景 5 个：`NEW EQUI`（现有）；`NEW BOX` 并设 `POS` 与 `XLEN`；改一个已有元素的 `DESC`；删一个叶子元素；改名。
+- [ ] 看到的结果：一条命令跑完一个目录下的全部场景，打印一张「场景、结果、各作用域的不同数」的表。
+- [ ] unit：`parity_matrix_selfcheck.ps1` 用存好的日志验证判定逻辑；种一个必败的场景，运行器退出码为 1；每个场景的 `ops.json` 在钉住的样本上 `e3d-write apply --dry-run` 通过。
+- [ ] live：5 个冒烟场景在真 E3D 上跑完。每个要么 PASS，要么差异列入发现清单并开出 AF 修复项。
+- [ ] perf：指标是每个场景的墙钟时间。参照是 11-30 分支探针的实测，6 个探针约 80 秒。失败线：单个场景超过 120 秒，或 40 个场景的矩阵超过 30 分钟。
+- 等用户评审：场景目录的格式定下来以后，后面六个场景族都按它写。
+
+### AM 写侧实现状态矩阵
+
+- [ ] 依赖：A2。
 - [ ] 文件：`docs/write-status-matrix.md`（新）、`tools/mission/status-matrix.ps1`（新）、`README.md`。
-- [ ] 改动：一张表。行是存储类型 1 至 23、派生表、文件布局、事务操作、建库。列是读、写、真机验证、证据。格子只有四种值：支持、拒写、不写、无样本。
+- [ ] 改动：一张表。行是操作、存储类型 1 至 23、派生表、文件布局、建库。列是读、写、E3D 读回、E3D 对拍、证据。格子只有五种值：支持、有差异、拒写、不写、无样本。「E3D 对拍」一列由 `parity_matrix.ps1` 的 `results.json` 生成。
 - [ ] 看到的结果：`README.md` 的 Not yet 与 Not written 两段改为指向这张表。「完整」变成可以数的格子。
-- [ ] unit：`status-matrix.ps1` 校验每个格子引用的测试名与文档路径都存在，退出码 0。
-- [ ] live：n/a，文档。
+- [ ] unit：`status-matrix.ps1` 校验每个格子引用的测试名、场景目录与文档路径都存在，退出码 0。
+- [ ] live：n/a，文档。它引用的 live 结果来自各场景族。
 - [ ] perf：n/a。
 
-### W1 建库取证与 ADMIN 探针
+### A3 至 A8 场景族
 
-- [ ] 依赖：W0。
+六个 PR 形状相同，各加一个目录的场景。每个场景是一个操作，只改一件事。
+
+| PR | 目录 | 场景（初版清单，按 QA2 调整） |
+|---|---|---|
+| A3 建元素 | `create/` | 层级：`SITE`、`ZONE`、`EQUI`、`SUBE`。基本体：`BOX`、`CYLI`、`CONE`、`DISH`、`SNOU`、`PYRA`、`CTOR`、`RTOR`、`NOZZ`。结构：`STRU`、`FRMW`、`SCTN`、`PANE`。管道：`PIPE`、`BRAN`。每个场景建一个元素，只设名字，用来比 E3D 建元素时自己填的缺省值 |
+| A4 改属性 | `attrs/` | 每种存储类型一例：实数、整数、word、引用、引用数组、逻辑、文本、位置与方向数组、串列表、超长数组（hunk）。另加「设回缺省」一例 |
+| A5 结构操作 | `structure/` | 删叶子；删带成员的元素；移到另一个属主；同属主内重排；改名；去掉名字 |
+| A6 引用表与分组 | `references/` | 改一个类型 16 的引用并删去被引用的元素；类型 17 的引用数组增减一槽；`GROU` 加成员与去成员；`GPWL` / `GPSET` / `GPITEM`，含 `GPRFTY` |
+| A7 分支树与 `SPAMAP` | `branch/` | 分支中间插一个成员、删一个、移一个、改 `POS`，挂目录库；无 `GMRE` 的光滑 `BEND`；目录件带 `SSLC` 原语的成员 |
+| A8 中文与字符集 | `text/` | `FORMAT` 1 的库里写中文 `NAME` 与 `DESC`；`FORMAT` 0 的 `TES023` 里写同样的内容；超长 `DESC` |
+
+每个场景族 PR 的复选框：
+
+- [ ] 依赖：A2。
+- [ ] 文件：只有自己的场景目录。不改 `src/`。
+- [ ] 改动：加场景。查出差异时不在这个 PR 里修，开 AF 修复项。
+- [ ] 看到的结果：状态矩阵里这一族的格子有了值。
+- [ ] unit：每个场景的 `ops.json` 在钉住的样本上 `--dry-run` 通过；每个 `e3d.pml` 能被运行器渲染。
+- [ ] live：这一族在真 E3D 上跑完，每个场景有 PASS 或 FAIL 的结果和报告文件。E3D 拒绝的操作记为「E3D 拒绝」，这时要求 e3d-io 也拒写。
+- [ ] perf：用 A2 的失败线。
+
+A7 里的两个场景同时是 11-30 混合版两项增量的预言机：无 `GMRE` 弯管的自算框，和 `SSLC` 原语。这两个场景过了，那两项才有资格进主干。
+
+A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transaction::delete` 要不要删整棵子树。看 E3D 写出了什么就知道。
+
+### AF-n 修复项
+
+- [ ] 依赖：查出差异的那个场景族。
+- [ ] 文件：`src/write/` 里与该差异对应的文件，和一条离线测试。
+- [ ] 改动：一条差异一个 PR。第一个提交是失败的对拍场景和复现它的离线测试，第二个提交是修复。修不了、或两边都对但确实写不出同一个值的，改为在豁免表加一行并附证据文档。
+- [ ] unit：离线测试由红变绿；`tests/write_stage11_off_compat` 的 116 条金样不变，变了就逐条列出并等用户确认后再重录。
+- [ ] live：该场景在真 E3D 上由 FAIL 变 PASS；`write_gate.ps1` 的 45 问不回退。
+- [ ] perf：`write_scale_probe` 的 10 万档不超过 §1.4 基线的 1.2 倍。
+- 等用户评审：改变写出字节的修复都要。
+
+---
+
+## 4. 阶段 B 各 PR
+
+### B1 建库取证与 ADMIN 探针
+
+- [ ] 依赖：A0。
 - [ ] 文件：`docs/evidence/2026-12-xx-core-dll-db-create.md`（新）、`tools/e3d/create_probe.ps1`（新）、`tools/e3d/create_probes/*.mac`（新）。
 - [ ] 改动：坐实 E3D 建库写出的每一个字。ADMIN 宏在项目副本里建库并加进 MDB，命令族见 gen-model 的 `scripts/e3d/dblist.mac`（`CREATE DB <team>/<name> <TYPE> ... [DBNO <n>]`）。至少四个变体：两个不同 `DBNO` 的 DESI、一个非 DESI 类型、同一组参数建两次。逐字对比，分出常量字、随参数变的字、随时钟变的字、两次不同的字。IDA 侧找到建库例程与 `Create Initial elements` 的出处。
 - [ ] 看到的结果：证据文档里一张表，`ams0001_0001` 的 211 个非零字每个都有含义、来源与地址。
 - [ ] unit：n/a，没有代码。文档门禁 `tools/ida/check_evidence.ps1` 与 `tools/mission/compare-doc-xrefs.ps1` 通过。
 - [ ] live：`create_probe.ps1` 在真 E3D 里跑通，产出不少于 4 个库文件，文件哈希记入证据文档。
 - [ ] perf：n/a。
-- 退路：ADMIN 的 TTY 自动化在本仓没有跑过，现有驱动登录的是 Design。跑不通时只用现成标本做静态对账，变体维度记为未坐实，W3 只支持标本覆盖到的参数。
+- 退路：ADMIN 的 TTY 自动化在本仓没有跑过，现有驱动登录的是 Design。跑不通时只用现成标本做静态对账，变体维度记为未坐实，B3 只支持标本覆盖到的参数。
 
-### W2 页 0 与页 1 的构造
+### B2 页 0 与页 1 的构造
 
-- [ ] 依赖：W0。
+- [ ] 依赖：A0。
 - [ ] 文件：`src/meta/mod.rs`、`src/meta/descriptor.rs`、`src/meta/bucket.rs`、`tests/meta_roundtrip_real.rs`（新）。
 - [ ] 改动：`DbDescriptor` 与 `BucketTable` 各加一个写成页的函数，是 `parse` 的逆。解析没有认字段的那些字原样带过。
 - [ ] 看到的结果：固定样本里每个库文件的页 0 与页 1，解析后再写回，逐字节等于原页。
@@ -163,102 +268,115 @@ W1 只动文档与探针脚本，W2 只动 `src/meta/`，两者没有共同文�
 - [ ] live：n/a，这个 PR 不产生 E3D 会读的文件。
 - [ ] perf：n/a。
 
-### W3 `write::create`：从零建空库
+### B3 `write::create`：从零建空库
 
-- [ ] 依赖：W1（知道每个字写什么）、W2（会写页 0 与页 1）。
+- [ ] 依赖：B1（知道每个字写什么）、B2（会写页 0 与页 1）。
 - [ ] 文件：`src/write/create.rs`（新）、`src/write/mod.rs`、`src/write/session_page.rs`、`src/bin/e3d-write.rs`、`tests/write_stage12_create.rs`（新）、`tools/e3d/create_gate.ps1`（新）、`README.md`、`CHANGELOG.md`。
 - [ ] 改动：`create_database(path, &CreateRequest)` 与 `e3d-write create`。请求里是库类型、`dbno`、页大小、`FORMAT`、用户、时钟。写出会话 1 和 `Create Initial elements` 会话（`WORL` 与 `MNUM`）。目标路径已存在就拒绝。
 - [ ] 看到的结果：一个 20 480 B 的 DESI 库。`e3d-descriptor sessions` 报 2 个会话。`Transaction::open` 能在它上面开事务并提交。
-- [ ] unit：用 `ams0001_0001` 的 `dbno`、用户、时钟做参数建库，与标本逐字比较，不同的字数为 0。W1 判定为两次不同、无法复现的字除外，并在测试里逐个列名。
+- [ ] unit：用 `ams0001_0001` 的 `dbno`、用户、时钟做参数建库，与标本逐字比较，不同的字数为 0。B1 判定为两次不同、无法复现的字除外，并在测试里逐个列名。
 - [ ] live：`create_gate.ps1`。ADMIN 在项目副本建一个同号空库，换成我们建的文件，真 E3D Design 进 MDB。三步都要过：`Q MEM` 看到 WORLD；E3D 在其下 `NEW SITE` 并 `SAVEWORK` 成功；e3d-io 读回 E3D 追加的会话。E3D 日志里没有 error。
 - [ ] perf：n/a，10 页。
 - 等用户评审：新公开 API 与新 CLI 子命令。
 
-### W4 元素流格式、`dump` 与 `load`
+### B4 元素流格式、`dump` 与 `load`
 
-- [ ] 依赖：W3。
+- [ ] 依赖：B3。
 - [ ] 文件：`src/write/load.rs`（新）、`src/write/transaction.rs`、`src/session/dump.rs`（新）、`src/bin/e3d-write.rs`、`src/bin/e3d-descriptor.rs`、`tests/write_stage12_load.rs`（新）、`docs/dump-format.md`（新）。
 - [ ] 改动：一种元素流，JSON Lines，一行一个元素：`id` 或 `refno`、`noun`、`owner`、`name`、`attrs`、可选的 `aabb`。`attrs` 按属性名给文本值，与 `e3d-write apply` 用同一套解析。`e3d-descriptor dump` 把一本库的某个会话写成流。`e3d-write load` 把流灌进一本库，一次一个会话。属主先于成员。引用可以指向后出现的元素，所以分两遍，先铸号再设引用。门面加 `insert_with_refno`：流里带 `refno` 时照用，页 1 的计数器照常抬高。
 - [ ] 看到的结果：`e3d-descriptor dump --db A > a.jsonl`，`e3d-write create --db B ...`，`e3d-write load --db B --dump a.jsonl`。
 - [ ] unit：性质测试 256 例，随机树（不超过 2 000 个元素，含名字、引用、成员序）灌入后读回与流相等。坏流（成员先于属主、重名、未知属性、refno 撞号）整批拒写，文件字节不变。
-- [ ] live：把 `tools/e3d/write_gate_ops` 里 8 200 个 BOX 的那一批改成流，灌进 W3 建的库，真 E3D 读回。`Q MEM` 计数为 8 200，抽 20 个 `Q ATT` 无错。
-- [ ] perf：指标是 `load` 的 stage + commit 毫秒数与进程峰值内存。探针是 `write_scale_probe` 加一个走 `load` 的开关，另加 100 万一档。基线是 §1.3，开工时在当时的 `main` 上重量一遍。失败线：10 万超过基线的 2 倍，或 100 万比 10 万超过 15 倍，或 100 万时峰值内存超过 2 GB。
+- [ ] live：把 `tools/e3d/write_gate_ops` 里 8 200 个 BOX 的那一批改成流，灌进 B3 建的库，真 E3D 读回。`Q MEM` 计数为 8 200，抽 20 个 `Q ATT` 无错。
+- [ ] perf：指标是 `load` 的 stage + commit 毫秒数与进程峰值内存。探针是 `write_scale_probe` 加一个走 `load` 的开关，另加 100 万一档。基线是 §1.4，开工时在当时的 `main` 上重量一遍。失败线：10 万超过基线的 2 倍，或 100 万比 10 万超过 15 倍，或 100 万时峰值内存超过 2 GB。
 - 等用户评审：新 CLI、新文件格式。
 
-### W5 整库重写往返（完成判据在这里兑现）
+### B5 整库重写往返（阶段 B 的完成判据在这里兑现）
 
-- [ ] 依赖：W4。
+- [ ] 依赖：B4，和 A1 的比较器。
 - [ ] 文件：`src/session/compare.rs`（新）、`src/bin/e3d-descriptor.rs`、`tests/rewrite_roundtrip_real.rs`（新）、`tools/e3d/rewrite_gate.ps1`（新）、`docs/evidence/2026-12-xx-rewrite-roundtrip.md`（新）。
 - [ ] 改动：`e3d-descriptor compare-db A B`，比较两本库各自最新会话上的元素集合、属主、成员序、名字、每个描述子行的值、反向引用表的边。再加一条测试，对固定样本逐本做 `dump`、`create`、`load`（照用 refno）、`compare-db`。
-- [ ] 看到的结果：一张表，每本库的元素数、属性行数、不同数。写不了的形态按类计数列出。每一类要么在这个 PR 里修掉，要么进状态矩阵记为拒写。数字回填 WM。
+- [ ] 看到的结果：一张表，每本库的元素数、属性行数、不同数。写不了的形态按类计数列出。每一类要么在这个 PR 里修掉，要么进状态矩阵记为拒写。
 - [ ] unit：`compare-db` 对同一本库报 0 处不同。种一处差异（一个属性值、一个成员序、一条名字）各报 1 处。四本固定样本（`ams8000_0001`、`ams7999_0001`、`ams251142_0001`、`TES023`）重写后 0 处不同。
 - [ ] live：`rewrite_gate.ps1`。项目副本里用重写出的 `ams8000_0001` 顶替原库，真 E3D 进 MDB。按 noun 分层抽 200 个元素取 `Q ATT`，与原库同一批的输出逐行比较，0 行不同。E3D 日志里没有 error。
 - [ ] perf：指标是重写 `ams7999_0001`（61 MB）的总耗时与峰值内存。`main` 上没有这条路径，参照取同一本库 `dump` 的耗时，先量。失败线：重写耗时超过 `dump` 的 10 倍，或峰值内存超过 2 GB。
 
-### W6 整库的 `SPAMAP`
+### B6 整库的 `SPAMAP`
 
-- [ ] 依赖：W5。
+- [ ] 依赖：B5。
 - [ ] 文件：`src/session/dump.rs`、`src/write/load.rs`、`tests/rewrite_spamap_real.rs`（新）、`tools/e3d/rewrite_gate.ps1`。
 - [ ] 改动：转储带上每个元素在源库里的世界框。灌入时，已坐实的规则能自算的照旧自算，其余用流里的框，两者都没有时按 `SpatialPolicy` 处理。
 - [ ] 看到的结果：重写出的库跑 `spamap-check --rules confirmed`，各项计数与原库相同。
 - [ ] unit：四本固定样本，重写前后 `entries_k`、`head`、`tube`、`member_built_in` 的一致数与总数相同，反例 0。
 - [ ] live：在重写出的 `ams8000_0001` 上跑 Q13 与 Q16 的体积探针，列出的元素与原库相同。
-- [ ] perf：`Require` 下重写 `ams7999_0001` 的耗时不超过 `Off` 下的 12 倍。§1.3 量到的比值是 9.3。
+- [ ] perf：`Require` 下重写 `ams7999_0001` 的耗时不超过 `Off` 下的 12 倍。§1.4 量到的比值是 9.3。
 
-### W7 e3d-sdk 门面
+### B7 e3d-sdk 门面
 
-- [ ] 依赖：W4。在仓库 `vendor/e3d-sdk`。
+- [ ] 依赖：B4。在仓库 `vendor/e3d-sdk`。
 - [ ] 文件：`src/database/workspace.rs`、`src/database/transaction.rs`、`tests/write_transaction_real.rs`。C ABI 与 C#、Python 绑定跟随各自的生成脚本。
 - [ ] 改动：`Workspace` 上建库的入口，和按流灌入的入口。
 - [ ] 看到的结果：二次开发的调用方不碰 e3d-io 就能建库、灌入、读回。
 - [ ] unit：临时目录里建库，灌 1 000 个元素，换新快照读回相等。
 - [ ] live：Conformance 加场景 S12（建库并灌入），Rust、C#、Python 三个驱动得到同一结果。
-- [ ] perf：用 W4 的失败线，经 SDK 一层后 10 万元素不超过 W4 实测值的 1.5 倍。
+- [ ] perf：经 SDK 一层后 10 万元素不超过 B4 实测值的 1.5 倍。
 - 等用户评审：公开 API 与 ABI 版本。
 
 ---
 
-## 4. 有触发条件才开的项
+## 5. 有触发条件才开的项
 
 | 项 | 内容 | 触发条件 | 为什么现在不做 |
 |---|---|---|---|
-| W8 离线登记 | e3d-io 用 `sysvir` 模板改系统库，在 `amssys` 里加 DB 元素并挂进 MDB | 要在没有 E3D 的机器上交付整个项目 | ADMIN 建库时在系统库里写了哪些元素与表还没有取证 |
-| W9 非 DESI 库 | CATA、DICT、PROP 等类型的建库与重写往返 | 要写出的数据里有目录或字典 | Q2 的推荐项是先只做 DESI。模板 20 份都在仓内，路径是通的 |
-| W10 无样本的形态 | 多 extent、UDA 三张表、compact 布局、extract 模型 | 拿到带这种形态的真库 | 没有 E3D 写出的样本，就没有可以对照的东西 |
+| 离线登记 | e3d-io 用 `sysvir` 模板改系统库，在 `amssys` 里加 DB 元素并挂进 MDB | 要在没有 E3D 的机器上交付整个项目 | ADMIN 建库时在系统库里写了哪些元素与表还没有取证 |
+| 非 DESI 库 | CATA、DICT、PROP 等类型的对拍、建库与重写往返 | 要写出的数据里有目录或字典 | QB2 的推荐项是先只做 DESI。模板 20 份都在仓内，路径是通的 |
+| 无样本的形态 | 多 extent、UDA 三张表、compact 布局、extract 模型 | 拿到带这种形态的真库，或能用 PML 让 E3D 写出这种形态 | 没有 E3D 写出的样本，就没有可以对照的东西 |
+| 两个写者并发改同一元素的对拍 | 合并结果与 E3D 自己的合并逐项比较 | 追加写入要在有人同时用 E3D 改库的环境里跑 | 要同时驱动两个 E3D 会话，现有驱动没有这个能力 |
 
 ---
 
-## 5. 待定问题（每题第一项为推荐）
+## 6. 待定问题（每题第一项为推荐）
 
-- **Q1 「我们的数据」从哪来。** A（推荐）先不绑定来源。W4 的元素流是唯一入口，谁有数据谁写适配器。第一个适配器是读侧（W5），第二个是 e3d-sdk（W7）。B 直接对接某一个库，请指明是哪一个：gen-model 的库、e3d-sdk 的内存模型，或别的。
-- **Q2 范围。** A（推荐）先只做 DESI。B DESI 加目录库。C 全部库类型。
-- **Q3 新库怎么进项目。** A（推荐）ADMIN 宏建一个同号空库，再用我们写的文件顶替。这需要一台有 E3D 的机器。B 完全离线，e3d-io 自己改系统库，即 W8。
-- **Q4 会话历史。** A（推荐）整库写出只有建库的两个会话加一个灌入会话，源库的历史不带。B 逐会话重放。
-- **Q5 样本放哪里（W0）。** A（推荐）`D:\work\plant-code\e3d-io-samples\`。请同时说明 `D:\e3dio-parity` 与 `D:\e3dio-fixtures` 是被什么清掉的。B 维持 D 盘根目录。
-- **Q6 refno。** A（推荐）流里带 `refno` 就照用，用于重写与迁移；不带就铸新号，用于新数据。B 一律铸新号，另给一张新旧对照表。
+### 阶段 A 开工前要定
+
+- **QA1 样本放哪里（A0）。** A（推荐）冻结样本放 `D:\work\plant-code\e3d-io-samples\`，门禁的工作目录另放，两者不再共用一个根。请同时说明 `D:\e3dio-parity` 与 `D:\e3dio-fixtures` 是被什么清掉的。B 维持 D 盘根目录。
+- **QA2 场景的优先顺序与 noun 清单（A3 至 A8）。** A（推荐）按 §3 的表，顺序是建元素、改属性、结构操作、引用与分组、分支树、中文。B 你给一份「我们的数据」实际会写的 noun 与属性清单，按它排。
+- **QA3 对比到哪一层。** A（推荐）比一个会话写出的内容：记录逐字，各表按键值集合，会话页、页 0、页 1 逐字，带豁免表。B 整文件逐字节相同。B 做不到：两边分配页的顺序不同，现有豁免表已经记了 `LASTSP` 与 `CLAIM` 根页号两处。
+
+### 阶段 B 开工前再定
+
+- **QB1 「我们的数据」从哪来。** A（推荐）先不绑定来源。B4 的元素流是唯一入口，谁有数据谁写适配器。第一个适配器是读侧（B5），第二个是 e3d-sdk（B7）。B 直接对接某一个库，请指明是哪一个。
+- **QB2 范围。** A（推荐）先只做 DESI。B DESI 加目录库。C 全部库类型。
+- **QB3 新库怎么进项目。** A（推荐）ADMIN 宏建一个同号空库，再用我们写的文件顶替。这需要一台有 E3D 的机器。B 完全离线，e3d-io 自己改系统库。
+- **QB4 会话历史。** A（推荐）整库写出只有建库的两个会话加一个灌入会话，源库的历史不带。B 逐会话重放。
+- **QB5 refno。** A（推荐）流里带 `refno` 就照用，用于重写与迁移；不带就铸新号，用于新数据。B 一律铸新号，另给一张新旧对照表。
 
 ---
 
-## 6. 不做
+## 7. 不做
 
 - 不动 `main` 工作区。约 30 个工作树按路径依赖它。
+- 不在源项目上写入或起会话。所有对拍都在副本上跑，跑前跑后校验源文件的哈希。
+- 不为了让对拍通过而加豁免。豁免表每加一行都要有证据文档。
 - 不重放会话历史。不写 E3D 2.1。
 - 没有样本的形态不实现，只在状态矩阵里记拒写与触发条件。
-- 2026-11-30 混合版留下的三项增量（`SSLC`、无 `GMRE` 弯管自算、二维型材拒写）不在本计划里。它们各自要先有 E3D 侧的样本。备份在 `D:\work\plant-code\e3d-io-backup-20261202\`。
+- 2026-11-30 混合版留下的三项增量（`SSLC`、无 `GMRE` 弯管自算、二维型材拒写）不单独排期。前两项的预言机在 A7 里，过了再谈进主干。备份在 `D:\work\plant-code\e3d-io-backup-20261202\`。
 
 ---
 
-## 7. 还没有证明的事
+## 8. 还没有证明的事
 
-- ADMIN 的 TTY 自动化在本仓没有跑过。W1 的 live 是第一次。
-- E3D 是否接受一个不是 ADMIN 建的库文件顶替同号库。推断可以，依据是它接受 e3d-io 追加的会话。W3 的 live 才是证明。
-- 页 0 里有没有每库唯一、无法复现的字。W1 的「同一组参数建两次」才知道。
+- 现有对拍只比过会话页和页 0。记录与各张表逐项比下来有没有差异，没有人量过。A1 的 live 是第一次。
+- E3D 建元素时自己填哪些缺省值，e3d-io 的 `insert` 是否填得一样。A3 才知道。这是我预期差异最多的地方，是猜测。
+- 两边铸出的 refno 在所有场景下是否相同。Q14 与 Q15 验过分配规则，没有逐场景比过。
+- `l3_suite.exe` 今天被别的会话重新构建过（22:50），它现在还能不能驱动门禁，没有跑过。A0 的 live 会验到。
+- ADMIN 的 TTY 自动化在本仓没有跑过。B1 的 live 是第一次。
+- E3D 是否接受一个不是 ADMIN 建的库文件顶替同号库。推断可以，依据是它接受 e3d-io 追加的会话。B3 的 live 才是证明。
+- 页 0 里有没有每库唯一、无法复现的字。B1 的「同一组参数建两次」才知道。
 - 100 万元素的耗时与内存没有量过。
-- ADMIN 的完整性检查能不能用 TTY 驱动，没有查。能用就加进 W3 与 W5 的 live。
-- 「我们的数据」里有没有元素流表达不了的东西，要等 Q1 答了才能查。
 
 ---
 
-## 8. 执行记录
+## 9. 执行记录
 
-- 2026-12-03：计划起草。§1.2 与 §1.3 的数字来自当日实测，日志在 `D:\work\plant-code\e3d-io-backup-20261202\logs\09-scale-probe-*.log`。没有写任何实现代码。
+- 2026-12-03：第 1 版起草。§1.3 与 §1.4 的数字来自当日实测，日志在 `D:\work\plant-code\e3d-io-backup-20261202\logs\09-scale-probe-*.log`。没有写任何实现代码。
+- 2026-12-03：用户改定顺序，先做追加写入并与 E3D TTY 的 PML 写入对比。第 2 版分成阶段 A 与阶段 B，§1.1 是对现有对拍门禁的只读盘点。
