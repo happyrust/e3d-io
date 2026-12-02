@@ -10,6 +10,12 @@
   comparable while the bytes it reads are the bytes the freeze recorded, so
   this script is run before each of them.
 
+  The freeze lists three roots under D:\work\plant-code\e3d-io-samples: the
+  database directories of the frozen copies of the two sample projects
+  (AvevaMarineSample\ams000, TEST\TES000) and the pinned write fixtures
+  (phase3). No gate writes there: a gate copies a project out to its own
+  scratch directory first.
+
   For every file the freeze lists it compares length and SHA-256. It also
   walks the three roots: a file the freeze does not list under a live project
   root is drift (E3D saved a new database), while one added to the pinned
@@ -32,12 +38,13 @@
 .EXAMPLE
   # Prove the guard on a copy rather than on the live samples.
   pwsh -NoProfile -File tools/mission/check-samples.ps1 `
-    -RootMap 'D:\e3dio-fixtures\phase3=D:\e3dio-tmp\drift-check\phase3'
+    -RootMap 'D:\work\plant-code\e3d-io-samples\phase3=D:\e3dio-tmp\drift-check\phase3'
 
 .NOTES
-  The freeze is recorded, never updated, by this script. When a sample is
-  deliberately re-pinned (tools/golden/snapshot.ps1), the manifest has to be
-  re-recorded as well, or the guard will keep reporting the re-pin as drift.
+  The freeze is recorded by tools/mission/record-samples.ps1, never by this
+  script. When a sample is deliberately re-pinned (tools/golden/snapshot.ps1),
+  the manifest has to be re-recorded as well, or the guard will keep reporting
+  the re-pin as drift.
 #>
 [CmdletBinding()]
 param(
@@ -56,7 +63,7 @@ param(
     # drift: pinning one more sample is an addition, and the listed files are
     # still hash-checked. The live project roots get no such allowance — a
     # database E3D saved for the first time is drift.
-    [string[]]$PinnedRoot = @($(if ($env:E3DIO_WRITE_FIXTURES) { $env:E3DIO_WRITE_FIXTURES } else { 'D:\e3dio-fixtures\phase3' })),
+    [string[]]$PinnedRoot = @($(if ($env:E3DIO_WRITE_FIXTURES) { $env:E3DIO_WRITE_FIXTURES } else { 'D:\work\plant-code\e3d-io-samples\phase3' })),
 
     # How many drift lines to print before summarising the rest.
     [int]$ListLimit = 200
@@ -215,7 +222,10 @@ $breakdown = ($roots | ForEach-Object {
     "$(Split-Path -Leaf $normalized) $($perRoot[$normalized])"
 }) -join ', '
 
+# ConvertFrom-Json turns the stamp into a date where it can; print it as it
+# was recorded, not in this machine's culture.
 $recordedAt = $freeze.recorded_at
+if ($recordedAt -is [datetime]) { $recordedAt = $recordedAt.ToString('o') }
 Write-Output "[samples] manifest $Manifest (recorded $recordedAt)"
 Write-Output "[samples] expected $($files.Count) files: $breakdown"
 Write-Output ("[samples] checked {0} files in {1:N1} s{2}" -f $checked, $elapsed, $(if ($Quick) { ' (quick: length and last write only)' } else { '' }))
