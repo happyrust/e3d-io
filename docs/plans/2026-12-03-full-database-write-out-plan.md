@@ -93,6 +93,8 @@
 - E3D 2.1 的装机样本 `D:\AVEVA\Projects\E3D2.1\AvevaMarineSample\ams000\ams8000_0001` 在 12-01 00:05 多了会话 20、21（备注 `collab acc lc create` / `delete`）。`tests/header_diagnostics_real.rs` 与 `tests/session_date_real.rs` 各有一条因此失败。离线回归 `20261202-231609-5eed24f6`：1100 过 / 2 败 / 35 忽略。
 - `tools/e3d/q16_selfcheck.ps1` 的默认目录库路径指向不存在的冻结副本，真实批次那一段被静默跳过，报 `checks=64`。改指装机目录后是 `checks=96`。
 
+以上三条已由 A0 处理（2026-12-03），结果见 §3 的 A0 一节。第三条里的 96 项当时用的是 11-30 的构建，A0 改成本树构建后重跑仍是 96 项。
+
 ---
 
 ## 2. PR 列表、顺序与依赖
@@ -155,13 +157,30 @@ A0 ─┬─> B1 ─┐
 
 ### A0 样本与门禁环境
 
-- [ ] 依赖：无。需要用户先答 QA1。
-- [ ] 文件：`tools/golden/snapshot.ps1`、`tools/mission/sample-freeze.json`、`tools/mission/check-samples.ps1`、`tools/e3d/q16_selfcheck.ps1`、`tools/e3d/parity_gate.ps1`、`tests/common/sample_roots.rs`、`tests/header_diagnostics_real.rs`、`tests/session_date_real.rs`。
-- [ ] 改动：样本根搬到不会被清掉的位置并重新记录冻结清单，门禁的工作目录与冻结样本分开。两条读 E3D 2.1 装机样本的测试改读钉住的副本；找不到未被写过的原件时，把断言限定到会话 19 及以前，并在测试里写明原因。自检脚本找不到目录库时报错退出，不再静默跳过。
-- [ ] 看到的结果：`check-samples.ps1` 退出码 0。
-- [ ] unit：`cargo test --test sample_roots --test header_diagnostics_real --test session_date_real`，0 失败。
-- [ ] live：`tools/e3d/regression.ps1 -OfflineOnly` 状态 `offline_passed`；`q16_selfcheck.ps1` 输出 `checks=96`；`parity_gate.ps1` 在真 E3D 上重跑一次仍是 PASS，证明对拍的底座还能用。
-- [ ] perf：n/a，只动样本与脚本。
+- [x] 依赖：无。需要用户先答 QA1。（已答，选 A。）
+- [x] 文件：`tools/golden/snapshot.ps1`、`tools/mission/sample-freeze.json`、`tools/mission/check-samples.ps1`、`tools/e3d/q16_selfcheck.ps1`、`tools/e3d/parity_gate.ps1`、`tests/common/sample_roots.rs`、`tests/header_diagnostics_real.rs`、`tests/session_date_real.rs`。
+- [x] 改动：样本根搬到不会被清掉的位置并重新记录冻结清单，门禁的工作目录与冻结样本分开。两条读 E3D 2.1 装机样本的测试改读钉住的副本；找不到未被写过的原件时，把断言限定到会话 19 及以前，并在测试里写明原因。自检脚本找不到目录库时报错退出，不再静默跳过。
+- [x] 看到的结果：`check-samples.ps1` 退出码 0。
+- [x] unit：`cargo test --test sample_roots --test header_diagnostics_real --test session_date_real`，0 失败。
+- [x] live：`tools/e3d/regression.ps1 -OfflineOnly` 状态 `offline_passed`；`q16_selfcheck.ps1` 输出 `checks=96`；`parity_gate.ps1` 在真 E3D 上重跑一次仍是 PASS，证明对拍的底座还能用。
+- [x] perf：n/a，只动样本与脚本。
+
+A0 的结果（2026-12-03，分支 `wp/a0-sample-env`，提交 `2ea8d23`、`61f81f2`、`88b07bc`、`7ab653f`、`53df9d9`，未推送）：
+
+- 样本根：`D:\work\plant-code\e3d-io-samples\`，下面是 `AvevaMarineSample\ams000`（452 个文件）、`TEST\TES000`（117）、`phase3`（6）。固定样本目录只在 `tests/common/sample_roots.rs` 定义一处（`PINNED_DIR`）。新增的守卫测试做过反向验证：放 3 行写死目录的代码，报出 3 行，注释行不报。
+- 冻结清单用新增的 `tools/mission/record-samples.ps1` 重录，`check-samples.ps1` 退出码 0，真机门禁跑完后再查仍是 0。与 11-30 的清单逐文件对比：`ams000` 422 个相同、30 个不同（13 个长度变了，17 个等长但内容不同），`TES000` 与 `phase3` 全部相同。旧的冻结 `ams000` 没有第二份，新的是装机目录在 12-03 00:50 的样子，`ams8000_0001` 由 53,764,096 字节变为 55,764,992 字节。在旧副本上量过的数字，只有按会话号读的还能直接比。
+- E3D 2.1 样本没有未被写过的原件。`header_diagnostics_real` 改读会话 19，`session_date_real` 只问引擎标记以 `2_28_` 开头的会话。
+- unit：四个目标 15 条全过（`sample_roots` 4、`header_diagnostics_real` 3、`session_date_real` 3、`branch_catalogue` 5），库内相关 28 条全过。`record-samples.selfcheck.ps1` 27 项、`check-samples.selfcheck.ps1` 26 项、`regression_selfcheck.ps1` 57 项全过。
+- live，离线回归：`offline_passed`，`D:\e3dio-regression\20261203-015337-8db3f2ae`，`53df9d9`，工作区干净。1103 过 / 0 败 / 35 忽略，跳过提示 9 条，clippy 0 警告，doc 25 警告，三处完整性检查不变。上一次是 1100 / 2 / 35，多出的 3 条是修好的 2 条加新增的守卫 1 条。
+- live，Q16 自检：`checks=96`，用的是本树的 debug 构建。缺目录库或缺固定样本目录时退出码 1，`-SkipRealBatches` 时报 `checks=64` 并写明原因。12-02 报的那次 96 项用的是 `D:\Rust\target-phase4\release` 里 11-30 的构建，不是当时的代码。
+- live，真机对拍：`parity_gate.ps1` PASS，约 15 秒。E3D 写出会话 1215（`EQUIPMENT /E3DIO-PARITY`），随后是 meta 会话 1216；e3d-io 写出会话 1215。会话页 7 个字不同（5、9、16、29、503、504、505），页 0 4 个字不同（10、94、95、96），都在豁免表里，未豁免 0。日志在 `D:\work\plant-code\e3d-io-backup-20261202\logs\22-a0-parity-gate.log`。`l3_suite.exe` 用的是 `gen-model\target\debug` 那份（12-02 22:50 构建），能驱动门禁。
+- 比计划多碰的文件，原因都是旧目录写死在那里：`tests/branch_catalogue.rs`、`tests/sample_roots.rs`、`tests/write_stage11_off_compat.rs`（注释）、`src/spatial/branch/catalogue.rs` 与 `src/write/spamap/end_state.rs`（只动单元测试里的样本路径）、`tools/e3d/regression.ps1`、`tools/e3d/branch_ppoint_probe.ps1`、`tools/e3d/spamap_probe.ps1`（注释）、`CHANGELOG.md`。`parity_gate.ps1` 除默认目录外还多找一处 `l3_suite.exe`，并打印起点库的路径。
+
+A0 没有做的：
+
+- `phase3\spamap-4-20\ams8000_0001` 这份固定样本更早就丢了，没有副本，`tests/spamap_codec_real.rs` 有 1 条因此跳过，是 9 条跳过提示之一。恢复要在真 E3D 上重跑探针并重钉哈希。
+- 是什么删了 `D:\e3dio-fixtures` 与 `D:\e3dio-parity\project`，还不知道。
+- 其余门禁（`write_gate`、`alternate_write_gate`、`format0_gate`、`spamap_probe` 等）自己的默认项目仍是装机目录，工作目录仍在 D 盘根下。经 `regression.ps1` 全量模式跑时，前三个拿到的是冻结副本。
 
 ### A1 对拍比较器
 
@@ -368,7 +387,7 @@ A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transac
 - 现有对拍只比过会话页和页 0。记录与各张表逐项比下来有没有差异，没有人量过。A1 的 live 是第一次。
 - E3D 建元素时自己填哪些缺省值，e3d-io 的 `insert` 是否填得一样。A3 才知道。这是我预期差异最多的地方，是猜测。
 - 两边铸出的 refno 在所有场景下是否相同。Q14 与 Q15 验过分配规则，没有逐场景比过。
-- `l3_suite.exe` 今天被别的会话重新构建过（22:50），它现在还能不能驱动门禁，没有跑过。A0 的 live 会验到。
+- 页 0 的 `EXPNG` 在 A0 的真机对拍里两边差 2：起点 2744，E3D 写完是 2746，e3d-io 是 2744。豁免表写的理由是退出时的 meta 会话加 1，另外的 1 从哪来没有查。猜测是 E3D 打开库时处理了拷贝时带过来的状态（冻结副本的最新会话 1214 不是 meta 会话），没有验证。A1 的 live 要回答它。
 - ADMIN 的 TTY 自动化在本仓没有跑过。B1 的 live 是第一次。
 - E3D 是否接受一个不是 ADMIN 建的库文件顶替同号库。推断可以，依据是它接受 e3d-io 追加的会话。B3 的 live 才是证明。
 - 页 0 里有没有每库唯一、无法复现的字。B1 的「同一组参数建两次」才知道。
@@ -380,3 +399,4 @@ A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transac
 
 - 2026-12-03：第 1 版起草。§1.3 与 §1.4 的数字来自当日实测，日志在 `D:\work\plant-code\e3d-io-backup-20261202\logs\09-scale-probe-*.log`。没有写任何实现代码。
 - 2026-12-03：用户改定顺序，先做追加写入并与 E3D TTY 的 PML 写入对比。第 2 版分成阶段 A 与阶段 B，§1.1 是对现有对拍门禁的只读盘点。
+- 2026-12-03：用户定了 QA1、QA2、QA3（都选推荐项），从 A0 开始执行。A0 做完：分支 `wp/a0-sample-env`，5 个代码提交加 1 个文档提交，未推送。结果与没做的事写在 §3 的 A0 一节。离线回归 `20261203-015337-8db3f2ae` 为 `offline_passed`（1103 / 0 / 35），真机对拍 PASS。两件纠正：12-02 报的 Q16 自检 96 项不是当时的代码跑的；新的冻结 `ams000` 与 11-30 那份有 30 个文件不同。§8 去掉了 `l3_suite.exe` 一条（已验证能驱动门禁），加了 `EXPNG` 差 2 的一条。
