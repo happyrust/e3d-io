@@ -354,28 +354,17 @@ impl<'r> BranchGeometry<'r> {
     }
 
     /// Inspect `member`'s `SPRE → SCOM → GMRE` (and `BEND` fallback) for
-    /// `MBXCOM`: returns `(has_catalogue_box, raw_flags, catalogue_box)`
-    /// (`member.md` 2.6, 2.8; `gmse-aabb.md`).
-    #[allow(clippy::type_complexity)]
+    /// `MBXCOM`: returns `(has_catalogue_box, catalogue_box_mm, raw_flags)`
+    /// (`member.md` 2.6, 2.8, `dbboxlib/MBXCAT` @ `0x1036CC5C`).
     pub(crate) fn inspect_member_box(
         &self,
         state: &dyn SpatialState,
         member: RefNo,
-    ) -> Result<(bool, u32, Option<([f64; 6], &'static str)>), BranchGeometryError> {
-        use super::gmse_box::{
-            evaluate_mbxcat, evaluate_mbxgml_bend, MbxcatOutcome, MbxgmlOutcome,
-        };
-
+    ) -> Result<(bool, Option<[f64; 6]>, u32), BranchGeometryError> {
         let Some(spre) = Self::optional_ref_attr(state, member, SPRE)? else {
-            return Ok((false, 0, None));
+            return Ok((false, None, 0));
         };
         let scom = self.resolve_component(member, SPRE, spre)?;
-        let member_frame = self.member_frame(state, member)?;
-        let has_ispe = Self::optional_ref_attr(state, member, "ISPE")?;
-        if let Some(ispe) = has_ispe {
-            self.catalogue.element(member, "ISPE", ispe)?;
-        }
-
         if let Some(gmre) = scom
             .get_ref("GMRE")
             .map_err(|e| BranchGeometryError::Unevaluable {
@@ -394,116 +383,27 @@ impl<'r> BranchGeometry<'r> {
                     text: e.to_string(),
                 })?
                 .collect();
-            if primitives.is_empty() {
-                return Ok((false, 0, None));
+            if !primitives.is_empty() {
+                let has_ispe = Self::optional_ref_attr(state, member, "ISPE")
+                    .ok()
+                    .flatten()
+                    .is_some();
+                let frame = self.member_frame(state, member)?;
+                let res = self.mbxcat_box(state, member, &scom, &primitives, &frame, has_ispe)?;
+                if let Some(aabb_mm) = res.aabb_mm {
+                    return Ok((true, Some(aabb_mm), res.flags));
+                }
+                // `MBXCAT` pass 1 & pass 2 produced no box (`*a5 = -1` -> `MBXCOM`
+                // `*a12 = 0`): `MPBXBR` falls back to `MBXPOI` point box while
+                // preserving any `OBST` flag bits `MBXCAT` already wrote into
+                // `v52` (e.g. `ams7999` `BEND 24383/75444`, `ANGL = 0.156°`).
+                return Ok((false, None, res.flags));
             }
-            let env = self.param_env(state, member, &scom);
-            let mbxcat =
-                evaluate_mbxcat(self, state, member, &scom, &primitives, &env, &member_frame)?;
-            if matches!(mbxcat, MbxcatOutcome::Empty) {
-                return Ok((false, 0, None));
-            }
-            let mut bit0 = false;
-            let mut bit1 = false;
-            let mut ins_used = false;
-            if has_ispe.is_some() {
-                let env_bare = self.param_env(state, member, &scom).without_insulation();
-                Self::scan_gmse_flags(
-                    &primitives,
-                    Some((&env, &env_bare)),
-                    &mut bit0,
-                    &mut bit1,
-                    &mut ins_used,
-                );
-            } else {
-                Self::scan_gmse_flags(
-                    &primitives,
-                    None,
-                    &mut bit0,
-                    &mut bit1,
-                    &mut ins_used,
-                );
-            }
-            let bit2 = ins_used && (bit0 || bit1);
-            let flags = u32::from(bit0) | (u32::from(bit1) << 1) | (u32::from(bit2) << 2);
-            let computed = match mbxcat {
-                MbxcatOutcome::Box(aabb) => Some((aabb, "mbxcat_gmse")),
-                MbxcatOutcome::NeedsCaller => None,
-                MbxcatOutcome::Empty => unreachable!(),
-            };
-            return Ok((true, flags, computed));
         }
         if state.noun(member) == Some(db1_hash("BEND")) {
-            let computed = match evaluate_mbxgml_bend(self, state, member, &scom, &member_frame)? {
-                MbxgmlOutcome::Box(aabb) => Some((aabb, "mbxgml_bend")),
-                MbxgmlOutcome::NeedsCaller => None,
-            };
-            return Ok((true, 2, computed));
+            return Ok((true, None, 2));
         }
-        Ok((false, 0, None))
-    }
-
-    fn scan_gmse_flags(
-        primitives: &[DbElement],
-        envs: Option<(&DesignHostParamEnv<'_>, &DesignHostParamEnv<'_>)>,
-        bit0: &mut bool,
-        bit1: &mut bool,
-        ins_used: &mut bool,
-    ) {
-        const INS_ATTRS: &[&str] = &[
-            "PDIA", "PBDI", "PTDI", "PBDM", "PTDM", "PRAD", "ORAD", "PXLE", "PYLE", "PZLE",
-            "PHEI", "PDIS", "PCON", "PBTP", "PCTP", "PBBT", "PCBT", "PTOF", "PBOF", "PCOF",
-            "POFF", "PWID", "PTOP", "PBOT",
-        ];
-        for prim in primitives {
-            match prim.attribute("OBST").ok().flatten() {
-                Some(DescriptorValue::Int(1)) | Some(DescriptorValue::Word { raw: 1, .. }) => {
-                    *bit0 = true;
-                }
-                Some(DescriptorValue::Int(2)) | Some(DescriptorValue::Word { raw: 2, .. }) => {
-                    *bit1 = true;
-                }
-                _ => {}
-            }
-            if !*ins_used {
-                if let Some((env, env_bare)) = envs {
-                    let noun = prim.element_type().unwrap_or_default();
-                    let attrs: &[&str] = match noun.as_str() {
-                        "LCYL" | "NLCY" => &["PDIA", "PBDI", "PTDI"],
-                        "TUBE" => &["PDIA"],
-                        "SCYL" | "NSCY" | "SSLC" | "NSSL" | "SDSH" | "NSDS" => {
-                            &["PDIA", "PHEI", "PDIS", "PRAD"]
-                        }
-                        "SBOX" | "NSBO" => &["PXLE", "PYLE", "PZLE", "PX", "PY", "PZ"],
-                        "BOXI" => &["PXLE", "PZLE"],
-                        "SCON" | "NSCO" | "SSPH" | "NSSP" => &["PDIA", "PDIS"],
-                        "LSNO" | "NLSN" => &["PBDM", "PTDM", "PBDI", "PTDI", "POFF"],
-                        "LPYR" | "NLPY" => {
-                            &["PBTP", "PCTP", "PBBT", "PCBT", "PTDI", "PBDI", "PBOF", "PCOF"]
-                        }
-                        "SCTO" | "NSCT" => &["PDIA"],
-                        "SRTO" | "NSRT" => &["PDIA", "PHEI"],
-                        "SEXT" | "NSEX" => &["PHEI", "PX", "PY", "PZ"],
-                        "SREV" | "NSRE" => &["PX", "PY", "PZ"],
-                        "LINE" | "SLINE" => &[],
-                        _ => INS_ATTRS,
-                    };
-                    for &name in attrs {
-                        let ins = prim.get_number(name, env);
-                        if let Ok(AttributeNumber::Evaluated { value: a, .. }) = ins {
-                            if let Ok(AttributeNumber::Evaluated { value: b, .. }) =
-                                prim.get_number(name, env_bare)
-                            {
-                                if (a - b).abs() > 0.0 {
-                                    *ins_used = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        Ok((false, None, 0))
     }
 
     /// The member's world frame, by the phase-3 composer.
@@ -625,7 +525,7 @@ impl<'r> BranchGeometry<'r> {
     }
 
     /// The point of the set whose `NUMB` is `number`.
-    fn point_element(
+    pub(super) fn point_element(
         &self,
         member: RefNo,
         component: &DbElement,
@@ -816,7 +716,7 @@ impl<'r> BranchGeometry<'r> {
 
     /// An axis specification as `(origin_mm, unit_direction)`, resolving `Pn` /
     /// `-Pn` against the same component's `PTSE` (`pplib/NAXIS` + `PTAXIS`).
-    fn axis_origin_and_direction(
+    pub(super) fn axis_origin_and_direction(
         &self,
         member: RefNo,
         component: &DbElement,
@@ -985,285 +885,7 @@ impl<'r> BranchGeometry<'r> {
     /// design element answers `ANGL` / `RADI` / `DESP`, the component answers
     /// `PARA` — and requirement 2.4 says to reuse it rather than write a second
     /// evaluator.
-    pub(crate) fn gmse_axis_cached(
-        &self,
-        member: RefNo,
-        component: &DbElement,
-        primitive: &DbElement,
-        attr: &'static str,
-        env: &DesignHostParamEnv<'_>,
-        pt_cache: &mut Option<super::gmse_box::PointPoseMap>,
-    ) -> Result<super::gmse_box::AxisPose, BranchGeometryError> {
-        let words = self.words(primitive, attr)?;
-        if let Some((target_num, negated)) = axis_spec::point_reference(&words) {
-            if pt_cache.is_none() {
-                let set = self.point_set(member, component)?;
-                let listed = set
-                    .members()
-                    .map_err(|error| BranchGeometryError::Unevaluable {
-                        at: set.refno(),
-                        attr: "members".to_string(),
-                        text: error.to_string(),
-                    })?;
-                let mut map = std::collections::HashMap::new();
-                for pt in listed {
-                    let noun = pt.element_type().unwrap_or_else(|_| "?".to_string());
-                    if !KNOWN_POINTS.contains(&noun.as_str()) {
-                        continue;
-                    }
-                    if let Some(num) = self.point_number_of(&pt) {
-                        if let Ok(pose) = self.gmse_point_pose(member, component, &pt, env, 1) {
-                            map.insert(num, pose);
-                        }
-                    }
-                }
-                *pt_cache = Some(map);
-            }
-            let (target_pos, target_dir) = pt_cache
-                .as_ref()
-                .and_then(|m| m.get(&target_num).copied())
-                .ok_or_else(|| BranchGeometryError::Unevaluable {
-                    at: primitive.refno(),
-                    attr: attr.to_string(),
-                    text: format!("NUMB={target_num} missing from PTSE"),
-                })?;
-            let dir = unit(target_dir).ok_or_else(|| BranchGeometryError::Unevaluable {
-                at: primitive.refno(),
-                attr: attr.to_string(),
-                text: format!("{target_dir:?} is not a direction"),
-            })?;
-            let dir = if negated {
-                [-dir[0], -dir[1], -dir[2]]
-            } else {
-                dir
-            };
-            return Ok((target_pos, dir));
-        }
-        let direction =
-            axis_spec::direction(&words, env).ok_or_else(|| BranchGeometryError::Unevaluable {
-                at: primitive.refno(),
-                attr: attr.to_string(),
-                text: axis_spec::render(&words).unwrap_or_else(|| format!("{words:?}")),
-            })?;
-        Ok(([0.0, 0.0, 0.0], direction))
-    }
-
-    /// `pplib/NAXIS` (`0x103BB4F4`) + `PPARAM` (`0x103BADAC`) + `DPARAM`
-    /// (`0x103BAC30`): unlike route-endpoint `P_Point` checks (requirement 2.6),
-    /// an unresolved `YPARAM` coordinate in `PPARAM` yields `0.0` (`YPARUN`
-    /// `0x103C453C` n=118) and an unresolved `PTCD` in `DPARAM` falls back to
-    /// `+Y` (`[0.0, 1.0, 0.0]`).
-    fn gmse_axis_depth(
-        &self,
-        member: RefNo,
-        component: &DbElement,
-        element: &DbElement,
-        attr: &'static str,
-        env: &DesignHostParamEnv<'_>,
-        depth: usize,
-    ) -> Result<([f64; 3], [f64; 3]), BranchGeometryError> {
-        if depth > 8 {
-            return Err(BranchGeometryError::Unevaluable {
-                at: element.refno(),
-                attr: attr.to_string(),
-                text: "point chain cycle".to_string(),
-            });
-        }
-        let words = self.words(element, attr)?;
-        if let Some((target_num, negated)) = axis_spec::point_reference(&words) {
-            let target_pt = self.point_element(member, component, target_num)?;
-            let (target_pos, target_dir) =
-                self.gmse_point_pose(member, component, &target_pt, env, depth + 1)?;
-            let dir = unit(target_dir).ok_or_else(|| BranchGeometryError::Unevaluable {
-                at: element.refno(),
-                attr: attr.to_string(),
-                text: format!("{target_dir:?} is not a direction"),
-            })?;
-            let dir = if negated {
-                [-dir[0], -dir[1], -dir[2]]
-            } else {
-                dir
-            };
-            return Ok((target_pos, dir));
-        }
-        let direction =
-            axis_spec::direction(&words, env).ok_or_else(|| BranchGeometryError::Unevaluable {
-                at: element.refno(),
-                attr: attr.to_string(),
-                text: axis_spec::render(&words).unwrap_or_else(|| format!("{words:?}")),
-            })?;
-        Ok(([0.0, 0.0, 0.0], direction))
-    }
-
-    fn gmse_point_pose(
-        &self,
-        member: RefNo,
-        component: &DbElement,
-        point: &DbElement,
-        env: &DesignHostParamEnv<'_>,
-        depth: usize,
-    ) -> Result<([f64; 3], [f64; 3]), BranchGeometryError> {
-        let ynum = |attr: &'static str| -> f64 {
-            match point.get_number(attr, env) {
-                Ok(AttributeNumber::Stored(v)) | Ok(AttributeNumber::Evaluated { value: v, .. }) => v,
-                _ => 0.0,
-            }
-        };
-        let ptcd_or_y = || -> [f64; 3] {
-            let has_ptcd = matches!(
-                point.attribute(DIRECTION_SPEC),
-                Ok(Some(DescriptorValue::RawWords(ref w) | DescriptorValue::WordArray(ref w))) if !w.is_empty()
-            ) || matches!(
-                point.attribute(DIRECTION_SPEC),
-                Ok(Some(DescriptorValue::IntArray(ref w))) if !w.is_empty()
-            ) || matches!(
-                point.attribute(DIRECTION_SPEC),
-                Ok(Some(DescriptorValue::Word { .. }))
-            );
-            if has_ptcd {
-                return self
-                    .words(point, DIRECTION_SPEC)
-                    .ok()
-                    .and_then(|w| direction_spec::direction(&w, env))
-                    .unwrap_or([0.0, 1.0, 0.0]);
-            }
-            match point.attribute("DIR") {
-                Ok(Some(DescriptorValue::RealArray(items))) if items.len() >= 3 => {
-                    [items[0], items[1], items[2]]
-                }
-                Ok(Some(DescriptorValue::IntArray(items))) if items.len() >= 3 => {
-                    [f64::from(items[0]), f64::from(items[1]), f64::from(items[2])]
-                }
-                _ => [0.0, 1.0, 0.0],
-            }
-        };
-        let noun = point
-            .element_type()
-            .map_err(|e| BranchGeometryError::Unevaluable {
-                at: point.refno(),
-                attr: "TYPE".to_string(),
-                text: e.to_string(),
-            })?;
-        match noun.as_str() {
-            "PTCA" => Ok(([ynum("PX"), ynum("PY"), ynum("PZ")], ptcd_or_y())),
-            "PTAX" => {
-                let (origin, dir) =
-                    self.gmse_axis_depth(member, component, point, "PAXI", env, depth)?;
-                let distance = ynum("PDIS");
-                Ok((
-                    [
-                        origin[0] + dir[0] * distance,
-                        origin[1] + dir[1] * distance,
-                        origin[2] + dir[2] * distance,
-                    ],
-                    dir,
-                ))
-            }
-            "PTMI" => {
-                let pos = [ynum("PX"), ynum("PY"), ynum("PZ")];
-                let dir = match self.gmse_axis_depth(member, component, point, "PAXI", env, depth)
-                {
-                    Ok((_, d)) => d,
-                    Err(_) => ptcd_or_y(),
-                };
-                Ok((pos, dir))
-            }
-            _ => self.local_point_pose(member, component, point, env, depth),
-        }
-    }
-
-    /// When a `GMSE` expression consulted `POD` (`RPRO PLOD`) and missed,
-    /// verify that `member`'s `LSTU` / `COMPRE` did not break on an unmounted or
-    /// missing catalogue element; a genuinely unset `LSTU = 0/0` keeps E3D's
-    /// `pplib/PPOD` stand-in (`0.0` or support leave bore).
-    pub(crate) fn check_pod_catalogue_reach(
-        &self,
-        state: &dyn SpatialState,
-        member: RefNo,
-        env: &DesignHostParamEnv<'_>,
-    ) -> Result<(), BranchGeometryError> {
-        if env.pipe_outside_diameter_miss().is_none() {
-            return Ok(());
-        }
-        if let Some(lstu) = Self::optional_ref_attr(state, member, "LSTU")? {
-            self.resolve_component(member, "LSTU", lstu)?;
-        }
-        if let Some(compre) = Self::optional_ref_attr(state, member, "COMPRE")? {
-            if state.noun(compre).is_some() {
-                if let Some(lstu) = Self::optional_ref_attr(state, compre, "LSTU")? {
-                    self.resolve_component(compre, "LSTU", lstu)?;
-                }
-                if let Some(hstu) = Self::optional_ref_attr(state, compre, "HSTU")? {
-                    self.resolve_component(compre, "HSTU", hstu)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn local_end_point(
-        &self,
-        state: &dyn SpatialState,
-        member: RefNo,
-        component: &DbElement,
-        attr: &'static str,
-    ) -> Result<Option<super::gmse_box::AxisPose>, BranchGeometryError> {
-        let Ok(number) = self.point_number(state, member, attr) else {
-            return Ok(None);
-        };
-        if number <= 0 {
-            return Ok(None);
-        }
-        let from = component.refno();
-        let Some(ptre) = component
-            .get_ref(PTRE)
-            .map_err(|error| BranchGeometryError::Unevaluable {
-                at: from,
-                attr: PTRE.to_string(),
-                text: error.to_string(),
-            })?
-            .filter(RefNo::is_valid)
-        else {
-            return Ok(None);
-        };
-        let set = self.catalogue.element(from, PTRE, ptre)?;
-        let listed = set
-            .members()
-            .map_err(|error| BranchGeometryError::Unevaluable {
-                at: set.refno(),
-                attr: "members".to_string(),
-                text: error.to_string(),
-            })?;
-        let env = self.param_env(state, member, component);
-        for point in listed {
-            let noun = point.element_type().unwrap_or_else(|_| "?".to_string());
-            if !KNOWN_POINTS.contains(&noun.as_str()) {
-                continue;
-            }
-            if self.point_number_of(&point) == Some(number) {
-                return self
-                    .local_point_pose(member, component, &point, &env, 0)
-                    .map(Some);
-            }
-        }
-        Ok(None)
-    }
-
-    pub(crate) fn member_tube_od(
-        &self,
-        state: &dyn SpatialState,
-        member: RefNo,
-    ) -> Result<Option<f64>, BranchGeometryError> {
-        let Some(lstu) = Self::optional_ref_attr(state, member, "LSTU")? else {
-            return Ok(None);
-        };
-        let mut walk = Walk::default();
-        Ok(self
-            .eval_tube_spec(state, member, "LSTU", lstu, &mut walk)?
-            .map(|spec| spec.diameter_mm))
-    }
-
-    pub(crate) fn param_env<'s>(
+    pub(super) fn param_env<'s>(
         &'s self,
         state: &'s dyn SpatialState,
         member: RefNo,
@@ -1325,7 +947,7 @@ impl<'r> BranchGeometry<'r> {
         let mut prev_pos_ok = ltai;
         let mut prev_ori_ok = ltai && tail_has_dir;
         let mut prev_valid = true;
-        let mut prev_spec: Option<RefNo> = None;
+        let hvac_duct_bypass = Self::hvac_has_duct_shape(state, owner);
 
         let mut out = Vec::with_capacity(order.len());
         for &(element, kind) in order {
@@ -1337,24 +959,24 @@ impl<'r> BranchGeometry<'r> {
                     branch_attrs.member_spec,
                     POSF_HASH,
                     ORIF_HASH,
+                    hvac_duct_bypass,
                     &mut walk,
                     &mut prev_point,
                     &mut prev_pos_ok,
                     &mut prev_ori_ok,
                     &mut prev_valid,
-                    &mut prev_spec,
                 ),
                 EntryKind::Head => self.step_head(
                     state,
                     owner,
                     &owner_frame,
                     branch_attrs.head_spec,
+                    hvac_duct_bypass,
                     &mut walk,
                     &prev_point,
                     prev_pos_ok,
                     prev_ori_ok,
                     prev_valid,
-                    prev_spec,
                 ),
                 EntryKind::Member => unreachable!("walk_order yields Tube and Head only"),
             };
@@ -1367,6 +989,35 @@ impl<'r> BranchGeometry<'r> {
         Ok(out)
     }
 
+    /// `sub_108C7410` + `sub_108D13F0` @ `0x108D13F0` (`Core3D.dll`): true
+    /// only when `owner` is inside an `HVAC` hierarchy AND has a non-empty
+    /// `HDSHAP`. Non-`HVAC` (piping / hanger) branches always return `false`.
+    fn hvac_has_duct_shape(state: &dyn SpatialState, owner: RefNo) -> bool {
+        let hvac = db1_hash("HVAC");
+        let mut cur = Some(owner);
+        let mut under_hvac = false;
+        for _ in 0..64 {
+            let Some(r) = cur else {
+                break;
+            };
+            if state.noun(r) == Some(hvac) {
+                under_hvac = true;
+                break;
+            }
+            cur = state.owner(r);
+        }
+        if !under_hvac {
+            return false;
+        }
+        matches!(
+            state.attr(owner, db1_hash("HDSHAP")),
+            Ok(Some(DescriptorValue::Text(s))) if !s.is_empty()
+        ) || matches!(
+            state.attr(owner, db1_hash("HDSHAP")),
+            Ok(Some(DescriptorValue::Word { raw, .. })) if raw != 0
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn step_member(
         &self,
@@ -1375,12 +1026,12 @@ impl<'r> BranchGeometry<'r> {
         spec_attr: &'static str,
         posf_hash: u32,
         orif_hash: u32,
+        hvac_duct_bypass: bool,
         walk: &mut Walk,
         prev_point: &mut PPoint,
         prev_pos_ok: &mut bool,
         prev_ori_ok: &mut bool,
         prev_valid: &mut bool,
-        prev_spec: &mut Option<RefNo>,
     ) -> Result<TubeSegment, BranchGeometryError> {
         let member_noun = state.noun(member).unwrap_or(0);
         let tube_component = if member_noun == db1_hash("ATTA") {
@@ -1468,7 +1119,6 @@ impl<'r> BranchGeometry<'r> {
                             *prev_valid = true;
                             *prev_pos_ok = cur_pos_ok;
                             *prev_ori_ok = cur_ori_ok;
-                            *prev_spec = Self::optional_ref_attr(state, member, spec_attr)?;
                         } else {
                             *prev_valid = false;
                         }
@@ -1489,7 +1139,6 @@ impl<'r> BranchGeometry<'r> {
         let prev_pos_snapshot = *prev_pos_ok;
         let prev_ori_snapshot = *prev_ori_ok;
         let prev_valid_snapshot = *prev_valid;
-        let prev_spec_snapshot = *prev_spec;
 
         if let Some(arri) = arri_opt {
             *prev_point = arri;
@@ -1499,7 +1148,6 @@ impl<'r> BranchGeometry<'r> {
         }
         *prev_pos_ok = cur_pos_ok;
         *prev_ori_ok = cur_ori_ok;
-        *prev_spec = member_spec_ref;
 
         let mut ends_mm = None;
         let mut connected = false;
@@ -1524,11 +1172,10 @@ impl<'r> BranchGeometry<'r> {
                     previous: prev_pt_snapshot,
                     previous_pos_ok: prev_pos_snapshot,
                     previous_ori_ok: prev_ori_snapshot,
-                    previous_spec: prev_spec_snapshot,
                     this: leav,
                     this_pos_ok: cur_pos_ok,
                     this_ori_ok: cur_ori_ok,
-                    this_spec: member_spec_ref,
+                    hvac_duct_shapes_match: hvac_duct_bypass,
                 };
                 let Some(is_conn) = connect_fn(&conn_in) else {
                     walk.need(RuleId::SpamapBranchConnect);
@@ -1574,12 +1221,12 @@ impl<'r> BranchGeometry<'r> {
         owner: RefNo,
         owner_frame: &WorldFrame,
         head_spec_attr: &'static str,
+        hvac_duct_bypass: bool,
         walk: &mut Walk,
         prev_point: &PPoint,
         prev_pos_ok: bool,
         prev_ori_ok: bool,
         prev_valid: bool,
-        prev_spec: Option<RefNo>,
     ) -> Result<TubeSegment, BranchGeometryError> {
         let Some(cond_fn) = walk.take(
             RuleId::SpamapBranchTubeCondition,
@@ -1640,11 +1287,10 @@ impl<'r> BranchGeometry<'r> {
             previous: *prev_point,
             previous_pos_ok: prev_pos_ok,
             previous_ori_ok: prev_ori_ok,
-            previous_spec: prev_spec,
             this: head_point,
             this_pos_ok: lhea,
             this_ori_ok: lhea && head_has_dir,
-            this_spec: head_spec_ref,
+            hvac_duct_shapes_match: hvac_duct_bypass,
         };
         let Some(connected) = connect_fn(&conn_in) else {
             walk.need(RuleId::SpamapBranchConnect);

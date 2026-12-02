@@ -443,9 +443,9 @@ impl<'r> BranchCodec<'r> {
                 .world_origin(state, segment.element)
                 .ok()
                 .flatten();
-            let (has_catalogue_box, raw_flags, catalogue_box) =
+            let (has_catalogue_box, catalogue_box_mm, raw_flags) =
                 match self.geometry.inspect_member_box(state, segment.element) {
-                    Ok((has_box, flags, cat_box)) => (has_box, Some(flags), cat_box),
+                    Ok((has_box, cat_mm, flags)) => (has_box, cat_mm, Some(flags)),
                     Err(BranchGeometryError::Catalogue(unreachable)) => {
                         if facts.missing.is_none() {
                             facts.missing = Some(BranchMissing::Catalogue(unreachable));
@@ -465,7 +465,7 @@ impl<'r> BranchCodec<'r> {
                 state,
                 origin_mm,
                 has_catalogue_box,
-                catalogue_box,
+                catalogue_box_mm,
             };
             let given_box = given(segment.element);
             if self.rules.state(RuleId::SpamapBranchMemberBox)

@@ -32,29 +32,6 @@ struct SeededCli {
     zone: RefNo,
     spre: RefNo,
     lstu: RefNo,
-    gmre_less_scom: RefNo,
-}
-
-fn find_gmre_less_scom(source: &e3d_io::spatial::branch::catalogue::CatalogueSource) -> RefNo {
-    for name in &CATALOGUE_DBS[..2] {
-        let p = Path::new(AMS_DIR).join(name);
-        let mut eng = ReadOnlyEngine::open(&p).unwrap();
-        let scom_hash = db1_hash("SCOM");
-        for el in eng
-            .scan_elements(e3d_io::engine::ScanTier::Header)
-            .unwrap()
-            .filter_map(Result::ok)
-        {
-            if el.noun_hash == scom_hash {
-                if let Ok(scom) = source.element(el.refno, "SPRE", el.refno) {
-                    if matches!(scom.get_ref("GMRE"), Ok(None)) {
-                        return el.refno;
-                    }
-                }
-            }
-        }
-    }
-    panic!("expected at least one SCOM with GMRE = 0/0 in CATALOGUE_DBS[..2]");
 }
 
 fn sha256_file(path: &Path) -> (u64, String) {
@@ -122,13 +99,11 @@ fn shared_seeded_cli() -> &'static SeededCli {
         let zone = tx.insert(world, db1_hash("ZONE"), None, |_, _| Ok(())).unwrap();
         tx.commit(&request()).unwrap();
 
-        let gmre_less_scom = find_gmre_less_scom(&source);
         SeededCli {
             base_bytes: fs::read(&copy.path).unwrap(),
             zone,
             spre,
             lstu,
-            gmre_less_scom,
         }
     })
 }
@@ -509,10 +484,10 @@ fn refusal_reasons_list_refnos_in_chinese_and_unmounted_non_branch_batch_has_emp
     );
     assert_eq!(sha256_file(&db_path), before_refuse_hash);
 
-    // 3. Branch batch WITH `--catalogue`, missing caller box (`"成员框须调用方给出"`)
-    //    and unmounted `SPRE` (`"目录不可达: SPRE = 15512/100"`) -> both listed!
+    // 3. Branch batch WITH `--catalogue`, missing caller box on a `GMRE`-less
+    //    `BEND` (`"成员框须调用方给出"`, `MBXGML` path) and unmounted `SPRE`
+    //    (`"目录不可达: SPRE = 15512/100"`) -> both listed!
     let cat0 = Path::new(AMS_DIR).join(CATALOGUE_DBS[0]);
-    let cat1 = Path::new(AMS_DIR).join(CATALOGUE_DBS[1]);
     let ops_two_faults = json!([
         {"op": "insert", "id": "p", "owner": seeded.zone.to_string(), "noun": "PIPE"},
         {"op": "insert", "id": "b", "owner": "@p", "noun": "BRAN"},
@@ -527,18 +502,13 @@ fn refusal_reasons_list_refnos_in_chinese_and_unmounted_non_branch_batch_has_emp
             "op": "insert",
             "owner": "@b",
             "noun": "BEND",
-            "attrs": { "SPRE": format!("={}", seeded.gmre_less_scom) }
+            "attrs": { "SPRE": "=13244/109762" }
         }
     ]);
     let (code, rep_faults, _, stderr) = run_cli(
         &db_path,
         &ops_two_faults,
-        &[
-            "--catalogue".into(),
-            cat0.to_string_lossy().into_owned(),
-            "--catalogue".into(),
-            cat1.to_string_lossy().into_owned(),
-        ],
+        &["--catalogue".into(), cat0.to_string_lossy().into_owned()],
     );
     assert_eq!(code, 1);
     let err_msg = rep_faults["error"]["message"].as_str().unwrap();
@@ -546,4 +516,27 @@ fn refusal_reasons_list_refnos_in_chinese_and_unmounted_non_branch_batch_has_emp
     assert!(err_msg.contains("目录不可达: SPRE = 15512/100"), "{err_msg}");
     assert!(stderr.contains("成员框须调用方给出"), "{stderr}");
     assert_eq!(sha256_file(&db_path), before_refuse_hash);
+
+    // 4. With `MBXCAT` built-in (Issue #3 / D1 Option A), inserting a `GMRE`-backed
+    //    `FTUB` WITHOUT `aabb` succeeds automatically under `--spatial require`.
+    let ops_mbxcat = json!([
+        {"op": "insert", "id": "p", "owner": seeded.zone.to_string(), "noun": "PIPE"},
+        {"op": "insert", "id": "b", "owner": "@p", "noun": "BRAN"},
+        {
+            "op": "insert",
+            "owner": "@b",
+            "noun": "FTUB",
+            "attrs": { "SPRE": format!("={}", seeded.spre) }
+        }
+    ]);
+    let (code_ok, rep_ok, _, stderr_ok) = run_cli(
+        &db_path,
+        &ops_mbxcat,
+        &["--catalogue".into(), cat0.to_string_lossy().into_owned()],
+    );
+    assert_eq!(code_ok, 0, "stderr={stderr_ok}");
+    assert!(
+        rep_ok["branch_entries"].as_array().is_some_and(|a| !a.is_empty()),
+        "MBXCAT must write k=0 entry automatically: {rep_ok}"
+    );
 }

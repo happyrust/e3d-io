@@ -664,9 +664,7 @@
 
 | `MemberCase` | noun | 规则名 | Evidence_Doc 节 |
 |---|---|---|---|
-| `mbxpoi_point_box` | 全部无有效目录几何框的 `Branch_Member`（`SPRE = 0/0`，或 `SCOM` 无 `GMRE` / 空 `GMSE` 且 `noun ≠ BEND`；Corpus 实测 27 例） | `spamap.branch.member_box` | `docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.member_box` |
-| `mbxcat_gmse` | 目录几何集 `GMRE` → `GMSE` 三维原语（`LCYL`、`SCYL`、`SBOX`、`SDSH`、`SCON`、`LSNO`、`LPYR`、`SCTO`、`SRTO`、`SSLC`、`SSPH`、`SEXT`、`SREV`、`BOXI`、`TUBE` 及对应负体原语，经 `dbboxlib/MBXCAT` 两趟 `OBST` 并集；标准四目录库最新会话 7 049 例、会话 640 2 306 例全部闭式自算，与 `mbxpoi_point_box` 合计 `7 076 / 7 076` 及 `2 309 / 2 309` 零反例） | `spamap.branch.member_box` | `docs/evidence/2026-11-30-spamap-branch-gmse-aabb.md#spamap.branch.member_box` |
-| `mbxgml_bend` | `SCOM` 无 `GMRE` 的光滑 `BEND`（`NCUTS <= 0`、`RADI > 0`、`|ANGL| > 0`，经 `cachegml/MBXGML` 圆环包围盒） | `spamap.branch.member_box` | `docs/evidence/2026-11-30-spamap-branch-gmse-aabb.md#spamap.branch.member_box` |
+| `mbxpoi_point_box` | 全部无有效目录几何框的 `Branch_Member`（`SPRE = 0/0`，或 `SCOM` 无 `GMRE` / 空 `GMSE` 且 `noun ≠ BEND`；Corpus 实测覆盖 `FTUB` 3、`ATTA` 5、`BEND`〔`SPRE=0/0`〕2、`CAP` 1、`PCLA` 15、`VALV` 1，共 27 例） | `spamap.branch.member_box` | `docs/evidence/2026-11-04-spamap-branch-member.md#spamap.branch.member_box` |
 
 ### 目录不可达（6.7、7.12、7.13）
 

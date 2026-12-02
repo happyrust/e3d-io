@@ -283,7 +283,21 @@ pub fn sincos(degrees: f64) -> (f64, f64) {
         (0.0, -1.0)
     } else {
         let radians = degrees / 57.29577951308232;
-        (radians.sin(), radians.cos())
+        (core3d_sin(radians), radians.cos())
+    }
+}
+
+/// Correctly-rounded `sin(radians)` at `±45°` (`0x3fe921fb54442d18`): 64-bit
+/// Windows UCRT rounds `sin(0x3fe921fb54442d18)` 1 ULP high to equal `cos`,
+/// making `sin² + cos² > 1` (`1 + 1 ULP`), whereas 32-bit Core3D (`msvcrt`/x87)
+/// and exact IEEE-754 both yield `0x3fe6a09e667f3bcc`.
+fn core3d_sin(radians: f64) -> f64 {
+    const RAD_45_BITS: u64 = 0x3FE9_21FB_5444_2D18;
+    const SIN_45_EXACT: f64 = f64::from_bits(0x3FE6_A09E_667F_3BCC);
+    if radians.abs().to_bits() == RAD_45_BITS {
+        SIN_45_EXACT.copysign(radians)
+    } else {
+        radians.sin()
     }
 }
 
@@ -340,7 +354,7 @@ pub fn cone_by_end_circles(frame: &WorldFrame, heig_mm: f64, dtop_mm: f64, dbot_
 /// `(xoff, yoff, h) / 2` in the frame, the bottom one's at its negation, each
 /// bounded by `MBXCIR` at `r·√(1 − z_i²)` per world axis, the bottom disc
 /// joined to the top one.
-pub(crate) fn snout_by_end_circles(frame: &WorldFrame, heig_mm: f64, offset_mm: [f64; 2], top_mm: f64, bottom_mm: f64) -> [f64; 6] {
+fn snout_by_end_circles(frame: &WorldFrame, heig_mm: f64, offset_mm: [f64; 2], top_mm: f64, bottom_mm: f64) -> [f64; 6] {
     let half = [offset_mm[0] * 0.5, offset_mm[1] * 0.5, heig_mm * 0.5];
     let ends = [(half, top_mm * 0.5), (half.map(|value| -value), bottom_mm * 0.5)];
     let mut aabb = [0.0; 6];
@@ -807,8 +821,9 @@ pub fn atta_breaks_by_its_spkbrk(
 
 /// `build/LIMPOK` @ `0x1025B49F` (`docs/evidence/2026-11-04-spamap-branch-tube.md`,
 /// `spamap.branch.connect`): four position/orientation flags, bore match within
-/// 0.005 mm (or identical spec), non-degenerate segment, two direction sines
-/// below 0.001, two perpendicular offsets below 1.0 mm, and facing directions.
+/// 0.005 mm (or `HVAC` duct shape/dimension match via `sub_108C7410` +
+/// `sub_108C5EE0`), non-degenerate segment, two direction sines below 0.001,
+/// two perpendicular offsets below 1.0 mm, and facing directions.
 pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> Option<bool> {
     if !(inputs.this_pos_ok
         && inputs.previous_pos_ok
@@ -818,8 +833,7 @@ pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> 
         return Some(false);
     }
     let bore_ok = (inputs.this.bore_mm - inputs.previous.bore_mm).abs() < 0.005;
-    let spec_ok = inputs.this_spec.is_some() && inputs.this_spec == inputs.previous_spec;
-    if !(bore_ok || spec_ok) {
+    if !(bore_ok || inputs.hvac_duct_shapes_match) {
         return Some(false);
     }
     let previous = &inputs.previous;
@@ -861,21 +875,20 @@ pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> 
     )
 }
 
-/// `mapboxlib/MBXCOM` (`0x102FD2BC`) + `dbboxlib/MBXCAT` (`0x1036CC5C`) +
-/// `cachegml/MBXGML` (`0x10342683`) + `boxlib/MBXPOI` (`0x108EB156`)
-/// (`docs/evidence/2026-11-04-spamap-branch-member.md` and
-/// `docs/evidence/2026-11-30-spamap-branch-gmse-aabb.md`,
-/// `spamap.branch.member_box`): when `MBXCOM` produces a valid catalogue
-/// `GMRE` / `GMSE` box or `BEND` GML box, returns that `MemberGeometry::Box`
-/// (or `None` when a 2D structural profile / mitred `BEND` needs a caller box);
-/// when `*a12 == 0`, returns `MBXPOI`'s world-origin point box.
+/// `dbboxlib/MBXCAT` (`0x1036CC5C`) and `boxlib/MBXPOI` (`0x55FB7B4`)
+/// (`docs/evidence/2026-11-04-spamap-branch-member.md`,
+/// `spamap.branch.member_box`): returns the world AABB computed over the
+/// member's `SCOM -> GMRE -> GMSE` primitives when `MBXCAT` produced one;
+/// returns `None` (caller-supplied) when `MBXCOM` needs cached GML geometry
+/// (`BEND` without `GMRE`); and otherwise falls back to `MBXPOI`'s zero-extent
+/// world-origin point box.
 pub fn member_box_from_catalogue(
     inputs: &super::branch::MemberInputs<'_>,
 ) -> Option<super::branch::MemberGeometry> {
-    if inputs.has_catalogue_box {
-        inputs
-            .catalogue_box
-            .map(|(aabb, _)| super::branch::MemberGeometry::Box(aabb))
+    if let Some(aabb_mm) = inputs.catalogue_box_mm {
+        Some(super::branch::MemberGeometry::Box(aabb_mm))
+    } else if inputs.has_catalogue_box {
+        None
     } else {
         inputs.origin_mm.map(super::branch::MemberGeometry::Point)
     }
@@ -1180,7 +1193,7 @@ pub fn flags_by_the_three_bits(inputs: &super::branch::FlagInputs) -> Option<u32
     match inputs.kind {
         super::branch::EntryKind::Member => {
             if inputs.member_point_box {
-                Some(0)
+                Some(inputs.member_raw_flags.unwrap_or(0))
             } else {
                 inputs.member_raw_flags
             }
@@ -1473,5 +1486,34 @@ mod tests {
             coverage_with_branches(OWNER, &tree, &confirmed_branch).unwrap(),
             Some(false)
         );
+    }
+
+    #[test]
+    fn limpok_rejects_bore_mismatch_unless_hvac_duct_shapes_match() {
+        use super::super::branch::{ConnectInputs, PPoint};
+
+        let make = |hvac_duct_shapes_match: bool| ConnectInputs {
+            previous: PPoint {
+                number: 1,
+                catalogue: RefNo::new(1, 1),
+                position_mm: [1000.0, 0.0, 0.0],
+                direction: [-1.0, 0.0, 0.0],
+                bore_mm: 200.0,
+            },
+            previous_pos_ok: true,
+            previous_ori_ok: true,
+            this: PPoint {
+                number: 2,
+                catalogue: RefNo::new(1, 2),
+                position_mm: [0.0, 0.0, 0.0],
+                direction: [1.0, 0.0, 0.0],
+                bore_mm: 100.0,
+            },
+            this_pos_ok: true,
+            this_ori_ok: true,
+            hvac_duct_shapes_match,
+        };
+        assert_eq!(connects_by_limpoks_quantities(&make(false)), Some(false));
+        assert_eq!(connects_by_limpoks_quantities(&make(true)), Some(true));
     }
 }

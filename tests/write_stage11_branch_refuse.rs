@@ -33,29 +33,6 @@ struct SeededRefuse {
     bran: RefNo,
     seeded_members: [RefNo; 4],
     healthy_member: RefNo,
-    gmre_less_scom: RefNo,
-}
-
-fn find_gmre_less_scom(source: &e3d_io::spatial::branch::catalogue::CatalogueSource) -> RefNo {
-    for name in &CATALOGUE_DBS[..2] {
-        let p = Path::new(AMS_DIR).join(name);
-        let mut eng = ReadOnlyEngine::open(&p).unwrap();
-        let scom_hash = db1_hash("SCOM");
-        for el in eng
-            .scan_elements(e3d_io::engine::ScanTier::Header)
-            .unwrap()
-            .filter_map(Result::ok)
-        {
-            if el.noun_hash == scom_hash {
-                if let Ok(scom) = source.element(el.refno, "SPRE", el.refno) {
-                    if matches!(scom.get_ref("GMRE"), Ok(None)) {
-                        return el.refno;
-                    }
-                }
-            }
-        }
-    }
-    panic!("expected at least one SCOM with GMRE = 0/0 in CATALOGUE_DBS[..2]");
 }
 
 fn shared_schema() -> &'static SchemaPack {
@@ -142,11 +119,10 @@ fn shared_seeded_refuse() -> &'static SeededRefuse {
         tx.set(bran, "LTAI", "true").unwrap();
         tx.set(bran, "HSTU", &format!("={valid_lstu}")).unwrap();
 
-        let gmre_less_scom = find_gmre_less_scom(&source);
         let mut ms = Vec::new();
         for i in 0..4i32 {
             let m = tx
-                .insert(bran, db1_hash("FTUB"), None, |_, _| Ok(()))
+                .insert(bran, db1_hash("BEND"), None, |_, _| Ok(()))
                 .unwrap();
             let z = (i + 1) * 300;
             tx.set(m, "POS", &format!("0 0 {z}")).unwrap();
@@ -170,7 +146,6 @@ fn shared_seeded_refuse() -> &'static SeededRefuse {
             bran,
             seeded_members: ms.try_into().unwrap(),
             healthy_member: healthy,
-            gmre_less_scom,
         }
     })
 }
@@ -269,16 +244,10 @@ proptest! {
                             tx.set_aabb(m, [-10.0, -10.0, -10.0, 10.0, 10.0, 10.0])
                                 .unwrap();
                         }
-                        // 2: BEND with GMRE-less SCOM (`RADI = 0`) and NO `set_aabb` -> `MemberBoxNeeded`
+                        // 2: `BEND` with `GMRE`-less `SPRE` (`MBXGML` path), NO `set_aabb` -> `MemberBoxNeeded`
                         2 => {
-                            let b = tx
-                                .insert(seeded.bran, db1_hash("BEND"), None, |_, _| Ok(()))
-                                .unwrap();
-                            tx.set(b, "POS", &format!("10 0 {}", (i as i32 + 1) * 300))
-                                .unwrap();
-                            tx.set(b, "SPRE", &format!("={}", seeded.gmre_less_scom))
-                                .unwrap();
-                            tx.set_aabb(m, [-25.0, -25.0, 0.0, 25.0, 25.0, 50.0])
+                            tx.set(m, "SPRE", "=13244/109762").unwrap();
+                            tx.set(m, "POS", &format!("10 0 {}", (i as i32 + 1) * 300))
                                 .unwrap();
                         }
                         // 3: Broken `SPRE` pointing to a `PTSE`/`SVER` element without `PTRE` or unmounted dbno `7000`

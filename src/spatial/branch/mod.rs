@@ -10,13 +10,13 @@
 //! from [`super::SpatialState`], or the write side would read the previous
 //! session instead of the batch's end state.
 
+pub(crate) mod cat_box;
 pub mod catalogue;
 pub mod check;
 pub mod codec;
 #[doc(hidden)]
 pub mod design_host;
 pub mod geometry;
-pub(crate) mod gmse_box;
 pub mod member_box;
 
 use std::fmt;
@@ -290,9 +290,9 @@ pub struct MemberInputs<'s> {
     /// Whether `MBXCOM` produced a valid catalogue / GML box (`*a12 != 0`).
     /// `MBXPOI` runs only when this is `false`.
     pub has_catalogue_box: bool,
-    /// Built-in world AABB (in mm) and its [`member_box::MemberCase::name`]
-    /// when `MBXCAT` (`GMRE` / `GMSE`) or `MBXGML` (`BEND`) evaluated cleanly.
-    pub catalogue_box: Option<([f64; 6], &'static str)>,
+    /// World AABB in millimetres computed by `dbboxlib/MBXCAT` (`0x1036CC5C`)
+    /// over `SCOM -> GMRE -> GMSE`, when available.
+    pub catalogue_box_mm: Option<[f64; 6]>,
 }
 
 impl std::fmt::Debug for MemberInputs<'_> {
@@ -302,7 +302,7 @@ impl std::fmt::Debug for MemberInputs<'_> {
             .field("noun", &self.noun)
             .field("origin_mm", &self.origin_mm)
             .field("has_catalogue_box", &self.has_catalogue_box)
-            .field("catalogue_box", &self.catalogue_box)
+            .field("catalogue_box_mm", &self.catalogue_box_mm)
             .finish_non_exhaustive()
     }
 }
@@ -363,11 +363,14 @@ pub struct ConnectInputs {
     pub previous: PPoint,
     pub previous_pos_ok: bool,
     pub previous_ori_ok: bool,
-    pub previous_spec: Option<RefNo>,
     pub this: PPoint,
     pub this_pos_ok: bool,
     pub this_ori_ok: bool,
-    pub this_spec: Option<RefNo>,
+    /// `sub_108C7410(&v32) && sub_108C5EE0(&v32)` in `build/LIMPOK`
+    /// (`0x1025B49F` n = 51–57): true only for `HVAC` branches whose
+    /// `ATT_HDSHAP` is non-empty and whose adjacent duct shapes/dimensions
+    /// match; always false for piping and hanger branches.
+    pub hvac_duct_shapes_match: bool,
 }
 
 /// Everything a candidate for `spamap.branch.tube_condition` judges.

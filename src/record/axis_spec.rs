@@ -209,7 +209,13 @@ fn rotated_vector(kind: u32, value: u32, env: &dyn ParamEnv) -> Option<[f64; 3]>
     if dot.abs() > 1.0e-9 {
         return None;
     }
-    let (sin, cos) = degrees.to_radians().sin_cos();
+    let radians = degrees / f64::from_bits(0x404C_A5DC_1A63_C1F8);
+    let cos = radians.cos();
+    let sin = if radians.abs().to_bits() == 0x3FE9_21FB_5444_2D18 {
+        f64::from_bits(0x3FE6_A09E_667F_3BCC).copysign(radians)
+    } else {
+        radians.sin()
+    };
     Some([
         from[0] * cos + towards[0] * sin,
         from[1] * cos + towards[1] * sin,

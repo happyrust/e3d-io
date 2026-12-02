@@ -171,13 +171,33 @@
 
 每个地址与「环境」节 2.1 / 2.6–2.8 各轮表或条目中已记录的计数逐一核对一致，无任何计数变化；本轮确认各轮结论未被后续提交破坏。
 
+### 本轮（2026-11-30，Issue #3 D1 备选 A：`MBXCAT` / `MBXCPR` 目录几何集自算全展开）
+
+本轮完整读穿 `dbboxlib/MBXCAT`（`0x1036CC5C`）两趟 `OBST` 遍历、`dbboxlib/MBXCPR`（`0x10370AF4`）全部目录几何原语分派与 `pplib/Q*` / `dbboxlib/MBXSXT` / `dbboxlib/MBXVER` / `pplib/QPPOS` / `pplib/QPDIR` / `pplib/DPARAM`，以及 Core.dll `boxlib/MBXADD`、`MBXPOI`、`MBXDSH`、`MBXSPH`、`MBXTOR`、`MBXSEC`、`MBXPYR`、`MBXSNO`、`MBXBOX`、`mathlib/ORIMAT`、`ORTHOG`、`MTPOSE`，首末对两份 IDB 均跑 `ib.ps1 env`：
+
+| 项 | 值 |
+|---|---|
+| Core_IDB | `D:\ida_scratch\plant3\core.dll.i64` |
+| Core_IDB SHA-256（首条调用前） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+| Core3D_IDB | `D:\ida_scratch\plant3\Core3D.dll.i64` |
+| Core3D_IDB SHA-256（首条调用前） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| IDA 版本 | 9.2（两个实例相同） |
+| HEAD（本轮首末均为此值） | `97c000470b612f266d6ae7cff2c79f7ce5a86942` |
+| Core3D_IDB SHA-256（末条调用后） | `03129C29C5D87E7F465ADCC6DB79B49B04DE631E10F738CE57CFDFC91F9DA712` |
+| Core_IDB SHA-256（末条调用后） | `18D5C15525696730E83D35A88D58B421DF0A15D699F82CCF0821908A72A9992C` |
+
+首末哈希相同，本轮有效。本轮新引用子例程的 `check_xrefs.ps1` 全部 PASS（`helper = sql (complete)`）：
+
+- Core3D_IDB：`sub_10370AF4`（`MBXCPR`）2；`sub_103C0374`（`QLCYLI`）3；`sub_103BF3FC`（`QSCYLI`）4；`sub_103BFCEC`（`QSBOX`）3；`sub_103C0CBC`（`QSDISH`）3；`sub_103BFE40`（`QSCONE`）3；`sub_103BFFC4`（`QLSNOU`）3；`sub_103C07B4`（`QLPYRA`）3；`sub_103C0E84`（`QCTORU`）3；`sub_103C0FA0`（`QRTORU`）3；`sub_103C5960`（`QTORUS`）2；`sub_103C56B4`（`HCHECK`）6；`sub_103C2480`（`QSSPHE`）2；`sub_103B7FCC`（`QSSEXT`）4；`sub_103B81CC`（`QSSREV`）3；`sub_10376088`（`MBXSXT`）3；`sub_10375CB8`（`MBXVER`）2；`sub_103BADAC`（`QPPOS`）6；`sub_103BAC30`（`QPDIR`）3；`sub_103BF9C0`（`DPARAM`）5。
+- Core_IDB：`MBXADD` @ `0x55FAB78` 2；`MBXPOI` @ `0x55FB7B4` 27；`MBXDSH` @ `0x55FB1F8` 1；`MBXSPH` @ `0x55FCC40` 1；`MBXTOR` @ `0x55FD2D8` 1；`MBXSEC` @ `0x55FE03C` 3；`MBXPYR` @ `0x55FBAB4` 1；`MBXSNO` @ `0x55FCA18` 1；`MBXBOX` @ `0x55FACE8` 1；`ORIMAT` @ `0x526D674` 2；`ORTHOG` @ `0x526B878` 3；`MTPOSE` @ `0x5611B5C` 2。
+
 ## 结论
 
 `spamap.branch.member_box`（2.6）、`spamap.branch.tube_spec`（2.7）与 `spamap.branch.flags`（2.8）三节源码均已读完（下，源码一级）。每节取证后按模板填 Corpus 核对（6.7 用候选跑出后回填）；`spamap.branch.flags` 分 k = 0 / k = 1 的逐 flags 值计数已由 `spamap-census --branch-flags on` 跑出（见该节第八点），逐条目核对待 6.7。
 
 ### `spamap.branch.member_box`
 
-- 状态：坐实（`mapboxlib/MBXCOM` @ `0x102FD2BC` `pseudocode.n` = 47–128、`mapboxlib/MPBXBR` @ `0x102FC293` `pseudocode.n` = 110–137、`boxlib/MBXPOI` @ `0x108EB156`；Corpus 最新会话 `member_built_in` 27 / 27、`member_given` 7 049 / 7 049，会话 640 `member_built_in` 3 / 3、`member_given` 2 306 / 2 306，0 反例）。按 D1 推荐默认，闭式可算的 `BUILT_IN_MEMBER_CASES` 唯一情形为无有效目录几何框时的 `MBXPOI` 世界原点点框；其余 `GMRE` / `GMSE` 与 `BEND` 缓存几何成员框由调用方给出。
+- 状态：坐实（`mapboxlib/MBXCOM` @ `0x102FD2BC` `pseudocode.n` = 47–128、`dbboxlib/MBXCAT` @ `0x1036CC5C`、`dbboxlib/MBXCPR` @ `0x10370AF4`、`mapboxlib/MPBXBR` @ `0x102FC293` `pseudocode.n` = 110–137、`boxlib/MBXPOI` @ `0x108EB156`；Issue #3 D1 备选 A 落地后，4 目录 Corpus 最新会话 `member_built_in` **7 076 / 7 076**、`member_given` **0 / 0**，会话 640 `member_built_in` **2 309 / 2 309**、`member_given` **0 / 0**；全 8 目录挂载 `ams8000` **2 635 / 2 635**、`ams7999` **11 488 / 11 489**（唯一 1 条 waiting 为 `HELE 24383/72901` 缺失 `DESP[3]`），均 **0 反例**）。`BUILT_IN_MEMBER_CASES` 含 `mbxcat_catalogue_geometry`（`SCOM -> GMRE -> GMSE` 目录几何集自算）与 `mbxpoi_point_box`（无有效框时的世界原点点框），调用方显式给出的 `Transaction::set_aabb` 按需求 7.3 仍优先覆盖；仅无 `GMRE` 且走 `MBXGML` 的 `BEND` 保留为需调用方给框（Corpus 中实际 `0` 例）。
 - 例程：`sub_102FD2BC`（`mapboxlib/MBXCOM`，MTRENT 串在 `pseudocode.n` = 47）@ `0x102FD2BC`、`sub_102FC293`（`mapboxlib/MPBXBR`）@ `0x102FC293`，均在 Core3D_IDB。MBXCOM 调 `pplib/PARRIV` @ `0x103BD1C4`、`pplib/PLEAVE` @ `0x103BCEF8` 取两端点，调 `pplib/CGOCAT` @ `0x103B7CE4` 导航目录，调 `cachegml/MBXGML` @ `0x10342683`、`dbboxlib/MBXCAT` @ `0x1036CC5C`（后者再调 `sub_10370AF4` @ `0x10370AF4`）取成员框，调 `sub_108C7000` @ `0x108C7000` 数 SUBCOM、`desdblib/GETRAM` @ `0x103782B8` 取子件位姿；MPBXBR 在框无效时调 `boxlib/MBXPOI`（跳板 @ `0x108EB156`）取点框，并以 `mapboxlib/MBXGO` @ `0x102FD8C2` 写成员 k = 0 条目。任务所列 `pseudocode.n` = 116–136 即 MPBXBR 中「调 MBXCOM、框无效回退 MBXPOI、写 k = 0」的几行；本轮实际行号为 MBXCOM 调用 n = 115–130、MBXPOI n = 131–135、MBXGO n = 136–137。
 
 **入口与成员世界系（MPBXBR @ `0x102FC293`）**：MPBXBR 第二参 `a2` 为分支（Branch_Owner）的世界变换。走到一个成员后，n = 110 `GETRAM(&v53)` 取该成员相对 owner 的位姿矩阵，n = 111 `CONCAT(&v55, a2, &v53)` 得成员世界变换 `v55 = a2 ∘ v53`。这与第三期 `ChainComposer`（`aabb.compose` = `CONCAT`、`aabb.ori_form`）逐字一致：成员位姿由 owner 世界系接成员自身 `GETRAM`（ORI / POS）组合而成，`GETRAM` 即第三期 `docs/evidence/2026-10-03-spamap-aabb-members.md` 所用的同一例程。n = 115–130 以 `v55` 作第二参调 MBXCOM。
@@ -186,7 +206,7 @@
 - n = 71 `DGETF(REF, &v32)`（REF = 535968，@ `0x10B2FE78`）取成员的目录件引用；n = 72 `DGETI(TYPE, &v21)`（TYPE = 642215，@ `0x10B2FE7C`）取成员 noun；n = 73 `DGETF(SPRE, &v33)`（SPRE = 643429，@ `0x10B2FE80`）取规格引用。
 - n = 74 `CGOCAT(&v33, …)`（@ `0x103B7CE4`）从 SPRE 沿目录链导航：CGOCAT n = 41 `DGETF(CATR, …)`（CATR = 900345）跳到目录件，n = 58 `DGETI(GTYP, &v11)`（GTYP = 865141）读几何类型，n = 59、62 校验 `GTYP == 631901`（TUBE）且 noun `== 798355`（SCOM）。即目录链 **成员 → SPRE(643429) → CATR(900345) → SCOM**。
 - 导航成功（`!v23`）后 n = 77 `DGETF(GMRE, &v34)`（GMRE = 643336，@ `0x10B2FE88`；`schema/e3d31/catalog/noun_layout.json` 中类型 ELEMENT 的几何集引用），n = 78 `DGOTO(&v34)` 进入该 SCOM 的几何集。即链再接一跳 **SCOM → GMRE(643336) → 几何集**。
-- 进入几何集成功时（n = 87 else 支）n = 89 `MBXCAT(a2, a11, a16, &v23)`（@ `0x1036CC5C`，MTRENT `dbboxlib/MBXCAT`）遍历几何集求框：MBXCAT n = 23 `DFIND(NEXT, 1)`（NEXT = 942746，@ `0x10B69064`）逐个几何原语，n = 26 `DGETF(REF, …)`（535968）、n = 28 `GATIN1(…, OBST, …)`（OBST = 939021，@ `0x10B69074`）读遮挡标志，n = 37 `sub_10370AF4` 把该原语的框并入 `a11`。成员框 `a11` 即 **几何集（GMRE / GMSE 原语）的 AABB**。
+- 进入几何集成功时（n = 87 else 支）n = 89 `MBXCAT(a2, a11, a16, &v23)`（@ `0x1036CC5C`，MTRENT `dbboxlib/MBXCAT`）分两趟遍历几何集求框：第一趟（`var_28 = 1`）对全部原语读 `OBST`（939021，`0x10B69074`）置 `a4[0]`（`OBST == 1`）/ `a4[1]`（`OBST == 2`），仅对 `OBST != 0` 的原语调 `sub_10370AF4`（`dbboxlib/MBXCPR`）经 `MBXADD` @ `0x55FAB78` 并入 `a11`；若第一趟结束后框仍空（`var_24 & 1`），`DBEFOR()` 切至第二趟（`var_28 = 2`）再纳入 `OBST == 0` 原语，仍空才置 `*a5 = -1` 退回 `MBXPOI` 点框（但已写入的 `OBST` flags 位保留，例如 `ams7999` `BEND 24383/75444` 折角 `0.156°` 触发 `QTORUS` 失败后点框仍带 `flags = 2`）。`MBXCPR` 按原语 noun 分派：`LCYL`/`NLCY`（`sub_103C0374` `QLCYLI`）与 `SCYL`/`NSCY`（`sub_103BF3FC` `QSCYLI`）→ `ORIMAT` @ `0x526D674` → `MBXSNO` @ `0x55FCA18`；`SBOX`/`NSBO`（`sub_103BFCEC` `QSBOX`，边长下限 0.5 mm）→ `MBXBOX` @ `0x55FACE8`；`SDSH`/`NSDS`（`sub_103C0CBC` `QSDISH`）→ `MBXDSH` @ `0x55FB1F8`（`MTPOSE` @ `0x5611B5C`、`MBXPOI` @ `0x55FB7B4`）；`SCON`/`NSCO`（`sub_103BFE40` `QSCONE` + `sub_103C56B4` `HCHECK`）→ `MBXSNO`；`LSNO`/`NLSN`（`sub_103BFFC4` `QLSNOU` + `ORTHOG` @ `0x526B878`）→ `MBXSNO`；`LPYR`/`NLPY`（`sub_103C07B4` `QLPYRA`，`NAXIS(PCAX)` 覆写 `ORTHOG` 错误码）→ `MBXPYR` @ `0x55FBAB4`；`SCTO`/`NSCT`（`sub_103C0E84` `QCTORU`）与 `SRTO`/`NSRT`（`sub_103C0FA0` `QRTORU`，共用 `sub_103C5960` `QTORUS`）→ `MBXTOR` @ `0x55FD2D8`（调 `MBXSEC` @ `0x55FE03C`）；`SSPH`/`NSSP`（`sub_103C2480` `QSSPHE`）→ `MBXSPH` @ `0x55FCC40`；`SEXT`/`NSEX`（`sub_103B7FCC` `QSSEXT`）与 `SREV`/`NSRE`（`sub_103B81CC` `QSSREV`）→ `sub_10376088`（`MBXSXT`）→ `sub_10375CB8`（`MBXVER`）。其中 `NAXIS` 引用 P 点时调 `sub_103BADAC`（`QPPOS`，失败按 `YPARUN` 回 0.0）与 `sub_103BAC30`（`QPDIR` → `sub_103BF9C0` `DPARAM`，`PTCD` 失败回 `+Y`，缺 `DIR` 回 `+Z`）。实现落于 `src/spatial/branch/cat_box.rs`。
 - 进入几何集失败（`DGOTO` 报错，n = 79–86）且成员 noun `v21 == 620516`（BEND）时，n = 84 `MBXGML(&v32, &v21, a2, a11, &v23)`（@ `0x10342683`，MTRENT `cachegml/MBXGML`）改以**缓存 GML 几何**求框：MBXGML n = 26 `*a3 == 710633`（TUBI）走 `GTTUBG`、否则 `GTGEOM` 取几何，n = 38 `GMQLIM` 取框限；n = 85 置 `a16[1] = -1`。noun 不是 BEND 时 n = 82–83 `goto LABEL_28`，`a11` 不填、框无效。
 - n = 123–127 `*a12 = (v23 ? 0 : -1)`：成员框有效标志 = 导航 / 取框无出错。`a4`（记该成员）为假、或 CGOCAT 失败（`v23`）时 `*a12` 保持 n = 50 的初值 0，框无效。
 
@@ -507,6 +527,49 @@ powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x51B2E1E
 powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x51B2EE9
 powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x51B2F4E
 powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5A36580
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/ib.ps1 env
+```
+
+### 本轮（2026-11-30，Issue #3 D1 备选 A `MBXCAT` / `MBXCPR`）命令
+
+```powershell
+powershell -NoProfile -File tools/ida/ib.ps1 env
+powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x1036CC5C 1 100
+powershell -NoProfile -File tools/ida/pseudo.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 0x10370AF4 1 300
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x10370AF4 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103C0374 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103BF3FC --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103BFCEC --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103C0CBC --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103BFE40 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103BFFC4 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103C07B4 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103C0E84 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103C0FA0 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103C5960 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103C56B4 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103C2480 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103B7FCC --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103B81CC --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x10376088 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x10375CB8 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103BADAC --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103BAC30 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x103BF9C0 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x55FAB78
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x55FB7B4
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x55FB1F8
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x55FCC40
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x55FD2D8
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x55FE03C
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x55FBAB4
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x55FCA18
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x55FACE8
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x526D674
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x526B878
+powershell -NoProfile -File tools/ida/check_xrefs.ps1 0x5611B5C
 powershell -NoProfile -File tools/ida/ib.ps1 --target-idb D:\ida_scratch\plant3\Core3D.dll.i64 env
 powershell -NoProfile -File tools/ida/ib.ps1 env
 ```

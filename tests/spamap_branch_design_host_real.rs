@@ -1356,3 +1356,261 @@ fn related_apar_and_opar_resolve_through_mounted_catalogue_like_db_element() {
         );
     }
 }
+
+/// `build/LIMPOK` (`0x1025B49F` n = 49–60) + `sub_108C7410` / `sub_108D13F0`:
+/// on piping branches (outside `NOUN_HVAC`), `v13` is always 0, so a bore
+/// mismatch (`100 mm` ATTA leave vs `200 mm` BEND arrive) must reject the
+/// implied tube even when both members share the same `LSTU`.
+#[test]
+fn piping_atta_with_bore_mismatch_does_not_emit_tube_despite_same_lstu() {
+    use e3d_io::core_rules::RuleSet;
+    use e3d_io::schema::SchemaPack;
+    use e3d_io::spatial::aabb::ChainComposer;
+    use e3d_io::spatial::branch::catalogue::CatalogueSource;
+    use e3d_io::spatial::branch::codec::{BranchCodec, BranchElementOutcome, KDisposition};
+    use e3d_io::spatial::state::ReadState;
+    use e3d_io::spatial::WorldAabb;
+
+    const ACP7320: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7320_0001";
+    let design = common::sample_roots::ams000("ams7999_0001");
+    let ams5052 = common::sample_roots::ams000("ams5052_0001");
+    if common::missing(&[
+        &design.to_string_lossy(),
+        &ams5052.to_string_lossy(),
+        ACP7320,
+        ATTLIB,
+        DESVIR,
+    ]) {
+        return;
+    }
+
+    let schema = SchemaPack::open(common::SCHEMA_PACK).expect("schema pack opens");
+    let mut catalogue = CatalogueSource::new(&schema).expect("catalogue source opens");
+    for path in [ams5052.as_path(), Path::new(ACP7320)] {
+        catalogue.mount(path).expect("mount catalogue");
+    }
+
+    let state = ReadState::open(
+        &design,
+        e3d_io::session::SessionSelector::Latest,
+        attlib(),
+        TemplateProvider::open(DESVIR, Some(DESIGN_TEMPLATE_TYPE)).expect("desvir opens"),
+    )
+    .expect("read state opens");
+    let tmpl_cell = template_provider();
+
+    let rules = RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let codec = BranchCodec::new(rules, &catalogue, &composer).with_templates(&tmpl_cell);
+    let stub = WorldAabb::new([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]).unwrap();
+
+    for (bran, attas) in [
+        (
+            RefNo::new(24_383, 98_057),
+            [RefNo::new(24_383, 98_077), RefNo::new(24_383, 98_073)],
+        ),
+        (
+            RefNo::new(24_383, 98_095),
+            [RefNo::new(24_383, 98_122), RefNo::new(24_383, 98_118)],
+        ),
+    ] {
+        let encoded = codec
+            .encode_tree(&state, bran, &|_| Some(stub))
+            .expect("encode_tree succeeds");
+        for atta in attas {
+            match encoded.elements.get(&atta) {
+                Some(BranchElementOutcome::Entries { by_k, .. }) => {
+                    assert!(
+                        matches!(by_k.get(&1), Some(KDisposition::Remove) | None),
+                        "ATTA {atta} (bore 100 vs BEND bore 200) must not emit k=1 tube, got {:?}",
+                        by_k.get(&1)
+                    );
+                }
+                other => panic!("expected Entries for ATTA {atta}, got {other:?}"),
+            }
+        }
+    }
+}
+
+/// Core3D `pplib/SPARAM` (`0x103C4BB4`) `TANF(152, 90)` evaluates to
+/// `151.99999999999997` (< 152.0), so on `ams7999_0001` `BRAN 24383/68022`
+/// (`ELBO 24383/68036` and `FLAN 24383/68033`), `200.55 + PDIS` rounds at
+/// 0.1 mm to `3525` (`352.5 mm`), matching disk SPAMAP word-for-word.
+#[test]
+fn elbow_tanf_90_matches_core3d_half_tenth_rounding_on_ams7999() {
+    use e3d_io::core_rules::RuleSet;
+    use e3d_io::schema::SchemaPack;
+    use e3d_io::spatial::aabb::ChainComposer;
+    use e3d_io::spatial::branch::catalogue::CatalogueSource;
+    use e3d_io::spatial::branch::codec::{BranchCodec, BranchElementOutcome, KDisposition};
+    use e3d_io::spatial::state::ReadState;
+    use e3d_io::spatial::WorldAabb;
+
+    let design = common::sample_roots::ams000("ams7999_0001");
+    let ams5053 = common::sample_roots::ams000("ams5053_0001");
+    let ams7000 = common::sample_roots::ams000("ams7000_0001");
+    if common::missing(&[
+        &design.to_string_lossy(),
+        &ams5053.to_string_lossy(),
+        &ams7000.to_string_lossy(),
+        ATTLIB,
+        DESVIR,
+    ]) {
+        return;
+    }
+
+    let schema = SchemaPack::open(common::SCHEMA_PACK).expect("schema pack opens");
+    let mut catalogue = CatalogueSource::new(&schema).expect("catalogue source opens");
+    for path in [&ams5053, &ams7000] {
+        catalogue.mount(path).expect("mount catalogue");
+    }
+
+    let mut view = e3d_io::session::DbView::open(&design).expect("open ams7999 view");
+    let spamap = match e3d_io::index::read_spamap(&mut view).expect("read spamap") {
+        e3d_io::index::SpamapRead::Table { table, .. } => table.entries().to_vec(),
+        e3d_io::index::SpamapRead::NoTable { .. } => panic!("ams7999 has a SPAMAP table"),
+    };
+    let state = ReadState::open(
+        &design,
+        e3d_io::session::SessionSelector::Latest,
+        attlib(),
+        TemplateProvider::open(DESVIR, Some(DESIGN_TEMPLATE_TYPE)).expect("desvir opens"),
+    )
+    .expect("read state opens");
+    let tmpl_cell = template_provider();
+
+    let rules = RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let codec = BranchCodec::new(rules, &catalogue, &composer).with_templates(&tmpl_cell);
+    let stub = WorldAabb::new([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]).unwrap();
+
+    let bran = RefNo::new(24_383, 68_022);
+    let encoded = codec
+        .encode_tree(&state, bran, &|_| Some(stub))
+        .expect("encode_tree succeeds");
+
+    for member in [RefNo::new(24_383, 68_036), RefNo::new(24_383, 68_033)] {
+        let disk_k1 = spamap
+            .iter()
+            .find(|e| e.refno() == member && e.k() == 1)
+            .copied()
+            .expect("disk k=1 entry exists");
+        match encoded.elements.get(&member) {
+            Some(BranchElementOutcome::Entries { by_k, .. }) => match by_k.get(&1) {
+                Some(KDisposition::Write(computed)) => {
+                    assert_eq!(
+                        *computed, disk_k1,
+                        "k=1 SPAMAP entry for {member} must match disk word-for-word (zmin=3525)"
+                    );
+                }
+                other => panic!("expected Write at k=1 for {member}, got {other:?}"),
+            },
+            other => panic!("expected Entries for {member}, got {other:?}"),
+        }
+    }
+}
+
+/// Issue #3 (D1 Option A, `dbboxlib/MBXCAT` @ `0x1036CC5C`): pins four edge
+/// cases of catalogue-geometry `k = 0` self-computation against disk SPAMAP
+/// word-for-word on `ams7999_0001` under full 8-catalogue mounting:
+/// - `VALV 24383/66749`: `PAXI = P4` whose `PTCA` has unset `DESP[1]` (`QPPOS` -> `0`, `DPARAM` -> `+Y`)
+/// - `HELE 24383/72901`: `LPYR` whose parallel `PAAX`/`PBAX` fallback frame survives `NAXIS(PCAX)` (`QLPYRA` n=57-59)
+/// - `BEND 24383/75548`: insulated 45° bend sensitive to exact `sin(45°)` (`0x3fe6a09e667f3bcc`)
+/// - `BEND 24383/75444`: degenerate 0.156° bend failing `QTORUS` -> `MBXPOI` point box while preserving `OBST=2` (`flags=2`, `GTGINS=0`)
+#[test]
+fn mbxcat_edge_cases_match_disk_word_for_word_on_ams7999() {
+    use e3d_io::core_rules::RuleSet;
+    use e3d_io::schema::SchemaPack;
+    use e3d_io::spatial::aabb::ChainComposer;
+    use e3d_io::spatial::branch::catalogue::CatalogueSource;
+    use e3d_io::spatial::branch::codec::{
+        BranchCodec, BranchElementOutcome, KDisposition, MemberBoxSource,
+    };
+    use e3d_io::spatial::state::ReadState;
+
+    const ACP7320: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaCatalogue\acp000\acp7320_0001";
+    const ZDJ7600: &str = r"D:\AVEVA\Projects\E3D3.1\ZDJ\ZDJ000\zdj7600_0001";
+    let design = common::sample_roots::ams000("ams7999_0001");
+    let cat_paths = [
+        common::sample_roots::ams000("ams5052_0001"),
+        common::sample_roots::ams000("ams5053_0001"),
+        common::sample_roots::ams000("ams5054_0001"),
+        common::sample_roots::ams000("ams7351_0001"),
+        common::sample_roots::ams000("ams7000_0001"),
+        common::sample_roots::ams000("ams6890_0001"),
+        PathBuf::from(ACP7320),
+        PathBuf::from(ZDJ7600),
+    ];
+    let checks: Vec<String> = std::iter::once(design.to_string_lossy().into_owned())
+        .chain(cat_paths.iter().map(|p| p.to_string_lossy().into_owned()))
+        .chain([ATTLIB.to_string(), DESVIR.to_string()])
+        .collect();
+    let borrowed: Vec<&str> = checks.iter().map(String::as_str).collect();
+    if common::missing(&borrowed) {
+        return;
+    }
+
+    let schema = SchemaPack::open(common::SCHEMA_PACK).expect("schema pack opens");
+    let mut catalogue = CatalogueSource::new(&schema).expect("catalogue source opens");
+    for path in &cat_paths {
+        catalogue.mount(path).expect("mount catalogue");
+    }
+
+    let mut view = e3d_io::session::DbView::open(&design).expect("open ams7999 view");
+    let spamap = match e3d_io::index::read_spamap(&mut view).expect("read spamap") {
+        e3d_io::index::SpamapRead::Table { table, .. } => table.entries().to_vec(),
+        e3d_io::index::SpamapRead::NoTable { .. } => panic!("ams7999 has a SPAMAP table"),
+    };
+    let state = ReadState::open(
+        &design,
+        e3d_io::session::SessionSelector::Latest,
+        attlib(),
+        TemplateProvider::open(DESVIR, Some(DESIGN_TEMPLATE_TYPE)).expect("desvir opens"),
+    )
+    .expect("read state opens");
+    let tmpl_cell = template_provider();
+
+    let rules = RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let codec = BranchCodec::new(rules, &catalogue, &composer).with_templates(&tmpl_cell);
+
+    for (member, expect_point) in [
+        (RefNo::new(24_383, 66_749), false),
+        (RefNo::new(24_383, 75_548), false),
+        (RefNo::new(24_383, 75_444), true),
+    ] {
+        let owner = state.owner(member).expect("member has branch owner");
+        let encoded = codec
+            .encode_tree(&state, owner, &|_| None)
+            .expect("encode_tree succeeds without caller boxes");
+        let disk_k0 = spamap
+            .iter()
+            .find(|e| e.refno() == member && e.k() == 0)
+            .copied()
+            .expect("disk k=0 entry exists");
+        match encoded.elements.get(&member) {
+            Some(BranchElementOutcome::Entries {
+                by_k, member_box, ..
+            }) => {
+                if expect_point {
+                    assert_eq!(*member_box, Some(MemberBoxSource::PointBox));
+                } else {
+                    assert_eq!(
+                        *member_box,
+                        Some(MemberBoxSource::BuiltIn("mbxcat_catalogue_geometry"))
+                    );
+                }
+                match by_k.get(&0) {
+                    Some(KDisposition::Write(computed)) => {
+                        assert_eq!(
+                            *computed, disk_k0,
+                            "k=0 SPAMAP entry for {member} must match disk word-for-word"
+                        );
+                    }
+                    other => panic!("expected Write at k=0 for {member}, got {other:?}"),
+                }
+            }
+            other => panic!("expected Entries for {member}, got {other:?}"),
+        }
+    }
+}
