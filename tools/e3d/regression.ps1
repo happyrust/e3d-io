@@ -2,8 +2,10 @@
 [CmdletBinding()]
 param(
     [string]$OutputRoot='D:\e3dio-regression',
-    [string]$AMSProject='D:\AVEVA\Projects\E3D3.1\AvevaMarineSample',
-    [string]$TESProject='D:\AVEVA\Projects\E3D3.1\TEST',
+    # The frozen copies of the two sample projects (tools/mission/sample-freeze.json) when this
+    # machine has them, else the installed projects, which E3D keeps saving onto.
+    [string]$AMSProject=$(if(Test-Path -LiteralPath 'D:\work\plant-code\e3d-io-samples\AvevaMarineSample\ams000'){'D:\work\plant-code\e3d-io-samples\AvevaMarineSample'}else{'D:\AVEVA\Projects\E3D3.1\AvevaMarineSample'}),
+    [string]$TESProject=$(if(Test-Path -LiteralPath 'D:\work\plant-code\e3d-io-samples\TEST\TES000'){'D:\work\plant-code\e3d-io-samples\TEST'}else{'D:\AVEVA\Projects\E3D3.1\TEST'}),
     [string]$GenModel='D:\work\plant-code\old\gen-model',
     [string]$L3Exe='D:\Rust\target\debug\l3_suite.exe',
     [string]$E3DInstallDir='E:\reverse\e3d\shadow_e3d31_gen_model_test',
@@ -27,6 +29,7 @@ foreach($sample in @(@('ams','E3DIO_SAMPLES_AMS000',(Join-Path $AMSProject 'ams0
 }
 $run=Join-Path $OutputRoot ((Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Path $run | Out-Null
+Write-Host "SAMPLES ams=$($sampleRoots.ams); tes=$($sampleRoots.tes)"
 $stageNames=@('tests','clippy','doc','q13-offline','q14-offline','q15-offline','q16-offline','write','alternate','format0')
 $results=[ordered]@{ schema='e3dio-regression/v1'; mode=$(if($OfflineOnly){'offline'}else{'full'}); started_at=[DateTimeOffset]::Now.ToString('o'); head=''; working_tree=@(); samples=$sampleRoots; tools=@(); stages=@(); integrity=@{}; status='failed'; errors=@(); tty_verified=$false }
 foreach($name in $stageNames) { $results.stages+= [ordered]@{name=$name;status='not_run';exit_code=$null;command=$null;started_at=$null;ended_at=$null;elapsed_seconds=$null;details=$null} }

@@ -27,12 +27,17 @@
   Other E3D sessions may be running: L3_ALLOW_EXISTING_E3D_SESSION=1 is set for the
   driver call, same as write_gate.ps1.
 
+  $Project is only read. It defaults to the frozen copy of the sample project
+  (tools/mission/sample-freeze.json) when this machine has one, so that two runs
+  start from the same bytes; $Scratch is where everything is written, and it is
+  not where the frozen copy lives.
+
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File tools/e3d/parity_gate.ps1
 #>
 [CmdletBinding()]
 param(
-    [string]$Project = 'D:\AVEVA\Projects\E3D3.1\AvevaMarineSample',
+    [string]$Project = $(if (Test-Path -LiteralPath 'D:\work\plant-code\e3d-io-samples\AvevaMarineSample\ams000') { 'D:\work\plant-code\e3d-io-samples\AvevaMarineSample' } else { 'D:\AVEVA\Projects\E3D3.1\AvevaMarineSample' }),
     [string]$Scratch = 'D:\e3dio-parity',
     [string]$GenModel = 'D:\work\plant-code\old\gen-model',
     [string]$L3Exe = 'D:\Rust\target\debug\l3_suite.exe',
@@ -46,7 +51,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path $L3Exe)) {
-    $fallback = @('D:\Rust\target-l3\debug\l3_suite.exe', 'D:\Rust\target\release\l3_suite.exe') | Where-Object { Test-Path $_ } | Select-Object -First 1
+    $fallback = @(
+        'D:\Rust\target-l3\debug\l3_suite.exe',
+        'D:\Rust\target\release\l3_suite.exe',
+        (Join-Path $GenModel 'target\debug\l3_suite.exe'),
+        (Join-Path $GenModel 'target\release\l3_suite.exe')
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
     if ($fallback) { Write-Output "l3_suite not at $L3Exe; using $fallback"; $L3Exe = $fallback }
 }
 if (-not $env:L3_E3D_INSTALL_DIR) { $env:L3_E3D_INSTALL_DIR = $InstallDir }
@@ -83,6 +93,7 @@ if (-not (Test-Path (Join-Path $copy 'ams000\amssys'))) {
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed with $LASTEXITCODE" }
     Write-Output "project copied to $copy"
 }
+Write-Output "parity source: $sourceDb"
 Copy-Item $sourceDb $e3dDb -Force
 New-Item -ItemType Directory -Force (Split-Path $e3dioDb) | Out-Null
 Copy-Item $sourceDb $e3dioDb -Force
