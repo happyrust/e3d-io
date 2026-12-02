@@ -12,14 +12,23 @@
   notes that go with a golden recording in the Spec_Ledger.
 
   The directory is the one DbCopy::of looks in: E3DIO_WRITE_FIXTURES when set,
-  else D:\e3dio-fixtures\phase3.
+  else D:\work\plant-code\e3d-io-samples\phase3 (PINNED_DIR in
+  tests/common/sample_roots.rs; the two say the same directory). It is beside
+  the frozen project copies and under no gate's scratch directory: the earlier
+  default, D:\e3dio-fixtures\phase3, was deleted from outside this repository
+  twice.
+
+  The directory is one of the three roots tools/mission/sample-freeze.json
+  records. After a -Refresh the freeze has to be recorded again
+  (tools/mission/record-samples.ps1), or check-samples.ps1 reports the re-pin
+  as drift; a sample pinned in addition is only a notice there until it is.
 
 .EXAMPLE
   powershell -NoProfile -File tools/golden/snapshot.ps1
 #>
 [CmdletBinding()]
 param(
-    [string]$Dir = $(if ($env:E3DIO_WRITE_FIXTURES) { $env:E3DIO_WRITE_FIXTURES } else { 'D:\e3dio-fixtures\phase3' }),
+    [string]$Dir = $(if ($env:E3DIO_WRITE_FIXTURES) { $env:E3DIO_WRITE_FIXTURES } else { 'D:\work\plant-code\e3d-io-samples\phase3' }),
     [switch]$Refresh
 )
 

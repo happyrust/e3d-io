@@ -20,8 +20,10 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Project = 'D:\e3dio-parity\project',
-    [string]$FixturesDir = 'D:\e3dio-fixtures\phase3',
+    # The frozen copy of the sample project and the pinned write fixtures
+    # (tools/mission/sample-freeze.json records both); both are only read.
+    [string]$Project = 'D:\work\plant-code\e3d-io-samples\AvevaMarineSample',
+    [string]$FixturesDir = $(if ($env:E3DIO_WRITE_FIXTURES) { $env:E3DIO_WRITE_FIXTURES } else { 'D:\work\plant-code\e3d-io-samples\phase3' }),
     [string]$Scratch = 'D:\e3dio-gate',
     [string]$GenModel = 'D:\work\plant-code\old\gen-model',
     [string]$L3Exe = 'D:\Rust\target\debug\l3_suite.exe',

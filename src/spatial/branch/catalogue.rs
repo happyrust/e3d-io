@@ -335,7 +335,16 @@ mod tests {
 
     /// The pinned snapshot of a small design database: the only fixture the
     /// mount tests use, so they never read a file E3D is writing.
-    const PINNED: &str = r"D:\e3dio-fixtures\phase3\ams251142_0001";
+    const PINNED: &str = {
+        use crate::sample_roots::{joined, PINNED_DIR};
+        const FILE: &str = "ams251142_0001";
+        const LEN: usize = PINNED_DIR.len() + 1 + FILE.len();
+        const BYTES: [u8; LEN] = joined::<LEN>(PINNED_DIR, FILE);
+        match core::str::from_utf8(&BYTES) {
+            Ok(path) => path,
+            Err(_) => panic!("a sample path is not UTF-8"),
+        }
+    };
 
     fn schema() -> SchemaPack {
         SchemaPack::open_version(bundled_schema_root(), "e3d31").expect("the shipped pack opens")
@@ -390,7 +399,7 @@ mod tests {
     #[test]
     fn a_missing_path_is_an_error_naming_it() {
         let mut source = CatalogueSource::new(&schema()).expect("a source from the shipped pack");
-        let missing = PathBuf::from(r"D:\e3dio-fixtures\phase3\no-such-catalogue_0001");
+        let missing = crate::sample_roots::pinned("no-such-catalogue_0001");
         let error = source
             .mount(&missing)
             .expect_err("a missing path is an error");

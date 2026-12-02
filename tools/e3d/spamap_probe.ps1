@@ -24,7 +24,7 @@
                                           entries are then compared from that session on
   1. Resets ams8000_0001 of the gate's project copy (tools/e3d/write_gate.ps1; copied
      there once if missing) from -Source, by default the installed original, which is
-     only read. The probe never touches the original or D:\e3dio-fixtures.
+     only read. The probe never touches the original or the pinned write fixtures.
   2. Runs the setup, if any.
   3. Notes the newest session: the one compared from, unless there is a preparation.
   4. Renders the body into one ALPHA LOG block that ends with SAVEWORK and Q SESSION and

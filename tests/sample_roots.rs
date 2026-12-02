@@ -7,7 +7,8 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::sample_roots::{
-    ams000, AMS000_DIR, AMS000_ENV, AMS000_INSTALLED, TES000_DIR, TES000_ENV, TES000_INSTALLED,
+    ams000, AMS000_DIR, AMS000_ENV, AMS000_INSTALLED, PINNED_DIR, RETIRED_SAMPLE_DIRS, TES000_DIR,
+    TES000_ENV, TES000_INSTALLED,
 };
 
 const AMS8000: &str = common::ams000!("ams8000_0001");
@@ -48,9 +49,36 @@ fn this_binary_was_built_for_the_roots_the_environment_names() {
 /// the rest of the tests at a frozen copy.
 #[test]
 fn no_test_names_an_installed_sample_root_directly() {
+    let offenders = lines_naming(&[spelled(AMS000_INSTALLED), spelled(TES000_INSTALLED)]);
+    assert!(
+        offenders.is_empty(),
+        "{} line(s) name an installed sample root directly:\n{}",
+        offenders.len(),
+        offenders.join("\n")
+    );
+}
+
+/// Nor the pinned fixtures. `sample_roots::PINNED_DIR` is their one
+/// definition; a path written out in full stays behind when they move, and
+/// the directories they moved out of must not come back.
+#[test]
+fn no_test_names_the_pinned_fixtures_directly() {
+    let mut roots = vec![spelled(PINNED_DIR)];
+    roots.extend(RETIRED_SAMPLE_DIRS.iter().copied().map(spelled));
+    let offenders = lines_naming(&roots);
+    assert!(
+        offenders.is_empty(),
+        "{} line(s) name a pinned-fixture directory directly:\n{}",
+        offenders.len(),
+        offenders.join("\n")
+    );
+}
+
+/// Every code line under `tests/` and `src/`, outside the file that defines
+/// the roots, that spells one of `roots` out. `roots` are as [`spelled`].
+fn lines_naming(roots: &[String]) -> Vec<String> {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let definition = crate_dir.join("tests").join("common").join("sample_roots.rs");
-    let roots = [spelled(AMS000_INSTALLED), spelled(TES000_INSTALLED)];
 
     let mut offenders = Vec::new();
     for dir in ["tests", "src"] {
@@ -72,12 +100,7 @@ fn no_test_names_an_installed_sample_root_directly() {
             }
         }
     }
-    assert!(
-        offenders.is_empty(),
-        "{} line(s) name an installed sample root directly:\n{}",
-        offenders.len(),
-        offenders.join("\n")
-    );
+    offenders
 }
 
 /// A path as it is compared here: one separator between components, however

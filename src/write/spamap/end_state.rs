@@ -427,14 +427,14 @@ mod tests {
     use super::*;
     #[test]
     fn pending_and_committed_hunks_share_the_descriptor_decoder() {
-        let source = r"D:\e3dio-fixtures\phase3\ams8000_0001";
-        if !Path::new(source).exists() {
-            eprintln!("skipped: fixtures not installed: {source}");
+        let source = crate::sample_roots::pinned("ams8000_0001");
+        if !source.exists() {
+            eprintln!("skipped: fixtures not installed: {}", source.display());
             return;
         }
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("db");
-        std::fs::copy(source, &path).expect("required pinned fixture");
+        std::fs::copy(&source, &path).expect("required pinned fixture");
         let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/e3d31/binaries/desvir.dat");
         let mut provider = TemplateProvider::open(schema, Some(0x000B_0692)).unwrap();
         let mut engine = ReadOnlyEngine::open(&path).unwrap();
