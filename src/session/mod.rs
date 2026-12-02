@@ -27,6 +27,7 @@ use crate::page::io::PageReader;
 use crate::page::{IoStats, PageId, PageType};
 use crate::record::text::TextFormat;
 
+pub mod content_diff;
 pub mod delta;
 pub mod diff;
 
