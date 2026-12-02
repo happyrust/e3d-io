@@ -1,7 +1,7 @@
 {
-  "comment": "parity probe: same EQUI /E3DIO-PARITY inserted under /1RX03-MSUP as the E3D macro creates",
+  "comment": "parity probe: same EQUI /E3DIO-PARITY inserted under /1RX03-MSUP as the E3D macro creates. 'at' is 'first' because NEW issued at the owner puts the new element at the head of the owner's member list: the first content comparison (2026-12-03) found it at place 0 of E3D's ZONE and at place 124 with the default 'last'",
   "ops": [
-    {"op": "insert", "owner": "/1RX03-MSUP", "noun": "EQUI",
+    {"op": "insert", "owner": "/1RX03-MSUP", "noun": "EQUI", "at": "first",
      "attrs": {"NAME": "/E3DIO-PARITY"}}
   ]
 }
