@@ -31,7 +31,13 @@ use super::claim_cow::{ClaimEdit, ClaimEditKind};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TouchKind {
     Insert,
+    /// An existing element whose own record content changed: its noun, owner,
+    /// implicit words past the header, explicit attributes or hunks.
     Update,
+    /// An existing element rewritten with nothing of its own changed: at most
+    /// its member list differs (a child added, removed, moved in or out, or
+    /// reordered).
+    MembersOnly,
     Delete,
 }
 
@@ -106,7 +112,7 @@ pub fn plan_claim_edits(
             match t.kind {
                 TouchKind::Insert => record(t.refno, Op::Create),
                 TouchKind::Delete => record(t.refno, Op::Remove),
-                TouchKind::Update => record(t.refno, Op::Refresh),
+                TouchKind::Update | TouchKind::MembersOnly => record(t.refno, Op::Refresh),
             }
             continue;
         }
@@ -234,5 +240,42 @@ mod tests {
         let touched = vec![Touched { refno: r(12), noun_hash: GROU, owner: r(99), kind: TouchKind::Insert }];
         let edits = plan_claim_edits(&touched, 1, is_primary, |_| None, 16);
         assert!(edits.is_empty());
+    }
+
+    #[test]
+    fn a_primary_whose_only_change_is_its_member_list_gets_no_claim_edit() {
+        // ZONE 10 is created under SITE 1, whose record is rewritten only to
+        // list it: the SITE keeps its session.
+        let touched = vec![
+            Touched { refno: r(10), noun_hash: ZONE, owner: r(1), kind: TouchKind::Insert },
+            Touched { refno: r(1), noun_hash: SITE, owner: r(0), kind: TouchKind::MembersOnly },
+        ];
+        let edits = plan_claim_edits(&touched, 7, is_primary, |_| None, 16);
+        assert_eq!(edits, vec![ClaimEdit { refno: r(10), kind: ClaimEditKind::Set { owner: 0, session: 7 } }]);
+    }
+
+    #[test]
+    fn a_moved_primary_is_refreshed_and_neither_owner_is() {
+        // ZONE 10 moves from SITE 1 to SITE 2: its own owner changed, the
+        // SITEs' records only in their member lists.
+        let touched = vec![
+            Touched { refno: r(1), noun_hash: SITE, owner: r(0), kind: TouchKind::MembersOnly },
+            Touched { refno: r(2), noun_hash: SITE, owner: r(0), kind: TouchKind::MembersOnly },
+            Touched { refno: r(10), noun_hash: ZONE, owner: r(2), kind: TouchKind::Update },
+        ];
+        let edits = plan_claim_edits(&touched, 6, is_primary, |_| None, 16);
+        assert_eq!(edits, vec![ClaimEdit { refno: r(10), kind: ClaimEditKind::Refresh { session: 6 } }]);
+    }
+
+    #[test]
+    fn a_non_primary_child_still_refreshes_a_primary_whose_only_change_is_its_members() {
+        // BOX 11 is created under ZONE 10, which is rewritten only to list it:
+        // the BOX's change still reaches the ZONE.
+        let touched = vec![
+            Touched { refno: r(11), noun_hash: BOX, owner: r(10), kind: TouchKind::Insert },
+            Touched { refno: r(10), noun_hash: ZONE, owner: r(1), kind: TouchKind::MembersOnly },
+        ];
+        let edits = plan_claim_edits(&touched, 3, is_primary, |_| None, 16);
+        assert_eq!(edits, vec![ClaimEdit { refno: r(10), kind: ClaimEditKind::Refresh { session: 3 } }]);
     }
 }

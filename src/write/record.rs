@@ -406,9 +406,15 @@ impl RecordDraft {
     /// record equal to the committed one is not written, and its index leaf
     /// keeps pointing at the record already on disk.
     pub fn content_eq(&self, other: &RecordDraft) -> bool {
+        self.members == other.members && self.own_content_eq(other)
+    }
+
+    /// [`RecordDraft::content_eq`] without the member list: whether the
+    /// element's own state (noun, owner, implicit words past the header,
+    /// explicit attributes and hunks) is the same, whatever its members.
+    pub fn own_content_eq(&self, other: &RecordDraft) -> bool {
         self.noun_hash == other.noun_hash
             && self.owner == other.owner
-            && self.members == other.members
             && self.implicit.get(HEADER_WORDS..) == other.implicit.get(HEADER_WORDS..)
             && self.parse_explicit_fields() == other.parse_explicit_fields()
             && self.hunks == other.hunks
