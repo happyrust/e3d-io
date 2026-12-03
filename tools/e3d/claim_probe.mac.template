@@ -1,0 +1,24 @@
+-- e3d-io claim probe, E3D half. Run by tools/e3d/claim_probe.ps1 against a scratch
+-- copy of the AMS project whose ams8000_0001 was just reset from the frozen sample.
+-- Issues one scenario's PML lines, each followed by an error handler that logs the
+-- line number, then SAVEWORKs. The probe reads the CLAIM entries the session changed
+-- off the database, not off this log.
+-- The driver fills in the log directory, macro log path, scenario name and body.
+
+ALPHA LOG "{{LOGDIR}}/claim_probe_{{NAME}}.log" OVER
+$P CLAIM-PROBE-BEGIN {{NAME}}
+{{BODY}}
+SAVEWORK
+handle any
+  $P CLAIM-PROBE-SAVE-ERROR $!!error.text
+elsehandle none
+  $P CLAIM-PROBE-SAVED
+  Q SESSION
+endhandle
+$P CLAIM-PROBE-END
+ALPHA LOG END
+
+-- The driver reads <macro>.log as the scenario log: a summary marker.
+ALPHA LOG "{{MACROLOG}}" OVER
+$P E3DIO-GATE-DONE claim probe {{NAME}}, see {{LOGDIR}}/claim_probe_{{NAME}}.log
+ALPHA LOG END
