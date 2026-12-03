@@ -1,0 +1,5 @@
+{
+  "ops": [
+    {"op": "set", "refno": "24384/24776", "attrs": {"DESC": "parity B"}}
+  ]
+}

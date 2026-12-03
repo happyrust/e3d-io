@@ -1,0 +1,5 @@
+{
+  "ops": [
+    {"op": "set", "refno": "{{SETUP0}}", "attrs": {"XLEN": "250"}}
+  ]
+}
