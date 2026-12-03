@@ -428,8 +428,11 @@ fn move_to_reparents_the_box_and_rewrites_exactly_both_owners() {
     }
     let claims_after = claims(&copy.path);
     assert_eq!(claims_after.len(), claims_before.len(), "no claim key came or went");
-    assert_eq!(claims_after[&key(zone_a)].1, s2, "ZONE A's claim session was bumped");
-    assert_eq!(claims_after[&key(zone_b)].1, s2, "ZONE B's claim session was bumped");
+    // E3D 3.1 leaves an owner whose record changed only in its member list at
+    // its claim session (docs/evidence/2026-12-03-af2-claim-refresh.md); the
+    // moved BOX is not a primary, so its new nearest primary, B, is bumped.
+    assert_eq!(claims_after[&key(zone_a)], claims_before[&key(zone_a)], "ZONE A only lost a member: its claim is kept");
+    assert_eq!(claims_after[&key(zone_b)].1, s2, "ZONE B, the moved BOX's nearest primary, is bumped");
     for (refno, value) in &claims_before {
         if *refno == key(zone_a) || *refno == key(zone_b) {
             continue;
