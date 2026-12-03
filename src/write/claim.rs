@@ -7,16 +7,25 @@
 //! — to `(owner, session)`. `core.dll` keeps it in step with a save by diffing
 //! the committed and new index and, for each element that changed, touching the
 //! claim of its nearest primary: a new primary gets a claim `(0, new_session)`,
-//! a deleted primary loses it, and anything else — a primary whose record was
-//! rewritten, or a non-primary whose primary ancestor was — bumps that
-//! primary's session to the new one (`sub_5B059C0` walks the owner chain to the
-//! primary; `sub_5B06C40` is the "did it actually change" gate we take a write
-//! at face value for). Only an *existing* claim is bumped: a primary the tree
-//! has no claim for is left alone (the claims manager's 534), which is why a
-//! non-primary touch inserts nothing.
+//! a deleted primary loses it, and a primary whose own record changed, or the
+//! nearest primary above a non-primary that was written, has its session bumped
+//! to the new one (`sub_5B059C0` walks the owner chain to the primary). A
+//! primary whose record changed only in its member list (a child added,
+//! removed, moved in or out, or reordered) keeps its session: E3D 3.1 does so
+//! for NEW, DELETE, INCLUDE and REORDER, measured live
+//! (`docs/evidence/2026-12-03-af2-claim-refresh.md`), although the decompiled
+//! `sub_5B06C40` gate is noted as comparing the member list too
+//! (`docs/evidence/2026-09-20-core-dll-dabacon-write-path-algorithms.md`).
+//! Only an *existing* claim is bumped: a primary the tree has no claim for is
+//! left alone (the claims manager's 534), which is why a non-primary touch
+//! inserts nothing.
+//!
+//! Not modelled: E3D also bumps the member a REORDER moves, and rewrites the
+//! first claim word of a moved primary's primary descendants. This module
+//! only sees the records a batch writes.
 //!
 //! This module turns the elements a session writes into that set of edits. It
-//! is given each written element's noun and owner and two lookups — whether a
+//! is given each written element's noun, owner and kind of write, and two lookups — whether a
 //! noun is primary, and the noun/owner of an element it must walk up through —
 //! so it needs neither the schema nor the file directly and is tested on
 //! synthetic hierarchies.
@@ -112,7 +121,8 @@ pub fn plan_claim_edits(
             match t.kind {
                 TouchKind::Insert => record(t.refno, Op::Create),
                 TouchKind::Delete => record(t.refno, Op::Remove),
-                TouchKind::Update | TouchKind::MembersOnly => record(t.refno, Op::Refresh),
+                TouchKind::Update => record(t.refno, Op::Refresh),
+                TouchKind::MembersOnly => {}
             }
             continue;
         }
