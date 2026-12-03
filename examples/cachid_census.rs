@@ -26,15 +26,21 @@
 //! A carrier the step deleted gets no event. One the step inserted goes to
 //! `created`, by the value it was born with. A carrier whose value
 //! changed with nothing under it touched is listed in `own_only_events`
-//! with the other elements its step touched.
+//! with the other elements its step touched. `carrier_tally` counts every
+//! event by reach: `nearest` when the carrier is the nearest carrier above
+//! some touched descendant, `far_only` when a nearer carrier sits between it
+//! and every touched descendant, `own_only` when only its own record changed.
+//! `set_values` counts the value each `set` gave.
 //!
 //! A touched descendant is classed as `inserted`, `deleted`, `relocated`
 //! (copied, same bytes), or, when it was rewritten, by what changed:
 //! `owner` (moved), `members` (member list only), `attrs` (its own
 //! attributes), `cachid_only`, or `same_content`.
 //!
-//! Steps a session tagged `e3dio001` made are tallied apart from E3D's: e3d-io
-//! does not write `CACHID`. Each file prints one JSON line, and a last line
+//! Tallies are keyed by the DABACON version tag of the session that made
+//! the step (`2_35_23o` and the like for E3D, `e3dio001` for e3d-io), so a
+//! writer that does not maintain `CACHID` shows apart.
+//! Each file prints one JSON line, and a last line
 //! totals the tallies over every file. Files are only read.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -59,7 +65,6 @@ const TEMPLATES: [&str; 2] = [
         "/schema/e3d31/binaries/catvir.dat"
     ),
 ];
-const E3DIO_TAG: &str = "e3dio001";
 /// Owner chains in the corpus are a dozen deep at most; this only stops a
 /// cycle in a damaged file.
 const MAX_DEPTH: usize = 64;
@@ -100,21 +105,23 @@ struct Event {
     own: Option<usize>,
 }
 
-/// (writer, descendant noun, change, depth, nearest) -> outcome counts.
-type DescendantTally = BTreeMap<(String, String, String, usize, bool), BTreeMap<String, u64>>;
-/// (writer, carrier noun, own change) -> outcome counts, for carriers whose
-/// own record was the only thing the step touched.
-type OwnTally = BTreeMap<(String, String, String), BTreeMap<String, u64>>;
-/// (writer, noun, value it was born with) -> count.
-type CreatedTally = BTreeMap<(String, String, Option<u32>), u64>;
+/// (session tag, carrier noun, descendant noun, change, depth, nearest) -> outcome counts.
+type DescendantTally =
+    BTreeMap<(String, String, String, String, usize, bool), BTreeMap<String, u64>>;
+/// (session tag, carrier noun, own change or reach) -> outcome counts.
+type CarrierTally = BTreeMap<(String, String, String), BTreeMap<String, u64>>;
+/// (session tag, noun, value) -> count.
+type ValueTally = BTreeMap<(String, String, Option<u32>), u64>;
 /// Elements, elements with a value, template lists it, min, max.
 type NounRow = (u64, u64, bool, Option<u32>, Option<u32>);
 
 #[derive(Default)]
 struct Tallies {
     descendant: DescendantTally,
-    own: OwnTally,
-    created: CreatedTally,
+    own: CarrierTally,
+    created: ValueTally,
+    carrier: CarrierTally,
+    set_values: ValueTally,
 }
 
 impl Tallies {
@@ -131,6 +138,15 @@ impl Tallies {
                 *into.entry(outcome.clone()).or_default() += n;
             }
         }
+        for (key, counts) in &other.carrier {
+            let into = self.carrier.entry(key.clone()).or_default();
+            for (outcome, n) in counts {
+                *into.entry(outcome.clone()).or_default() += n;
+            }
+        }
+        for (key, n) in &other.set_values {
+            *self.set_values.entry(key.clone()).or_default() += n;
+        }
         for (key, n) in &other.created {
             *self.created.entry(key.clone()).or_default() += n;
         }
@@ -140,9 +156,11 @@ impl Tallies {
         let descendant: Vec<Value> = self
             .descendant
             .iter()
-            .map(|((writer, noun, change, depth, nearest), counts)| {
-                json!([writer, noun, change, depth, nearest, counts])
-            })
+            .map(
+                |((writer, carrier, noun, change, depth, nearest), counts)| {
+                    json!([writer, carrier, noun, change, depth, nearest, counts])
+                },
+            )
             .collect();
         let own: Vec<Value> = self
             .own
@@ -158,6 +176,8 @@ impl Tallies {
             "descendant_tally": descendant,
             "own_only_tally": own,
             "created_tally": created,
+        "carrier_tally": self.carrier.iter().map(|((tag, noun, reach), counts)| json!([tag, noun, reach, counts])).collect::<Vec<_>>(),
+        "set_values": self.set_values.iter().map(|((tag, noun, value), n)| json!([tag, noun, value, n])).collect::<Vec<_>>(),
         })
     }
 }
@@ -328,7 +348,7 @@ fn read_state(path: &Path, sesno: u32, census: &mut Census) -> Result<HashMap<Ke
 #[derive(Default)]
 struct FileOut {
     tallies: Tallies,
-    events: BTreeMap<&'static str, Vec<Value>>,
+    events: BTreeMap<String, Vec<Value>>,
     outcomes: BTreeMap<(String, &'static str), u64>,
     created: Vec<Value>,
     own_only: Vec<Value>,
@@ -336,7 +356,7 @@ struct FileOut {
 }
 
 impl FileOut {
-    fn keep(&mut self, outcome: &'static str, event: Value) {
+    fn keep(&mut self, outcome: String, event: Value) {
         let list = self.events.entry(outcome).or_default();
         if list.len() < EVENTS_PER_OUTCOME {
             list.push(event);
@@ -414,11 +434,7 @@ fn census_file(path: &Path, census: &mut Census, total: &mut Tallies) {
     let mut out = FileOut::default();
     let mut writers: BTreeMap<String, u64> = BTreeMap::new();
     for step in &steps {
-        let writer = if step.to.dabacon_version_tag.as_deref() == Some(E3DIO_TAG) {
-            "e3dio"
-        } else {
-            "e3d"
-        };
+        let writer = step.to.dabacon_version_tag.as_deref().unwrap_or("untagged");
         *writers.entry(writer.to_owned()).or_default() += 1;
         let db_max_before = state.values().filter_map(|elem| elem.cachid).max();
 
@@ -508,10 +524,30 @@ fn census_file(path: &Path, census: &mut Census, total: &mut Tallies) {
             let (before, after) = own.map_or((elem.cachid, elem.cachid), |touch| touch.cachid);
             let result = outcome(before, after);
             *out.outcomes.entry((writer.to_owned(), result)).or_default() += 1;
+            let reach = if event.descendants.iter().any(|d| d.2) {
+                "nearest"
+            } else if event.descendants.is_empty() {
+                "own_only"
+            } else {
+                "far_only"
+            };
+            *out.tallies
+                .carrier
+                .entry((writer.to_owned(), noun.clone(), reach.to_owned()))
+                .or_default()
+                .entry(result.to_owned())
+                .or_default() += 1;
+            if result == "set" {
+                *out.tallies
+                    .set_values
+                    .entry((writer.to_owned(), noun.clone(), after))
+                    .or_default() += 1;
+            }
             for &(index, depth, nearest) in &event.descendants {
                 let touch = &touches[index];
                 let key = (
                     writer.to_owned(),
+                    noun.clone(),
                     name(touch.noun),
                     touch.class.to_owned(),
                     depth,
@@ -578,7 +614,7 @@ fn census_file(path: &Path, census: &mut Census, total: &mut Tallies) {
                 })
                 .collect();
             out.keep(
-                result,
+                format!("{result}:{reach}"),
                 json!({
                     "from": step.from.sesno,
                     "to": step.to.sesno,
