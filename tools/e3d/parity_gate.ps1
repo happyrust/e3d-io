@@ -53,6 +53,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# cmd.exe expands no variable longer than 8191 characters, and E3D's launcher batch
+# then cannot find powershell (measured: exit 9009 with an 8443-character PATH).
+$seen = @{}
+$env:PATH = (@($env:PATH -split ';') | Where-Object { $_ -and -not $seen.ContainsKey($_.TrimEnd('\').ToLowerInvariant()) -and (Test-Path -LiteralPath $_) } | ForEach-Object { $seen[$_.TrimEnd('\').ToLowerInvariant()] = $true; $_ }) -join ';'
+if ($env:PATH.Length -gt 7000) { throw ('PATH is still ' + $env:PATH.Length + ' characters after de-duplication; cmd.exe in the E3D launcher would see it empty') }
 if (-not (Test-Path $L3Exe)) {
     $fallback = @(
         'D:\Rust\target-l3\debug\l3_suite.exe',
