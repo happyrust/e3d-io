@@ -7,16 +7,25 @@
 //! — to `(owner, session)`. `core.dll` keeps it in step with a save by diffing
 //! the committed and new index and, for each element that changed, touching the
 //! claim of its nearest primary: a new primary gets a claim `(0, new_session)`,
-//! a deleted primary loses it, and anything else — a primary whose record was
-//! rewritten, or a non-primary whose primary ancestor was — bumps that
-//! primary's session to the new one (`sub_5B059C0` walks the owner chain to the
-//! primary; `sub_5B06C40` is the "did it actually change" gate we take a write
-//! at face value for). Only an *existing* claim is bumped: a primary the tree
-//! has no claim for is left alone (the claims manager's 534), which is why a
-//! non-primary touch inserts nothing.
+//! a deleted primary loses it, and a primary whose own record changed, or the
+//! nearest primary above a non-primary that was written, has its session bumped
+//! to the new one (`sub_5B059C0` walks the owner chain to the primary). A
+//! primary whose record changed only in its member list (a child added,
+//! removed, moved in or out, or reordered) keeps its session: E3D 3.1 does so
+//! for NEW, DELETE, INCLUDE and REORDER, measured live
+//! (`docs/evidence/2026-12-03-af2-claim-refresh.md`), although the decompiled
+//! `sub_5B06C40` gate is noted as comparing the member list too
+//! (`docs/evidence/2026-09-20-core-dll-dabacon-write-path-algorithms.md`).
+//! Only an *existing* claim is bumped: a primary the tree has no claim for is
+//! left alone (the claims manager's 534), which is why a non-primary touch
+//! inserts nothing.
+//!
+//! Not modelled: E3D also bumps the member a REORDER moves, and rewrites the
+//! first claim word of a moved primary's primary descendants. This module
+//! only sees the records a batch writes.
 //!
 //! This module turns the elements a session writes into that set of edits. It
-//! is given each written element's noun and owner and two lookups — whether a
+//! is given each written element's noun, owner and kind of write, and two lookups — whether a
 //! noun is primary, and the noun/owner of an element it must walk up through —
 //! so it needs neither the schema nor the file directly and is tested on
 //! synthetic hierarchies.
@@ -31,7 +40,13 @@ use super::claim_cow::{ClaimEdit, ClaimEditKind};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TouchKind {
     Insert,
+    /// An existing element whose own record content changed: its noun, owner,
+    /// implicit words past the header, explicit attributes or hunks.
     Update,
+    /// An existing element rewritten with nothing of its own changed: at most
+    /// its member list differs (a child added, removed, moved in or out, or
+    /// reordered).
+    MembersOnly,
     Delete,
 }
 
@@ -107,6 +122,7 @@ pub fn plan_claim_edits(
                 TouchKind::Insert => record(t.refno, Op::Create),
                 TouchKind::Delete => record(t.refno, Op::Remove),
                 TouchKind::Update => record(t.refno, Op::Refresh),
+                TouchKind::MembersOnly => {}
             }
             continue;
         }
@@ -234,5 +250,42 @@ mod tests {
         let touched = vec![Touched { refno: r(12), noun_hash: GROU, owner: r(99), kind: TouchKind::Insert }];
         let edits = plan_claim_edits(&touched, 1, is_primary, |_| None, 16);
         assert!(edits.is_empty());
+    }
+
+    #[test]
+    fn a_primary_whose_only_change_is_its_member_list_gets_no_claim_edit() {
+        // ZONE 10 is created under SITE 1, whose record is rewritten only to
+        // list it: the SITE keeps its session.
+        let touched = vec![
+            Touched { refno: r(10), noun_hash: ZONE, owner: r(1), kind: TouchKind::Insert },
+            Touched { refno: r(1), noun_hash: SITE, owner: r(0), kind: TouchKind::MembersOnly },
+        ];
+        let edits = plan_claim_edits(&touched, 7, is_primary, |_| None, 16);
+        assert_eq!(edits, vec![ClaimEdit { refno: r(10), kind: ClaimEditKind::Set { owner: 0, session: 7 } }]);
+    }
+
+    #[test]
+    fn a_moved_primary_is_refreshed_and_neither_owner_is() {
+        // ZONE 10 moves from SITE 1 to SITE 2: its own owner changed, the
+        // SITEs' records only in their member lists.
+        let touched = vec![
+            Touched { refno: r(1), noun_hash: SITE, owner: r(0), kind: TouchKind::MembersOnly },
+            Touched { refno: r(2), noun_hash: SITE, owner: r(0), kind: TouchKind::MembersOnly },
+            Touched { refno: r(10), noun_hash: ZONE, owner: r(2), kind: TouchKind::Update },
+        ];
+        let edits = plan_claim_edits(&touched, 6, is_primary, |_| None, 16);
+        assert_eq!(edits, vec![ClaimEdit { refno: r(10), kind: ClaimEditKind::Refresh { session: 6 } }]);
+    }
+
+    #[test]
+    fn a_non_primary_child_still_refreshes_a_primary_whose_only_change_is_its_members() {
+        // BOX 11 is created under ZONE 10, which is rewritten only to list it:
+        // the BOX's change still reaches the ZONE.
+        let touched = vec![
+            Touched { refno: r(11), noun_hash: BOX, owner: r(10), kind: TouchKind::Insert },
+            Touched { refno: r(10), noun_hash: ZONE, owner: r(1), kind: TouchKind::MembersOnly },
+        ];
+        let edits = plan_claim_edits(&touched, 3, is_primary, |_| None, 16);
+        assert_eq!(edits, vec![ClaimEdit { refno: r(10), kind: ClaimEditKind::Refresh { session: 3 } }]);
     }
 }

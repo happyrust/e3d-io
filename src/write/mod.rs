@@ -617,11 +617,18 @@ fn plan_side_tables(
                 };
                 let after = keys_of(templates, draft)?;
                 keyed.transition(&before, &after);
+                let own_unchanged = old
+                    .get(&draft.refno)
+                    .is_some_and(|previous| previous.own_content_eq(draft));
                 touched.push(claim::Touched {
                     refno: draft.refno,
                     noun_hash: draft.noun_hash,
                     owner: draft.owner,
-                    kind: claim::TouchKind::Update,
+                    kind: if own_unchanged {
+                        claim::TouchKind::MembersOnly
+                    } else {
+                        claim::TouchKind::Update
+                    },
                 });
             }
             ElementWrite::Delete(refno) => {
