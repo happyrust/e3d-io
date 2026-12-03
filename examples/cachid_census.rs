@@ -24,7 +24,8 @@
 //! * `quiet`: it stayed; `absent`: the carrier has none before or after.
 //!
 //! A carrier the step deleted gets no event. One the step inserted goes to
-//! `created`, by the value it was born with. A carrier whose value
+//! `created`, by the value it was born with and whether anything was inserted
+//! under it in the same step. A carrier whose value
 //! changed with nothing under it touched is listed in `own_only_events`
 //! with the other elements its step touched. `carrier_tally` counts every
 //! event by reach: `nearest` when the carrier is the nearest carrier above
@@ -112,6 +113,9 @@ type DescendantTally =
 type CarrierTally = BTreeMap<(String, String, String), BTreeMap<String, u64>>;
 /// (session tag, noun, value) -> count.
 type ValueTally = BTreeMap<(String, String, Option<u32>), u64>;
+/// (session tag, noun, inserted with something under it, value it was born with)
+/// -> count.
+type CreatedTally = BTreeMap<(String, String, bool, Option<u32>), u64>;
 /// Elements, elements with a value, template lists it, min, max.
 type NounRow = (u64, u64, bool, Option<u32>, Option<u32>);
 
@@ -119,7 +123,7 @@ type NounRow = (u64, u64, bool, Option<u32>, Option<u32>);
 struct Tallies {
     descendant: DescendantTally,
     own: CarrierTally,
-    created: ValueTally,
+    created: CreatedTally,
     carrier: CarrierTally,
     set_values: ValueTally,
 }
@@ -170,7 +174,7 @@ impl Tallies {
         let created: Vec<Value> = self
             .created
             .iter()
-            .map(|((writer, noun, value), n)| json!([writer, noun, value, n]))
+            .map(|((writer, noun, under, value), n)| json!([writer, noun, under, value, n]))
             .collect();
         json!({
             "descendant_tally": descendant,
@@ -505,7 +509,12 @@ fn census_file(path: &Path, census: &mut Census, total: &mut Tallies) {
                     let value = elem.cachid;
                     *out.tallies
                         .created
-                        .entry((writer.to_owned(), noun.clone(), value))
+                        .entry((
+                            writer.to_owned(),
+                            noun.clone(),
+                            !event.descendants.is_empty(),
+                            value,
+                        ))
                         .or_default() += 1;
                     if out.created.len() < EVENTS_PER_OUTCOME {
                         out.created.push(json!({
