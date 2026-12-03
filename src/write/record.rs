@@ -221,8 +221,11 @@ impl RecordDraft {
     /// attribute is set: the noun's default implicit region (chunk 1 of its
     /// `*vir.dat` child) behind an eleven-word header carrying the wide-layout
     /// flag, no members, and the explicit stream **seeded** from chunk 2
-    /// ([`Self::seed_explicit_defaults`]). The header's addresses and counts
-    /// are recomputed at placement.
+    /// ([`Self::seed_explicit_defaults`]), followed by the `TYPEX` the noun's
+    /// template lists ([`super::reverse::ensure_typex`]). That is how E3D 3.1
+    /// lays out the elements it creates: whatever is set afterwards, `NAME`
+    /// included, comes after `TYPEX`. The header's addresses and counts are
+    /// recomputed at placement.
     pub fn from_template(
         refno: RefNo,
         owner: RefNo,
@@ -235,6 +238,7 @@ impl RecordDraft {
         implicit[10] |= WIDE_LAYOUT_FLAG;
         let mut draft = Self::new(refno, template.noun_hash, owner, implicit, Vec::new(), Vec::new())?;
         draft.seed_explicit_defaults(template);
+        super::reverse::ensure_typex(&mut draft, template);
         Ok(draft)
     }
 
@@ -247,8 +251,8 @@ impl RecordDraft {
     /// `[ISOH DELDSG SLOREF]`, `BRAN`'s `[ISOH DELDSG SLOREF AEXCES LEXCES
     /// LOOS]`, empty for `BOX` / `ZONE` / `EQUI` / `GROU` — opens the stream
     /// of all 34 478 stream-carrying records of four sampled databases with no
-    /// exception; whatever the caller sets afterwards, `TYPEX` included,
-    /// follows it. An attribute the stream already carries is left as it is.
+    /// exception; `TYPEX` and whatever the caller sets afterwards follow it.
+    /// An attribute the stream already carries is left as it is.
     /// Returns how many entries were seeded.
     pub fn seed_explicit_defaults(&mut self, template: &crate::record::template::NounTemplate) -> usize {
         let mut seeded = 0;
@@ -496,9 +500,10 @@ impl RecordDraft {
 
     /// [`Self::set_explicit_words`], but a field the element lacks goes to the
     /// **front** of the stream. `core.dll` never does this — an attribute lands
-    /// where it was set, `TYPEX` included (`ensure_typex` used to put it here
-    /// on the belief every `TYPEX`-carrying record opens with it; 3 251 of
-    /// `ams8000_0001`'s 5 941 open with the seeded `ISOH` instead) — so this
+    /// where it was set, and a new element's `TYPEX` is set right after the
+    /// seeded prefix (`ensure_typex` used to put it here on the belief every
+    /// `TYPEX`-carrying record opens with it; 3 251 of `ams8000_0001`'s 5 941
+    /// open with the seeded `ISOH`, which `TYPEX` follows) — so this
     /// is for a caller reproducing a specific stream, not for new elements.
     pub fn set_explicit_words_first(&mut self, hash: u32, type_code: u16, data: Vec<u32>) {
         self.upsert_explicit(hash, type_code, data, true);

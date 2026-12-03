@@ -238,8 +238,8 @@ pub enum WriteError {
 /// What an element write may consult beyond the file itself.
 ///
 /// With the schema's templates at hand the write keeps the keyed tables the
-/// way `core.dll` does ([`reverse`]): a new element of a noun whose template
-/// lists `TYPEX` gets its `TYPEX` field and key, and every type-16 reference
+/// way `core.dll` does ([`reverse`]): a new element's `TYPEX` field (which
+/// [`RecordDraft::from_template`] gives it) is filed as its key, and every type-16 reference
 /// attribute set, changed, cleared or deleted with its element files or
 /// withdraws its edge in the table named after the attribute — creating the
 /// table when the directory has none. Without templates the tables are
@@ -543,12 +543,10 @@ pub fn stage_element_session_with(
     )
 }
 
-/// The side-table work of one staging: the element list as it will be written
-/// (a new element given its `TYPEX`), the per-table keyed edits the writes
+/// The side-table work of one staging: the per-table keyed edits the writes
 /// imply ([`reverse`]), and the claim-tree edits ([`claim`]) for the primaries
 /// they touch.
 struct SideTableWork {
-    elements: Vec<ElementWrite>,
     keyed: reverse::TableEdits,
     claims: Vec<claim_cow::ClaimEdit>,
 }
@@ -599,16 +597,11 @@ fn plan_side_tables(
     }
     let none = std::collections::BTreeSet::new();
     let mut keyed = reverse::TableEdits::default();
-    let mut prepared = Vec::with_capacity(elements.len());
     let mut touched: Vec<claim::Touched> = Vec::with_capacity(elements.len());
     for element in elements {
         match element {
             ElementWrite::Insert(draft) => {
-                let mut draft = draft.clone();
-                if let Some(template) = templates.template_for(draft.noun_hash)? {
-                    reverse::ensure_typex(&mut draft, template);
-                }
-                let after = keys_of(templates, &draft)?;
+                let after = keys_of(templates, draft)?;
                 keyed.transition(&none, &after);
                 touched.push(claim::Touched {
                     refno: draft.refno,
@@ -616,7 +609,6 @@ fn plan_side_tables(
                     owner: draft.owner,
                     kind: claim::TouchKind::Insert,
                 });
-                prepared.push(ElementWrite::Insert(draft));
             }
             ElementWrite::Update(draft) => {
                 let before = match old.get(&draft.refno) {
@@ -631,7 +623,6 @@ fn plan_side_tables(
                     owner: draft.owner,
                     kind: claim::TouchKind::Update,
                 });
-                prepared.push(element.clone());
             }
             ElementWrite::Delete(refno) => {
                 if let Some(previous) = old.get(refno) {
@@ -644,7 +635,6 @@ fn plan_side_tables(
                         kind: claim::TouchKind::Delete,
                     });
                 }
-                prepared.push(element.clone());
             }
         }
     }
@@ -682,7 +672,6 @@ fn plan_side_tables(
     }
 
     Ok(SideTableWork {
-        elements: prepared,
         keyed,
         claims,
     })
@@ -1001,9 +990,6 @@ pub(crate) fn stage_session_locked(
         Some(templates) => Some(plan_side_tables(path.as_ref(), previous.sesno, elements, templates)?),
         None => None,
     };
-    let elements: &[ElementWrite] = side
-        .as_ref()
-        .map_or(elements, |work| work.elements.as_slice());
     // CLCCNT lands this session's dispatched claims ops — one per element
     // added or removed (the owner's member-list update dispatches none), so
     // count the writes that are not updates.

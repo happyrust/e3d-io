@@ -121,9 +121,9 @@ fn a_new_primary_is_claimed_a_child_is_not_and_a_delete_withdraws_it() {
     assert!(!box_template.is_primary, "BOX is not a primary noun");
 
     let new_zone_draft = {
-        let mut implicit = vec![0u32; 11];
-        implicit.extend_from_slice(&zone_template.defaults.implicit);
-        RecordDraft::new(new_zone, db1_hash("ZONE"), site, implicit, vec![new_box], vec![]).unwrap()
+        let mut draft = RecordDraft::from_template(new_zone, site, &zone_template).unwrap();
+        draft.push_member(new_box);
+        draft
     };
     let new_box_draft = {
         let mut implicit = vec![0u32; 11];

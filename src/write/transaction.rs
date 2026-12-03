@@ -68,13 +68,12 @@
 //!   withdrawn first, so a rename is one net change.
 //! - **the default record** — an insert starts from what `4CEIL` starts from:
 //!   the noun's chunk-1 implicit defaults and the chunk-2 explicit prefix
-//!   ([`RecordDraft::from_template`]), so a new `BRAN` opens its stream with
-//!   `[ISOH DELDSG SLOREF AEXCES LEXCES LOOS]` as E3D's own does; `build` sets
-//!   values on top of that.
-//! - **`TYPEX`, the reverse-reference tables and the claim tree** follow every
-//!   write through [`super::stage_element_session_with`], because the transaction
-//!   always carries the schema; `TYPEX` is appended after what `build` set,
-//!   where E3D 3.1 puts it.
+//!   followed by `TYPEX` ([`RecordDraft::from_template`]), so a new `BRAN`
+//!   opens its stream with `[ISOH DELDSG SLOREF AEXCES LEXCES LOOS TYPEX]` as
+//!   E3D 3.1's own does; `build` sets values on top of that.
+//! - **the `TYPEX` key, the reverse-reference tables and the claim tree**
+//!   follow every write through [`super::stage_element_session_with`], because
+//!   the transaction always carries the schema.
 //!
 //! A caller who wants the merge's tie-breaking without the facade uses
 //! [`write_merge_session_with`](crate::write::write_merge_session_with) directly.
@@ -653,9 +652,9 @@ impl<'a> Transaction<'a> {
         }
         let refno = self.allocate(owner.word0)?;
         // The record `4CEIL` starts from: chunk-1 defaults behind the header,
-        // the wide flag, and the chunk-2 explicit prefix seeded in order
-        // (`RecordDraft::from_template`); `build` then sets values on top, and
-        // `TYPEX` is appended at staging — the order E3D 3.1 itself writes.
+        // the wide flag, the chunk-2 explicit prefix seeded in order and then
+        // `TYPEX` (`RecordDraft::from_template`); `build` then sets values on
+        // top — the order E3D 3.1 itself writes.
         let mut draft = RecordDraft::from_template(refno, owner, &template)?;
         build(&mut draft, &template)?;
         if let Some(name) = name {
