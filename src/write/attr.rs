@@ -22,9 +22,13 @@
 //! Only what the value needs is written: an implicit slot's words past the
 //! count and elements keep whatever they held, the way `4SCEA` leaves them,
 //! and a record read off the disk and written back through this comes out
-//! word for word the same. [`DescriptorValue::Unset`] writes the unset marker
-//! into an implicit slot and removes an explicit field, which is what makes
-//! the read side fall back to the noun's default.
+//! word for word the same for every non-zero value and every attribute whose
+//! descriptor word 6 (`compact.flags`) bit 1 permits explicit zeros; setting
+//! an explicit attribute with `compact.flags & 2 == 0` to zero omits it on
+//! insert and physically deletes it if present (`4SCEA` / `4RCEDA`).
+//! [`DescriptorValue::Unset`] writes the unset marker into an implicit slot
+//! and removes an explicit field, which is what makes the read side fall back
+//! to the noun's default.
 //!
 //! What the read side collapses, this takes back the way it came: a one-word
 //! `Word { raw }` is its raw word, a `Bool` on a one-word slot is 0 or 1, an
@@ -164,7 +168,7 @@ pub fn set_attribute(
         Encoded::Explicit(type_code, data) => {
             // Descriptor word 6 (`compact.flags`) bit 1 permits zero-valued
             // explicit items (`4SCEA` / `4RCEDA`); otherwise zero omits/deletes.
-            if (attr.compact.flags & 2) == 0 && is_explicit_zero(value) {
+            if (attr.compact.flags & 2) == 0 && is_explicit_zero(attr, value) {
                 draft.remove_explicit(hash);
             } else {
                 draft.set_explicit_words_checked(hash, type_code, data)?;
@@ -175,7 +179,7 @@ pub fn set_attribute(
 }
 
 /// Whether `4SCEA` treats `value` as zero for explicit omission / deletion.
-fn is_explicit_zero(value: &DescriptorValue) -> bool {
+fn is_explicit_zero(attr: &TemplateAttr, value: &DescriptorValue) -> bool {
     match value {
         DescriptorValue::Unset => true,
         DescriptorValue::Bool(set) => !set,
@@ -190,7 +194,11 @@ fn is_explicit_zero(value: &DescriptorValue) -> bool {
         DescriptorValue::WordArray(items) => items.is_empty(),
         DescriptorValue::BoolArray(items) => items.is_empty(),
         DescriptorValue::TextList(items) => items.is_empty(),
-        DescriptorValue::RawWords(_) => false,
+        DescriptorValue::RawWords(words) => {
+            !explicit_is_verbatim(attr.storage_type_code)
+                && ((!descriptor_is_array(attr) && words.as_slice() == [0])
+                    || (descriptor_is_array(attr) && words.is_empty()))
+        }
     }
 }
 
@@ -775,5 +783,20 @@ mod tests {
             Err(AttributeWriteError::TypeMismatch { shape: "a text", given: "Int", .. })
         ));
         assert!(draft.explicit_words(db1_hash("DESC")).is_some());
+
+        // RawWords zero for explicit scalar (type 3) and empty word array (type 7) also follow 4SCEA
+        // when compact.flags & 2 == 0, while verbatim type-14 (TYPEX) stays preserved.
+        draft.set_attribute(&tpl, explicit_int_hash, &DescriptorValue::Int(9), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, explicit_int_hash, &DescriptorValue::RawWords(vec![0]), TextFormat::Utf8).unwrap();
+        assert!(draft.explicit_words(explicit_int_hash).is_none());
+
+        draft.set_attribute(&tpl, db1_hash("BITE"), &DescriptorValue::WordArray(vec![546_602]), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, db1_hash("BITE"), &DescriptorValue::RawWords(vec![]), TextFormat::Utf8).unwrap();
+        assert!(draft.explicit_words(db1_hash("BITE")).is_none());
+
+        draft.set_attribute(&tpl, db1_hash("TYPEX"), &DescriptorValue::RawWords(vec![1, NOUN]), TextFormat::Utf8).unwrap();
+        assert_eq!(draft.explicit_words(db1_hash("TYPEX")), Some((14 << 10, vec![1, NOUN])));
+        draft.set_attribute(&tpl, db1_hash("TYPEX"), &DescriptorValue::RawWords(vec![0]), TextFormat::Utf8).unwrap();
+        assert_eq!(draft.explicit_words(db1_hash("TYPEX")), Some((14 << 10, vec![0])));
     }
 }
