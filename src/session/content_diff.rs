@@ -23,7 +23,11 @@
 //! chains hold on the same page with the same bytes, and every page up to the
 //! last one that session wrote is compared, pages 0 and 1 apart ([`BaseDiff`]).
 //! A page that differs there means a writer changed a page in place that the
-//! other left alone, or that the copies were never equal.
+//! other left alone, or that the copies were never equal. One such change is
+//! known and named rather than failed: side A's writer claiming, in the base
+//! session's claim tree, the primaries its session changed
+//! ([`WriterClaimPage`]). Side A is the E3D side; side B, e3d-io, never
+//! writes in place.
 //!
 //! Where a record sits, in what order a writer laid records on a page, and
 //! how a member list or an attribute stream is cut into blocks are not
@@ -49,7 +53,7 @@ use crate::page::PageId;
 use crate::record::block::{block_at, BlockKind};
 use crate::record::read_record_header;
 use crate::refno::RefNo;
-use crate::session::{ChangeKind, DbView, SessionPage, SessionSelector};
+use crate::session::{at, ChangeKind, DbView, SessionPage, SessionSelector};
 
 /// Words of the header every record starts with ([`crate::record`]).
 const RECORD_HEADER_WORDS: usize = 11;
@@ -77,6 +81,15 @@ const MAX_FIXED_DWORDS: u32 = 64;
 
 /// Pages 0 and 1 are rewritten in place by every commit.
 const FIRST_SHARED_PAGE: u32 = 2;
+
+/// The session-page word that states the last page the session wrote.
+const LAST_PAGE_WORD: usize = at::END_PGNO / 4;
+/// Every claim-tree slot is a two-word key and two words behind it: the
+/// owner and the session on a leaf, the child's `(pgno, extno)` on an
+/// internal page. The third word is the owner, or the child's page.
+const CLAIM_SLOT_DWORDS: usize = 4;
+const CLAIM_OWNER: usize = 2;
+const CLAIM_CHILD: usize = 2;
 
 /// One side of a comparison: a database file and the session to look at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,7 +142,7 @@ pub struct ContentDiff {
 impl ContentDiff {
     /// Whether the two sessions hold the same content in every part compared.
     pub fn is_same(&self) -> bool {
-        self.base.differing == 0
+        self.base.unexplained == 0
             && self.elements.is_empty()
             && self.records.is_empty()
             && self.tables.iter().all(|table| table.differences.is_empty())
@@ -140,17 +153,65 @@ impl ContentDiff {
 /// The pages the two copies should share.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BaseDiff {
-    /// Pages compared: from page 2 to the last page the base session wrote.
+    /// Pages compared: from page 2 to the last page the base session wrote,
+    /// as side B states it.
     pub pages_compared: u32,
     /// How many of them differ.
     pub differing: u32,
-    /// The first of those, up to [`BaseDiff::LISTED`].
-    pub first_differing: Vec<u32>,
+    /// How many of those are not [`Self::writer_claims`], and the first of
+    /// them, up to [`BaseDiff::LISTED`].
+    pub unexplained: u32,
+    pub first_unexplained: Vec<u32>,
+    /// The differing pages that are side A's writer claiming primaries.
+    pub writer_claims: Vec<WriterClaimPage>,
 }
 
 impl BaseDiff {
     /// How many differing page numbers are kept.
     pub const LISTED: usize = 32;
+}
+
+/// A page of the common base that side A changed in place the way E3D claims
+/// the primaries its session changes: it writes its writer number, the
+/// compared session's `RUNUM`, as the owner of each one's entry in the base
+/// session's claim tree. A leaf the base session wrote itself is changed in
+/// place ([`WriterClaimKind::Owner`]). An older leaf is copied behind the base
+/// session's last page with its owners claimed, the tree is relinked to the
+/// copy ([`WriterClaimKind::Link`]) and the base session's last page raised
+/// over it ([`WriterClaimKind::LastPage`]). Measured on E3D 3.1:
+/// `docs/evidence/2026-12-04-comparator-e3d-claims.md`.
+///
+/// Side B is never taken for such a writer. e3d-io holds no claim and never
+/// writes in place, so every page it changed in the base stays unexplained.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriterClaimPage {
+    pub page: u32,
+    pub kind: WriterClaimKind,
+    pub words: Vec<WordDiff>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriterClaimKind {
+    /// A leaf of the base claim tree: owner words only, each 0 on side B and
+    /// side A's `RUNUM` on side A.
+    Owner,
+    /// An internal page of the base claim tree: child page numbers only, each
+    /// from a leaf of the tree to a page behind the base session's last page
+    /// that side A holds as that leaf with owners claimed as for [`Self::Owner`].
+    Link,
+    /// The base session's own page: only the last page it wrote, raised over
+    /// exactly the pages the links point at.
+    LastPage,
+}
+
+impl WriterClaimKind {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Owner => "claim_owner",
+            Self::Link => "claim_link",
+            Self::LastPage => "last_page",
+        }
+    }
 }
 
 /// What a session did to an element.
@@ -389,7 +450,7 @@ pub fn compare(a: &Side, b: &Side, base: Option<u32>) -> Result<ContentDiff, Con
     let base = common_base(&mut left, &mut right, base)?;
     let shared_through = base.end.page.max(base.page.page);
 
-    let base_diff = compare_base(&left, &right, shared_through)?;
+    let base_diff = compare_base(&mut left, &mut right, &base, shared_through)?;
     let changes_a = left.changes(base.sesno)?;
     let changes_b = right.changes(base.sesno)?;
 
@@ -540,7 +601,11 @@ fn name_of(hash: u32) -> String {
 }
 
 /// The newest session before both compared sessions that both chains hold on
-/// one page with the same bytes; `wanted` names it instead of looking.
+/// one page with the same bytes; `wanted` names it instead of looking. Side
+/// A's copy of that page may also state a later last page than side B's and
+/// differ in nothing else: E3D counts its claim copies into the base session
+/// ([`WriterClaimKind::LastPage`]), which [`compare_base`] then has to
+/// explain. The page is returned as side B states it.
 fn common_base(
     left: &mut Opened,
     right: &mut Opened,
@@ -578,16 +643,78 @@ fn common_base(
             .pages_mut()
             .get(candidate.page)
             .map_err(read_error(&right.path))?;
-        if ours == theirs {
-            return Ok(candidate);
+        if ours == theirs || last_page_raised(&words_of(&ours), &words_of(theirs)) {
+            let stated_by_b = right
+                .chain
+                .iter()
+                .find(|page| page.sesno == candidate.sesno && page.page == candidate.page)
+                .cloned()
+                .expect("the candidates are on both chains");
+            return Ok(stated_by_b);
         }
     }
     Err(none(left, right))
 }
 
-/// Compare pages 2 through `last` of the two files.
-fn compare_base(left: &Opened, right: &Opened, last: u32) -> Result<BaseDiff, ContentDiffError> {
-    let mut out = BaseDiff::default();
+/// Whether `a` is the session page `b` with only a later last page.
+fn last_page_raised(a: &[u32], b: &[u32]) -> bool {
+    a.len() == b.len()
+        && a.len() > LAST_PAGE_WORD
+        && a[LAST_PAGE_WORD] > b[LAST_PAGE_WORD]
+        && differing_words(a, b).eq([LAST_PAGE_WORD])
+}
+
+fn differing_words<'a>(a: &'a [u32], b: &'a [u32]) -> impl Iterator<Item = usize> + 'a {
+    a.iter()
+        .zip(b)
+        .enumerate()
+        .filter(|(_, (x, y))| x != y)
+        .map(|(word, _)| word)
+}
+
+fn word_diffs(a: &[u32], b: &[u32]) -> Vec<WordDiff> {
+    differing_words(a, b)
+        .map(|word| WordDiff {
+            word,
+            a: a[word],
+            b: b[word],
+        })
+        .collect()
+}
+
+/// Compare pages 2 through `last` of the two files, and sort the pages that
+/// differ into side A's writer claims and the rest.
+fn compare_base(
+    left: &mut Opened,
+    right: &mut Opened,
+    base: &SessionPage,
+    last: u32,
+) -> Result<BaseDiff, ContentDiffError> {
+    let differing = differing_pages(left, right, last)?;
+    let mut out = BaseDiff {
+        pages_compared: last.saturating_sub(FIRST_SHARED_PAGE - 1),
+        differing: differing.len() as u32,
+        ..BaseDiff::default()
+    };
+    let rule = WriterClaimRule::of(left, right, base);
+    let (claims, unexplained) = {
+        let (pages_a, pages_b) = (left.view.pages_mut(), right.view.pages_mut());
+        classify_base(
+            &differing,
+            rule.as_ref(),
+            &mut |page| pages_a.get_page(page).ok().map(words_of),
+            &mut |page| pages_b.get_page(page).ok().map(words_of),
+        )
+    };
+    out.unexplained = unexplained.len() as u32;
+    out.first_unexplained = unexplained.into_iter().take(BaseDiff::LISTED).collect();
+    out.writer_claims = claims;
+    Ok(out)
+}
+
+/// The pages from 2 through `last` whose bytes differ between the two files.
+fn differing_pages(left: &Opened, right: &Opened, last: u32) -> Result<Vec<u32>, ContentDiffError> {
+    let mut out = Vec::new();
     if last < FIRST_SHARED_PAGE {
         return Ok(out);
     }
@@ -621,17 +748,179 @@ fn compare_base(left: &Opened, right: &Opened, last: u32) -> Result<BaseDiff, Co
                 .enumerate()
             {
                 if page_a != page_b {
-                    out.differing += 1;
-                    if out.first_differing.len() < BaseDiff::LISTED {
-                        out.first_differing.push(page + index as u32);
-                    }
+                    out.push(page + index as u32);
                 }
             }
         }
-        out.pages_compared += pages as u32;
         page += pages as u32;
     }
     Ok(out)
+}
+
+/// What side A's writer may have changed in the base, and to what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WriterClaimRule {
+    /// `RUNUM` of side A's compared session: the writer number it claims
+    /// under. Never 0, which is what an unclaimed entry holds.
+    runum: u32,
+    /// The base session's page, and the last page it wrote as side B states it.
+    session_page: u32,
+    last_page: u32,
+    /// Every page of the base session's claim tree, as side B holds it.
+    claim_tree: HashSet<u32>,
+}
+
+impl WriterClaimRule {
+    /// `None` when side A states no writer number or the base has no claim
+    /// tree to read: then nothing in the base is a writer claim.
+    fn of(left: &Opened, right: &mut Opened, base: &SessionPage) -> Option<Self> {
+        let runum = left.view.session().tail.map_or(0, |tail| tail.runum);
+        if runum == 0 || base.claim.page == 0 {
+            return None;
+        }
+        let (_, visited) = walk_table(right.view.pages_mut(), base.claim).ok()?;
+        Some(Self {
+            runum,
+            session_page: base.page.page,
+            last_page: base.end.page,
+            claim_tree: visited.into_iter().map(|page| page.page).collect(),
+        })
+    }
+}
+
+/// A page's words as side A or side B holds it, `None` past the file.
+type PageWords<'a> = &'a mut dyn FnMut(u32) -> Option<Vec<u32>>;
+
+/// Sort the differing pages of the base into side A's writer claims and the
+/// rest, which come back in page order.
+fn classify_base(
+    differing: &[u32],
+    rule: Option<&WriterClaimRule>,
+    page_a: PageWords<'_>,
+    page_b: PageWords<'_>,
+) -> (Vec<WriterClaimPage>, Vec<u32>) {
+    let Some(rule) = rule else {
+        return (Vec::new(), differing.to_vec());
+    };
+    let (mut claims, mut unexplained, mut copies) = (Vec::new(), Vec::new(), Vec::new());
+    for &page in differing {
+        let (Some(a), Some(b)) = (page_a(page), page_b(page)) else {
+            unexplained.push(page);
+            continue;
+        };
+        let kind = if page == rule.session_page {
+            (last_page_raised(&a, &b) && b[LAST_PAGE_WORD] == rule.last_page)
+                .then_some(WriterClaimKind::LastPage)
+        } else if !rule.claim_tree.contains(&page) {
+            None
+        } else if claims_owners(&a, &b, rule.runum) {
+            Some(WriterClaimKind::Owner)
+        } else if let Some(linked) = relinked(&a, &b, rule, page_a, page_b) {
+            copies.extend(linked);
+            Some(WriterClaimKind::Link)
+        } else {
+            None
+        };
+        match kind {
+            Some(kind) => claims.push(WriterClaimPage {
+                page,
+                kind,
+                words: word_diffs(&a, &b),
+            }),
+            None => unexplained.push(page),
+        }
+    }
+
+    // The copies and the raised last page are one change: the copies must be
+    // exactly the pages the base session now counts beyond its old last page.
+    let raised_to = claims
+        .iter()
+        .find(|claim| claim.kind == WriterClaimKind::LastPage)
+        .map(|claim| claim.words[0].a);
+    copies.sort_unstable();
+    let counted: Vec<u32> =
+        raised_to.map_or_else(Vec::new, |to| (rule.last_page + 1..=to).collect());
+    if copies != counted {
+        claims.retain(|claim| {
+            let keep = !matches!(
+                claim.kind,
+                WriterClaimKind::Link | WriterClaimKind::LastPage
+            );
+            if !keep {
+                unexplained.push(claim.page);
+            }
+            keep
+        });
+        unexplained.sort_unstable();
+    }
+    (claims, unexplained)
+}
+
+/// Where the slots of a claim-tree page end, when `words` is one: a leaf
+/// (`level` 0) or an internal page, as `leaf` asks.
+fn claim_page_end(words: &[u32], leaf: bool) -> Option<usize> {
+    let header = words.get(..TABLE_HEADER_DWORDS)?;
+    let shape = header[0] == TABLE_PAGE_TYPE
+        && header[1] == DATA_PAGE_MAIN
+        && (header[2] == 0) == leaf
+        && header[3] == 2
+        && header[4] == 2;
+    let end = words.len().checked_sub(header[6] as usize)?;
+    (shape
+        && end >= TABLE_HEADER_DWORDS
+        && (end - TABLE_HEADER_DWORDS).is_multiple_of(CLAIM_SLOT_DWORDS))
+    .then_some(end)
+}
+
+/// Which word of its slot `word` is, on a claim-tree page whose slots end at
+/// `end`; `None` in the header or behind the slots.
+fn slot_word(word: usize, end: usize) -> Option<usize> {
+    (TABLE_HEADER_DWORDS..end)
+        .contains(&word)
+        .then(|| (word - TABLE_HEADER_DWORDS) % CLAIM_SLOT_DWORDS)
+}
+
+/// Whether `a` is the claim leaf `b` with some owners claimed: owner words
+/// changed from 0 to `runum` and nothing else.
+fn claims_owners(a: &[u32], b: &[u32], runum: u32) -> bool {
+    let Some(end) = claim_page_end(b, true) else {
+        return false;
+    };
+    let mut words = differing_words(a, b).peekable();
+    a.len() == b.len()
+        && words.peek().is_some()
+        && words.all(|word| {
+            slot_word(word, end) == Some(CLAIM_OWNER) && a[word] == runum && b[word] == 0
+        })
+}
+
+/// When `a` is the internal claim page `b` with only children changed, each
+/// from a leaf of the base tree to a page behind the base session's last page
+/// that side A holds as that leaf with owners claimed: those pages.
+fn relinked(
+    a: &[u32],
+    b: &[u32],
+    rule: &WriterClaimRule,
+    page_a: PageWords<'_>,
+    page_b: PageWords<'_>,
+) -> Option<Vec<u32>> {
+    let end = claim_page_end(b, false)?;
+    if a.len() != b.len() {
+        return None;
+    }
+    let mut copies = Vec::new();
+    for word in differing_words(a, b) {
+        let (copy, leaf) = (a[word], b[word]);
+        let claimed = slot_word(word, end) == Some(CLAIM_CHILD)
+            && copy > rule.last_page
+            && rule.claim_tree.contains(&leaf)
+            && claims_owners(&page_a(copy)?, &page_b(leaf)?, rule.runum);
+        if !claimed {
+            return None;
+        }
+        copies.push(copy);
+    }
+    (!copies.is_empty()).then_some(copies)
 }
 
 fn compare_page(
@@ -1126,8 +1415,9 @@ fn decode_table_page(data: &[u8]) -> Result<TablePage, String> {
     Ok(page)
 }
 
-/// Every leaf entry of the tree rooted at `root`, in tree order.
-fn read_table(pages: &mut PageCache, root: PageId) -> Result<Table, String> {
+/// Every leaf entry of the tree rooted at `root`, in tree order, and every
+/// page of the tree.
+fn walk_table(pages: &mut PageCache, root: PageId) -> Result<(Table, HashSet<PageId>), String> {
     let limit = pages.physical_page_count().max(1) as usize;
     let mut visited = HashSet::new();
     let mut table: Option<Table> = None;
@@ -1184,7 +1474,7 @@ fn read_table(pages: &mut PageCache, root: PageId) -> Result<Table, String> {
             );
         }
     }
-    Ok(table.unwrap_or_default())
+    Ok((table.unwrap_or_default(), visited))
 }
 
 fn compare_tables(
@@ -1238,12 +1528,14 @@ fn compare_tables(
 
 impl Opened {
     fn table(&mut self, name: &str, root: PageId) -> Result<Table, ContentDiffError> {
-        read_table(self.view.pages_mut(), root).map_err(|detail| ContentDiffError::Table {
-            path: self.path.clone(),
-            session: self.session,
-            table: name.to_string(),
-            detail,
-        })
+        walk_table(self.view.pages_mut(), root)
+            .map(|(table, _)| table)
+            .map_err(|detail| ContentDiffError::Table {
+                path: self.path.clone(),
+                session: self.session,
+                table: name.to_string(),
+                detail,
+            })
     }
 
     /// The noun of `refno` as the compared session holds it. `None` when the
@@ -1706,5 +1998,219 @@ mod tests {
         assert_eq!(differences.len(), 1);
         assert_eq!(differences[0].kind, TableDifferenceKind::OnlyA);
         assert!(compare_entries(&twice, &twice).is_empty());
+    }
+
+    // --- writer claims in the base ----------------------------------------
+
+    const RUNUM: u32 = 13;
+    /// The base: session page 100, last page 104; the claim tree is the root
+    /// 101 over the leaves 102 (an older session's) and 104 (the base's own).
+    const SESSION_PAGE: u32 = 100;
+    const BASE_LAST: u32 = 104;
+
+    fn claim_page(level: u32, slots: &[[u32; 4]]) -> Vec<u32> {
+        let mut words = vec![5, DATA_PAGE_MAIN, level, 2, 2, 0, 0];
+        words.extend(slots.iter().flatten());
+        words[6] = (512 - words.len()) as u32;
+        words.resize(512, 0);
+        words
+    }
+
+    fn session_page(last: u32) -> Vec<u32> {
+        let mut words = vec![0; 512];
+        words[0] = 3;
+        words[3] = 1214;
+        words[LAST_PAGE_WORD] = last;
+        words
+    }
+
+    /// Both copies of the base as they start: `(side A, side B)`.
+    fn base_pages() -> (BTreeMap<u32, Vec<u32>>, BTreeMap<u32, Vec<u32>>) {
+        let s = SENTINEL_WORD;
+        let pages = BTreeMap::from([
+            (SESSION_PAGE, session_page(BASE_LAST)),
+            (101, claim_page(1, &[[s, s, 102, 1], [24384, 700, 104, 1]])),
+            (
+                102,
+                claim_page(0, &[[24384, 46, 0, 19], [24384, 47, 0, 19]]),
+            ),
+            (
+                104,
+                claim_page(0, &[[24384, 700, 0, 1214], [24384, 776, 0, 1214]]),
+            ),
+        ]);
+        (pages.clone(), pages)
+    }
+
+    fn rule() -> WriterClaimRule {
+        WriterClaimRule {
+            runum: RUNUM,
+            session_page: SESSION_PAGE,
+            last_page: BASE_LAST,
+            claim_tree: HashSet::from([101, 102, 104]),
+        }
+    }
+
+    /// The pages that differ, each as a writer claim (its kind) or not.
+    fn classified(
+        a: &BTreeMap<u32, Vec<u32>>,
+        b: &BTreeMap<u32, Vec<u32>>,
+    ) -> (Vec<(u32, WriterClaimKind)>, Vec<u32>) {
+        let differing: Vec<u32> = b
+            .keys()
+            .copied()
+            .filter(|page| a.get(page) != b.get(page))
+            .collect();
+        let (claims, unexplained) = classify_base(
+            &differing,
+            Some(&rule()),
+            &mut |page| a.get(&page).cloned(),
+            &mut |page| b.get(&page).cloned(),
+        );
+        (
+            claims
+                .iter()
+                .map(|claim| (claim.page, claim.kind))
+                .collect(),
+            unexplained,
+        )
+    }
+
+    /// Word of slot `slot` on a claim page.
+    fn slot(slot: usize, word: usize) -> usize {
+        TABLE_HEADER_DWORDS + slot * CLAIM_SLOT_DWORDS + word
+    }
+
+    /// desc, delete-leaf, new-box: E3D claims an EQUI whose entry is on the
+    /// base session's own leaf, in place.
+    #[test]
+    fn an_owner_claimed_in_place_under_runum_is_a_writer_claim() {
+        let (mut a, b) = base_pages();
+        a.get_mut(&104).unwrap()[slot(1, CLAIM_OWNER)] = RUNUM;
+        assert_eq!(
+            classified(&a, &b),
+            (vec![(104, WriterClaimKind::Owner)], vec![])
+        );
+    }
+
+    #[test]
+    fn an_owner_set_to_another_number_is_not() {
+        let (mut a, b) = base_pages();
+        a.get_mut(&104).unwrap()[slot(1, CLAIM_OWNER)] = RUNUM + 1;
+        assert_eq!(classified(&a, &b), (vec![], vec![104]));
+    }
+
+    #[test]
+    fn a_claim_that_changes_more_than_the_owner_is_not() {
+        let (mut a, b) = base_pages();
+        let leaf = a.get_mut(&104).unwrap();
+        leaf[slot(1, CLAIM_OWNER)] = RUNUM;
+        leaf[slot(1, 3)] = 1215;
+        assert_eq!(classified(&a, &b), (vec![], vec![104]));
+    }
+
+    #[test]
+    fn a_page_outside_the_base_claim_tree_is_not() {
+        let (mut a, mut b) = base_pages();
+        let stray = claim_page(0, &[[24384, 900, 0, 5]]);
+        b.insert(103, stray.clone());
+        let mut claimed = stray;
+        claimed[slot(0, CLAIM_OWNER)] = RUNUM;
+        a.insert(103, claimed);
+        assert_eq!(classified(&a, &b), (vec![], vec![103]));
+    }
+
+    /// e3d-io never writes in place: the same claim on side B is a failure.
+    #[test]
+    fn the_same_claim_on_side_b_is_not() {
+        let (a, mut b) = base_pages();
+        b.get_mut(&104).unwrap()[slot(1, CLAIM_OWNER)] = RUNUM;
+        assert_eq!(classified(&a, &b), (vec![], vec![104]));
+    }
+
+    /// rename: E3D claims a ZONE whose entry is on an older leaf by copying
+    /// the leaf behind the base's last page, relinking the root to the copy
+    /// and counting the copy into the base session.
+    fn claimed_by_copy() -> (BTreeMap<u32, Vec<u32>>, BTreeMap<u32, Vec<u32>>) {
+        let (mut a, b) = base_pages();
+        let mut copy = a[&102].clone();
+        copy[slot(1, CLAIM_OWNER)] = RUNUM;
+        a.insert(BASE_LAST + 1, copy);
+        a.get_mut(&101).unwrap()[slot(0, CLAIM_CHILD)] = BASE_LAST + 1;
+        a.get_mut(&SESSION_PAGE).unwrap()[LAST_PAGE_WORD] = BASE_LAST + 1;
+        (a, b)
+    }
+
+    #[test]
+    fn a_leaf_claimed_by_copy_is_a_link_and_a_raised_last_page() {
+        let (a, b) = claimed_by_copy();
+        assert_eq!(
+            classified(&a, &b),
+            (
+                vec![
+                    (SESSION_PAGE, WriterClaimKind::LastPage),
+                    (101, WriterClaimKind::Link)
+                ],
+                vec![]
+            )
+        );
+    }
+
+    #[test]
+    fn a_copy_that_changes_more_than_the_owner_is_not_a_claim() {
+        let (mut a, b) = claimed_by_copy();
+        a.get_mut(&(BASE_LAST + 1)).unwrap()[slot(0, 3)] = 1215;
+        assert_eq!(classified(&a, &b), (vec![], vec![SESSION_PAGE, 101]));
+    }
+
+    #[test]
+    fn a_raised_last_page_with_no_copy_linked_is_not() {
+        let (mut a, b) = base_pages();
+        a.get_mut(&SESSION_PAGE).unwrap()[LAST_PAGE_WORD] = BASE_LAST + 1;
+        assert_eq!(classified(&a, &b), (vec![], vec![SESSION_PAGE]));
+    }
+
+    #[test]
+    fn a_copy_linked_but_not_counted_into_the_base_is_not() {
+        let (mut a, b) = claimed_by_copy();
+        a.insert(SESSION_PAGE, session_page(BASE_LAST));
+        assert_eq!(classified(&a, &b), (vec![], vec![101]));
+    }
+
+    #[test]
+    fn a_session_page_with_another_word_changed_is_not() {
+        let (mut a, b) = claimed_by_copy();
+        a.get_mut(&SESSION_PAGE).unwrap()[at::INDEX_ROOT_PGNO / 4] ^= 1;
+        assert_eq!(classified(&a, &b), (vec![], vec![SESSION_PAGE, 101]));
+    }
+
+    #[test]
+    fn without_a_writer_number_nothing_is_a_claim() {
+        let (mut a, b) = base_pages();
+        a.get_mut(&104).unwrap()[slot(1, CLAIM_OWNER)] = RUNUM;
+        let (claims, unexplained) = classify_base(
+            &[104],
+            None,
+            &mut |page| a.get(&page).cloned(),
+            &mut |page| b.get(&page).cloned(),
+        );
+        assert_eq!((claims, unexplained), (vec![], vec![104]));
+    }
+
+    #[test]
+    fn only_a_raised_last_page_lets_two_session_pages_share_a_base() {
+        let base = session_page(BASE_LAST);
+        assert!(last_page_raised(&session_page(BASE_LAST + 1), &base));
+        assert!(
+            !last_page_raised(&session_page(BASE_LAST - 1), &base),
+            "lowered"
+        );
+        assert!(
+            !last_page_raised(&base, &session_page(BASE_LAST + 1)),
+            "raised on side B"
+        );
+        let mut more = session_page(BASE_LAST + 1);
+        more[at::CLAIM_PGNO / 4] = 7;
+        assert!(!last_page_raised(&more, &base), "another word too");
     }
 }

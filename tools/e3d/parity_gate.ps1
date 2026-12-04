@@ -186,7 +186,7 @@ foreach ($scope in @('session', 'page0')) {
     foreach ($word in @($report.$scope.unexempted)) { Write-Output "  ${scope}: word $word" }
 }
 foreach ($word in @($report.content.page1.unexempted)) { Write-Output "  page1: word $word" }
-if ($report.content.base.diff_count) { Write-Output "  base: pages $($report.content.base.first_differing_pages -join ', ') differ between the two copies" }
+if ($report.content.base.unexempted_count) { Write-Output "  base: pages $($report.content.base.first_unexempted_pages -join ', ') differ between the two copies" }
 Write-Output "report: $diffFile"
 if ($diff.ExitCode) {
     Write-Output "FAIL parity — the unexempted differences between E3D's session $($e3dSes.sesno) and e3d-io's $e3dioSes are listed above"

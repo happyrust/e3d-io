@@ -265,7 +265,7 @@ foreach ($caseDir in $caseDirs) {
             foreach ($scope in @('elements', 'record', 'table')) { foreach ($d in @($report.content.$scope.diffs | Where-Object { $_ -and -not $_.exempt })) { "$($scope): " + ($d | ConvertTo-Json -Depth 6 -Compress) } }
             foreach ($scope in @('session', 'page0')) { foreach ($w in @($report.$scope.unexempted)) { if ($null -ne $w) { "$($scope): word $w" } } }
             foreach ($w in @($report.content.page1.unexempted)) { if ($null -ne $w) { "page1: word $w" } }
-            if ($report.content.base.diff_count) { "base: pages $($report.content.base.first_differing_pages -join ', ') differ between the two copies" }
+            if ($report.content.base.unexempted_count) { "base: pages $($report.content.base.first_unexempted_pages -join ', ') differ between the two copies" }
         )
         $row.result = if ($diff.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }
     } catch {

@@ -1811,10 +1811,13 @@ fn session_diff_command(mut args: impl Iterator<Item = String>) -> Result<(), St
             .map_err(|e| e.to_string())?;
         let report = content_report(&diff, &exempt);
         for scope in CONTENT_SCOPES {
-            let counts = json!({
+            let mut counts = json!({
                 "diffs": report[scope]["diff_count"],
                 "unexempted": report[scope]["unexempted_count"],
             });
+            if let Some(claims) = report[scope].get("base_writer_claim") {
+                counts["base_writer_claim"] = claims.clone();
+            }
             unexempted |= counts["unexempted"].as_u64() != Some(0);
             scopes.insert(scope.into(), counts);
         }
@@ -1940,7 +1943,9 @@ fn read_exempt_file(path: &Path) -> Result<Exemptions, String> {
 
 /// The scopes of a `--content` report, in the order the summary lists them.
 /// `record`, `table` and `page1` are exemption scopes too; nothing of `base`
-/// or `elements` can be exempted.
+/// or `elements` can be exempted. A page of `base` that is E3D claiming the
+/// primaries its session changed is counted apart as `base_writer_claim`
+/// (`content_diff::WriterClaimPage`), not as unexempted.
 const CONTENT_SCOPES: [&str; 5] = ["base", "elements", "record", "table", "page1"];
 
 /// How many differences of one scope a `--content` report lists in full. The
@@ -2057,14 +2062,29 @@ fn content_report(diff: &ContentDiff, exempt: &Exemptions) -> Value {
         .iter()
         .map(|difference| json!({ "word": difference.word, "a": difference.a, "b": difference.b }))
         .collect();
+    let writer_claims: Vec<Value> = diff
+        .base
+        .writer_claims
+        .iter()
+        .take(CONTENT_LISTED)
+        .map(|claim| {
+            json!({
+                "page": claim.page,
+                "kind": claim.kind.name(),
+                "words": claim.words.iter().map(|word| json!({ "word": word.word, "a": word.a, "b": word.b })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
 
     json!({
         "base_session": diff.base_session,
         "base": {
             "pages_compared": diff.base.pages_compared,
             "diff_count": diff.base.differing,
-            "unexempted_count": diff.base.differing,
-            "first_differing_pages": diff.base.first_differing,
+            "unexempted_count": diff.base.unexplained,
+            "first_unexempted_pages": diff.base.first_unexplained,
+            "base_writer_claim": diff.base.writer_claims.len(),
+            "writer_claims": writer_claims,
         },
         "elements": {
             "changed_a": diff.changed_a,
