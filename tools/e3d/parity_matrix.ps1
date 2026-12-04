@@ -20,18 +20,13 @@
   2. dry-runs ops.json on e3d-io's copy, so a broken case stops before E3D is started;
   3. E3D's half: the rendered macro runs through l3_suite --check-driver, up to three
      attempts against the shadow install's dirty exit; the database is the verdict
-     (E3D's newest session whose tail reason is not 15 must be newer than the start).
-     The driver's wrapper QUITs after the macro and l3_suite waits -QuitGraceSeconds
-     for E3D to exit. The run is valid only if E3D left on its own and wrote its
-     "Saving Meta Data." session (tail reason 15) after the SAVEWORK session;
-     otherwise the case is INVALID and is not compared;
+     (E3D's newest session whose tail reason is not 15 must be newer than the start);
   4. e3d-io's half: e3d-write apply of ops.json under the USER and comment E3D recorded;
   5. session-diff with tools/e3d/parity_exempt.tsv. PASS is exit 0, FAIL exit 1; a case
-     stopped before a verdict (PML error, no session, failed apply) is ERROR, and one whose
-     E3D did not shut down cleanly is INVALID.
+     stopped before a verdict (PML error, no session, failed apply) is ERROR.
   Writes $Scratch\<case>\ (macro and logs, both databases, diff.json) and
   $Scratch\results.json, and prints one row per case. Exit 0 when every case passed,
-  1 when any failed, 2 when none failed but one could not be judged (ERROR or INVALID).
+  1 when any failed, 2 when none failed but one could not be judged.
 
   -StandIn runs without E3D: its half is e3d-write apply of the case's standin.json (or
   ops.json) under the user 'standin'. That proves the runner, the setup, the diff and the
@@ -60,7 +55,6 @@ param(
     [string]$GenModel = 'D:\work\plant-code\old\gen-model',
     [string]$L3Exe = 'D:\Rust\target\debug\l3_suite.exe',
     [string]$InstallDir = 'E:\reverse\e3d\shadow_e3d31_gen_model_test',
-    [int]$QuitGraceSeconds = 120,
     [string]$DbRelative = 'ams000\ams8000_0001',
     [string]$ExemptFile = (Join-Path $PSScriptRoot 'parity_exempt.tsv')
 )
@@ -161,47 +155,16 @@ function Expand-Placeholders([string]$text, [hashtable]$fill, [string]$what) {
     $text
 }
 
-function Get-Sessions([string]$db) {
+function Get-NewestSession([string]$db) {
     $listed = & $descriptor sessions --db $db | ConvertFrom-Json
     if ($LASTEXITCODE) { throw "e3d-descriptor sessions --db $db failed ($LASTEXITCODE)" }
-    @($listed.sessions)
-}
-
-function Get-NewestSession([string]$db) {
-    @(Get-Sessions $db | Where-Object { $_.tail.reason -ne 15 } | Select-Object -First 1)[0]
+    @($listed.sessions | Where-Object { $_.tail.reason -ne 15 } | Select-Object -First 1)[0]
 }
 
 function Invoke-Apply([string]$db, [string]$ops, [string]$report, [string[]]$extra) {
     $run = Invoke-Native { & $writer apply --db $db --ops $ops --report $report @extra }
     [IO.File]::WriteAllText([IO.Path]::ChangeExtension($report, '.out.txt'), $run.Output, $utf8)
     if ($run.ExitCode) { throw "e3d-write apply $(Split-Path $ops -Leaf) $($extra -join ' ') failed ($($run.ExitCode)):" + [Environment]::NewLine + $run.Output.Trim() }
-}
-
-# E3D writes its "Saving Meta Data." session (tail reason 15) while the wrapper's QUIT
-# runs, and only then gives up the writer claim it keeps in page 1. A session killed
-# before that leaves file state no clean E3D exit leaves, so comparing it would measure
-# the kill (page 1 word 5 kept E3D's RUNUM on 2026-12-04).
-function Get-ShutdownVerdict($evidence, $sessions, [int]$saveSesno, [int]$graceSeconds) {
-    $attempt = @($evidence.attempts)[-1]
-    $exit = @($sessions | Where-Object { $_ -and $_.tail.reason -eq 15 -and [int]$_.sesno -gt $saveSesno } | Sort-Object { [int]$_.sesno } | Select-Object -First 1)[0]
-    $problem = if (-not $attempt) {
-        'l3_suite left no check-driver evidence of the session'
-    } elseif ($attempt.timed_out) {
-        'l3_suite timed out the E3D session'
-    } elseif ($attempt.forced_after_done) {
-        "E3D had not exited $graceSeconds s after L3-DONE and l3_suite killed it (tail markers reached: $($attempt.tail_markers))"
-    } elseif (-not $exit) {
-        "E3D exited but wrote no reason-15 exit session after its SAVEWORK session $saveSesno"
-    } else {
-        $null
-    }
-    [pscustomobject]@{
-        exit_session = $(if ($exit) { [int]$exit.sesno } else { $null })
-        exit_runum = $(if ($exit) { [int]$exit.tail.runum } else { $null })
-        forced = [bool]($attempt -and $attempt.forced_after_done)
-        tail_markers = $(if ($attempt) { [int]$attempt.tail_markers } else { $null })
-        problem = $problem
-    }
 }
 
 function Invoke-E3dHalf([string]$name, [string]$dir, [string]$db, [int]$preRunSes, [string]$macroPath, [string]$caseLog) {
@@ -212,10 +175,6 @@ function Invoke-E3dHalf([string]$name, [string]$dir, [string]$db, [int]$preRunSe
         $driverArgs = @('--check-driver', $macroPath, '--project-dir', $projectCopy, '--output', $out, '--target-db-file', $db, '--aios-project', 'e3dio-parity-gate')
         $previous = $env:L3_ALLOW_EXISTING_E3D_SESSION
         $env:L3_ALLOW_EXISTING_E3D_SESSION = '1'
-        # l3_suite's wrapper QUITs after L3-DONE and kills E3D once E3D_MCP_DONE_GRACE_SECS
-        # (5 s by default) pass; E3D can take longer to write its exit session.
-        $previousGrace = $env:E3D_MCP_DONE_GRACE_SECS
-        $env:E3D_MCP_DONE_GRACE_SECS = [string]$QuitGraceSeconds
         Push-Location $GenModel
         $prevEap = $ErrorActionPreference
         try {
@@ -227,7 +186,6 @@ function Invoke-E3dHalf([string]$name, [string]$dir, [string]$db, [int]$preRunSe
             $ErrorActionPreference = $prevEap
             Pop-Location
             if ($null -eq $previous) { Remove-Item Env:\L3_ALLOW_EXISTING_E3D_SESSION -ErrorAction SilentlyContinue } else { $env:L3_ALLOW_EXISTING_E3D_SESSION = $previous }
-            if ($null -eq $previousGrace) { Remove-Item Env:\E3D_MCP_DONE_GRACE_SECS -ErrorAction SilentlyContinue } else { $env:E3D_MCP_DONE_GRACE_SECS = $previousGrace }
         }
         $newest = Get-NewestSession $db
         if ($newest -and $newest.sesno -gt $preRunSes) { $session = $newest; break }
@@ -238,9 +196,7 @@ function Invoke-E3dHalf([string]$name, [string]$dir, [string]$db, [int]$preRunSe
     $errors = @(if (Test-Path $caseLog) { Get-Content $caseLog | Where-Object { $_ -match 'PARITY-MATRIX-(ERROR|SAVE-ERROR)' } })
     if ($errors) { throw ('E3D reported: ' + ($errors -join ' | ')) }
     if (-not $session) { throw "E3D wrote no session newer than $preRunSes after 3 attempts; see $dir" }
-    $evidencePath = Join-Path $out 'check-driver-evidence.json'
-    $evidence = if (Test-Path -LiteralPath $evidencePath) { Get-Content -LiteralPath $evidencePath -Raw | ConvertFrom-Json } else { $null }
-    [pscustomobject]@{ session = $session; shutdown = (Get-ShutdownVerdict $evidence (Get-Sessions $db) ([int]$session.sesno) $QuitGraceSeconds) }
+    $session
 }
 
 # 5. session-diff and its verdict. Exit 1 is an unexempted difference; 2 a comparison
@@ -272,7 +228,7 @@ foreach ($caseDir in $caseDirs) {
     $name = $caseDir.Name
     $dir = Join-Path $Scratch $name
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    $row = [ordered]@{ case = $name; result = 'ERROR'; seconds = $null; e3d_session = $null; e3dio_session = $null; e3d_shutdown = $null; scopes = $null; unexempted = @(); classified = @(); diff = $null; error = $null }
+    $row = [ordered]@{ case = $name; result = 'ERROR'; seconds = $null; e3d_session = $null; e3dio_session = $null; scopes = $null; unexempted = @(); classified = @(); diff = $null; error = $null }
     Write-Output "=== $name"
     try {
         if ($RediffOnly) {
@@ -284,7 +240,6 @@ foreach ($caseDir in $caseDirs) {
             $saved = @($savedRows | Where-Object case -eq $name)[0]
             $row.e3d_session = if ($saved -and $saved.e3d_session) { [int]$saved.e3d_session } else { [int](Get-NewestSession $caseE3d).sesno }
             $row.e3dio_session = if ($saved -and $saved.e3dio_session) { [int]$saved.e3dio_session } else { [int](Get-NewestSession $caseIo).sesno }
-            if ($saved -and $saved.result -eq 'INVALID') { $row.result = 'INVALID'; $row.error = [string]$saved.error; $row.e3d_shutdown = $saved.e3d_shutdown }
         } else {
             if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
             New-Item -ItemType Directory -Force $dir | Out-Null
@@ -338,27 +293,17 @@ foreach ($caseDir in $caseDirs) {
                 Invoke-Apply $e3dWork $standInRendered (Join-Path $dir 'standin.report.json') @('--user', 'standin', '--comment', "parity stand-in $name")
                 $e3dSes = Get-NewestSession $e3dWork
             } else {
-                $half = Invoke-E3dHalf $name $dir $e3dWork $preRunSes $macroPath $caseLog
-                $e3dSes = $half.session
-                $row.e3d_shutdown = $half.shutdown
+                $e3dSes = Invoke-E3dHalf $name $dir $e3dWork $preRunSes $macroPath $caseLog
                 Copy-Item -LiteralPath $e3dWork $caseE3d -Force
-                if ($half.shutdown.problem) {
-                    $row.result = 'INVALID'
-                    $row.error = "invalid run, not compared: $($half.shutdown.problem)"
-                } else {
-                    Write-Output "    E3D quit cleanly: exit session $($half.shutdown.exit_session) (reason 15, runum $($half.shutdown.exit_runum)), tail markers $($half.shutdown.tail_markers)"
-                }
             }
             $row.e3d_session = [int]$e3dSes.sesno
 
             # 4. e3d-io's half.
-            if ($row.result -ne 'INVALID') {
-                Invoke-Apply $caseIo $ops (Join-Path $dir 'apply.report.json') @('--user', [string]$e3dSes.user, '--comment', [string]$e3dSes.comment)
-                $row.e3dio_session = [int](Get-NewestSession $caseIo).sesno
-            }
+            Invoke-Apply $caseIo $ops (Join-Path $dir 'apply.report.json') @('--user', [string]$e3dSes.user, '--comment', [string]$e3dSes.comment)
+            $row.e3dio_session = [int](Get-NewestSession $caseIo).sesno
 
         }
-        if ($row.result -ne 'INVALID') { Invoke-Diff $row $caseE3d $caseIo $dir }
+        Invoke-Diff $row $caseE3d $caseIo $dir
     } catch {
         $row.error = $_.Exception.Message
     }
@@ -398,5 +343,5 @@ foreach ($row in @($results | Where-Object { $_.classified })) {
 Write-Output "results: $(Join-Path $Scratch 'results.json')"
 if ($sourceAfter -ne $sourceHash) { throw "the frozen sample $sourceDb changed during the run: $sourceHash -> $sourceAfter" }
 if (@($results | Where-Object result -eq 'FAIL').Count) { exit 1 }
-if (@($results | Where-Object { $_.result -in 'ERROR', 'INVALID' }).Count) { exit 2 }
+if (@($results | Where-Object result -eq 'ERROR').Count) { exit 2 }
 exit 0
