@@ -181,6 +181,14 @@
         "=24384/47",
         "UNNAME"
       ]
+    },
+    {
+      "name": "n15-zone-rename-more-chars-same-words",
+      "why": "ZONE NAME 11 -> 12 chars, both 3 text words: is \"fits\" counted in characters or in words",
+      "body": [
+        "=24384/47",
+        "NAME /AF4-SAME-12"
+      ]
     }
   ]
 }
