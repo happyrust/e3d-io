@@ -12,6 +12,8 @@
   3. parity_matrix.ps1 -StandIn on parity_cases/selfcheck: must-fail-desc, whose stand-in
      writes another DESC, FAILs on exactly that record and makes the runner exit 1;
      setup-xlen, whose ops name the BOX its setup.json minted, PASSes.
+  4. parity_matrix.ps1 -RediffOnly on the outputs of 2 and 3 gives every case the verdict
+     and the sessions it had, and leaves the compared copies as they were.
 
 .EXAMPLE
   pwsh -File tools/e3d/parity_matrix_selfcheck.ps1
@@ -60,6 +62,30 @@ foreach ($name in @(Get-ChildItem -LiteralPath (Join-Path $caseRoot 'smoke') -Di
     Assert ($macro -match '(?m)^SAVEWORK') "$name macro SAVEWORKs"
 }
 
+# -RediffOnly reruns step 5 alone on a run's outputs: the copies there are only read.
+function Invoke-Rediff([string]$from, [string]$scratch) {
+    $before = @{}
+    foreach ($db in @(Get-ChildItem -LiteralPath $from -Recurse -File | Where-Object Name -in 'e3d_db', 'e3dio_db')) { $before[$db.FullName] = (Get-FileHash -LiteralPath $db.FullName).Hash }
+    $out = & pwsh -NoProfile -File $runner -RediffOnly $from -Scratch $scratch 2>&1 | Out-String
+    $exit = $LASTEXITCODE
+    Assert ($before.Count -gt 0) "$from holds copies to re-diff"
+    foreach ($db in $before.Keys) { Assert ((Get-FileHash -LiteralPath $db).Hash -eq $before[$db]) "-RediffOnly left $db as it was" }
+    [pscustomobject]@{ ExitCode = $exit; Output = $out; Results = (Get-Content -LiteralPath (Join-Path $scratch 'results.json') -Raw | ConvertFrom-Json) }
+}
+function Assert-SameVerdicts($run, $again, [string]$what) {
+    Assert ($again.Results.mode -eq 'rediff') "$what records the rediff mode"
+    Assert (@($again.Results.cases).Count -eq @($run.Results.cases).Count) "$what re-diffs every case"
+    foreach ($row in $run.Results.cases) {
+        $other = @($again.Results.cases | Where-Object case -eq $row.case)[0]
+        Assert ($other -and $other.result -eq $row.result -and $other.e3d_session -eq $row.e3d_session -and $other.e3dio_session -eq $row.e3dio_session) "$what gives $($row.case) $($row.result) at $($row.e3d_session)/$($row.e3dio_session), not $($other.result) at $($other.e3d_session)/$($other.e3dio_session): $($other.error)"
+        Assert ((@($other.unexempted) -join '|') -eq (@($row.unexempted) -join '|')) "$what lists what $($row.case) left unexempted"
+    }
+}
+
+$rediffSmoke = Invoke-Rediff $smokeScratch (Join-Path $Scratch 'rediff-smoke')
+Assert ($rediffSmoke.ExitCode -eq 0) ("-RediffOnly on the smoke run exits 0, not $($rediffSmoke.ExitCode):" + [Environment]::NewLine + $rediffSmoke.Output)
+Assert-SameVerdicts $smoke $rediffSmoke '-RediffOnly on the smoke run'
+
 $seeded = Invoke-Matrix (Join-Path $caseRoot 'selfcheck') (Join-Path $Scratch 'selfcheck')
 Assert ($seeded.ExitCode -eq 1) ("a run with a failing case exits 1, not $($seeded.ExitCode):" + [Environment]::NewLine + $seeded.Output)
 $fail = @($seeded.Results.cases | Where-Object case -eq 'must-fail-desc')[0]
@@ -68,5 +94,9 @@ Assert ($fail.scopes.record.unexempted -eq 1 -and @($fail.unexempted).Count -eq 
 $setup = @($seeded.Results.cases | Where-Object case -eq 'setup-xlen')[0]
 Assert ($setup.result -eq 'PASS') "setup-xlen PASSes, not $($setup.result): $($setup.error)"
 Assert ((Get-Content -LiteralPath (Join-Path $Scratch 'selfcheck\setup-xlen\e3d_macro.mac') -Raw) -match '(?m)^=\d+/\d+') 'setup-xlen macro names the minted BOX by refno'
+
+$rediffSeeded = Invoke-Rediff (Join-Path $Scratch 'selfcheck') (Join-Path $Scratch 'rediff-selfcheck')
+Assert ($rediffSeeded.ExitCode -eq 1) ("-RediffOnly on a run with a failing case exits 1, not $($rediffSeeded.ExitCode):" + [Environment]::NewLine + $rediffSeeded.Output)
+Assert-SameVerdicts $seeded $rediffSeeded '-RediffOnly on the seeded run'
 
 Write-Output "PASS parity-matrix offline ($count assertions)"

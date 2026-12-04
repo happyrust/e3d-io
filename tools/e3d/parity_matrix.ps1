@@ -32,17 +32,24 @@
   ops.json) under the user 'standin'. That proves the runner, the setup, the diff and the
   verdicts offline; parity_matrix_selfcheck.ps1 uses it.
 
+  -RediffOnly <dir> runs step 5 alone on the outputs of an earlier run: every <dir>\<case>\
+  that holds e3d_db and e3dio_db is compared again with the current e3d-descriptor, at the
+  sessions <dir>\results.json recorded (or each copy's newest). The copies are only read;
+  diff.json and results.json go to $Scratch. No E3D and no frozen sample are needed.
+
   $Project is only read.
 
 .EXAMPLE
   pwsh -File tools/e3d/parity_matrix.ps1
   pwsh -File tools/e3d/parity_matrix.ps1 -Only new-box,rename
+  pwsh -File tools/e3d/parity_matrix.ps1 -RediffOnly D:\e3dio-parity-matrix -Scratch D:\e3dio-rediff
 #>
 [CmdletBinding()]
 param(
     [string]$Cases = (Join-Path $PSScriptRoot 'parity_cases\smoke'),
     [string[]]$Only = @(),
     [switch]$StandIn,
+    [string]$RediffOnly,
     [string]$Project = $(if (Test-Path -LiteralPath 'D:\work\plant-code\e3d-io-samples\AvevaMarineSample\ams000') { 'D:\work\plant-code\e3d-io-samples\AvevaMarineSample' } else { 'D:\AVEVA\Projects\E3D3.1\AvevaMarineSample' }),
     [string]$Scratch = 'D:\e3dio-parity-matrix',
     [string]$GenModel = 'D:\work\plant-code\old\gen-model',
@@ -67,7 +74,8 @@ function Invoke-Native([scriptblock]$command) {
     [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out }
 }
 
-if (-not $StandIn) {
+if ($StandIn -and $RediffOnly) { throw '-StandIn and -RediffOnly are two ways to run without E3D; give one' }
+if (-not $StandIn -and -not $RediffOnly) {
     # cmd.exe expands no variable longer than 8191 characters, and E3D's launcher batch
     # then cannot find powershell (measured: exit 9009 with an 8443-character PATH).
     $seen = @{}
@@ -87,7 +95,7 @@ if (-not $StandIn) {
         if (-not (Test-Path -LiteralPath $required)) { throw "missing: $required" }
     }
 }
-foreach ($required in @($Cases, $sourceDb, $ExemptFile)) {
+foreach ($required in $(if ($RediffOnly) { @($RediffOnly, $ExemptFile) } else { @($Cases, $sourceDb, $ExemptFile) })) {
     if (-not (Test-Path -LiteralPath $required)) { throw "missing: $required" }
 }
 
@@ -100,17 +108,24 @@ $descriptor = Join-Path $targetDir 'debug\e3d-descriptor.exe'
 
 # pwsh -File passes -Only a,b as the single string 'a,b'.
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-$caseDirs = @(Get-ChildItem -LiteralPath $Cases -Directory | Where-Object { (Test-Path -LiteralPath (Join-Path $_.FullName 'ops.json')) -and (-not $Only -or $Only -contains $_.Name) } | Sort-Object Name)
-if (-not $caseDirs) { throw "no case directory with an ops.json under $Cases$(if ($Only) { ' named ' + ($Only -join ', ') })" }
+if ($RediffOnly) {
+    $caseDirs = @(Get-ChildItem -LiteralPath $RediffOnly -Directory | Where-Object { (Test-Path -LiteralPath (Join-Path $_.FullName 'e3d_db')) -and (Test-Path -LiteralPath (Join-Path $_.FullName 'e3dio_db')) -and (-not $Only -or $Only -contains $_.Name) } | Sort-Object Name)
+    if (-not $caseDirs) { throw "no case directory with an e3d_db and an e3dio_db under $RediffOnly$(if ($Only) { ' named ' + ($Only -join ', ') })" }
+    $savedResults = Join-Path $RediffOnly 'results.json'
+    $savedRows = @(if (Test-Path -LiteralPath $savedResults) { (Get-Content -LiteralPath $savedResults -Raw | ConvertFrom-Json).cases })
+} else {
+    $caseDirs = @(Get-ChildItem -LiteralPath $Cases -Directory | Where-Object { (Test-Path -LiteralPath (Join-Path $_.FullName 'ops.json')) -and (-not $Only -or $Only -contains $_.Name) } | Sort-Object Name)
+    if (-not $caseDirs) { throw "no case directory with an ops.json under $Cases$(if ($Only) { ' named ' + ($Only -join ', ') })" }
+}
 
-if (-not $StandIn -and -not (Test-Path (Join-Path $projectCopy 'ams000\amssys'))) {
+if (-not $StandIn -and -not $RediffOnly -and -not (Test-Path (Join-Path $projectCopy 'ams000\amssys'))) {
     New-Item -ItemType Directory -Force $projectCopy | Out-Null
     robocopy $Project $projectCopy /E /XD amspic amsdrg /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed with $LASTEXITCODE" }
     Write-Output "project copied to $projectCopy"
 }
 New-Item -ItemType Directory -Force $Scratch | Out-Null
-$sourceHash = (Get-FileHash -LiteralPath $sourceDb).Hash
+$sourceHash = if ($RediffOnly) { $null } else { (Get-FileHash -LiteralPath $sourceDb).Hash }
 
 $macroTemplate = @'
 -- e3d-io parity matrix, E3D half: one case's PML, then SAVEWORK. Rendered by
@@ -184,90 +199,111 @@ function Invoke-E3dHalf([string]$name, [string]$dir, [string]$db, [int]$preRunSe
     $session
 }
 
+# 5. session-diff and its verdict. Exit 1 is an unexempted difference; 2 a comparison
+# that could not be made.
+function Invoke-Diff($row, [string]$caseE3d, [string]$caseIo, [string]$dir) {
+    $diff = Invoke-Native { & $descriptor session-diff --input-a $caseE3d --session-a $row.e3d_session --input-b $caseIo --session-b $row.e3dio_session --page0 --content --exempt-file $ExemptFile }
+    $row.diff = Join-Path $dir 'diff.json'
+    [IO.File]::WriteAllText($row.diff, $diff.Output, $utf8)
+    if ($diff.ExitCode -notin 0, 1) { throw "session-diff could not compare the two sessions (exit $($diff.ExitCode)): $($diff.Output.Trim())" }
+    $report = $diff.Output | ConvertFrom-Json
+    $row.scopes = [ordered]@{}
+    foreach ($scope in $scopes) { $row.scopes[$scope] = [ordered]@{ diffs = [int]$report.summary.scopes.$scope.diffs; unexempted = [int]$report.summary.scopes.$scope.unexempted } }
+    $row.unexempted = @(
+        foreach ($scope in @('elements', 'record', 'table')) { foreach ($d in @($report.content.$scope.diffs | Where-Object { $_ -and -not $_.exempt })) { "$($scope): " + ($d | ConvertTo-Json -Depth 6 -Compress) } }
+        foreach ($scope in @('session', 'page0')) { foreach ($w in @($report.$scope.unexempted)) { if ($null -ne $w) { "$($scope): word $w" } } }
+        foreach ($w in @($report.content.page1.unexempted)) { if ($null -ne $w) { "page1: word $w" } }
+        if ($report.content.base.unexempted_count) { "base: pages $($report.content.base.first_unexempted_pages -join ', ') differ between the two copies" }
+    )
+    # What the comparator names as the two writers' known ways apart, not as a failure.
+    $row.classified = @(
+        foreach ($claim in @($report.content.base.writer_claims)) { if ($claim) { "base_writer_claim: page $($claim.page) $($claim.kind) (" + (@($claim.words | ForEach-Object { "word $($_.word) $($_.a)/$($_.b)" }) -join ', ') + ')' } }
+        foreach ($root in @($report.session.table_root_page)) { if ($root) { "table_root_page: session word $($root.word) roots $($root.table)" } }
+    )
+    $row.result = if ($diff.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }
+}
+
 $results = @()
 foreach ($caseDir in $caseDirs) {
     $name = $caseDir.Name
     $dir = Join-Path $Scratch $name
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    $row = [ordered]@{ case = $name; result = 'ERROR'; seconds = $null; e3d_session = $null; e3dio_session = $null; scopes = $null; unexempted = @(); diff = $null; error = $null }
+    $row = [ordered]@{ case = $name; result = 'ERROR'; seconds = $null; e3d_session = $null; e3dio_session = $null; scopes = $null; unexempted = @(); classified = @(); diff = $null; error = $null }
     Write-Output "=== $name"
     try {
-        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
-        New-Item -ItemType Directory -Force $dir | Out-Null
-        $caseE3d = Join-Path $dir 'e3d_db'
-        $caseIo = Join-Path $dir 'e3dio_db'
-        $e3dWork = if ($StandIn) { $caseE3d } else { Join-Path $projectCopy $DbRelative }
-
-        # 1. One start for both sides, setup session included.
-        Copy-Item -LiteralPath $sourceDb $e3dWork -Force
-        if ((Get-FileHash -LiteralPath $e3dWork).Hash -ne $sourceHash) { throw 'the reset copy differs from the frozen sample' }
-        $fill = @{}
-        $setup = Join-Path $caseDir.FullName 'setup.json'
-        if (Test-Path -LiteralPath $setup) {
-            $setupReport = Join-Path $dir 'setup.report.json'
-            Invoke-Apply $e3dWork $setup $setupReport @('--user', 'e3dio', '--comment', "parity setup $name")
-            $minted = @(([IO.File]::ReadAllText($setupReport, $utf8) | ConvertFrom-Json).ops | ForEach-Object { $_.refno })
-            for ($i = 0; $i -lt $minted.Count; $i++) { $fill["SETUP$i"] = [string]$minted[$i] }
-        }
-        Copy-Item -LiteralPath $e3dWork $caseIo -Force
-        if ((Get-FileHash -LiteralPath $caseIo).Hash -ne (Get-FileHash -LiteralPath $e3dWork).Hash) { throw 'the two copies differ before the run' }
-        $preRunSes = (Get-NewestSession $e3dWork).sesno
-
-        $ops = Join-Path $dir 'ops.json'
-        [IO.File]::WriteAllText($ops, (Expand-Placeholders (Get-Content -LiteralPath (Join-Path $caseDir.FullName 'ops.json') -Raw) $fill "$name/ops.json"), $utf8)
-        $pml = Expand-Placeholders (Get-Content -LiteralPath (Join-Path $caseDir.FullName 'e3d.pml') -Raw) $fill "$name/e3d.pml"
-        $pmlLines = @($pml -split '\r?\n')
-        $body = for ($i = 0; $i -lt $pmlLines.Count; $i++) {
-            $line = $pmlLines[$i].Trim()
-            if (-not $line -or $line.StartsWith('--')) { continue }
-            $line
-            'handle any'
-            ('  $P PARITY-MATRIX-ERROR line ' + ($i + 1) + ' $!!error.text')
-            'endhandle'
-        }
-        if (-not $body) { throw "$name/e3d.pml has no command line" }
-        $macroPath = Join-Path $dir 'e3d_macro.mac'
-        $caseLog = Join-Path $dir 'e3d_pml.log'
-        $macro = $macroTemplate.Replace('{{CASELOG}}', (& $forward $caseLog)).Replace('{{MACROLOG}}', (& $forward ([IO.Path]::ChangeExtension($macroPath, '.log'))))
-        $macro = $macro.Replace('{{NAME}}', $name).Replace('{{BODY}}', ($body -join [Environment]::NewLine))
-        Set-Content -Path $macroPath -Value $macro -Encoding ASCII
-
-        # 2. A case whose ops e3d-io refuses never reaches E3D.
-        Invoke-Apply $caseIo $ops (Join-Path $dir 'dry-run.report.json') @('--dry-run')
-
-        # 3. E3D's half first: e3d-io writes the USER and comment E3D recorded.
-        if ($StandIn) {
-            $standInOps = Join-Path $caseDir.FullName 'standin.json'
-            if (-not (Test-Path -LiteralPath $standInOps)) { $standInOps = Join-Path $caseDir.FullName 'ops.json' }
-            $standInRendered = Join-Path $dir 'standin.json'
-            [IO.File]::WriteAllText($standInRendered, (Expand-Placeholders (Get-Content -LiteralPath $standInOps -Raw) $fill "$name/standin.json"), $utf8)
-            Invoke-Apply $e3dWork $standInRendered (Join-Path $dir 'standin.report.json') @('--user', 'standin', '--comment', "parity stand-in $name")
-            $e3dSes = Get-NewestSession $e3dWork
+        if ($RediffOnly) {
+            # The saved copies are only read; the diff goes to $dir.
+            $source = Join-Path $RediffOnly $name
+            $caseE3d = Join-Path $source 'e3d_db'
+            $caseIo = Join-Path $source 'e3dio_db'
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            $saved = @($savedRows | Where-Object case -eq $name)[0]
+            $row.e3d_session = if ($saved -and $saved.e3d_session) { [int]$saved.e3d_session } else { [int](Get-NewestSession $caseE3d).sesno }
+            $row.e3dio_session = if ($saved -and $saved.e3dio_session) { [int]$saved.e3dio_session } else { [int](Get-NewestSession $caseIo).sesno }
         } else {
-            $e3dSes = Invoke-E3dHalf $name $dir $e3dWork $preRunSes $macroPath $caseLog
-            Copy-Item -LiteralPath $e3dWork $caseE3d -Force
+            if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            $caseE3d = Join-Path $dir 'e3d_db'
+            $caseIo = Join-Path $dir 'e3dio_db'
+            $e3dWork = if ($StandIn) { $caseE3d } else { Join-Path $projectCopy $DbRelative }
+
+            # 1. One start for both sides, setup session included.
+            Copy-Item -LiteralPath $sourceDb $e3dWork -Force
+            if ((Get-FileHash -LiteralPath $e3dWork).Hash -ne $sourceHash) { throw 'the reset copy differs from the frozen sample' }
+            $fill = @{}
+            $setup = Join-Path $caseDir.FullName 'setup.json'
+            if (Test-Path -LiteralPath $setup) {
+                $setupReport = Join-Path $dir 'setup.report.json'
+                Invoke-Apply $e3dWork $setup $setupReport @('--user', 'e3dio', '--comment', "parity setup $name")
+                $minted = @(([IO.File]::ReadAllText($setupReport, $utf8) | ConvertFrom-Json).ops | ForEach-Object { $_.refno })
+                for ($i = 0; $i -lt $minted.Count; $i++) { $fill["SETUP$i"] = [string]$minted[$i] }
+            }
+            Copy-Item -LiteralPath $e3dWork $caseIo -Force
+            if ((Get-FileHash -LiteralPath $caseIo).Hash -ne (Get-FileHash -LiteralPath $e3dWork).Hash) { throw 'the two copies differ before the run' }
+            $preRunSes = (Get-NewestSession $e3dWork).sesno
+
+            $ops = Join-Path $dir 'ops.json'
+            [IO.File]::WriteAllText($ops, (Expand-Placeholders (Get-Content -LiteralPath (Join-Path $caseDir.FullName 'ops.json') -Raw) $fill "$name/ops.json"), $utf8)
+            $pml = Expand-Placeholders (Get-Content -LiteralPath (Join-Path $caseDir.FullName 'e3d.pml') -Raw) $fill "$name/e3d.pml"
+            $pmlLines = @($pml -split '\r?\n')
+            $body = for ($i = 0; $i -lt $pmlLines.Count; $i++) {
+                $line = $pmlLines[$i].Trim()
+                if (-not $line -or $line.StartsWith('--')) { continue }
+                $line
+                'handle any'
+                ('  $P PARITY-MATRIX-ERROR line ' + ($i + 1) + ' $!!error.text')
+                'endhandle'
+            }
+            if (-not $body) { throw "$name/e3d.pml has no command line" }
+            $macroPath = Join-Path $dir 'e3d_macro.mac'
+            $caseLog = Join-Path $dir 'e3d_pml.log'
+            $macro = $macroTemplate.Replace('{{CASELOG}}', (& $forward $caseLog)).Replace('{{MACROLOG}}', (& $forward ([IO.Path]::ChangeExtension($macroPath, '.log'))))
+            $macro = $macro.Replace('{{NAME}}', $name).Replace('{{BODY}}', ($body -join [Environment]::NewLine))
+            Set-Content -Path $macroPath -Value $macro -Encoding ASCII
+
+            # 2. A case whose ops e3d-io refuses never reaches E3D.
+            Invoke-Apply $caseIo $ops (Join-Path $dir 'dry-run.report.json') @('--dry-run')
+
+            # 3. E3D's half first: e3d-io writes the USER and comment E3D recorded.
+            if ($StandIn) {
+                $standInOps = Join-Path $caseDir.FullName 'standin.json'
+                if (-not (Test-Path -LiteralPath $standInOps)) { $standInOps = Join-Path $caseDir.FullName 'ops.json' }
+                $standInRendered = Join-Path $dir 'standin.json'
+                [IO.File]::WriteAllText($standInRendered, (Expand-Placeholders (Get-Content -LiteralPath $standInOps -Raw) $fill "$name/standin.json"), $utf8)
+                Invoke-Apply $e3dWork $standInRendered (Join-Path $dir 'standin.report.json') @('--user', 'standin', '--comment', "parity stand-in $name")
+                $e3dSes = Get-NewestSession $e3dWork
+            } else {
+                $e3dSes = Invoke-E3dHalf $name $dir $e3dWork $preRunSes $macroPath $caseLog
+                Copy-Item -LiteralPath $e3dWork $caseE3d -Force
+            }
+            $row.e3d_session = [int]$e3dSes.sesno
+
+            # 4. e3d-io's half.
+            Invoke-Apply $caseIo $ops (Join-Path $dir 'apply.report.json') @('--user', [string]$e3dSes.user, '--comment', [string]$e3dSes.comment)
+            $row.e3dio_session = [int](Get-NewestSession $caseIo).sesno
+
         }
-        $row.e3d_session = [int]$e3dSes.sesno
-
-        # 4. e3d-io's half.
-        Invoke-Apply $caseIo $ops (Join-Path $dir 'apply.report.json') @('--user', [string]$e3dSes.user, '--comment', [string]$e3dSes.comment)
-        $row.e3dio_session = [int](Get-NewestSession $caseIo).sesno
-
-        # 5. Exit 1 is an unexempted difference; 2 a comparison that could not be made.
-        $diff = Invoke-Native { & $descriptor session-diff --input-a $caseE3d --session-a $row.e3d_session --input-b $caseIo --session-b $row.e3dio_session --page0 --content --exempt-file $ExemptFile }
-        $row.diff = Join-Path $dir 'diff.json'
-        [IO.File]::WriteAllText($row.diff, $diff.Output, $utf8)
-        if ($diff.ExitCode -notin 0, 1) { throw "session-diff could not compare the two sessions (exit $($diff.ExitCode)): $($diff.Output.Trim())" }
-        $report = $diff.Output | ConvertFrom-Json
-        $row.scopes = [ordered]@{}
-        foreach ($scope in $scopes) { $row.scopes[$scope] = [ordered]@{ diffs = [int]$report.summary.scopes.$scope.diffs; unexempted = [int]$report.summary.scopes.$scope.unexempted } }
-        $row.unexempted = @(
-            foreach ($scope in @('elements', 'record', 'table')) { foreach ($d in @($report.content.$scope.diffs | Where-Object { $_ -and -not $_.exempt })) { "$($scope): " + ($d | ConvertTo-Json -Depth 6 -Compress) } }
-            foreach ($scope in @('session', 'page0')) { foreach ($w in @($report.$scope.unexempted)) { if ($null -ne $w) { "$($scope): word $w" } } }
-            foreach ($w in @($report.content.page1.unexempted)) { if ($null -ne $w) { "page1: word $w" } }
-            if ($report.content.base.unexempted_count) { "base: pages $($report.content.base.first_unexempted_pages -join ', ') differ between the two copies" }
-        )
-        $row.result = if ($diff.ExitCode -eq 0) { 'PASS' } else { 'FAIL' }
+        Invoke-Diff $row $caseE3d $caseIo $dir
     } catch {
         $row.error = $_.Exception.Message
     }
@@ -276,12 +312,12 @@ foreach ($caseDir in $caseDirs) {
     $results += [pscustomobject]$row
 }
 
-$sourceAfter = (Get-FileHash -LiteralPath $sourceDb).Hash
+$sourceAfter = if ($RediffOnly) { $null } else { (Get-FileHash -LiteralPath $sourceDb).Hash }
 $summary = [ordered]@{
     schema = 'e3dio-parity-matrix/v1'
-    mode = $(if ($StandIn) { 'standin' } else { 'live' })
-    cases_dir = $Cases
-    source = $sourceDb
+    mode = $(if ($RediffOnly) { 'rediff' } elseif ($StandIn) { 'standin' } else { 'live' })
+    cases_dir = $(if ($RediffOnly) { $RediffOnly } else { $Cases })
+    source = $(if ($RediffOnly) { $null } else { $sourceDb })
     source_sha256_before = $sourceHash
     source_sha256_after = $sourceAfter
     finished_at = [DateTimeOffset]::Now.ToString('o')
@@ -299,6 +335,10 @@ Write-Output '(each scope: differences/unexempted)'
 foreach ($row in @($results | Where-Object { $_.result -ne 'PASS' })) {
     Write-Output "--- $($row.case) $($row.result)$(if ($row.error) { ': ' + $row.error })"
     foreach ($line in $row.unexempted) { Write-Output "  $line" }
+}
+foreach ($row in @($results | Where-Object { $_.classified })) {
+    Write-Output "--- $($row.case) classified, not failed"
+    foreach ($line in $row.classified) { Write-Output "  $line" }
 }
 Write-Output "results: $(Join-Path $Scratch 'results.json')"
 if ($sourceAfter -ne $sourceHash) { throw "the frozen sample $sourceDb changed during the run: $sourceHash -> $sourceAfter" }
