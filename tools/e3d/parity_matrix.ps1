@@ -299,7 +299,8 @@ foreach ($caseDir in $caseDirs) {
             $setup = Join-Path $caseDir.FullName 'setup.json'
             if (Test-Path -LiteralPath $setup) {
                 $setupReport = Join-Path $dir 'setup.report.json'
-                Invoke-Apply $e3dWork $setup $setupReport @('--user', 'e3dio', '--comment', "parity setup $name")
+                # setup.json builds the shared starting database: --spatial skip still writes SPAMAP for confirmed nouns like BOX while allowing unconfirmed-flag fixtures like FIXING; compared ops.json stays on strict --spatial require.
+                Invoke-Apply $e3dWork $setup $setupReport @('--spatial', 'skip', '--user', 'e3dio', '--comment', "parity setup $name")
                 $minted = @(([IO.File]::ReadAllText($setupReport, $utf8) | ConvertFrom-Json).ops | ForEach-Object { $_.refno })
                 for ($i = 0; $i -lt $minted.Count; $i++) { $fill["SETUP$i"] = [string]$minted[$i] }
             }
