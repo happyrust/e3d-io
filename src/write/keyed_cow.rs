@@ -41,15 +41,17 @@
 //! fresh page numbers, leave every other subtree where it is, split an
 //! overflowing page at the median and grow a root above a split root.
 
+use super::btree_cow::{
+    rewrite_btree, split_fixed, BTreeTable, DecodedNode, PageBuf, PageIo, HEADER_DWORDS,
+    SENTINEL_WORD, TABLE_PAGE_TYPE,
+};
+use crate::index::keyed::{decode as decode_keyed_page, KeyedPageError, KeyedSlot};
 use crate::page::PageId;
 
 /// Words of a keyed-table key: target then referrer, or value then referrer
 /// then element index.
 pub const KEYED_KEY_DWORDS: usize = 4;
 
-const HEADER_DWORDS: usize = 7;
-const TABLE_PAGE_TYPE: u32 = 5;
-const SENTINEL_WORD: u32 = 0x8000_0001;
 const CHILD_DWORDS: usize = 2;
 const INTERNAL_STRIDE: usize = KEYED_KEY_DWORDS + CHILD_DWORDS;
 
@@ -138,118 +140,13 @@ pub enum KeyedCowError {
     TooDeep { name_hash: u32, limit: u32 },
 }
 
-/// One slot of a decoded page: the key (`None` on the sentinel), on a leaf
-/// its value, and on an internal page the child behind it.
-#[derive(Debug, Clone, Copy)]
-struct Slot<const V: usize> {
-    key: Option<KeyedKey>,
-    value: [u32; V],
-    child: Option<u32>,
-}
-
-/// A decoded page.
-struct Node<const V: usize> {
-    level: u32,
-    /// Header word 5, carried over verbatim (0 on every reference table and on
-    /// `TYPEX`, 1 on SPAMAP; a page made from nothing states the table's own).
-    flags: u32,
-    slots: Vec<Slot<V>>,
-}
-
 const fn leaf_stride<const V: usize>() -> usize {
     KEYED_KEY_DWORDS + V
 }
 
-fn decode_table_page<const V: usize>(name_hash: u32, page_no: u32, data: &[u8]) -> Result<Node<V>, KeyedCowError> {
-    let word = |index: usize| -> Option<u32> {
-        data.get(index * 4..index * 4 + 4)
-            .map(|bytes| u32::from_be_bytes(bytes.try_into().expect("four bytes")))
-    };
-    let header = |index: usize| {
-        word(index).ok_or_else(|| KeyedCowError::Unreadable {
-            name_hash,
-            page_no,
-            detail: format!("page is {} bytes, shorter than its header", data.len()),
-        })
-    };
-    let page_type = header(0)?;
-    if page_type != TABLE_PAGE_TYPE {
-        return Err(KeyedCowError::NotATablePage {
-            name_hash,
-            page_no,
-            found: page_type,
-        });
-    }
-    let found = header(1)?;
-    if found != name_hash {
-        return Err(KeyedCowError::WrongTable {
-            page_no,
-            found,
-            expected: name_hash,
-        });
-    }
-    let level = header(2)?;
-    let key_dwords = header(3)?;
-    let value_dwords = header(4)?;
-    if key_dwords != KEYED_KEY_DWORDS as u32 || (level == 0 && value_dwords != V as u32) {
-        return Err(KeyedCowError::NotAKeyedTable {
-            name_hash,
-            page_no,
-            key_dwords,
-            value_dwords,
-            expected_value_dwords: V as u32,
-        });
-    }
-    let flags = header(5)?;
-    let free_dwords = header(6)?;
-    let usable_dwords = data.len() / 4 - HEADER_DWORDS;
-    if free_dwords as usize > usable_dwords {
-        return Err(KeyedCowError::FreeSpaceOutOfRange {
-            name_hash,
-            page_no,
-            free_dwords,
-            usable_dwords: usable_dwords as u32,
-        });
-    }
-    let stride = if level == 0 { leaf_stride::<V>() } else { INTERNAL_STRIDE };
-    let used_dwords = usable_dwords - free_dwords as usize;
-    if !used_dwords.is_multiple_of(stride) {
-        return Err(KeyedCowError::NotEntryAligned {
-            name_hash,
-            page_no,
-            used_dwords,
-            stride,
-        });
-    }
-    let mut slots = Vec::with_capacity(used_dwords / stride);
-    for slot in 0..used_dwords / stride {
-        let at = HEADER_DWORDS + slot * stride;
-        let words: KeyedKey = [
-            word(at).unwrap_or(0),
-            word(at + 1).unwrap_or(0),
-            word(at + 2).unwrap_or(0),
-            word(at + 3).unwrap_or(0),
-        ];
-        let sentinel = words.iter().all(|&w| w == SENTINEL_WORD);
-        let child = (level != 0).then(|| word(at + KEYED_KEY_DWORDS).unwrap_or(0));
-        let mut value = [0u32; V];
-        if level == 0 {
-            for (index, slot) in value.iter_mut().enumerate() {
-                *slot = word(at + KEYED_KEY_DWORDS + index).unwrap_or(0);
-            }
-        }
-        slots.push(Slot {
-            key: (!sentinel).then_some(words),
-            value,
-            child,
-        });
-    }
-    Ok(Node { level, flags, slots })
-}
-
 /// The slot to descend through for `key`: the greatest separator at or below
 /// it; below every separator, the sentinel's (or the first) child.
-fn route_slot<const V: usize>(slots: &[Slot<V>], key: KeyedKey) -> Option<usize> {
+fn route_slot<const V: usize>(slots: &[KeyedSlot<V>], key: KeyedKey) -> Option<usize> {
     let mut best: Option<(usize, KeyedKey)> = None;
     let mut leftmost: Option<usize> = None;
     for (index, slot) in slots.iter().enumerate() {
@@ -272,11 +169,164 @@ fn route_slot<const V: usize>(slots: &[Slot<V>], key: KeyedKey) -> Option<usize>
     best.map(|(index, _)| index).or(leftmost)
 }
 
-struct Rewritten {
-    first_page: u32,
-    level: u32,
-    /// Further pieces a split made, each with the least key of its subtree.
-    extra: Vec<(KeyedKey, u32)>,
+struct KeyedTablePolicy<const V: usize> {
+    name_hash: u32,
+    page_words: usize,
+}
+
+impl<const V: usize> BTreeTable for KeyedTablePolicy<V> {
+    type Key = KeyedKey;
+    type Slot = KeyedSlot<V>;
+    type Edit = TableEdit<V>;
+    type Meta = u32;
+    type Error = KeyedCowError;
+
+    fn decode_page(
+        &self,
+        page_no: u32,
+        data: &[u8],
+    ) -> Result<DecodedNode<KeyedSlot<V>, u32>, KeyedCowError> {
+        let node = decode_keyed_page::<V>(data, self.name_hash).map_err(|error| match error {
+            KeyedPageError::PageNotDwordAligned { len } => KeyedCowError::Unreadable {
+                name_hash: self.name_hash,
+                page_no,
+                detail: format!("page length {len} is not a whole number of 4-byte words"),
+            },
+            KeyedPageError::PageTooSmall { len, .. } => KeyedCowError::Unreadable {
+                name_hash: self.name_hash,
+                page_no,
+                detail: format!("page is {len} bytes, shorter than its header"),
+            },
+            KeyedPageError::UnexpectedPageType { found } => KeyedCowError::NotATablePage {
+                name_hash: self.name_hash,
+                page_no,
+                found,
+            },
+            KeyedPageError::WrongTable { found } => KeyedCowError::WrongTable {
+                page_no,
+                found,
+                expected: self.name_hash,
+            },
+            KeyedPageError::WrongShape {
+                key_dwords,
+                value_dwords,
+                ..
+            } => KeyedCowError::NotAKeyedTable {
+                name_hash: self.name_hash,
+                page_no,
+                key_dwords,
+                value_dwords,
+                expected_value_dwords: V as u32,
+            },
+            KeyedPageError::FreeSpaceOutOfRange {
+                free_dwords,
+                usable_dwords,
+            } => KeyedCowError::FreeSpaceOutOfRange {
+                name_hash: self.name_hash,
+                page_no,
+                free_dwords,
+                usable_dwords,
+            },
+            KeyedPageError::FreeSpaceNotEntryAligned {
+                used_dwords,
+                stride_dwords,
+            } => KeyedCowError::NotEntryAligned {
+                name_hash: self.name_hash,
+                page_no,
+                used_dwords: used_dwords as usize,
+                stride: stride_dwords as usize,
+            },
+        })?;
+        Ok(DecodedNode {
+            level: node.level,
+            meta: node.flags,
+            slots: node.slots,
+        })
+    }
+
+    fn apply_leaf(
+        &self,
+        slots: Vec<KeyedSlot<V>>,
+        edits: &[TableEdit<V>],
+    ) -> Result<Vec<KeyedSlot<V>>, KeyedCowError> {
+        Ok(rewrite_leaf(slots, edits))
+    }
+
+    fn route(
+        &self,
+        _page_no: u32,
+        slots: &[KeyedSlot<V>],
+        edit: &TableEdit<V>,
+    ) -> Result<usize, KeyedCowError> {
+        route_slot(slots, edit.key).ok_or(KeyedCowError::ChildNotFound {
+            name_hash: self.name_hash,
+            key: edit.key,
+        })
+    }
+
+    fn child_page(&self, slot: &KeyedSlot<V>) -> Option<u32> {
+        slot.child
+    }
+
+    fn with_child_page(&self, slot: &KeyedSlot<V>, page_no: u32, _ext: u16) -> KeyedSlot<V> {
+        KeyedSlot {
+            key: slot.key,
+            value: [0; V],
+            child: Some(page_no),
+        }
+    }
+
+    fn make_child_slot(&self, key: Option<KeyedKey>, page_no: u32, _ext: u16) -> KeyedSlot<V> {
+        KeyedSlot {
+            key,
+            value: [0; V],
+            child: Some(page_no),
+        }
+    }
+
+    fn first_key(&self, chunk: &[KeyedSlot<V>]) -> Option<KeyedKey> {
+        chunk.first().and_then(|slot| slot.key)
+    }
+
+    fn split_slots(
+        &self,
+        level: u32,
+        slots: Vec<KeyedSlot<V>>,
+    ) -> Result<Vec<Vec<KeyedSlot<V>>>, KeyedCowError> {
+        let stride = if level == 0 {
+            leaf_stride::<V>()
+        } else {
+            INTERNAL_STRIDE
+        };
+        let max_slots = (self.page_words - HEADER_DWORDS) / stride;
+        Ok(split_fixed(slots, max_slots))
+    }
+
+    fn encode_page(
+        &self,
+        level: u32,
+        flags: u32,
+        slots: &[KeyedSlot<V>],
+        page_words: usize,
+        ext: u16,
+    ) -> Vec<u8> {
+        write_table_page(self.name_hash, level, flags, slots, page_words, ext)
+    }
+
+    fn err_unreadable(&self, page_no: u32, detail: String) -> KeyedCowError {
+        KeyedCowError::Unreadable {
+            name_hash: self.name_hash,
+            page_no,
+            detail,
+        }
+    }
+
+    fn err_too_deep(&self, limit: u32) -> KeyedCowError {
+        KeyedCowError::TooDeep {
+            name_hash: self.name_hash,
+            limit,
+        }
+    }
 }
 
 /// Rewrite the valueless table at `root` with `edits`, or build it when there
@@ -321,57 +371,25 @@ pub fn rewrite_table<const V: usize>(
     alloc: &mut dyn FnMut() -> u32,
     page_limit: u32,
 ) -> Result<KeyedRewrite, KeyedCowError> {
-    let ext = root.map_or(PageId::PRIMARY, |root| root.ext);
-    let mut cow = Cow {
+    let policy = KeyedTablePolicy::<V> {
         name_hash,
-        ext,
         page_words,
-        read_page,
-        alloc,
-        pages: Vec::new(),
-        depth: 0,
-        page_limit,
     };
-    let rewritten = match root {
-        Some(root) => cow.rewrite_node(root.page, edits)?,
-        None => {
-            // A table that does not exist yet: an empty leaf, then the edits.
-            let node = Node {
-                level: 0,
-                flags: new_page_flags,
-                slots: Vec::new(),
-            };
-            cow.rebuild(node, edits)?
-        }
-    };
-    // A split root grows a root above its pieces, and that root splits in
-    // turn while the pieces do not fit one internal page.
-    let Rewritten { mut first_page, mut level, mut extra } = rewritten;
-    while !extra.is_empty() {
-        let mut slots = vec![Slot {
-            key: None,
-            value: [0; V],
-            child: Some(first_page),
-        }];
-        slots.extend(extra.iter().map(|&(key, page)| Slot {
-            key: Some(key),
-            value: [0; V],
-            child: Some(page),
-        }));
-        level += 1;
-        let mut pieces = split_slots(slots, (page_words - HEADER_DWORDS) / INTERNAL_STRIDE).into_iter().map(|chunk| {
-            let page = (cow.alloc)();
-            let min_key = chunk.first().and_then(|slot| slot.key);
-            let bytes = write_table_page(name_hash, level, new_page_flags, &chunk, page_words, cow.ext);
-            cow.pages.push((page, bytes));
-            (min_key, page)
-        });
-        first_page = pieces.next().expect("a root always emits at least one page").1;
-        extra = pieces.map(|(min_key, page)| (min_key.unwrap_or([0; KEYED_KEY_DWORDS]), page)).collect();
-    }
+    let rewrite = rewrite_btree(
+        &policy,
+        root,
+        new_page_flags,
+        edits,
+        PageIo {
+            page_words,
+            read_page,
+            alloc,
+            page_limit,
+        },
+    )?;
     Ok(KeyedRewrite {
-        root: PageId::new(cow.ext, first_page),
-        pages: cow.pages,
+        root: rewrite.root,
+        pages: rewrite.pages,
     })
 }
 
@@ -385,8 +403,13 @@ pub fn build_table<const V: usize>(
     page_words: usize,
     entries: &[(KeyedKey, [u32; V])],
 ) -> Result<KeyedRewrite, KeyedCowError> {
-    let edits: Vec<TableEdit<V>> =
-        entries.iter().map(|&(key, value)| TableEdit { key, kind: TableEditKind::Insert(value) }).collect();
+    let edits: Vec<TableEdit<V>> = entries
+        .iter()
+        .map(|&(key, value)| TableEdit {
+            key,
+            kind: TableEditKind::Insert(value),
+        })
+        .collect();
     let mut next = 1;
     let mut alloc = || {
         let page = next;
@@ -394,119 +417,25 @@ pub fn build_table<const V: usize>(
         page
     };
     let mut read_page = |page_no: u32| Err(format!("a new table reads no page, asked for {page_no}"));
-    rewrite_table::<V>(None, name_hash, new_page_flags, page_words, &edits, &mut read_page, &mut alloc, u32::MAX)
-}
-
-struct Cow<'a> {
-    name_hash: u32,
-    ext: u16,
-    page_words: usize,
-    read_page: &'a mut dyn FnMut(u32) -> Result<Vec<u8>, String>,
-    alloc: &'a mut dyn FnMut() -> u32,
-    pages: Vec<(u32, Vec<u8>)>,
-    depth: u32,
-    page_limit: u32,
-}
-
-impl Cow<'_> {
-    fn rewrite_node<const V: usize>(&mut self, page_no: u32, edits: &[TableEdit<V>]) -> Result<Rewritten, KeyedCowError> {
-        self.depth += 1;
-        if self.depth > self.page_limit {
-            return Err(KeyedCowError::TooDeep {
-                name_hash: self.name_hash,
-                limit: self.page_limit,
-            });
-        }
-        let data = (self.read_page)(page_no).map_err(|detail| KeyedCowError::Unreadable {
-            name_hash: self.name_hash,
-            page_no,
-            detail,
-        })?;
-        let node = decode_table_page::<V>(self.name_hash, page_no, &data)?;
-        let rewritten = self.rebuild(node, edits)?;
-        self.depth -= 1;
-        Ok(rewritten)
-    }
-
-    /// Apply `edits` to a decoded node and emit it as one page, or several
-    /// when it overflows.
-    fn rebuild<const V: usize>(&mut self, node: Node<V>, edits: &[TableEdit<V>]) -> Result<Rewritten, KeyedCowError> {
-        let level = node.level;
-        let flags = node.flags;
-        let slots = if node.level == 0 {
-            rewrite_leaf(node.slots, edits)
-        } else {
-            self.rewrite_internal(node.slots, edits)?
-        };
-        let max_slots = (self.page_words - HEADER_DWORDS) / if level == 0 { leaf_stride::<V>() } else { INTERNAL_STRIDE };
-        let chunks = split_slots(slots, max_slots);
-        let mut pages = chunks.into_iter().map(|chunk| {
-            let page = (self.alloc)();
-            // The least key of the chunk: its first slot's key. Only the
-            // first chunk can open with the sentinel, and that chunk keeps
-            // its parent's separator, so `None` never reaches `extra`.
-            let min_key = chunk.first().and_then(|slot| slot.key);
-            let bytes = write_table_page(self.name_hash, level, flags, &chunk, self.page_words, self.ext);
-            self.pages.push((page, bytes));
-            (min_key, page)
-        });
-        let (_, first_page) = pages.next().expect("a node always emits at least one page");
-        let extra: Vec<(KeyedKey, u32)> = pages
-            .map(|(min_key, page)| (min_key.unwrap_or([0; KEYED_KEY_DWORDS]), page))
-            .collect();
-        Ok(Rewritten {
-            first_page,
-            level,
-            extra,
-        })
-    }
-
-    fn rewrite_internal<const V: usize>(
-        &mut self,
-        slots: Vec<Slot<V>>,
-        edits: &[TableEdit<V>],
-    ) -> Result<Vec<Slot<V>>, KeyedCowError> {
-        let mut by_slot: std::collections::BTreeMap<usize, Vec<TableEdit<V>>> = std::collections::BTreeMap::new();
-        for edit in edits {
-            let slot = route_slot(&slots, edit.key).ok_or(KeyedCowError::ChildNotFound {
-                name_hash: self.name_hash,
-                key: edit.key,
-            })?;
-            by_slot.entry(slot).or_default().push(*edit);
-        }
-        let mut rebuilt = Vec::with_capacity(slots.len());
-        for (index, slot) in slots.iter().enumerate() {
-            let (Some(child_edits), Some(child)) = (by_slot.get(&index), slot.child) else {
-                rebuilt.push(*slot);
-                continue;
-            };
-            let rewritten = self.rewrite_node(child, child_edits)?;
-            // The separator is unchanged — an insert never lowers a subtree's
-            // least key, and a delete leaves the separator where it was (a
-            // lookup for the gone key lands in the same leaf and finds
-            // nothing) — so only the page number moves.
-            rebuilt.push(Slot {
-                key: slot.key,
-                value: [0; V],
-                child: Some(rewritten.first_page),
-            });
-            for (key, page) in rewritten.extra {
-                rebuilt.push(Slot {
-                    key: Some(key),
-                    value: [0; V],
-                    child: Some(page),
-                });
-            }
-        }
-        Ok(rebuilt)
-    }
+    rewrite_table::<V>(
+        None,
+        name_hash,
+        new_page_flags,
+        page_words,
+        &edits,
+        &mut read_page,
+        &mut alloc,
+        u32::MAX,
+    )
 }
 
 /// Apply the edits to a leaf's entries, keeping them in unsigned word order
 /// of their keys.
-fn rewrite_leaf<const V: usize>(slots: Vec<Slot<V>>, edits: &[TableEdit<V>]) -> Vec<Slot<V>> {
-    let mut entries: Vec<(KeyedKey, [u32; V])> =
-        slots.into_iter().filter_map(|slot| slot.key.map(|key| (key, slot.value))).collect();
+fn rewrite_leaf<const V: usize>(slots: Vec<KeyedSlot<V>>, edits: &[TableEdit<V>]) -> Vec<KeyedSlot<V>> {
+    let mut entries: Vec<(KeyedKey, [u32; V])> = slots
+        .into_iter()
+        .filter_map(|slot| slot.key.map(|key| (key, slot.value)))
+        .collect();
     for edit in edits {
         match (edit.kind, entries.binary_search_by(|(key, _)| key.cmp(&edit.key))) {
             (TableEditKind::Insert(value), Err(at)) => entries.insert(at, (edit.key, value)),
@@ -519,32 +448,12 @@ fn rewrite_leaf<const V: usize>(slots: Vec<Slot<V>>, edits: &[TableEdit<V>]) -> 
     }
     entries
         .into_iter()
-        .map(|(key, value)| Slot {
+        .map(|(key, value)| KeyedSlot {
             key: Some(key),
             value,
             child: None,
         })
         .collect()
-}
-
-/// One chunk unless the slots overrun a page, then as few equal chunks as
-/// fit (the median split of §5 Q5).
-fn split_slots<const V: usize>(slots: Vec<Slot<V>>, max_slots: usize) -> Vec<Vec<Slot<V>>> {
-    if slots.len() <= max_slots {
-        return vec![slots];
-    }
-    let parts = slots.len().div_ceil(max_slots);
-    let base = slots.len() / parts;
-    let remainder = slots.len() % parts;
-    let mut chunks = Vec::with_capacity(parts);
-    let mut rest = slots.as_slice();
-    for part in 0..parts {
-        let take = base + usize::from(part < remainder);
-        let (chunk, tail) = rest.split_at(take);
-        chunks.push(chunk.to_vec());
-        rest = tail;
-    }
-    chunks
 }
 
 /// Serialise a table page: the seven-word header, then the slots, the rest
@@ -553,39 +462,42 @@ fn write_table_page<const V: usize>(
     name_hash: u32,
     level: u32,
     flags: u32,
-    slots: &[Slot<V>],
+    slots: &[KeyedSlot<V>],
     page_words: usize,
     ext: u16,
 ) -> Vec<u8> {
-    let stride = if level == 0 { leaf_stride::<V>() } else { INTERNAL_STRIDE };
-    let mut bytes = vec![0u8; page_words * 4];
-    let mut put = |word: usize, value: u32| {
-        bytes[word * 4..word * 4 + 4].copy_from_slice(&value.to_be_bytes());
+    let stride = if level == 0 {
+        leaf_stride::<V>()
+    } else {
+        INTERNAL_STRIDE
     };
-    put(0, TABLE_PAGE_TYPE);
-    put(1, name_hash);
-    put(2, level);
-    put(3, KEYED_KEY_DWORDS as u32);
-    put(4, V as u32);
-    put(5, flags);
-    put(6, (page_words - HEADER_DWORDS - slots.len() * stride) as u32);
+    let free = page_words - HEADER_DWORDS - slots.len() * stride;
+    let mut buf = PageBuf::new_table(
+        page_words,
+        name_hash,
+        level,
+        KEYED_KEY_DWORDS as u32,
+        V as u32,
+        flags,
+        free,
+    );
     let mut at = HEADER_DWORDS;
     for slot in slots {
         let key = slot.key.unwrap_or([SENTINEL_WORD; KEYED_KEY_DWORDS]);
         for (offset, word) in key.iter().enumerate() {
-            put(at + offset, *word);
+            buf.put_word(at + offset, *word);
         }
         if level == 0 {
             for (offset, word) in slot.value.iter().enumerate() {
-                put(at + KEYED_KEY_DWORDS + offset, *word);
+                buf.put_word(at + KEYED_KEY_DWORDS + offset, *word);
             }
         } else {
-            put(at + KEYED_KEY_DWORDS, slot.child.unwrap_or(0));
-            put(at + KEYED_KEY_DWORDS + 1, u32::from(ext));
+            buf.put_word(at + KEYED_KEY_DWORDS, slot.child.unwrap_or(0));
+            buf.put_word(at + KEYED_KEY_DWORDS + 1, u32::from(ext));
         }
         at += stride;
     }
-    bytes
+    buf.into_bytes()
 }
 
 #[cfg(test)]
@@ -617,7 +529,14 @@ mod tests {
         }
 
         fn leaf(&mut self, keys: &[KeyedKey]) -> u32 {
-            let slots: Vec<Slot<0>> = keys.iter().map(|k| Slot { key: Some(*k), value: [], child: None }).collect();
+            let slots: Vec<KeyedSlot<0>> = keys
+                .iter()
+                .map(|k| KeyedSlot {
+                    key: Some(*k),
+                    value: [],
+                    child: None,
+                })
+                .collect();
             let page = self.next;
             self.next += 1;
             self.pages
@@ -626,9 +545,9 @@ mod tests {
         }
 
         fn internal(&mut self, level: u32, children: &[(Option<KeyedKey>, u32)]) -> u32 {
-            let slots: Vec<Slot<0>> = children
+            let slots: Vec<KeyedSlot<0>> = children
                 .iter()
-                .map(|(key, child)| Slot {
+                .map(|(key, child)| KeyedSlot {
                     key: *key,
                     value: [],
                     child: Some(*child),
@@ -734,7 +653,7 @@ mod tests {
             store.read_back(result.root.page),
             vec![key(10, 1), key(10, 2), key(30, 1), key(40, 1), key(50, 1)]
         );
-        let new_root = decode_table_page::<0>(SPRE, result.root.page, &store.pages[&result.root.page]).unwrap();
+        let new_root = decode_keyed_page::<0>(&store.pages[&result.root.page], SPRE).unwrap();
         assert_eq!(new_root.slots[1].child, Some(right), "the right subtree had no edit and keeps its page");
         assert_ne!(new_root.slots[0].child, Some(left), "the left leaf was copied");
     }
@@ -775,7 +694,7 @@ mod tests {
         let leaf = store.leaf(&keys);
 
         let result = store.rewrite(Some(leaf), &[insert(key(5, 1))]);
-        let root = decode_table_page::<0>(SPRE, result.root.page, &store.pages[&result.root.page]).unwrap();
+        let root = decode_keyed_page::<0>(&store.pages[&result.root.page], SPRE).unwrap();
         assert_eq!(root.level, 1, "a new root above the two pieces");
         assert!(root.slots[0].key.is_none(), "the new root opens with the sentinel");
         let mut expected = keys.clone();
@@ -787,21 +706,29 @@ mod tests {
     #[test]
     fn flags_are_carried_over_from_the_page_that_was_copied() {
         let mut store = Store::new();
-        let slots: Vec<Slot<0>> = vec![Slot { key: Some(key(1, 1)), value: [], child: None }];
+        let slots: Vec<KeyedSlot<0>> = vec![KeyedSlot {
+            key: Some(key(1, 1)),
+            value: [],
+            child: None,
+        }];
         let page = store.next;
         store.next += 1;
         store
             .pages
             .insert(page, write_table_page(SPRE, 0, 1, &slots, PAGE_WORDS, PageId::PRIMARY));
         let result = store.rewrite(Some(page), &[insert(key(2, 2))]);
-        let copied = decode_table_page::<0>(SPRE, result.root.page, &store.pages[&result.root.page]).unwrap();
+        let copied = decode_keyed_page::<0>(&store.pages[&result.root.page], SPRE).unwrap();
         assert_eq!(copied.flags, 1);
     }
 
     #[test]
     fn a_page_of_another_table_is_refused() {
         let mut store = Store::new();
-        let slots: Vec<Slot<0>> = vec![Slot { key: Some(key(1, 1)), value: [], child: None }];
+        let slots: Vec<KeyedSlot<0>> = vec![KeyedSlot {
+            key: Some(key(1, 1)),
+            value: [],
+            child: None,
+        }];
         let page = store.next;
         store.next += 1;
         store

@@ -48,6 +48,7 @@ pub use alloc::{AllocationBasis, CounterUse, ExtentAllocationBasis};
 // or session, change values, commit), not the per-leaf edits. They are
 // `pub(crate)`; only their error types (reachable from [`WriteError`]) and the
 // user-facing `NamedEdit` are re-exported below.
+pub(crate) mod btree_cow;
 pub(crate) mod claim;
 pub(crate) mod claim_cow;
 pub mod dictionary;
