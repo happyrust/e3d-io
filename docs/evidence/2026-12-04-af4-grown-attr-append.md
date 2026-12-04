@@ -208,3 +208,53 @@ cargo build --example explicit_stream
 ```
 
 一次只能跑一个真机任务。第一次跑要复制整个工程（约 2.8 GB），之后每个场景约 11 到 13 s。
+
+## 追加：E3D 的退出会话和无效运行（11:07 起）
+
+用户决定页 1 字 5 在驱动里修，不豁免：每个真机会话都要干净退出，E3D 在比较之前写出 reason 15 的 `Saving Meta Data.` 会话。
+
+### 驱动改动
+
+* `tools/e3d/parity_matrix.ps1` 新参数 `-QuitGraceSeconds`（默认 120），设成 l3_suite 的 `E3D_MCP_DONE_GRACE_SECS`：`L3-DONE` 之后等 E3D 自己退出的时间从 5 s 变成 120 s。
+* `Get-ShutdownVerdict`：只有 l3_suite 既没杀掉也没超时 E3D，而且 SAVEWORK 会话之后有一个 reason 15 的会话，这次运行才有效。否则场景记为 `INVALID`，不比较，e3d-io 那一半也不跑，脚本退出码 2。`-RediffOnly` 保留之前的 `INVALID`。
+* `parity_matrix_selfcheck.ps1` 离线测这个判定（干净退出、重试后只看最后一次、被杀、超时、没有 reason 15 会话、没有驱动证据），共 99 条断言通过。
+
+### 真机：smoke 全部无效
+
+smoke，634.6 s：
+
+```text
+case             result  seconds   session     page0      base  elements    record     table     page1
+delete-leaf      INVALID    126.8         -         -         -         -         -         -         -
+desc             INVALID    126.7         -         -         -         -         -         -         -
+new-box          INVALID    126.8         -         -         -         -         -         -         -
+new-equi         INVALID    126.1         -         -         -         -         -         -         -
+rename           INVALID    126.3         -         -         -         -         -         -         -
+(each scope: differences/unexempted)
+--- delete-leaf INVALID: invalid run, not compared: E3D had not exited 120 s after L3-DONE and l3_suite killed it (tail markers reached: 0)
+--- desc INVALID: invalid run, not compared: E3D had not exited 120 s after L3-DONE and l3_suite killed it (tail markers reached: 0)
+--- new-box INVALID: invalid run, not compared: E3D had not exited 120 s after L3-DONE and l3_suite killed it (tail markers reached: 0)
+--- new-equi INVALID: invalid run, not compared: E3D had not exited 120 s after L3-DONE and l3_suite killed it (tail markers reached: 0)
+--- rename INVALID: invalid run, not compared: E3D had not exited 120 s after L3-DONE and l3_suite killed it (tail markers reached: 0)
+```
+
+每个 E3D 副本的最新会话都是 1215（reason 0），没有 reason 15 的会话：delete-leaf runum 15、desc 16、new-box 17、new-equi 18、rename 19。new-equi 又单跑两次诊断（11:26、11:29），都是 `INVALID`（125.7 s、129.4 s），最新会话 1215，runum 20、21。attrs 没有按新驱动重跑：smoke 已经说明每个场景都会无效。
+
+| 运行（本地时间）| 之前 | 之后 |
+|---|---|---|
+| smoke（11:07:30 → 11:18:05）| `B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56` | `B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56` |
+| new-equi 诊断 1（11:26:27 → 11:28:38）| `B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56` | `B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56` |
+| new-equi 诊断 2（11:29:51 → 11:32:04）| `B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56` | `B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56` |
+
+### 查到的
+
+* l3_suite 收尾用 `taskkill /PID <pid> /T /F`，是硬杀，E3D 没有机会走退出流程。`spamap_probe.ps1`、`s6b_probe.ps1` 用 `Stop-Process -Force`，也一样。
+* `QUIT` 本身不返回：120 s 内一个收尾标记都没写（`L3-AFTER-QUIT` 的日志都没出现）。观察进程（`D:/e3dio-af4/diag/observe-new-equi.txt`）：没有对话框，只有一个不可见的控制台窗口，控制台缓冲区是空的（光标 0,0）；49 个线程都在等待，其中 6 个在 `ExecutionDelay`（轮询睡眠），120 s 里 CPU 只涨了约 1 s。
+* des.exe 有一个子进程 `PDMSConsole.exe`（没有窗口）。只杀它，des.exe 40 s 后仍在 `QUIT` 里，也没写会话（`D:/e3dio-af4/diag/observe-close-new-equi.txt`）。
+* reason 15 会话只出现在今天 08:15 以前的运行：`D:/e3dio-parity-matrix`（02:31，会话 1216 比 1215 晚 5 s）和 `D:/e3dio-live-probes`（08:14:46，会话 1216 比 1215 晚 5 s）。这些运行同样是 `L3-DONE` 5 s 后被硬杀，会话的时间正好是杀的那一刻。10:10 以后的运行一次都没有。
+* 安装目录的 `_avevaconfiguration.xml` 最后一次写在 08:14:49，内容和其他各个安装的副本相同。像是 E3D 走完退出流程时顺手重写的，那之后再没走完过。`E3DNativeFixup.dll` 自 2026-08-09 未变；08:14 到 10:10 之间安装目录和 gen-model 里没有别的相关文件变动。
+
+### 结论和没解决的
+
+在这台机器上，现在没有已知的办法让 E3D 每次都干净退出。不是宽限不够，是 `QUIT` 不返回。08:14 以前那几次 reason 15 会话是硬杀时赶上的。新驱动不再把这种运行当作有效的来比较，所以真机矩阵现在每个场景都是 `INVALID`，直到找到让 `QUIT` 返回的办法。08:14 到 10:10 之间是什么变了，没有查出来。
+
