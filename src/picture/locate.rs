@@ -22,7 +22,6 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -408,15 +407,7 @@ impl PaddProject {
 
 /// True when the file's descriptor page says it is a PADD database.
 pub fn is_padd(path: &Path) -> bool {
-    let Ok(mut file) = fs::File::open(path) else {
-        return false;
-    };
-    let mut head = vec![0u8; 8192];
-    let Ok(n) = file.read(&mut head) else {
-        return false;
-    };
-    head.truncate(n);
-    DbDescriptor::parse(&head)
+    DbDescriptor::read_file(path)
         .ok()
         .and_then(|d| d.db_type_name())
         .is_some_and(|ty| ty == "PADD")
@@ -438,7 +429,9 @@ mod tests {
         let location = PictureLocation::new(Path::new(r"D:\proj\apspic"), owner, 10000, 11);
         assert_eq!(
             location.path,
-            PathBuf::from(r"D:\proj\apspic\30\M2013286677-4350-10000-11")
+            Path::new(r"D:\proj\apspic")
+                .join("30")
+                .join("M2013286677-4350-10000-11")
         );
         assert_eq!(location.subdir, "30");
     }

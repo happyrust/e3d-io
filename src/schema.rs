@@ -59,13 +59,14 @@
 //! them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use crate::error::E3dReaderError;
+use crate::meta::DbDescriptor;
+use crate::page::cache::PageCache;
 use crate::page::{PageHeader, PageId, PageType};
 use crate::record::explicit::ExplicitValue;
 use crate::refno::RefNo;
@@ -215,6 +216,9 @@ pub enum SchemaError {
     #[error("{pack} declares no template file for database type {db_type:?}")]
     NoSuchTemplate { pack: PathBuf, db_type: String },
 
+    #[error("load {path}: {detail}")]
+    LoadFailed { path: PathBuf, detail: String },
+
     #[error("open {path} to detect its E3D release: {source}")]
     DatabaseRead {
         path: PathBuf,
@@ -279,10 +283,12 @@ pub fn database_version_evidence(
         path: path.to_path_buf(),
         source,
     })?;
-    validate_database_family(path, &mut view)?;
-
     let session_page = Some(view.session().page.page);
     let db_type = view.descriptor().db_type_hash;
+    let main_root = view.session().claim;
+    let index_root = view.session().index_root;
+    validate_database_family(path, view.pages_mut(), main_root, index_root)?;
+
     if db_type != e3d_attlib::db1_hash("COMM") {
         return Ok(DatabaseVersionEvidence {
             version: None,
@@ -294,7 +300,11 @@ pub fn database_version_evidence(
         });
     }
 
-    let (upgrade_number, versions) = scan_version_fields(path)?;
+    let mut engine = ReadOnlyEngine::from_view(view).map_err(|source| SchemaError::DatabaseRead {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let (upgrade_number, versions) = scan_version_fields_in(&mut engine, path)?;
     let raw_text =
         (!versions.is_empty()).then(|| versions.into_iter().collect::<Vec<_>>().join(", "));
     Ok(DatabaseVersionEvidence {
@@ -318,6 +328,9 @@ pub fn database_version_evidence(
 /// Kept as a fail-loud compatibility entry point for callers of the earlier
 /// API. [`database_version_evidence`] returns diagnostics without assigning a
 /// release.
+#[deprecated(
+    note = "automatic release selection is unavailable; use open_version or database_version_evidence"
+)]
 pub fn detect_database_version(
     database: impl AsRef<Path>,
 ) -> Result<&'static E3dVersion, SchemaError> {
@@ -328,11 +341,14 @@ pub fn detect_database_version(
     })
 }
 
-fn validate_database_family(path: &Path, view: &mut DbView) -> Result<(), SchemaError> {
-    let main_root = view.session().claim;
-    let index_root = view.session().index_root;
-    let data_page_main = table_identity(view, path, main_root, "primary-element table")?;
-    let data_page_index = table_identity(view, path, index_root, "RefNo index")?;
+fn validate_database_family(
+    path: &Path,
+    pages: &mut PageCache,
+    main_root: PageId,
+    index_root: PageId,
+) -> Result<(), SchemaError> {
+    let data_page_main = table_identity(pages, path, main_root, "primary-element table")?;
+    let data_page_index = table_identity(pages, path, index_root, "RefNo index")?;
 
     if !KNOWN_VERSIONS.iter().any(|version| {
         version.data_page_main == data_page_main && version.data_page_index == data_page_index
@@ -461,6 +477,9 @@ pub fn project_database_paths(root: impl AsRef<Path>) -> Result<Vec<PathBuf>, Sc
 }
 
 /// Automatic project selection is intentionally unavailable.
+#[deprecated(
+    note = "automatic release selection is unavailable; use open_version or project_version_evidence"
+)]
 pub fn detect_project_version(
     project_root: impl AsRef<Path>,
 ) -> Result<&'static E3dVersion, SchemaError> {
@@ -472,11 +491,19 @@ pub fn detect_project_version(
     })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn scan_version_fields(path: &Path) -> Result<(Option<u32>, BTreeSet<String>), SchemaError> {
     let mut engine = ReadOnlyEngine::open(path).map_err(|source| SchemaError::DatabaseRead {
         path: path.to_path_buf(),
         source,
     })?;
+    scan_version_fields_in(&mut engine, path)
+}
+
+fn scan_version_fields_in(
+    engine: &mut ReadOnlyEngine,
+    path: &Path,
+) -> Result<(Option<u32>, BTreeSet<String>), SchemaError> {
     let world = e3d_attlib::db1_hash("WORL");
     let communication = e3d_attlib::db1_hash("COMM");
     let upgrade_number = e3d_attlib::db1_hash("UPGDNO");
@@ -579,13 +606,12 @@ pub fn bundled_schema_root() -> PathBuf {
 }
 
 fn table_identity(
-    view: &mut DbView,
+    pages: &mut PageCache,
     path: &Path,
     page: PageId,
     role: &'static str,
 ) -> Result<u32, SchemaError> {
-    let bytes = view
-        .pages_mut()
+    let bytes = pages
         .get(page)
         .map_err(|error| SchemaError::VersionProbe {
             path: path.to_path_buf(),
@@ -617,11 +643,7 @@ fn table_identity(
 /// extents. Rejecting them from the first 60 bytes avoids opening a session
 /// chain merely to discover that the file was never a primary database.
 fn primary_database_type(path: &Path) -> Option<u32> {
-    const DESCRIPTOR_PREFIX: usize = 0x3C;
-    let mut file = File::open(path).ok()?;
-    let mut prefix = [0u8; DESCRIPTOR_PREFIX];
-    file.read_exact(&mut prefix).ok()?;
-    let descriptor = crate::meta::DbDescriptor::parse(&prefix).ok()?;
+    let descriptor = DbDescriptor::read_file(path).ok()?;
     if descriptor.ext_no != 1 || descriptor.db_type_name().is_none() {
         return None;
     }
@@ -725,12 +747,16 @@ impl SchemaPack {
     ///
     /// This currently fails loudly because no durable database release field
     /// has been proven. Open a pack explicitly with [`Self::open_version`].
+    #[deprecated(
+        note = "automatic release selection is unavailable; use open_version or database_version_evidence"
+    )]
     pub fn detect_for_database(
         schema_root: impl AsRef<Path>,
         database: impl AsRef<Path>,
     ) -> Result<Self, SchemaError> {
         let database = database.as_ref();
         let context = database.parent().unwrap_or(database);
+        #[allow(deprecated)]
         let version = detect_project_version(context)?;
         Self::open_version(schema_root, version.id)
     }
@@ -738,10 +764,14 @@ impl SchemaPack {
     /// Compatibility entry point for project automatic selection.
     ///
     /// This currently fails loudly; use [`Self::open_version`].
+    #[deprecated(
+        note = "automatic release selection is unavailable; use open_version or project_version_evidence"
+    )]
     pub fn detect_for_project(
         schema_root: impl AsRef<Path>,
         project_root: impl AsRef<Path>,
     ) -> Result<Self, SchemaError> {
+        #[allow(deprecated)]
         let version = detect_project_version(project_root)?;
         Self::open_version(schema_root, version.id)
     }
@@ -775,6 +805,39 @@ impl SchemaPack {
     pub fn attlib(&self) -> Result<PathBuf, SchemaError> {
         let file = self.attlib.clone();
         self.binary(&file, &format!("attribute library {file}"))
+    }
+
+    /// Loads `attlib.dat` from the pack's resolved binary path.
+    pub fn load_attlib(&self) -> Result<e3d_attlib::AttlibData, SchemaError> {
+        let path = self.attlib()?;
+        e3d_attlib::AttlibData::parse_file(&path).map_err(|error| SchemaError::LoadFailed {
+            path,
+            detail: error.to_string(),
+        })
+    }
+
+    /// Loads the pack's `attlib.dat` presentation metadata using `attlib`.
+    pub fn load_attribute_metadata(
+        &self,
+        attlib: &e3d_attlib::AttlibData,
+    ) -> Result<crate::attlib_metadata::AttributeMetadataCatalog, SchemaError> {
+        let path = self.attlib()?;
+        crate::attlib_metadata::AttributeMetadataCatalog::parse_file(&path, attlib)
+            .map_err(|detail| SchemaError::LoadFailed { path, detail })
+    }
+
+    /// Loads the catalog `NounCatalog` when both `noun_layout` and
+    /// `noun_attr_fields` exist in this pack.
+    pub fn load_noun_catalog(&self) -> Result<Option<crate::noun_catalog::NounCatalog>, SchemaError> {
+        let (Some(layout), Some(fields)) = (self.noun_layout(), self.noun_attr_fields()) else {
+            return Ok(None);
+        };
+        crate::noun_catalog::NounCatalog::read(&layout, &fields)
+            .map(Some)
+            .map_err(|error| SchemaError::LoadFailed {
+                path: layout,
+                detail: error.to_string(),
+            })
     }
 
     /// One of the catalog exports, by the key the manifest files it under
@@ -987,6 +1050,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn session_comments_and_path_names_are_not_version_evidence() {
         let dir = tempfile::tempdir().unwrap();
         let without_marker = versioned_database(
@@ -1037,6 +1101,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn an_incompatible_database_tree_pair_is_not_assigned_a_release() {
         let dir = tempfile::tempdir().unwrap();
         let database = versioned_database(
@@ -1057,6 +1122,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn a_project_without_a_communication_database_is_unknown() {
         let dir = tempfile::tempdir().unwrap();
         versioned_database(
@@ -1093,6 +1159,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires the installed E3D 2.1 and 3.1 AvevaMarineSample projects"]
+    #[allow(deprecated)]
     fn live_comm_versions_are_diagnostic_and_never_select_a_schema() {
         let old = Path::new(r"D:\AVEVA\Projects\E3D2.1\AvevaMarineSample\ams000");
         let new = Path::new(crate::sample_roots::AMS000_DIR);

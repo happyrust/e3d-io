@@ -155,6 +155,31 @@ pub fn snapshot() -> ReadStats {
     }
 }
 
+/// Captures a baseline [`ReadStats`] snapshot and computes deltas without
+/// resetting the process-global counters.
+#[derive(Debug, Clone, Copy)]
+pub struct ScopedReadStats {
+    start: ReadStats,
+}
+
+impl ScopedReadStats {
+    /// Captures the current global counters as the interval baseline.
+    pub fn start() -> Self {
+        Self { start: snapshot() }
+    }
+
+    /// Returns the delta accumulated since [`Self::start`] without consuming
+    /// the scope.
+    pub fn elapsed(&self) -> ReadStats {
+        snapshot().delta_from(self.start)
+    }
+
+    /// Consumes the scope and returns the delta accumulated since [`Self::start`].
+    pub fn finish(self) -> ReadStats {
+        self.elapsed()
+    }
+}
+
 /// 清零。基准跑之间用；生产路径不调。
 pub fn reset() {
     for counter in [
@@ -474,5 +499,19 @@ mod tests {
                 .parse_hits,
             0
         );
+    }
+
+    #[test]
+    fn scoped_read_stats_tracks_deltas_without_resetting() {
+        let baseline = ScopedReadStats::start();
+        note_parse_hit();
+        note_database_open();
+        let mid = baseline.elapsed();
+        assert!(mid.parse_hits >= 1);
+        assert!(mid.database_opens >= 1);
+        note_attr_lookup();
+        let end = baseline.finish();
+        assert!(end.parse_hits >= mid.parse_hits);
+        assert!(end.attr_lookups >= 1);
     }
 }

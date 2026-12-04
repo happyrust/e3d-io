@@ -49,6 +49,7 @@ pub use alloc::{AllocationBasis, CounterUse, ExtentAllocationBasis};
 // or session, change values, commit), not the per-leaf edits. They are
 // `pub(crate)`; only their error types (reachable from [`WriteError`]) and the
 // user-facing `NamedEdit` are re-exported below.
+pub(crate) mod btree_cow;
 pub(crate) mod claim;
 pub(crate) mod claim_cow;
 pub mod dictionary;
@@ -649,9 +650,9 @@ fn plan_side_tables(
 
     // Claim edits: climb each touched element to its primary. `is_primary`
     // reads the noun's template word 4; the ancestor lookup reads the newest
-    // session for an owner the batch does not carry. A read error there ends a
-    // climb rather than failing the write — the claim tree is advisory, and a
-    // genuinely unreadable file fails the record and index work instead.
+    // session for an owner the batch does not carry. If an ancestor read fails,
+    // `climb_error` records the first error and `plan_side_tables` returns it
+    // after the climb rather than dropping an unreadable database failure.
     let mut climb_error: Option<WriteError> = None;
     let claims = {
         let is_primary = |noun: u32| -> bool {
@@ -702,256 +703,264 @@ fn put_word(bytes: &mut [u8], word: usize, value: u32) {
     bytes[word * 4..word * 4 + 4].copy_from_slice(&value.to_be_bytes());
 }
 
-/// Place one record's bytes onto the bump-packed data pages, splitting its
-/// member and explicit blocks across pages when they do not fit
-/// (`docs/plans/2026-09-20-dabacon-write-plan.md` §2 阶段 2b; the reader's
-/// `record::block` continuation, `record::read_record`).
-///
-/// The record's pending hunks ([`RecordDraft::pending_hunks`]) go down first,
-/// each a kind-3 chain of the same segment shape under a seven-word header,
-/// and their directory entries in the explicit stream are pointed at them.
-/// The eleven-word header and the implicit region then go down contiguously —
-/// the index leaf points at the header, and the reader reads the implicit
-/// region off the one page, so it cannot span (a record whose implicit region
-/// alone overruns a page is [`WriteError::RecordTooLong`]). Each tail block is
-/// then laid down as one or more segments: a segment fills to the page boundary
-/// and, when payload is left, states in its header where the rest continues,
-/// exactly the `(page, packed)` link `record::gather` follows. The header's two
-/// slots are back-patched to where each block's first segment landed, so the
-/// record reads back whole however many pages it took.
-#[allow(clippy::too_many_arguments)]
-fn place_record(
-    draft: &RecordDraft,
-    kind: EditKind,
+/// Bump-packs placed element records and their tail/hunk chains onto data pages.
+struct DataPagePacker<'a> {
     page_words: usize,
     ext: u16,
-    current: &mut Option<(u32, Vec<u8>, usize)>,
-    appended: &mut Vec<(u32, Vec<u8>)>,
-    next: &mut u32,
-    edits: &mut Vec<LeafEdit>,
-) -> Result<(), WriteError> {
-    let implicit = draft.implicit();
-    let header_words = implicit.len();
-    // The header and implicit region are one contiguous run and cannot span.
-    if header_words > page_words - 1 {
-        return Err(WriteError::RecordTooLong {
-            words: header_words,
-            page_words,
-        });
-    }
-
-    let member_payload: Vec<u32> = draft
-        .members()
-        .iter()
-        .flat_map(|member| [member.word0, member.word1])
-        .collect();
-
-    // The open bump page, or a fresh one.
-    let mut working = current
-        .take()
-        .unwrap_or_else(|| new_data_page(next, page_words));
-    let mut done: Vec<(u32, Vec<u8>)> = Vec::new();
-
-    // Hunks first. `4SCEA` writes an out-of-record value into the current
-    // output page the moment it is set (`sub_5AEC110`, a3 == 3), before the
-    // record itself is laid down at save, so a hunk precedes its record. Each
-    // is a kind-3 chain whose seven-word header names the element, the
-    // attribute and the hunk type; its directory entry in the explicit stream
-    // then gets the address of its first segment (`crate::record::hunk`).
-    let mut hunk_addresses: Vec<(u32, u32, u32)> = Vec::with_capacity(draft.pending_hunks().len());
-    for pending in draft.pending_hunks() {
-        let address = place_block(
-            u32::from(hunk::HUNK_KIND),
-            &[pending.hash, u32::from(pending.hunk_type)],
-            hunk::HUNK_MIN_WORDS - hunk::HUNK_HEADER_WORDS,
-            &pending.payload,
-            draft.refno,
-            page_words,
-            ext,
-            &mut working,
-            &mut done,
-            next,
-        );
-        hunk_addresses.push((pending.hash, address.0, address.1));
-    }
-    let explicit_payload: Vec<u32> = draft.explicit_stream_words_with_hunks(&hunk_addresses);
-
-    // A block whose count saturates the format word is read by core.dll along
-    // its chain, minus the zero words at the end of its last segment; refuse
-    // the one shape that reading would truncate rather than write it.
-    for (block, payload) in [("member", &member_payload), ("explicit", &explicit_payload)] {
-        if payload.len() >= record::FORMAT_COUNT_MAX && payload.last() == Some(&0) {
-            return Err(WriteError::SaturatedBlockEndsInZero {
-                refno: draft.refno,
-                block,
-                words: payload.len(),
-            });
-        }
-    }
-
-    // The header page: the working page when the header and implicit region
-    // still fit, else set it aside and start fresh.
-    if working.2 + header_words > page_words {
-        let full = std::mem::replace(&mut working, new_data_page(next, page_words));
-        done.push((full.0, full.1));
-    }
-    let header_page = working.0;
-    let header_off = working.2;
-
-    // Header (slots 6..9 back-patched once the blocks land) then the implicit
-    // region past the header verbatim.
-    let member_words = draft.members().len() * 2;
-    let explicit_words = explicit_payload.len();
-    let format = record::wide_format_word(member_words, explicit_words);
-    for (index, word) in implicit.iter().enumerate() {
-        put_word(&mut working.1, header_off + index, *word);
-    }
-    put_word(&mut working.1, header_off, header_words as u32);
-    put_word(&mut working.1, header_off + 1, draft.refno.word0);
-    put_word(&mut working.1, header_off + 2, draft.refno.word1);
-    put_word(&mut working.1, header_off + 3, draft.noun_hash);
-    put_word(&mut working.1, header_off + 4, draft.owner.word0);
-    put_word(&mut working.1, header_off + 5, draft.owner.word1);
-    for slot in 6..10 {
-        put_word(&mut working.1, header_off + slot, 0);
-    }
-    put_word(&mut working.1, header_off + 10, format);
-    working.2 += header_words;
-
-    edits.push(LeafEdit {
-        refno: draft.refno,
-        page_no: header_page,
-        packed: record::pack_offset(header_off as u32, ext),
-        kind,
-    });
-
-    // The two tail blocks, members then explicit — the order `encode` uses.
-    let member_addr = place_block(
-        2,
-        &[],
-        1,
-        &member_payload,
-        draft.refno,
-        page_words,
-        ext,
-        &mut working,
-        &mut done,
-        next,
-    );
-    let explicit_addr = place_block(
-        1,
-        &[],
-        1,
-        &explicit_payload,
-        draft.refno,
-        page_words,
-        ext,
-        &mut working,
-        &mut done,
-        next,
-    );
-
-    // Back-patch the header slots into whichever page still holds the header.
-    let header_buf = if working.0 == header_page {
-        &mut working.1
-    } else {
-        &mut done
-            .iter_mut()
-            .find(|(page_no, _)| *page_no == header_page)
-            .expect("the header page is either the working page or one already set aside")
-            .1
-    };
-    put_word(header_buf, header_off + 6, explicit_addr.0);
-    put_word(header_buf, header_off + 7, explicit_addr.1);
-    put_word(header_buf, header_off + 8, member_addr.0);
-    put_word(header_buf, header_off + 9, member_addr.1);
-
-    for page in done {
-        appended.push(page);
-    }
-    *current = Some(working);
-    Ok(())
+    current: &'a mut Option<(u32, Vec<u8>, usize)>,
+    appended: &'a mut Vec<(u32, Vec<u8>)>,
+    next: &'a mut u32,
 }
 
-/// Lay one block's payload down as segments, returning `(page_no, packed)` of
-/// its first segment — the address the record header's slot (or a hunk's
-/// directory entry) names, or `(0, 0)` for an empty block. A segment that
-/// cannot hold the rest of the payload states the `(page, packed)` where it
-/// continues; the continuation opens a fresh page at word 1.
-///
-/// The header is the five tail-block words — `[kind|words][owner.0][owner.1]
-/// [cont.0][cont.1]` — followed by `header_extra`: nothing for a member or
-/// explicit block, `[hash][hunk type]` for a hunk (kind 3). `min_payload` is
-/// the fewest payload words a segment may open with; a page with less room
-/// than header plus that is set aside first (`sub_5AE9DF0`'s minimum: two
-/// words for a hunk, `a6 = 9`).
-#[allow(clippy::too_many_arguments)]
-fn place_block(
-    kind_word: u32,
-    header_extra: &[u32],
-    min_payload: usize,
-    payload: &[u32],
-    owner: RefNo,
+/// Active page working state for laying down one record and its chained blocks.
+struct BlockCursor<'a> {
     page_words: usize,
     ext: u16,
-    working: &mut (u32, Vec<u8>, usize),
-    done: &mut Vec<(u32, Vec<u8>)>,
-    next: &mut u32,
-) -> (u32, u32) {
-    if payload.is_empty() {
-        return (0, 0);
-    }
-    let header_words = BLOCK_HEADER_WORDS + header_extra.len();
-    let mut remaining = payload;
-    let mut first_addr = None;
-    loop {
-        // A segment needs its header and at least `min_payload` words; a page
-        // with less left is flushed and the segment starts on a fresh one.
-        if page_words - working.2 < header_words + min_payload {
-            let full = std::mem::replace(working, new_data_page(next, page_words));
-            done.push((full.0, full.1));
+    working: (u32, Vec<u8>, usize),
+    done: Vec<(u32, Vec<u8>)>,
+    next: &'a mut u32,
+}
+
+impl DataPagePacker<'_> {
+    /// Place one record's bytes onto the bump-packed data pages, splitting its
+    /// member and explicit blocks across pages when they do not fit
+    /// (`docs/plans/2026-09-20-dabacon-write-plan.md` §2 阶段 2b; the reader's
+    /// `record::block` continuation, `record::read_record`).
+    ///
+    /// The record's pending hunks ([`RecordDraft::pending_hunks`]) go down first,
+    /// each a kind-3 chain of the same segment shape under a seven-word header,
+    /// and their directory entries in the explicit stream are pointed at them.
+    /// The eleven-word header and the implicit region then go down contiguously —
+    /// the index leaf points at the header, and the reader reads the implicit
+    /// region off the one page, so it cannot span (a record whose implicit region
+    /// alone overruns a page is [`WriteError::RecordTooLong`]). Each tail block is
+    /// then laid down as one or more segments: a segment fills to the page boundary
+    /// and, when payload is left, states in its header where the rest continues,
+    /// exactly the `(page, packed)` link `record::gather` follows. The header's two
+    /// slots are back-patched to where each block's first segment landed, so the
+    /// record reads back whole however many pages it took.
+    fn place_record(
+        &mut self,
+        draft: &RecordDraft,
+        kind: EditKind,
+        edits: &mut Vec<LeafEdit>,
+    ) -> Result<(), WriteError> {
+        let page_words = self.page_words;
+        let ext = self.ext;
+        let implicit = draft.implicit();
+        let header_words = implicit.len();
+        // The header and implicit region are one contiguous run and cannot span.
+        if header_words > page_words - 1 {
+            return Err(WriteError::RecordTooLong {
+                words: header_words,
+                page_words,
+            });
         }
-        let seg_off = working.2;
-        if first_addr.is_none() {
-            first_addr = Some((working.0, record::pack_offset(seg_off as u32, ext)));
-        }
-        let capacity = page_words - working.2 - header_words;
-        let take = remaining.len().min(capacity);
-        let continues = take < remaining.len();
-        // The continuation page is drawn now so the segment header can name it.
-        let cont = if continues {
-            let cont_page = *next;
-            (cont_page, record::pack_offset(1, ext))
-        } else {
-            (0, 0)
+
+        let member_payload: Vec<u32> = draft
+            .members()
+            .iter()
+            .flat_map(|member| [member.word0, member.word1])
+            .collect();
+
+        // The open bump page, or a fresh one.
+        let working = self
+            .current
+            .take()
+            .unwrap_or_else(|| new_data_page(self.next, page_words));
+        let mut cursor = BlockCursor {
+            page_words,
+            ext,
+            working,
+            done: Vec::new(),
+            next: self.next,
         };
-        put_word(
-            &mut working.1,
-            seg_off,
-            (kind_word << 16) | (header_words + take) as u32,
-        );
-        put_word(&mut working.1, seg_off + 1, owner.word0);
-        put_word(&mut working.1, seg_off + 2, owner.word1);
-        put_word(&mut working.1, seg_off + 3, cont.0);
-        put_word(&mut working.1, seg_off + 4, cont.1);
-        for (index, word) in header_extra.iter().enumerate() {
-            put_word(&mut working.1, seg_off + BLOCK_HEADER_WORDS + index, *word);
+
+        // Hunks first. `4SCEA` writes an out-of-record value into the current
+        // output page the moment it is set (`sub_5AEC110`, a3 == 3), before the
+        // record itself is laid down at save, so a hunk precedes its record. Each
+        // is a kind-3 chain whose seven-word header names the element, the
+        // attribute and the hunk type; its directory entry in the explicit stream
+        // then gets the address of its first segment (`crate::record::hunk`).
+        let mut hunk_addresses: Vec<(u32, u32, u32)> =
+            Vec::with_capacity(draft.pending_hunks().len());
+        for pending in draft.pending_hunks() {
+            let address = cursor.place_block(
+                u32::from(hunk::HUNK_KIND),
+                &[pending.hash, u32::from(pending.hunk_type)],
+                hunk::HUNK_MIN_WORDS - hunk::HUNK_HEADER_WORDS,
+                &pending.payload,
+                draft.refno,
+            );
+            hunk_addresses.push((pending.hash, address.0, address.1));
         }
-        for (index, word) in remaining[..take].iter().enumerate() {
-            put_word(&mut working.1, seg_off + header_words + index, *word);
+        let explicit_payload: Vec<u32> = draft.explicit_stream_words_with_hunks(&hunk_addresses);
+
+        // A block whose count saturates the format word is read by core.dll along
+        // its chain, minus the zero words at the end of its last segment; refuse
+        // the one shape that reading would truncate rather than write it.
+        for (block, payload) in [("member", &member_payload), ("explicit", &explicit_payload)] {
+            if payload.len() >= record::FORMAT_COUNT_MAX && payload.last() == Some(&0) {
+                return Err(WriteError::SaturatedBlockEndsInZero {
+                    refno: draft.refno,
+                    block,
+                    words: payload.len(),
+                });
+            }
         }
-        working.2 += header_words + take;
-        if !continues {
-            return first_addr.expect("a non-empty block set its first address");
+
+        // The header page: the working page when the header and implicit region
+        // still fit, else set it aside and start fresh.
+        if cursor.working.2 + header_words > page_words {
+            let full = std::mem::replace(
+                &mut cursor.working,
+                new_data_page(cursor.next, page_words),
+            );
+            cursor.done.push((full.0, full.1));
         }
-        // Move to the continuation page — the one the segment just named.
-        let full = std::mem::replace(working, new_data_page(next, page_words));
-        done.push((full.0, full.1));
-        debug_assert_eq!(
-            working.0, cont.0,
-            "the continuation page is the one just drawn"
-        );
-        remaining = &remaining[take..];
+        let header_page = cursor.working.0;
+        let header_off = cursor.working.2;
+
+        // Header (slots 6..9 back-patched once the blocks land) then the implicit
+        // region past the header verbatim.
+        let member_words = draft.members().len() * 2;
+        let explicit_words = explicit_payload.len();
+        let format = record::wide_format_word(member_words, explicit_words);
+        for (index, word) in implicit.iter().enumerate() {
+            put_word(&mut cursor.working.1, header_off + index, *word);
+        }
+        put_word(&mut cursor.working.1, header_off, header_words as u32);
+        put_word(&mut cursor.working.1, header_off + 1, draft.refno.word0);
+        put_word(&mut cursor.working.1, header_off + 2, draft.refno.word1);
+        put_word(&mut cursor.working.1, header_off + 3, draft.noun_hash);
+        put_word(&mut cursor.working.1, header_off + 4, draft.owner.word0);
+        put_word(&mut cursor.working.1, header_off + 5, draft.owner.word1);
+        for slot in 6..10 {
+            put_word(&mut cursor.working.1, header_off + slot, 0);
+        }
+        put_word(&mut cursor.working.1, header_off + 10, format);
+        cursor.working.2 += header_words;
+
+        edits.push(LeafEdit {
+            refno: draft.refno,
+            page_no: header_page,
+            packed: record::pack_offset(header_off as u32, ext),
+            kind,
+        });
+
+        // The two tail blocks, members then explicit — the order `encode` uses.
+        let member_addr = cursor.place_block(2, &[], 1, &member_payload, draft.refno);
+        let explicit_addr = cursor.place_block(1, &[], 1, &explicit_payload, draft.refno);
+
+        // Back-patch the header slots into whichever page still holds the header.
+        let header_buf = if cursor.working.0 == header_page {
+            &mut cursor.working.1
+        } else {
+            &mut cursor
+                .done
+                .iter_mut()
+                .find(|(page_no, _)| *page_no == header_page)
+                .expect("the header page is either the working page or one already set aside")
+                .1
+        };
+        put_word(header_buf, header_off + 6, explicit_addr.0);
+        put_word(header_buf, header_off + 7, explicit_addr.1);
+        put_word(header_buf, header_off + 8, member_addr.0);
+        put_word(header_buf, header_off + 9, member_addr.1);
+
+        for page in cursor.done {
+            self.appended.push(page);
+        }
+        *self.current = Some(cursor.working);
+        Ok(())
+    }
+}
+
+impl BlockCursor<'_> {
+    /// Lay one block's payload down as segments, returning `(page_no, packed)` of
+    /// its first segment — the address the record header's slot (or a hunk's
+    /// directory entry) names, or `(0, 0)` for an empty block. A segment that
+    /// cannot hold the rest of the payload states the `(page, packed)` where it
+    /// continues; the continuation opens a fresh page at word 1.
+    ///
+    /// The header is the five tail-block words — `[kind|words][owner.0][owner.1]
+    /// [cont.0][cont.1]` — followed by `header_extra`: nothing for a member or
+    /// explicit block, `[hash][hunk type]` for a hunk (kind 3). `min_payload` is
+    /// the fewest payload words a segment may open with; a page with less room
+    /// than header plus that is set aside first (`sub_5AE9DF0`'s minimum: two
+    /// words for a hunk, `a6 = 9`).
+    fn place_block(
+        &mut self,
+        kind_word: u32,
+        header_extra: &[u32],
+        min_payload: usize,
+        payload: &[u32],
+        owner: RefNo,
+    ) -> (u32, u32) {
+        if payload.is_empty() {
+            return (0, 0);
+        }
+        let header_words = BLOCK_HEADER_WORDS + header_extra.len();
+        let mut remaining = payload;
+        let mut first_addr = None;
+        loop {
+            // A segment needs its header and at least `min_payload` words; a page
+            // with less left is flushed and the segment starts on a fresh one.
+            if self.page_words - self.working.2 < header_words + min_payload {
+                let full = std::mem::replace(
+                    &mut self.working,
+                    new_data_page(self.next, self.page_words),
+                );
+                self.done.push((full.0, full.1));
+            }
+            let seg_off = self.working.2;
+            if first_addr.is_none() {
+                first_addr = Some((
+                    self.working.0,
+                    record::pack_offset(seg_off as u32, self.ext),
+                ));
+            }
+            let capacity = self.page_words - self.working.2 - header_words;
+            let take = remaining.len().min(capacity);
+            let continues = take < remaining.len();
+            // The continuation page is drawn now so the segment header can name it.
+            let cont = if continues {
+                let cont_page = *self.next;
+                (cont_page, record::pack_offset(1, self.ext))
+            } else {
+                (0, 0)
+            };
+            put_word(
+                &mut self.working.1,
+                seg_off,
+                (kind_word << 16) | (header_words + take) as u32,
+            );
+            put_word(&mut self.working.1, seg_off + 1, owner.word0);
+            put_word(&mut self.working.1, seg_off + 2, owner.word1);
+            put_word(&mut self.working.1, seg_off + 3, cont.0);
+            put_word(&mut self.working.1, seg_off + 4, cont.1);
+            for (index, word) in header_extra.iter().enumerate() {
+                put_word(&mut self.working.1, seg_off + BLOCK_HEADER_WORDS + index, *word);
+            }
+            for (index, word) in remaining[..take].iter().enumerate() {
+                put_word(&mut self.working.1, seg_off + header_words + index, *word);
+            }
+            self.working.2 += header_words + take;
+            if !continues {
+                return first_addr.expect("a non-empty block set its first address");
+            }
+            // Move to the continuation page — the one the segment just named.
+            let full = std::mem::replace(
+                &mut self.working,
+                new_data_page(self.next, self.page_words),
+            );
+            self.done.push((full.0, full.1));
+            debug_assert_eq!(
+                self.working.0, cont.0,
+                "the continuation page is the one just drawn"
+            );
+            remaining = &remaining[take..];
+        }
     }
 }
 
@@ -1021,34 +1030,29 @@ pub(crate) fn stage_session_locked(
     let mut edits: Vec<LeafEdit> = Vec::new();
     {
         let mut current: Option<(u32, Vec<u8>, usize)> = None;
-        for element in elements {
-            match element {
-                ElementWrite::Insert(draft) => place_record(
-                    draft,
-                    EditKind::Insert,
-                    page_words,
-                    ext,
-                    &mut current,
-                    &mut appended,
-                    &mut next,
-                    &mut edits,
-                )?,
-                ElementWrite::Update(draft) => place_record(
-                    draft,
-                    EditKind::Update,
-                    page_words,
-                    ext,
-                    &mut current,
-                    &mut appended,
-                    &mut next,
-                    &mut edits,
-                )?,
-                ElementWrite::Delete(refno) => edits.push(LeafEdit {
-                    refno: *refno,
-                    page_no: 0,
-                    packed: 0,
-                    kind: EditKind::Delete,
-                }),
+        {
+            let mut packer = DataPagePacker {
+                page_words,
+                ext,
+                current: &mut current,
+                appended: &mut appended,
+                next: &mut next,
+            };
+            for element in elements {
+                match element {
+                    ElementWrite::Insert(draft) => {
+                        packer.place_record(draft, EditKind::Insert, &mut edits)?
+                    }
+                    ElementWrite::Update(draft) => {
+                        packer.place_record(draft, EditKind::Update, &mut edits)?
+                    }
+                    ElementWrite::Delete(refno) => edits.push(LeafEdit {
+                        refno: *refno,
+                        page_no: 0,
+                        packed: 0,
+                        kind: EditKind::Delete,
+                    }),
+                }
             }
         }
         if let Some((page_no, bytes, _)) = current.take() {

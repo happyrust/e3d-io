@@ -41,10 +41,10 @@
 use std::cell::{Cell, RefCell};
 
 use crate::db_element::{DbElement, DbElementError};
+use crate::design_host::DesignHost;
 use crate::record::catalogue_eval::{AttribRef, AttributeNumber, ParamArray, ParamEnv};
 use crate::record::descriptor::DescriptorValue;
 use crate::refno::RefNo;
-use crate::spatial::branch::design_host::DesignHost;
 
 /// 属性求值的递归深度上限。
 ///
@@ -1734,20 +1734,9 @@ impl ParamEnv for DesignHostParamEnv<'_> {
     }
 }
 
-/// A direction angle whose whole program is `ATTRIB RPRO <key>` (optionally
-/// wrapped in the parentheses `render` adds). Anything with arithmetic stays
-/// on the ordinary full evaluator.
+/// A direction angle whose whole program is `ATTRIB RPRO <key>`.
 fn sole_design_property(program: &[i32]) -> Option<String> {
-    let text = crate::record::catalogue_pml::render(program)?;
-    let mut text = text.trim().to_string();
-    if text.starts_with('(') && text.ends_with(')') {
-        text = text[1..text.len() - 1].trim().to_string();
-    }
-    let rest = text.strip_prefix("ATTRIB RPRO ")?.trim();
-    if rest.is_empty() || rest.contains(' ') || rest.contains('[') {
-        return None;
-    }
-    Some(rest.to_string())
+    crate::record::catalogue_pml::sole_design_property(program)
 }
 
 /// 目录键指到的定义在这个宿主上是 unset。按名字再找同名定义，取第一条能读成数的。

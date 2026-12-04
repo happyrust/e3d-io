@@ -22,9 +22,9 @@
 
 use e3d_attlib::db1_hash;
 
-use super::rules::soft_imap;
+use super::rules::{double_precision, every_pose_from_the_element_up, ori_by_gtori1, soft_imap};
 use super::{SpatialState, UndecodableAttr, Walk, WorldAabb};
-use crate::core_rules::{candidate, RuleId, RuleSet};
+use crate::core_rules::{candidate, Arithmetic, Compose, OriForm, RuleId, RuleSet, Slot};
 use crate::record::descriptor::DescriptorValue;
 use crate::refno::RefNo;
 
@@ -123,23 +123,81 @@ impl<'r> ChainComposer<'r> {
     }
 }
 
+type OwnerChainEntry = (RefNo, u32, Option<[f64; 3]>, Option<DescriptorValue>);
+
+fn read_owner_chain(
+    state: &dyn SpatialState,
+    refno: RefNo,
+) -> Result<Option<Vec<OwnerChainEntry>>, UndecodableAttr> {
+    let world = db1_hash("WORL");
+    let mut read = Vec::new();
+    let mut at = refno;
+    loop {
+        let Some(noun) = state.noun(at) else { return Ok(None) };
+        if noun == world {
+            return Ok(Some(read));
+        }
+        if read.len() == MAX_DEPTH {
+            return Ok(None);
+        }
+        read.push((at, noun, position(state, at)?, orientation(state, at)?));
+        let Some(owner) = state.owner(at) else { return Ok(None) };
+        at = owner;
+    }
+}
+
+/// Composes an element's world frame directly using the confirmed ORI, chain
+/// composition, and precision rules without walking the `RuleSet` table.
+pub(crate) fn compose_world_frame(
+    state: &dyn SpatialState,
+    refno: RefNo,
+) -> Result<FrameOutcome, UndecodableAttr> {
+    let Some(read) = read_owner_chain(state, refno)? else {
+        return Ok(FrameOutcome::NoWorld);
+    };
+    let mut chain = Vec::with_capacity(read.len());
+    for (refno, noun, pos_mm, ori) in read {
+        let rotation = match ori {
+            Some(ori) => {
+                let Some(rotation) = ori_by_gtori1(&ori) else {
+                    return Ok(FrameOutcome::NeedsUnconfirmed(vec![RuleId::AabbOriForm]));
+                };
+                Some(rotation.map(|row| row.map(double_precision)))
+            }
+            None => None,
+        };
+        chain.push(Link {
+            refno,
+            noun,
+            pos_mm: pos_mm.map(|pos| pos.map(double_precision)),
+            rotation,
+        });
+    }
+    Ok(match every_pose_from_the_element_up(&chain) {
+        Some(frame) => FrameOutcome::Frame(WorldFrame {
+            rotation: frame.rotation.map(|row| row.map(double_precision)),
+            origin_mm: frame.origin_mm.map(double_precision),
+        }),
+        None => FrameOutcome::NeedsUnconfirmed(vec![RuleId::AabbCompose]),
+    })
+}
+
 impl FrameComposer for ChainComposer<'_> {
     fn world_frame(&self, state: &dyn SpatialState, refno: RefNo) -> Result<FrameOutcome, UndecodableAttr> {
-        let world = db1_hash("WORL");
-        let mut read = Vec::new();
-        let mut at = refno;
-        loop {
-            let Some(noun) = state.noun(at) else { return Ok(FrameOutcome::NoWorld) };
-            if noun == world {
-                break;
-            }
-            if read.len() == MAX_DEPTH {
-                return Ok(FrameOutcome::NoWorld);
-            }
-            read.push((at, noun, position(state, at)?, orientation(state, at)?));
-            let Some(owner) = state.owner(at) else { return Ok(FrameOutcome::NoWorld) };
-            at = owner;
+        if matches!(
+            (&self.rules.ori_form, &self.rules.compose, &self.rules.arithmetic),
+            (
+                Slot::Confirmed(OriForm::Gtori1),
+                Slot::Confirmed(Compose::FromTheElementUp),
+                Slot::Confirmed(Arithmetic::Double),
+            )
+        ) {
+            return compose_world_frame(state, refno);
         }
+
+        let Some(read) = read_owner_chain(state, refno)? else {
+            return Ok(FrameOutcome::NoWorld);
+        };
 
         let rules = self.rules;
         let mut walk = Walk::default();

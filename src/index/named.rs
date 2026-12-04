@@ -281,6 +281,31 @@ impl From<NamedTableError> for E3dReaderError {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct NamedSlot {
+    /// `None` on the sentinel, whose first key word is [`SENTINEL_WORD`].
+    pub key: Option<NamedKey>,
+    /// The two value words: a RefNo on a leaf, `(pgno, extno)` above.
+    pub value: [u32; 2],
+}
+
+pub(crate) struct NamedPage {
+    pub level: u32,
+    pub slots: Vec<NamedSlot>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NamedPageError {
+    PageTooSmall { len: usize, needed: usize },
+    PageNotDwordAligned { len: usize },
+    UnexpectedPageType { found: u32 },
+    WrongTable { found: u32 },
+    NotANamedTable { key_dwords: u32, value_dwords: u32 },
+    FreeSpaceOutOfRange { free_dwords: u32, usable_dwords: u32 },
+    EntryOverrunsPage { at: usize, key_len: u32, used: usize },
+    TrailingWords { at: usize, used: usize },
+}
+
 /// One slot of a decoded page.
 #[derive(Debug, Clone)]
 struct Slot {
@@ -347,17 +372,12 @@ impl Node {
     }
 }
 
-/// Decode one page. **The only page-to-node step for named tables.**
-fn decode(page: PageId, data: &[u8], name_hash: u32) -> Result<Node, NamedTableError> {
+pub(crate) fn decode_page(data: &[u8], name_hash: u32) -> Result<NamedPage, NamedPageError> {
     if !data.len().is_multiple_of(DWORD) {
-        return Err(NamedTableError::PageNotDwordAligned {
-            page,
-            len: data.len(),
-        });
+        return Err(NamedPageError::PageNotDwordAligned { len: data.len() });
     }
     if data.len() < HEADER_DWORDS * DWORD {
-        return Err(NamedTableError::PageTooSmall {
-            page,
+        return Err(NamedPageError::PageTooSmall {
             len: data.len(),
             needed: HEADER_DWORDS * DWORD,
         });
@@ -372,27 +392,17 @@ fn decode(page: PageId, data: &[u8], name_hash: u32) -> Result<Node, NamedTableE
 
     let page_type = word(0);
     if page_type != TABLE_PAGE_TYPE {
-        return Err(NamedTableError::UnexpectedPageType {
-            page,
-            found: page_type,
-            expected: TABLE_PAGE_TYPE,
-        });
+        return Err(NamedPageError::UnexpectedPageType { found: page_type });
     }
     let found = word(1);
     if found != name_hash {
-        return Err(NamedTableError::WrongTable {
-            page,
-            found,
-            expected: name_hash,
-        });
+        return Err(NamedPageError::WrongTable { found });
     }
     let level = word(2);
     let key_dwords = word(3);
     let value_dwords = word(4);
     if key_dwords != VARIABLE_KEY_DWORDS || value_dwords != NAMED_VALUE_DWORDS {
-        return Err(NamedTableError::NotANamedTable {
-            page,
-            name_hash,
+        return Err(NamedPageError::NotANamedTable {
             key_dwords,
             value_dwords,
         });
@@ -400,8 +410,7 @@ fn decode(page: PageId, data: &[u8], name_hash: u32) -> Result<Node, NamedTableE
     let free_dwords = word(6);
     let usable_dwords = data.len() / DWORD - HEADER_DWORDS;
     if free_dwords as usize > usable_dwords {
-        return Err(NamedTableError::FreeSpaceOutOfRange {
-            page,
+        return Err(NamedPageError::FreeSpaceOutOfRange {
             free_dwords,
             usable_dwords: usable_dwords as u32,
         });
@@ -410,14 +419,12 @@ fn decode(page: PageId, data: &[u8], name_hash: u32) -> Result<Node, NamedTableE
     let end = HEADER_DWORDS + used;
 
     let mut slots = Vec::new();
-    let mut previous: Option<NamedKey> = None;
     let mut at = HEADER_DWORDS;
     while at < end {
         let key_len = word(at);
         let key_len_words = key_len as usize;
         if key_len == 0 || at + 1 + key_len_words + NAMED_VALUE_DWORDS as usize > end {
-            return Err(NamedTableError::EntryOverrunsPage {
-                page,
+            return Err(NamedPageError::EntryOverrunsPage {
                 at,
                 key_len,
                 used,
@@ -429,7 +436,68 @@ fn decode(page: PageId, data: &[u8], name_hash: u32) -> Result<Node, NamedTableE
         // are whatever key it overwrote (a name never starts with 0x80).
         let sentinel = words[0] == SENTINEL_WORD;
         let key = (!sentinel).then_some(NamedKey(words));
-        if let (Some(previous), Some(key)) = (&previous, &key) {
+        slots.push(NamedSlot { key, value });
+        at += 1 + key_len_words + NAMED_VALUE_DWORDS as usize;
+    }
+    if at != end {
+        return Err(NamedPageError::TrailingWords { at, used });
+    }
+    Ok(NamedPage { level, slots })
+}
+
+/// Decode one page. **The only page-to-node step for named tables.**
+fn decode(page: PageId, data: &[u8], name_hash: u32) -> Result<Node, NamedTableError> {
+    let raw = decode_page(data, name_hash).map_err(|error| match error {
+        NamedPageError::PageNotDwordAligned { len } => {
+            NamedTableError::PageNotDwordAligned { page, len }
+        }
+        NamedPageError::PageTooSmall { len, needed } => {
+            NamedTableError::PageTooSmall { page, len, needed }
+        }
+        NamedPageError::UnexpectedPageType { found } => NamedTableError::UnexpectedPageType {
+            page,
+            found,
+            expected: TABLE_PAGE_TYPE,
+        },
+        NamedPageError::WrongTable { found } => NamedTableError::WrongTable {
+            page,
+            found,
+            expected: name_hash,
+        },
+        NamedPageError::NotANamedTable {
+            key_dwords,
+            value_dwords,
+        } => NamedTableError::NotANamedTable {
+            page,
+            name_hash,
+            key_dwords,
+            value_dwords,
+        },
+        NamedPageError::FreeSpaceOutOfRange {
+            free_dwords,
+            usable_dwords,
+        } => NamedTableError::FreeSpaceOutOfRange {
+            page,
+            free_dwords,
+            usable_dwords,
+        },
+        NamedPageError::EntryOverrunsPage { at, key_len, used } => {
+            NamedTableError::EntryOverrunsPage {
+                page,
+                at,
+                key_len,
+                used,
+            }
+        }
+        NamedPageError::TrailingWords { at, used } => {
+            NamedTableError::TrailingWords { page, at, used }
+        }
+    })?;
+
+    let mut slots = Vec::with_capacity(raw.slots.len());
+    let mut previous: Option<NamedKey> = None;
+    for slot in raw.slots {
+        if let (Some(previous), Some(key)) = (&previous, &slot.key) {
             if compare_keys(key.words(), previous.words()) == Ordering::Less {
                 return Err(NamedTableError::KeyOutOfOrder {
                     page,
@@ -438,16 +506,18 @@ fn decode(page: PageId, data: &[u8], name_hash: u32) -> Result<Node, NamedTableE
                 });
             }
         }
-        if key.is_some() {
-            previous = key.clone();
+        if slot.key.is_some() {
+            previous = slot.key.clone();
         }
-        slots.push(Slot { key, value });
-        at += 1 + key_len_words + NAMED_VALUE_DWORDS as usize;
+        slots.push(Slot {
+            key: slot.key,
+            value: slot.value,
+        });
     }
-    if at != end {
-        return Err(NamedTableError::TrailingWords { page, at, used });
-    }
-    Ok(Node { level, slots })
+    Ok(Node {
+        level: raw.level,
+        slots,
+    })
 }
 
 /// One named table of one session-pinned view.

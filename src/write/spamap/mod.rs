@@ -71,15 +71,8 @@ impl SpatialStage {
             recompute_set,
             branch_recompute,
         )?;
-        let text = crate::ReadOnlyEngine::open_at(path, latest)?.text_format();
-        let patches = if matches!(
-            crate::core_rules::RuleSet::confirmed().record_item,
-            crate::core_rules::Slot::Confirmed(crate::core_rules::RecordItem::Key0ByK)
-        ) {
-            plan.record_items.as_slice()
-        } else {
-            &[]
-        };
+        let text = previous.text_format();
+        let patches = plan.record_items.as_slice();
         let mut positions: HashMap<_, _> = elements.iter().enumerate().rev().filter_map(|(i, e)| match e {
             super::ElementWrite::Insert(d) | super::ElementWrite::Update(d) => Some((d.refno, i)),
             super::ElementWrite::Delete(_) => None,
@@ -128,24 +121,7 @@ impl SpatialStage {
             let Some(attr) = template.attrs.iter().find(|a| a.hash == hash) else {
                 continue;
             };
-            let mut slots = if attr.wide.location.word_offset() != 0 {
-                let at = attr.wide.location.word_offset() as usize;
-                let count = draft.implicit().get(at).copied().unwrap_or(0);
-                if count <= attr.wide.storage_words.saturating_sub(1) {
-                    draft
-                        .implicit()
-                        .get(at + 1..at + 1 + count as usize)
-                        .unwrap_or_default()
-                        .to_vec()
-                } else {
-                    Vec::new()
-                }
-            } else {
-                draft
-                    .explicit_words(hash)
-                    .map(|(_, words)| words)
-                    .unwrap_or_default()
-            };
+            let mut slots = draft.read_word_array(attr);
             slots.resize(slots.len().max(patch.k as usize + 1), 0x8000_0001);
             slots[patch.k as usize] = patch.key0;
             super::attr::set_attribute(

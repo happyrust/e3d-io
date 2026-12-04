@@ -28,50 +28,16 @@
 
 use std::cell::RefCell;
 
+use crate::attr_formula;
 use crate::db_element::{DbElement, DbElementError};
-use crate::record::catalogue_eval::{AttributeNumber, ExpressionForm, ParamEnv};
+pub use crate::design_host::DesignHost;
+use crate::record::catalogue_eval::{AttributeNumber, ParamEnv};
+use crate::record::catalogue_pml;
 use crate::record::descriptor::DescriptorValue;
 use crate::record::template::TemplateProvider;
-use crate::record::{catalogue_expr, catalogue_pml};
 use crate::refno::RefNo;
 use crate::spatial::SpatialState;
-use crate::uda_catalog::{UdaCatalog, UdaDefaultResolution};
-
-/// The design-side element, as the catalogue evaluator asks about it.
-///
-/// One method per call site in `src/db_param_env.rs`; `owner`, `reference` and
-/// `host_for` are the three that let the environment walk to another element.
-#[doc(hidden)]
-pub trait DesignHost<'d> {
-    fn refno(&self) -> RefNo;
-    /// `element_type`: the noun name, or `None` when the record cannot say.
-    fn noun_name(&self) -> Option<String>;
-    fn attribute(&self, name: &str) -> Result<Option<DescriptorValue>, DbElementError>;
-    /// `get_number`: a stored number, or the number the stored expression
-    /// works out to under `env`.
-    fn number(&self, name: &str, env: &dyn ParamEnv) -> Result<AttributeNumber, DbElementError>;
-    fn attribute_names(&self) -> Result<Vec<String>, DbElementError>;
-    /// `IsAttributeValid`'s key test: does this noun's template declare `name`.
-    fn has_attribute(&self, name: &str) -> Result<bool, DbElementError>;
-    fn uda_by_key(&self, key: u32) -> Result<Option<DescriptorValue>, DbElementError>;
-    /// `get_element`: the refno a reference attribute holds, `None` for Nulref.
-    fn reference(&self, name: &str) -> Result<Option<RefNo>, DbElementError>;
-    fn owner(&self) -> Result<Option<RefNo>, DbElementError>;
-    /// The element's members, in file order.
-    fn members(&self) -> Result<Vec<RefNo>, DbElementError>;
-    /// The same host moved to another element. `None` when the element is not
-    /// in the database this host reads.
-    fn host_for(&self, refno: RefNo) -> Option<Box<dyn DesignHost<'d> + 'd>>;
-    /// `exists`: whether `refno` is an element of the session this host reads.
-    ///
-    /// `Ok(false)` is a reference left dangling. `Err` is a database this host
-    /// does not read, which says nothing about the element: a caller that
-    /// reads the two alike reports a database that was not opened as an
-    /// element that was deleted.
-    fn element_exists(&self, refno: RefNo) -> Result<bool, DbElementError>;
-    /// The UDA dictionary this host resolves keys through, when it has one.
-    fn uda_catalog(&self) -> Option<&UdaCatalog>;
-}
+use crate::uda_catalog::UdaCatalog;
 
 impl<'d> DesignHost<'d> for DbElement {
     fn refno(&self) -> RefNo {
@@ -134,11 +100,43 @@ impl<'d> DesignHost<'d> for DbElement {
 /// name list comes from the same `*vir.dat` the session was read with, and a
 /// stored expression is evaluated out of the explicit stream's negated-hash
 /// entry, which is where `DbElement::get_number` finds it too.
+pub(crate) trait TemplateAccess {
+    fn attr_hashes(
+        &self,
+        noun: u32,
+    ) -> Result<Option<Vec<u32>>, crate::record::template::TemplateLoadError>;
+}
+
+impl TemplateAccess for RefCell<TemplateProvider> {
+    fn attr_hashes(
+        &self,
+        noun: u32,
+    ) -> Result<Option<Vec<u32>>, crate::record::template::TemplateLoadError> {
+        Ok(self
+            .borrow_mut()
+            .template_for(noun)?
+            .map(|template| template.attrs.iter().map(|attr| attr.hash).collect()))
+    }
+}
+
+impl TemplateAccess for RefCell<&mut TemplateProvider> {
+    fn attr_hashes(
+        &self,
+        noun: u32,
+    ) -> Result<Option<Vec<u32>>, crate::record::template::TemplateLoadError> {
+        Ok(self
+            .borrow_mut()
+            .template_for(noun)?
+            .map(|template| template.attrs.iter().map(|attr| attr.hash).collect()))
+    }
+}
+
 #[doc(hidden)]
 pub struct StateDesignHost<'s> {
     state: &'s dyn SpatialState,
     refno: RefNo,
     templates: Option<&'s RefCell<TemplateProvider>>,
+    shared_templates: Option<&'s dyn TemplateAccess>,
     uda: Option<&'s UdaCatalog>,
     catalogue: Option<&'s super::catalogue::CatalogueSource>,
 }
@@ -158,9 +156,18 @@ impl<'s> StateDesignHost<'s> {
             state,
             refno,
             templates,
+            shared_templates: None,
             uda,
             catalogue: None,
         }
+    }
+
+    pub(crate) fn with_shared_templates(
+        mut self,
+        templates: Option<&'s dyn TemplateAccess>,
+    ) -> Self {
+        self.shared_templates = templates;
+        self
     }
 
     /// Hand cross-database hops (`ISPE`, `LSTU`, `SPRE`, …) to `catalogue`
@@ -179,10 +186,12 @@ impl<'s> StateDesignHost<'s> {
                 refno: self.refno,
                 detail: "no such element in this state".into(),
             })?;
-        if let Some(templates) = self.templates {
-            let mut provider = templates.borrow_mut();
-            let template = provider
-                .template_for(noun)
+        let template_access = self
+            .shared_templates
+            .or_else(|| self.templates.map(|provider| provider as &dyn TemplateAccess));
+        if let Some(templates) = template_access {
+            let hashes = templates
+                .attr_hashes(noun)
                 .map_err(|error| DbElementError::Parse {
                     refno: self.refno,
                     detail: format!("load the noun template: {error}"),
@@ -191,11 +200,7 @@ impl<'s> StateDesignHost<'s> {
                     refno: self.refno,
                     detail: format!("no template for noun 0x{noun:08X}"),
                 })?;
-            return Ok(template
-                .attrs
-                .iter()
-                .map(|attr| attribute_name(attr.hash))
-                .collect());
+            return Ok(hashes.into_iter().map(attribute_name).collect());
         }
         if let Some(catalogue) = self.catalogue {
             return catalogue
@@ -244,7 +249,7 @@ impl<'d, 's: 'd> DesignHost<'d> for StateDesignHost<'s> {
         // comes back as the rendered text, so `ATTRIB DDES`-style readers see
         // the same shape whichever design side they were given.
         if let Some(words) = self.expression_words(hash) {
-            if let Some(text) = catalogue_pml::render(&words) {
+            if let Some(text) = catalogue_pml::render_with_dictionary(&words, self.uda) {
                 return Ok(Some(DescriptorValue::Text(text)));
             }
         }
@@ -255,68 +260,18 @@ impl<'d, 's: 'd> DesignHost<'d> for StateDesignHost<'s> {
 
     fn number(&self, name: &str, env: &dyn ParamEnv) -> Result<AttributeNumber, DbElementError> {
         let hash = self.hash_of(name);
-        // The explicit body outranks the slot, exactly as `DbElement::get_number`
-        // orders it.
-        if let Some(words) = self.expression_words(hash) {
-            if catalogue_pml::is_program(&words) {
-                return Ok(match catalogue_pml::evaluate_words(&words, env) {
-                    Some(value) => AttributeNumber::Evaluated {
-                        value,
-                        form: ExpressionForm::Pml,
-                    },
-                    None => AttributeNumber::Unresolved {
-                        form: ExpressionForm::Pml,
-                        // The text `DbElement::get_number` puts here, which is
-                        // what `Unevaluable` reports: a UDA key prints by name
-                        // when the Dictionary knows it.
-                        text: catalogue_pml::render_with_dictionary(&words, self.uda),
-                    },
-                });
-            }
-            let tuple: Vec<u32> = words.iter().map(|word| *word as u32).collect();
-            if catalogue_expr::decode(&tuple).is_some() {
-                return Ok(match catalogue_expr::evaluate_words(&tuple, env) {
-                    Some(value) => AttributeNumber::Evaluated {
-                        value,
-                        form: ExpressionForm::Tuple,
-                    },
-                    None => AttributeNumber::Unresolved {
-                        form: ExpressionForm::Tuple,
-                        text: catalogue_expr::render(&tuple),
-                    },
-                });
-            }
-        }
+        let explicit_words = self.expression_words(hash);
         let value = self
             .state
             .attr(self.refno, hash)
             .map_err(|_| self.undecodable(name, hash))?;
-        Ok(match value {
-            None | Some(DescriptorValue::Unset) => AttributeNumber::Unset,
-            Some(DescriptorValue::Real(real)) => AttributeNumber::Stored(real),
-            Some(DescriptorValue::Int(int)) => AttributeNumber::Stored(f64::from(int)),
-            // An empty word group is this slot's zero, not a miss: the same
-            // reading `DbElement::get_number` gives it.
-            Some(DescriptorValue::RawWords(words)) if words.is_empty() => {
-                AttributeNumber::Stored(0.0)
-            }
-            Some(DescriptorValue::RawWords(words)) => {
-                match catalogue_expr::evaluate_words(&words, env) {
-                    Some(value) => AttributeNumber::Evaluated {
-                        value,
-                        form: ExpressionForm::Tuple,
-                    },
-                    None => match catalogue_expr::render(&words) {
-                        Some(text) => AttributeNumber::Unresolved {
-                            form: ExpressionForm::Tuple,
-                            text: Some(text),
-                        },
-                        None => AttributeNumber::NotNumeric,
-                    },
-                }
-            }
-            Some(_) => AttributeNumber::NotNumeric,
-        })
+        Ok(attr_formula::evaluate_numeric_attribute(
+            explicit_words.as_deref(),
+            value.as_ref(),
+            env,
+            self.uda,
+            catalogue_pml::evaluate_words,
+        ))
     }
 
     fn attribute_names(&self) -> Result<Vec<String>, DbElementError> {
@@ -331,44 +286,19 @@ impl<'d, 's: 'd> DesignHost<'d> for StateDesignHost<'s> {
     }
 
     fn uda_by_key(&self, key: u32) -> Result<Option<DescriptorValue>, DbElementError> {
-        let uda_error = |detail: String| DbElementError::Uda {
+        attr_formula::resolve_uda_value(
+            self.uda,
+            self.state.noun(self.refno),
+            key,
+            "this state has no UDA dictionary",
+            || self.noun_name().unwrap_or_else(|| "?".to_string()),
+            |attr_key| self.state.explicit_value(self.refno, attr_key),
+        )
+        .map_err(|(noun, detail)| DbElementError::Uda {
             refno: self.refno,
-            noun: self.noun_name().unwrap_or_else(|| "?".to_string()),
+            noun,
             key,
             detail,
-        };
-        let Some(catalog) = self.uda else {
-            return Err(uda_error("this state has no UDA dictionary".into()));
-        };
-        let Some(definition) = catalog.by_key(key) else {
-            return Err(uda_error("the dictionary does not declare this key".into()));
-        };
-        let Some(noun) = self.state.noun(self.refno) else {
-            return Err(uda_error("no such element in this state".into()));
-        };
-        if !definition.applies_to(noun) {
-            return Err(uda_error(format!(
-                "the definition :{} is not valid for {}",
-                definition.name,
-                noun_name(noun)
-            )));
-        }
-        // The value sits in the explicit stream under the current key, and
-        // under the old key on elements written before the dictionary moved
-        // it. Neither is a row any noun template declares, so `state.attr`
-        // answers `None` for both: read the stream the way
-        // `DbElement::uda_by_key` reads `parsed.explicit_attributes`.
-        for key in [definition.key, definition.old_key.unwrap_or(definition.key)] {
-            match self.state.explicit_value(self.refno, key) {
-                Some(DescriptorValue::Unset) | None => continue,
-                Some(value) => return Ok(Some(value)),
-            }
-        }
-        // Nothing persisted: the type-checked Dictionary default answers, which
-        // is what `UdaDefinition::value_for` gives `DbElement::uda_by_key`.
-        Ok(match definition.resolve_default() {
-            UdaDefaultResolution::Value(value) => Some(value),
-            UdaDefaultResolution::Unset | UdaDefaultResolution::Invalid { .. } => None,
         })
     }
 
@@ -399,6 +329,7 @@ impl<'d, 's: 'd> DesignHost<'d> for StateDesignHost<'s> {
                 state: self.state,
                 refno,
                 templates: self.templates,
+                shared_templates: self.shared_templates,
                 uda: self.uda,
                 catalogue: self.catalogue,
             }));
@@ -447,6 +378,7 @@ pub(crate) fn attribute_name(hash: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::record::catalogue_eval::ExpressionForm;
     use crate::spatial::UndecodableAttr;
     use crate::uda_catalog::UdaDefinition;
     use std::collections::HashMap;
@@ -797,5 +729,22 @@ mod tests {
                 text: Some(format!("( :0x{HXYSIZE_KEY:08X}[2 ] )")),
             }
         );
+    }
+
+    #[test]
+    fn explicit_unset_uda_stops_without_falling_back_to_default() {
+        let mut definition = hxysize_definition();
+        definition.default_text = Some("0.5".into());
+        definition.default_type = Some("REAL".into());
+        let catalog = UdaCatalog::from_definitions(vec![definition]);
+        let state = One {
+            noun: hash("FTUB"),
+            owner: None,
+            members: Vec::new(),
+            attrs: HashMap::new(),
+            uda: HashMap::from([(HXYSIZE_KEY, DescriptorValue::Unset)]),
+        };
+        let host = StateDesignHost::new(&state, RefNo::new(1, 10), None, Some(&catalog));
+        assert_eq!(host.uda_by_key(HXYSIZE_KEY).expect("the key is known"), None);
     }
 }

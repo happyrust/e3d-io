@@ -17,14 +17,13 @@
 //! 逐文件 stat，一个 480 库的 MDB 在共享盘根上启动静默了几十分钟；掉线的 SMB 上单次 `read_dir` 也能挂住。
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use super::declaration::{DeclaredDb, MdbDeclaration};
+use super::declaration::{DeclaredDb, MdbDeclaration, TemplateSource};
 use super::locate::{locate_code, RootScan, DEFAULT_ROOT_SCAN_TIMEOUT};
-use crate::db_element::{template_file_for, DbFilePin, DbFileResolver};
+use crate::db_element::{template_file_for, DbElementError, DbFilePin, DbFileResolver, DbSet};
 use crate::meta::DbDescriptor;
 use crate::schema::SchemaPack;
 
@@ -280,8 +279,13 @@ impl MdbBinding {
     /// 拿去开库的 resolver。模板按每个文件头自报的库类型选：schema 包登记了的用它登记的，没登记的在包的
     /// 二进制目录里按 E3D 的命名法找（[`template_file_for`]）。类型读不出或找不到模板的库不进表，原因在第二项。
     pub fn resolver(&self, schema: &SchemaPack) -> (MdbResolver, Vec<String>) {
+        self.resolver_with(schema)
+    }
+
+    /// 以任意 [`TemplateSource`] 构造开库用的 resolver，按每个文件头自报的库类型挑选模板。
+    pub fn resolver_with(&self, templates: &dyn TemplateSource) -> (MdbResolver, Vec<String>) {
         let mut problems = Vec::new();
-        let binaries = schema
+        let binaries = templates
             .attlib()
             .ok()
             .and_then(|attlib| attlib.parent().map(Path::to_path_buf));
@@ -308,7 +312,7 @@ impl MdbBinding {
                 ));
                 continue;
             };
-            let template = schema.template(&db_type).ok().or_else(|| {
+            let template = templates.template(&db_type).ok().or_else(|| {
                 binaries
                     .as_deref()
                     .and_then(|dir| template_file_for(dir, &db_type).ok())
@@ -334,6 +338,17 @@ impl MdbBinding {
         (resolver, problems)
     }
 
+    /// 用给定 schema 包的 `attlib.dat` 与模板直接打开此 MDB 对应的 [`DbSet`]，并返回 resolver 未纳入的库诊断。
+    pub fn open_db_set(&self, schema: &SchemaPack) -> Result<(Arc<DbSet>, Vec<String>), DbElementError> {
+        let attlib_path = schema.attlib().map_err(|error| DbElementError::Open {
+            file: schema.root().to_path_buf(),
+            detail: error.to_string(),
+        })?;
+        let (resolver, problems) = self.resolver(schema);
+        let set = DbSet::with_attlib_file_and_resolver(&attlib_path, Box::new(resolver))?;
+        Ok((Arc::new(set), problems))
+    }
+
     /// 声明了却没绑上文件的库数。
     pub fn unbound(&self) -> usize {
         self.databases
@@ -345,11 +360,7 @@ impl MdbBinding {
 
 /// 文件页 0 的描述符；读不出或解不出是 `None`。
 pub(super) fn descriptor(path: &Path) -> Option<DbDescriptor> {
-    let mut header = [0u8; 0x40];
-    std::fs::File::open(path)
-        .and_then(|mut file| file.read_exact(&mut header))
-        .ok()?;
-    DbDescriptor::parse(&header).ok()
+    DbDescriptor::read_file(path).ok()
 }
 
 /// 文件页 0 自报的库号。

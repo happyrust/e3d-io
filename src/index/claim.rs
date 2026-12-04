@@ -82,6 +82,30 @@ pub enum ClaimTableError {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub(crate) struct ClaimSlot {
+    /// `None` on the sentinel.
+    pub key: Option<RefNo>,
+    pub value: [u32; 2],
+    pub child: Option<u32>,
+}
+
+pub(crate) struct ClaimPage {
+    pub level: u32,
+    pub slots: Vec<ClaimSlot>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClaimPageError {
+    PageTooSmall { len: usize, needed: usize },
+    PageNotDwordAligned { len: usize },
+    UnexpectedPageType { found: u32 },
+    WrongTable { found: u32 },
+    NotAClaimTable { key_dwords: u32, value_dwords: u32 },
+    FreeSpaceOutOfRange { free_dwords: u32, usable_dwords: u32 },
+    NotEntryAligned { used_dwords: u64, stride_dwords: u64 },
+}
+
+#[derive(Debug, Clone, Copy)]
 struct Slot {
     /// `None` on the sentinel.
     key: Option<ClaimEntry>,
@@ -111,51 +135,84 @@ fn order(refno: RefNo) -> (u32, u32) {
     (refno.word0, refno.word1)
 }
 
-fn decode(page: PageId, data: &[u8]) -> Result<Node, ClaimTableError> {
+pub(crate) fn decode_page(data: &[u8]) -> Result<ClaimPage, ClaimPageError> {
     if !data.len().is_multiple_of(DWORD) {
-        return Err(ClaimTableError::PageNotDwordAligned { page, len: data.len() });
+        return Err(ClaimPageError::PageNotDwordAligned { len: data.len() });
     }
     if data.len() < HEADER_DWORDS * DWORD {
-        return Err(ClaimTableError::PageTooSmall { page, len: data.len(), needed: HEADER_DWORDS * DWORD });
+        return Err(ClaimPageError::PageTooSmall { len: data.len(), needed: HEADER_DWORDS * DWORD });
     }
     let word = |index: usize| {
         u32::from_be_bytes(data[index * DWORD..index * DWORD + DWORD].try_into().expect("four bytes"))
     };
     let page_type = word(0);
     if page_type != TABLE_PAGE_TYPE {
-        return Err(ClaimTableError::UnexpectedPageType { page, found: page_type, expected: TABLE_PAGE_TYPE });
+        return Err(ClaimPageError::UnexpectedPageType { found: page_type });
     }
     let found = word(1);
     if found != DATA_PAGE_MAIN {
-        return Err(ClaimTableError::WrongTable { page, found, expected: DATA_PAGE_MAIN });
+        return Err(ClaimPageError::WrongTable { found });
     }
     let level = word(2);
     let key_dwords = word(3);
     let value_dwords = word(4);
     if key_dwords != KEY_DWORDS || (level == 0 && value_dwords != VALUE_DWORDS) {
-        return Err(ClaimTableError::NotAClaimTable { page, key_dwords, value_dwords });
+        return Err(ClaimPageError::NotAClaimTable { key_dwords, value_dwords });
     }
     let free_dwords = word(6);
     let usable_dwords = data.len() / DWORD - HEADER_DWORDS;
     if free_dwords as usize > usable_dwords {
-        return Err(ClaimTableError::FreeSpaceOutOfRange { page, free_dwords, usable_dwords: usable_dwords as u32 });
+        return Err(ClaimPageError::FreeSpaceOutOfRange { free_dwords, usable_dwords: usable_dwords as u32 });
     }
     let stride_dwords = u64::from(key_dwords) + if level == 0 { u64::from(VALUE_DWORDS) } else { u64::from(CHILD_DWORDS) };
     let used_dwords = usable_dwords as u64 - u64::from(free_dwords);
     if !used_dwords.is_multiple_of(stride_dwords) {
-        return Err(ClaimTableError::FreeSpaceNotEntryAligned { page, used_dwords, stride_dwords });
+        return Err(ClaimPageError::NotEntryAligned { used_dwords, stride_dwords });
     }
     let count = (used_dwords / stride_dwords) as usize;
     let mut slots = Vec::with_capacity(count);
-    let mut previous: Option<(u32, u32)> = None;
     for slot in 0..count {
         let at = HEADER_DWORDS + slot * stride_dwords as usize;
-        let key_words = (word(at), word(at + 1));
-        let sentinel = key_words.0 == SENTINEL_WORD && key_words.1 == SENTINEL_WORD;
-        let key = (!sentinel).then(|| ClaimEntry {
-            refno: RefNo::new(key_words.0, key_words.1),
-            owner: if level == 0 { word(at + 2) } else { 0 },
-            session: if level == 0 { word(at + 3) } else { 0 },
+        let (w0, w1) = (word(at), word(at + 1));
+        let sentinel = w0 == SENTINEL_WORD && w1 == SENTINEL_WORD;
+        let key = (!sentinel).then(|| RefNo::new(w0, w1));
+        let (value, child) = if level == 0 {
+            ([word(at + 2), word(at + 3)], None)
+        } else {
+            ([0, 0], Some(word(at + KEY_DWORDS as usize)))
+        };
+        slots.push(ClaimSlot { key, value, child });
+    }
+    Ok(ClaimPage { level, slots })
+}
+
+fn decode(page: PageId, data: &[u8]) -> Result<Node, ClaimTableError> {
+    let raw = decode_page(data).map_err(|error| match error {
+        ClaimPageError::PageNotDwordAligned { len } => ClaimTableError::PageNotDwordAligned { page, len },
+        ClaimPageError::PageTooSmall { len, needed } => ClaimTableError::PageTooSmall { page, len, needed },
+        ClaimPageError::UnexpectedPageType { found } => {
+            ClaimTableError::UnexpectedPageType { page, found, expected: TABLE_PAGE_TYPE }
+        }
+        ClaimPageError::WrongTable { found } => {
+            ClaimTableError::WrongTable { page, found, expected: DATA_PAGE_MAIN }
+        }
+        ClaimPageError::NotAClaimTable { key_dwords, value_dwords } => {
+            ClaimTableError::NotAClaimTable { page, key_dwords, value_dwords }
+        }
+        ClaimPageError::FreeSpaceOutOfRange { free_dwords, usable_dwords } => {
+            ClaimTableError::FreeSpaceOutOfRange { page, free_dwords, usable_dwords }
+        }
+        ClaimPageError::NotEntryAligned { used_dwords, stride_dwords } => {
+            ClaimTableError::FreeSpaceNotEntryAligned { page, used_dwords, stride_dwords }
+        }
+    })?;
+    let mut slots = Vec::with_capacity(raw.slots.len());
+    let mut previous: Option<(u32, u32)> = None;
+    for slot in raw.slots {
+        let key = slot.key.map(|refno| ClaimEntry {
+            refno,
+            owner: slot.value[0],
+            session: slot.value[1],
         });
         if let (Some(previous), Some(key)) = (previous, key) {
             if order(key.refno) < previous {
@@ -165,10 +222,9 @@ fn decode(page: PageId, data: &[u8]) -> Result<Node, ClaimTableError> {
         if let Some(key) = key {
             previous = Some(order(key.refno));
         }
-        let child = (level != 0).then(|| word(at + KEY_DWORDS as usize));
-        slots.push(Slot { key, child });
+        slots.push(Slot { key, child: slot.child });
     }
-    Ok(Node { level, slots })
+    Ok(Node { level: raw.level, slots })
 }
 
 /// The claim tree of one session-pinned view.

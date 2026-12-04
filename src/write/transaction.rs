@@ -285,6 +285,19 @@ pub struct Transaction<'a> {
     catalogue: Option<std::rc::Rc<CatalogueSource>>,
 }
 
+struct PreparedBatch<'a> {
+    path: PathBuf,
+    base_sesno: u32,
+    on_clash: OnClash,
+    spatial_policy: SpatialPolicy,
+    spatial_given: std::collections::HashMap<RefNo, WorldAabb>,
+    catalogue: Option<std::rc::Rc<CatalogueSource>>,
+    templates: &'a mut TemplateProvider,
+    elements: Vec<ElementWrite>,
+    names: Vec<NamedEdit>,
+    base_engine: ReadOnlyEngine,
+}
+
 impl<'a> Transaction<'a> {
     /// Open a transaction on `path`'s newest session with the schema at hand —
     /// [`Transaction::open_at`] with [`SessionSelector::Latest`].
@@ -925,16 +938,7 @@ impl<'a> Transaction<'a> {
                 RecordDraft::from_record_bytes(&view.raw_bytes)?
             }
         };
-        let offset = attr.wide.location.word_offset() as usize;
-        if offset == 0 {
-            return Ok(draft.explicit_words(attr.hash).is_some());
-        }
-        if attr.storage_type_code == 5 {
-            return Ok(false);
-        }
-        Ok(draft.implicit().get(offset).is_some_and(|word| {
-            *word != 0 && !crate::record::descriptor::UNSET_SENTINELS.contains(word)
-        }))
+        Ok(draft.is_attribute_set(attr))
     }
 
     /// Delete an element: drop its key, and take it out of its owner's member
@@ -979,50 +983,12 @@ impl<'a> Transaction<'a> {
     /// session took is re-minted first, silently — [`Transaction::commit_reporting`]
     /// is the form that reports it.
     pub fn stage(
-        mut self,
+        self,
         request: &SessionRequest<'_>,
     ) -> Result<StagedSession, TransactionError> {
-        self.resolve_members()?;
-        let Transaction {
-            path,
-            mut engine,
-            templates,
-            names,
-            order,
-            mut writes,
-            base_sesno,
-            on_clash,
-            spatial_policy,
-            spatial_given,
-            catalogue,
-            ..
-        } = self;
-        let mut elements: Vec<ElementWrite> = order
-            .iter()
-            .map(|refno| {
-                writes
-                    .remove(refno)
-                    .expect("every ordered refno has a write")
-            })
-            .collect();
-        let mut names = names;
-        let latest = ReadOnlyEngine::open(&path)?.session().sesno;
+        let mut prepared = self.into_prepared_batch()?;
         let mut reminted = Vec::new();
-        Self::stage_batch(
-            &path,
-            base_sesno,
-            latest,
-            on_clash,
-            spatial_policy,
-            &spatial_given,
-            &catalogue,
-            templates,
-            request,
-            &mut elements,
-            &mut names,
-            &mut reminted,
-            &mut engine,
-        )
+        Self::stage_batch(&mut prepared, request, &mut reminted)
     }
 
     /// Stage and commit in one step — [`Transaction::commit_reporting`] without
@@ -1049,58 +1015,21 @@ impl<'a> Transaction<'a> {
     /// (`StagedSession::staged` has the session number and pages), or, in a
     /// test, to act as the other writer and provoke the `Moved` retry.
     pub fn commit_observed(
-        mut self,
+        self,
         request: &SessionRequest<'_>,
         mut observe: impl FnMut(&StagedSession),
     ) -> Result<TransactionCommit, TransactionError> {
-        self.resolve_members()?;
-        let Transaction {
-            path,
-            mut engine,
-            templates,
-            names,
-            order,
-            mut writes,
-            base_sesno,
-            on_clash,
-            spatial_policy,
-            spatial_given,
-            catalogue,
-            ..
-        } = self;
-        let mut elements: Vec<ElementWrite> = order
-            .iter()
-            .map(|refno| {
-                writes
-                    .remove(refno)
-                    .expect("every ordered refno has a write")
-            })
-            .collect();
-        let mut names = names;
+        let mut prepared = self.into_prepared_batch()?;
+        let base_sesno = prepared.base_sesno;
         let mut reminted: Vec<(RefNo, RefNo)> = Vec::new();
-        let original_elements = elements.clone();
-        let original_names = names.clone();
+        let original_elements = prepared.elements.clone();
+        let original_names = prepared.names.clone();
         let mut retried_after_move = false;
         loop {
-            elements.clone_from(&original_elements);
-            names.clone_from(&original_names);
+            prepared.elements.clone_from(&original_elements);
+            prepared.names.clone_from(&original_names);
             reminted.clear();
-            let latest = ReadOnlyEngine::open(&path)?.session().sesno;
-            let staged = Self::stage_batch(
-                &path,
-                base_sesno,
-                latest,
-                on_clash,
-                spatial_policy,
-                &spatial_given,
-                &catalogue,
-                &mut *templates,
-                request,
-                &mut elements,
-                &mut names,
-                &mut reminted,
-                &mut engine,
-            )?;
+            let staged = Self::stage_batch(&mut prepared, request, &mut reminted)?;
             let latest = staged.previous().sesno;
             observe(&staged);
             let spatial = staged.spatial().clone();
@@ -1125,28 +1054,55 @@ impl<'a> Transaction<'a> {
         }
     }
 
+    fn into_prepared_batch(mut self) -> Result<PreparedBatch<'a>, TransactionError> {
+        self.resolve_members()?;
+        let Transaction {
+            path,
+            engine,
+            templates,
+            names,
+            order,
+            mut writes,
+            base_sesno,
+            on_clash,
+            spatial_policy,
+            spatial_given,
+            catalogue,
+            ..
+        } = self;
+        let elements = order
+            .iter()
+            .map(|refno| {
+                writes
+                    .remove(refno)
+                    .expect("every ordered refno has a write")
+            })
+            .collect();
+        Ok(PreparedBatch {
+            path,
+            base_sesno,
+            on_clash,
+            spatial_policy,
+            spatial_given,
+            catalogue,
+            templates,
+            elements,
+            names,
+            base_engine: engine,
+        })
+    }
+
     /// One staging of the batch: straight on top of the base when the file's
     /// newest session is the base, else the merge — re-minting first any
     /// inserted refno the committed sessions took (`elements` and `names` are
     /// rewritten in place, `reminted` extended), then
     /// [`stage_merge_session_with`] with the facade's [`OnClash`].
-    #[allow(clippy::too_many_arguments)]
     fn stage_batch(
-        path: &Path,
-        base_sesno: u32,
-        _latest: u32,
-        on_clash: OnClash,
-        spatial_policy: SpatialPolicy,
-        spatial_given: &std::collections::HashMap<RefNo, WorldAabb>,
-        catalogue: &Option<std::rc::Rc<CatalogueSource>>,
-        templates: &mut TemplateProvider,
+        prepared: &mut PreparedBatch<'a>,
         request: &SessionRequest<'_>,
-        elements: &mut Vec<ElementWrite>,
-        names: &mut Vec<NamedEdit>,
         reminted: &mut Vec<(RefNo, RefNo)>,
-        base_engine: &mut ReadOnlyEngine,
     ) -> Result<StagedSession, TransactionError> {
-        let mut file = super::PageFile::open(path)?;
+        let mut file = super::PageFile::open(&prepared.path)?;
         file.lock_for_write()?;
         let (_, _, _, pinned) = super::read_base(&mut file)?;
         let latest = pinned.sesno;
@@ -1155,20 +1111,44 @@ impl<'a> Transaction<'a> {
         // is, as the allocator leaves it.
         let page1 = file.read_page(1).ok();
         let mut snapshot = None;
-        if latest != base_sesno {
-            let latest_engine = snapshot.insert(ReadOnlyEngine::open_at(path, latest)?);
-            Self::remint_taken_refnos(latest_engine, templates, elements.as_mut_slice(), names.as_mut_slice(), reminted)?;
+        if latest != prepared.base_sesno {
+            let latest_engine =
+                snapshot.insert(ReadOnlyEngine::open_at(&prepared.path, latest)?);
+            Self::remint_taken_refnos(
+                latest_engine,
+                prepared.templates,
+                prepared.elements.as_mut_slice(),
+                prepared.names.as_mut_slice(),
+                reminted,
+            )?;
         }
-        let raised = Self::cachid_carriers(base_engine, templates, elements)?;
-        let mut rebased = if latest != base_sesno {
-            let mut options = MergeOptions { templates: Some(&mut *templates), extract_flush: false, on_clash };
-            super::merge::prepare_merge(path, base_sesno, latest, elements, names, &mut options)
-                .map_err(|error| match error {
-                    WriteError::MergeConflicts(c) => TransactionError::Conflicts(c),
-                    WriteError::MergeClashes(c) => TransactionError::Clashes(c),
-                    error => error.into(),
-                })?
-        } else { elements.clone() };
+        let raised = Self::cachid_carriers(
+            &mut prepared.base_engine,
+            prepared.templates,
+            &prepared.elements,
+        )?;
+        let mut rebased = if latest != prepared.base_sesno {
+            let mut options = MergeOptions {
+                templates: Some(&mut *prepared.templates),
+                extract_flush: false,
+                on_clash: prepared.on_clash,
+            };
+            super::merge::prepare_merge(
+                &prepared.path,
+                prepared.base_sesno,
+                latest,
+                &prepared.elements,
+                &prepared.names,
+                &mut options,
+            )
+            .map_err(|error| match error {
+                WriteError::MergeConflicts(c) => TransactionError::Conflicts(c),
+                WriteError::MergeClashes(c) => TransactionError::Clashes(c),
+                error => error.into(),
+            })?
+        } else {
+            prepared.elements.clone()
+        };
         let inserted: Vec<RefNo> = rebased
             .iter()
             .filter_map(|element| match element {
@@ -1178,23 +1158,37 @@ impl<'a> Transaction<'a> {
             .collect();
         let pinned_engine = match snapshot.as_mut() {
             Some(latest_engine) => latest_engine,
-            None => base_engine,
+            None => &mut prepared.base_engine,
         };
         Self::raise_cachid(pinned_engine, &mut rebased, &raised)?;
         let page1 = match page1 {
-            Some(page) => super::bucket::raised_page1(crate::core_rules::RuleSet::confirmed(), pinned_engine, &page, &inserted)?,
+            Some(page) => super::bucket::raised_page1(
+                crate::core_rules::RuleSet::confirmed(),
+                pinned_engine,
+                &page,
+                &inserted,
+            )?,
             None => None,
         };
         let spatial_stage = super::spamap::SpatialStage {
-            policy: spatial_policy,
-            given: spatial_given.clone(),
+            policy: prepared.spatial_policy,
+            given: prepared.spatial_given.clone(),
             reminted: reminted.clone(),
-            base_sesno,
-            catalogue: catalogue.clone(),
+            base_sesno: prepared.base_sesno,
+            catalogue: prepared.catalogue.clone(),
         };
-        Ok(super::stage_session_locked(path, request, &rebased, names,
-            (latest != base_sesno).then_some(base_sesno), Some(templates),
-            Some(&spatial_stage), file, Some(pinned.page.page), page1)?)
+        Ok(super::stage_session_locked(
+            &prepared.path,
+            request,
+            &rebased,
+            &prepared.names,
+            (latest != prepared.base_sesno).then_some(prepared.base_sesno),
+            Some(prepared.templates),
+            Some(&spatial_stage),
+            file,
+            Some(pinned.page.page),
+            page1,
+        )?)
     }
 
     /// The carriers whose `CACHID` this batch raises ([`cachid`]), judged
@@ -1375,16 +1369,7 @@ impl<'a> Transaction<'a> {
             // every adjacent pair in the slot is looked at, whatever the
             // alignment (a stray match of an extent number and a refno word
             // in one attribute's data is not a thing).
-            for (offset, words) in slots {
-                for at in offset..offset + words.saturating_sub(1) {
-                    let hit = draft.implicit().get(at) == Some(&old.word0)
-                        && draft.implicit().get(at + 1) == Some(&old.word1);
-                    if hit {
-                        *draft.implicit_word_mut(at).expect("in range") = new.word0;
-                        *draft.implicit_word_mut(at + 1).expect("in range") = new.word1;
-                    }
-                }
-            }
+            draft.rewrite_refno(&slots, old, new);
         }
         for edit in names.iter_mut() {
             if edit.refno == old {

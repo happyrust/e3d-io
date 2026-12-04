@@ -39,7 +39,12 @@ pub struct ReadState {
 
 enum Element {
     Absent,
-    Read { header: RecordHeader, page: u32, attributes: OnceCell<Result<ElementExtraction, String>> },
+    Read {
+        header: RecordHeader,
+        page: u32,
+        parsed: OnceCell<Result<Box<crate::record::element::ParsedElement>, String>>,
+        attributes: OnceCell<Result<ElementExtraction, String>>,
+    },
     Unreadable(String),
 }
 
@@ -102,12 +107,44 @@ impl ReadState {
             return Rc::clone(known);
         }
         let element = Rc::new(match self.engine.borrow_mut().find_element(refno) {
-            Ok(Some(view)) => Element::Read { header: view.header(), page: view.page_no, attributes: OnceCell::new() },
+            Ok(Some(view)) => Element::Read {
+                header: view.header(),
+                page: view.page_no,
+                parsed: OnceCell::new(),
+                attributes: OnceCell::new(),
+            },
             Ok(None) => Element::Absent,
             Err(error) => Element::Unreadable(error.to_string()),
         });
         self.elements.borrow_mut().insert(refno, Rc::clone(&element));
         element
+    }
+
+    fn parsed_element<'a>(
+        &self,
+        element: &'a Element,
+        refno: RefNo,
+    ) -> Option<&'a crate::record::element::ParsedElement> {
+        let Element::Read { parsed, .. } = element else {
+            return None;
+        };
+        let result = parsed.get_or_init(|| {
+            let mut engine = self.engine.borrow_mut();
+            let view = engine
+                .find_element(refno)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("{refno} absent on second read"))?;
+            let mut parsed =
+                crate::record::element::ParsedElement::parse_as(&view.raw_bytes, engine.text_format())
+                    .map_err(|error| error.to_string())?;
+            // A formula can live in a hunk like any other value; the descriptor
+            // path resolves those before it looks, so this must too.
+            engine
+                .resolve_hunks(&mut parsed)
+                .map_err(|error| error.to_string())?;
+            Ok(Box::new(parsed))
+        });
+        result.as_ref().ok().map(Box::as_ref)
     }
 }
 
@@ -168,16 +205,8 @@ impl SpatialState for ReadState {
 
     fn expression_words(&self, refno: RefNo, hash: u32) -> Option<Vec<i32>> {
         let key = hash.wrapping_neg();
-        let mut engine = self.engine.borrow_mut();
-        let view = engine.find_element(refno).ok().flatten()?;
-        let mut parsed = crate::record::element::ParsedElement::parse_as(
-            &view.raw_bytes,
-            engine.text_format(),
-        )
-        .ok()?;
-        // A formula can live in a hunk like any other value; the descriptor
-        // path resolves those before it looks, so this must too.
-        engine.resolve_hunks(&mut parsed).ok()?;
+        let element = self.element(refno);
+        let parsed = self.parsed_element(&element, refno)?;
         parsed
             .explicit_attributes
             .iter()
@@ -189,12 +218,8 @@ impl SpatialState for ReadState {
     }
 
     fn explicit_value(&self, refno: RefNo, hash: u32) -> Option<DescriptorValue> {
-        let mut engine = self.engine.borrow_mut();
-        let view = engine.find_element(refno).ok().flatten()?;
-        let mut parsed =
-            crate::record::element::ParsedElement::parse_as(&view.raw_bytes, engine.text_format())
-                .ok()?;
-        engine.resolve_hunks(&mut parsed).ok()?;
+        let element = self.element(refno);
+        let parsed = self.parsed_element(&element, refno)?;
         // The first entry for the hash, exactly as
         // `UdaDefinition::stored_value` picks it off the same stream.
         parsed

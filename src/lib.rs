@@ -1,8 +1,11 @@
+pub(crate) mod attr_formula;
 pub mod attlib_metadata;
 pub mod core_rules;
 pub mod dabacon_tags;
 pub mod db_element;
 pub mod db_param_env;
+#[doc(hidden)]
+pub mod design_host;
 pub mod element_name;
 pub mod engine;
 pub mod error;
@@ -39,11 +42,12 @@ pub use meta::{DbDescriptor, FileInfo};
 pub use page::{PageHeader, PageType};
 pub use refno::{PageAddress, RefNo};
 pub use schema::{
-    bundled_schema_root, database_version_evidence, detect_database_version,
-    detect_project_version, project_database_paths, project_version_evidence,
-    DatabaseVersionEvidence, E3dVersion, SchemaError, SchemaPack, VersionEvidenceSource, E3D210,
-    E3D31,
+    bundled_schema_root, database_version_evidence, project_database_paths,
+    project_version_evidence, DatabaseVersionEvidence, E3dVersion, SchemaError, SchemaPack,
+    VersionEvidenceSource, E3D210, E3D31,
 };
+#[allow(deprecated)]
+pub use schema::{detect_database_version, detect_project_version};
 pub mod noun_catalog;
 
 /// Where this crate's unit tests read the sample projects from: the same

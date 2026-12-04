@@ -45,6 +45,7 @@ pub(crate) struct KeyedSlot<const V: usize> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct KeyedNode<const V: usize> {
     pub level: u32,
+    pub flags: u32,
     pub slots: Vec<KeyedSlot<V>>,
 }
 
@@ -91,6 +92,7 @@ pub(crate) fn decode<const V: usize>(data: &[u8], name_hash: u32) -> Result<Keye
     if key_dwords != KEY_DWORDS || (level == 0 && value_dwords as usize != V) {
         return Err(KeyedPageError::WrongShape { level, key_dwords, value_dwords });
     }
+    let flags = word(5);
     let free_dwords = word(6);
 
     let usable_dwords = data.len() / DWORD - HEADER_DWORDS;
@@ -121,5 +123,5 @@ pub(crate) fn decode<const V: usize>(data: &[u8], name_hash: u32) -> Result<Keye
         let sentinel = key.iter().all(|&w| w == SENTINEL_WORD);
         slots.push(KeyedSlot { key: (!sentinel).then_some(key), value, child });
     }
-    Ok(KeyedNode { level, slots })
+    Ok(KeyedNode { level, flags, slots })
 }

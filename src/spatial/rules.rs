@@ -923,6 +923,7 @@ pub fn tube_spec_from_the_catalogue(
                 inputs.templates,
                 None,
             )
+            .with_shared_templates(inputs.shared_templates)
             .with_catalogue(catalogue);
             let env = DesignHostParamEnv::with_design_host(Some(Box::new(host)), Some(scom.clone()));
             if insulated { env } else { env.without_insulation() }
@@ -1056,21 +1057,7 @@ fn walk_catalogue_component(
     catalogue: &super::branch::catalogue::CatalogueSource,
     start: RefNo,
 ) -> Option<crate::db_element::DbElement> {
-    let mut cursor = catalogue.get(start)?;
-    for _ in 0..8 {
-        let noun = cursor.element_type().ok()?;
-        let via = match noun.as_str() {
-            "SPCO" | "GPART" | "PRTELE" => "CATR",
-            "TABITE" | "TABITEM" => "PRTREF",
-            _ => return Some(cursor),
-        };
-        let target = cursor.get_ref(via).ok().flatten()?;
-        if !target.is_valid() {
-            return None;
-        }
-        cursor = catalogue.get(target)?;
-    }
-    None
+    catalogue.resolve_component_start(start)
 }
 
 /// The two box routines (`docs/evidence/2026-11-04-spamap-branch-tube.md`,

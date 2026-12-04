@@ -18,8 +18,9 @@ const TES023: &str = common::tes000!("TES023");
 /// constant, so a test can still name its database once at the top.
 #[test]
 fn a_sample_path_is_its_root_and_its_file() {
-    assert_eq!(AMS8000, format!(r"{AMS000_DIR}\ams8000_0001"));
-    assert_eq!(TES023, format!(r"{TES000_DIR}\TES023"));
+    let sep = std::path::MAIN_SEPARATOR;
+    assert_eq!(AMS8000, format!("{AMS000_DIR}{sep}ams8000_0001"));
+    assert_eq!(TES023, format!("{TES000_DIR}{sep}TES023"));
     assert_eq!(Path::new(AMS8000), ams000("ams8000_0001"));
 }
 

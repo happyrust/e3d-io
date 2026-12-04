@@ -117,13 +117,14 @@ pub struct BranchGeometry<'r> {
     /// answer, so a caller that has one passes it with
     /// [`BranchGeometry::with_templates`].
     templates: Option<&'r std::cell::RefCell<TemplateProvider>>,
+    shared_templates: Option<&'r dyn super::design_host::TemplateAccess>,
 }
 
 impl std::fmt::Debug for BranchGeometry<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BranchGeometry")
             .field("catalogue", &self.catalogue.mounts().len())
-            .field("templates", &self.templates.is_some())
+            .field("templates", &(self.templates.is_some() || self.shared_templates.is_some()))
             .finish_non_exhaustive()
     }
 }
@@ -139,6 +140,7 @@ impl<'r> BranchGeometry<'r> {
             catalogue,
             composer,
             templates: None,
+            shared_templates: None,
         }
     }
 
@@ -149,6 +151,14 @@ impl<'r> BranchGeometry<'r> {
     /// whose formula does not go through a catalogue selector.
     pub fn with_templates(mut self, templates: &'r std::cell::RefCell<TemplateProvider>) -> Self {
         self.templates = Some(templates);
+        self
+    }
+
+    pub(crate) fn with_shared_templates(
+        mut self,
+        templates: &'r dyn super::design_host::TemplateAccess,
+    ) -> Self {
+        self.shared_templates = Some(templates);
         self
     }
 
@@ -452,10 +462,8 @@ impl<'r> BranchGeometry<'r> {
                     attr: "TYPE".to_string(),
                     text: error.to_string(),
                 })?;
-            let via: &'static str = match noun.as_str() {
-                "SPCO" | "GPART" | "PRTELE" => "CATR",
-                "TABITE" | "TABITEM" => "PRTREF",
-                _ => return Ok(cursor),
+            let Some(via) = super::catalogue::CatalogueSource::component_hop_attr(noun.as_str()) else {
+                return Ok(cursor);
             };
             let from = cursor.refno();
             let target = cursor
@@ -894,6 +902,7 @@ impl<'r> BranchGeometry<'r> {
         DesignHostParamEnv::with_design_host(
             Some(Box::new(
                 StateDesignHost::new(state, member, self.templates, None)
+                    .with_shared_templates(self.shared_templates)
                     .with_catalogue(self.catalogue),
             )),
             Some(component.clone()),
@@ -1358,6 +1367,7 @@ impl<'r> BranchGeometry<'r> {
             design_element,
             catalogue: Some(self.catalogue),
             templates: self.templates,
+            shared_templates: self.shared_templates,
         };
         Ok(spec_fn(&inputs))
     }

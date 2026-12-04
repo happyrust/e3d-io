@@ -29,6 +29,10 @@
   本仓库的读路径实现，注释里带 IDA 函数号。
   **用于**：想知道"代码实际怎么分派"，比读文档快。
 
+- [`../docs/remote-e3d-server.md`](../docs/remote-e3d-server.md)
+  远程腾讯云 E3D 服务器（`e3d-win`）只读 SMB 挂载（`~/mnt/e3dproj`、`~/mnt/e3d31`）与 `e3d-tty` MCP 调用指南。
+  **用于**：访问远程 E3D 项目数据库或做远程 TTY `ATTLIST` 对账。
+
 ## Evidence（一次性但高价值的实测）
 
 - `D:\work\plant-code\old\gen-model\output\noun_descriptor_slots.json`

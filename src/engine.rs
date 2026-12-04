@@ -166,6 +166,7 @@ pub struct ReadOnlyEngine {
     /// The newest session, read once at open. Its index root is the only tree
     /// this engine descends.
     session: SessionPage,
+    sessions_read: u32,
 }
 
 /// Open a database read-only and return its descriptor/latest-session
@@ -234,7 +235,7 @@ impl ReadOnlyEngine {
         let page1 = cache.get_page(FileInfo::PAGE_INDEX)?;
         let file_info = FileInfo::parse_page1(page1)?;
 
-        let (session, _sessions_read) = crate::session::resolve(&mut cache, &descriptor, at, path)?;
+        let (session, sessions_read) = crate::session::resolve(&mut cache, &descriptor, at, path)?;
         crate::read_stats::note_database_open();
 
         Ok(Self {
@@ -243,6 +244,23 @@ impl ReadOnlyEngine {
             descriptor,
             file_info,
             session,
+            sessions_read,
+        })
+    }
+
+    /// Promotes an already-open [`crate::session::DbView`] without reopening
+    /// the file, re-walking the session chain, or recounting a database open.
+    pub(crate) fn from_view(view: crate::session::DbView) -> Result<Self, E3dReaderError> {
+        let (mut cache, descriptor, session, sessions_read, path) = view.into_parts();
+        let page1 = cache.get_page(FileInfo::PAGE_INDEX)?;
+        let file_info = FileInfo::parse_page1(page1)?;
+        Ok(Self {
+            path,
+            cache,
+            descriptor,
+            file_info,
+            session,
+            sessions_read,
         })
     }
 
@@ -284,6 +302,18 @@ impl ReadOnlyEngine {
 
     pub fn page_size(&self) -> u32 {
         self.cache.page_size()
+    }
+
+    pub fn io_stats(&self) -> crate::page::IoStats {
+        self.cache.stats()
+    }
+
+    pub fn sessions_read(&self) -> u32 {
+        self.sessions_read
+    }
+
+    pub fn pages_mut(&mut self) -> &mut PageCache {
+        &mut self.cache
     }
 
     /// Complete pages addressable in this file.
@@ -729,6 +759,9 @@ impl ReadOnlyEngine {
         unreachable!("loop returns on every iteration")
     }
 
+    #[deprecated(
+        note = "uses header-only attlib decoding; use extract_element_with_descriptors instead"
+    )]
     pub fn summarize_element_diagnostics(
         &mut self,
         refno: RefNo,

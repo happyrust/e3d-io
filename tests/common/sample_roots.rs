@@ -79,12 +79,13 @@ pub const PINNED_DIR: &str = r"D:\work\plant-code\e3d-io-samples\phase3";
 /// guard there can refuse them.
 pub const RETIRED_SAMPLE_DIRS: [&str; 2] = [r"D:\e3dio-fixtures", r"D:\e3dio-parity"];
 
-/// `root\file` as bytes, for a `const` path: the `sample!` macro in
+/// `root<sep>file` as bytes, for a `const` path: the `sample!` macro in
 /// `tests/common/mod.rs` is the caller. `N` is `root.len() + 1 + file.len()`.
 pub const fn joined<const N: usize>(root: &str, file: &str) -> [u8; N] {
+    const PATH_SEP: u8 = if cfg!(windows) { b'\\' } else { b'/' };
     let (root, file) = (root.as_bytes(), file.as_bytes());
     assert!(N == root.len() + 1 + file.len());
-    let mut out = [b'\\'; N];
+    let mut out = [PATH_SEP; N];
     let mut at = 0;
     while at < root.len() {
         out[at] = root[at];

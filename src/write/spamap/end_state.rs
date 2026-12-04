@@ -13,6 +13,8 @@ use std::rc::Rc;
 pub(crate) type Templates<'a> = Rc<RefCell<&'a mut TemplateProvider>>;
 type Records = HashMap<RefNo, Result<Option<Rc<RecordDraft>>, String>>;
 type Values = RefCell<HashMap<(RefNo, u32), Result<Option<DescriptorValue>, UndecodableAttr>>>;
+type ParsedCache = RefCell<HashMap<RefNo, Result<Rc<ParsedElement>, ()>>>;
+type ExtractionCache = RefCell<HashMap<RefNo, Result<Rc<ElementExtraction>, ()>>>;
 
 /// Lazy exact-session view; merge views share the caller's schema.
 pub(crate) struct Snapshot<'a> {
@@ -20,6 +22,8 @@ pub(crate) struct Snapshot<'a> {
     templates: Templates<'a>,
     records: RefCell<Records>,
     values: Values,
+    parsed_cache: ParsedCache,
+    extractions: ExtractionCache,
 }
 impl<'a> Snapshot<'a> {
     pub(crate) fn open(
@@ -32,7 +36,15 @@ impl<'a> Snapshot<'a> {
             templates,
             records: RefCell::new(HashMap::new()),
             values: RefCell::default(),
+            parsed_cache: RefCell::default(),
+            extractions: RefCell::default(),
         })
+    }
+    pub(crate) fn text_format(&self) -> crate::record::text::TextFormat {
+        self.engine.borrow().text_format()
+    }
+    pub(crate) fn templates(&self) -> &Templates<'a> {
+        &self.templates
     }
     pub(crate) fn record(&self, r: RefNo) -> Result<Option<RecordDraft>, String> {
         self.shared_record(r).map(|d| d.map(|d| (*d).clone()))
@@ -71,20 +83,14 @@ impl<'a> Snapshot<'a> {
         }
         Ok(())
     }
-    fn value(
-        &self,
-        draft: &RecordDraft,
-        hash: u32,
-    ) -> Result<Option<DescriptorValue>, UndecodableAttr> {
-        let error = || UndecodableAttr {
-            refno: draft.refno,
+    fn undecodable_attr(refno: RefNo, hash: u32) -> UndecodableAttr {
+        UndecodableAttr {
+            refno,
             hash,
             name: e3d_attlib::lookup_system_name(hash)
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("{hash:#x}")),
-        };
-        let extraction = self.extract(draft).map_err(|_| error())?;
-        Self::extracted_value(&extraction, hash).map_err(|_| error())
+        }
     }
     fn extracted_value(extraction: &ElementExtraction, hash: u32) -> Result<Option<DescriptorValue>, ()> {
         let Some(row) = extraction.attributes.iter().find(|a| a.hash == hash) else {
@@ -121,16 +127,42 @@ impl<'a> Snapshot<'a> {
             .map_err(|_| error())?;
         Ok(parsed)
     }
-    fn extract(&self, draft: &RecordDraft) -> Result<ElementExtraction, ()> {
+    fn committed_parsed(&self, draft: &RecordDraft) -> Result<Rc<ParsedElement>, ()> {
+        if let Some(cached) = self.parsed_cache.borrow().get(&draft.refno) {
+            return cached.clone();
+        }
+        let result = self.parsed(draft).map(Rc::new);
+        self.parsed_cache.borrow_mut().insert(draft.refno, result.clone());
+        result
+    }
+    fn extract_with_parsed(
+        &self,
+        draft: &RecordDraft,
+        parsed: &ParsedElement,
+    ) -> Result<ElementExtraction, ()> {
         let error = || ();
-        let parsed = self.parsed(draft)?;
         let mut templates = self.templates.borrow_mut();
         let template = templates
             .template_for(draft.noun_hash)
             .map_err(|_| error())?
             .ok_or_else(error)?;
-        crate::engine::extract_parsed_with_optional_dictionary(draft.refno, &parsed, None, template)
+        crate::engine::extract_parsed_with_optional_dictionary(draft.refno, parsed, None, template)
             .map_err(|_| error())
+    }
+    fn extract(&self, draft: &RecordDraft) -> Result<ElementExtraction, ()> {
+        let parsed = self.parsed(draft)?;
+        self.extract_with_parsed(draft, &parsed)
+    }
+    fn committed_extract(&self, draft: &RecordDraft) -> Result<Rc<ElementExtraction>, ()> {
+        if let Some(cached) = self.extractions.borrow().get(&draft.refno) {
+            return cached.clone();
+        }
+        let result = self
+            .committed_parsed(draft)
+            .and_then(|parsed| self.extract_with_parsed(draft, &parsed))
+            .map(Rc::new);
+        self.extractions.borrow_mut().insert(draft.refno, result.clone());
+        result
     }
     pub(crate) fn changed_attrs(&self, old: &RecordDraft, new: &RecordDraft) -> Vec<u32> {
         let hashes: Vec<u32> = self
@@ -203,7 +235,10 @@ impl SpatialState for Snapshot<'_> {
             return value.clone();
         }
         let value = match self.shared_record(r) {
-            Ok(Some(d)) => self.value(&d, hash),
+            Ok(Some(d)) => self
+                .committed_extract(&d)
+                .and_then(|extraction| Self::extracted_value(&extraction, hash))
+                .map_err(|_| Self::undecodable_attr(r, hash)),
             Ok(None) => Ok(None),
             Err(_) => Err(UndecodableAttr {
                 refno: r,
@@ -223,7 +258,7 @@ impl SpatialState for Snapshot<'_> {
 
     fn explicit_value(&self, r: RefNo, hash: u32) -> Option<DescriptorValue> {
         let record = self.shared_record(r).ok().flatten()?;
-        let parsed = self.parsed(&record).ok()?;
+        let parsed = self.committed_parsed(&record).ok()?;
         // The first entry for the hash, the way `UdaDefinition::stored_value`
         // picks it off the same stream.
         parsed
@@ -241,6 +276,8 @@ pub(crate) struct EndState<'a, 't> {
     pub(crate) drafts: BTreeMap<RefNo, Option<RecordDraft>>,
     pub(crate) inserted: HashSet<RefNo>,
     values: Values,
+    draft_parsed: ParsedCache,
+    draft_extractions: ExtractionCache,
     children_by_owner: BTreeMap<RefNo, Vec<RefNo>>,
 }
 impl<'a, 't> EndState<'a, 't> {
@@ -277,8 +314,33 @@ impl<'a, 't> EndState<'a, 't> {
             drafts,
             inserted,
             values: RefCell::default(),
+            draft_parsed: RefCell::default(),
+            draft_extractions: RefCell::default(),
             children_by_owner,
         }
+    }
+    fn cached_draft_parsed(&self, r: RefNo, draft: &RecordDraft) -> Result<Rc<ParsedElement>, ()> {
+        if let Some(cached) = self.draft_parsed.borrow().get(&r) {
+            return cached.clone();
+        }
+        let result = self.previous.parsed(draft).map(Rc::new);
+        self.draft_parsed.borrow_mut().insert(r, result.clone());
+        result
+    }
+    fn cached_draft_extract(
+        &self,
+        r: RefNo,
+        draft: &RecordDraft,
+    ) -> Result<Rc<ElementExtraction>, ()> {
+        if let Some(cached) = self.draft_extractions.borrow().get(&r) {
+            return cached.clone();
+        }
+        let result = self
+            .cached_draft_parsed(r, draft)
+            .and_then(|parsed| self.previous.extract_with_parsed(draft, &parsed))
+            .map(Rc::new);
+        self.draft_extractions.borrow_mut().insert(r, result.clone());
+        result
     }
     pub(crate) fn record(&self, r: RefNo) -> Result<Option<RecordDraft>, String> {
         self.drafts
@@ -391,7 +453,10 @@ impl SpatialState for EndState<'_, '_> {
             return value.clone();
         }
         let value = match draft {
-            Some(d) => self.previous.value(d, hash),
+            Some(d) => self
+                .cached_draft_extract(r, d)
+                .and_then(|extraction| Snapshot::extracted_value(&extraction, hash))
+                .map_err(|_| Snapshot::undecodable_attr(r, hash)),
             None => Ok(None),
         };
         self.values.borrow_mut().insert((r, hash), value.clone());
@@ -413,7 +478,7 @@ impl SpatialState for EndState<'_, '_> {
             return self.previous.explicit_value(r, hash);
         };
         let draft = draft.as_ref()?;
-        let parsed = self.previous.parsed(draft).ok()?;
+        let parsed = self.cached_draft_parsed(r, draft).ok()?;
         parsed
             .explicit_attributes
             .iter()

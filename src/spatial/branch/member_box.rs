@@ -92,17 +92,8 @@ pub fn member_box(
         return MemberBox::Given(*aabb);
     }
 
-    // `spamap.branch.member_box` decides when the catalogue box is invalid and
-    // `MBXPOI` takes over; until it is confirmed nothing may take that branch.
     match rules.state(RuleId::SpamapBranchMemberBox) {
-        SlotState::Pending => {
-            // A built-in case that does not rest on the pending rule can still
-            // answer; today the list is empty, so this is the caller's.
-            match built_in(rules, inputs) {
-                Some(answer) => answer,
-                None => MemberBox::NeedsUnconfirmed(vec![RuleId::SpamapBranchMemberBox]),
-            }
-        }
+        SlotState::Pending => MemberBox::NeedsUnconfirmed(vec![RuleId::SpamapBranchMemberBox]),
         SlotState::Confirmed | SlotState::Candidate => match member_geometry(rules, inputs) {
             Some(MemberGeometry::Point(origin)) => MemberBox::PointBox(origin),
             Some(MemberGeometry::Box(aabb_mm)) => {
@@ -114,30 +105,9 @@ pub fn member_box(
                     name,
                 )
             }
-            None => match built_in(rules, inputs) {
-                Some(answer) => answer,
-                None => MemberBox::NeedsCaller,
-            },
+            None => MemberBox::NeedsCaller,
         },
     }
-}
-
-/// The first [`MemberCase`] whose rule is answered, and its box.
-fn built_in(rules: &RuleSet, inputs: &MemberInputs<'_>) -> Option<MemberBox> {
-    for case in BUILT_IN_MEMBER_CASES {
-        if rules.state(case.rule) == SlotState::Pending {
-            continue;
-        }
-        let geometry = member_geometry(rules, inputs)?;
-        return Some(match geometry {
-            MemberGeometry::Box(aabb_mm) => MemberBox::BuiltIn(
-                WorldAabb::from_mm(aabb_mm).expect("a case's box is a box"),
-                case.name,
-            ),
-            MemberGeometry::Point(origin) => MemberBox::PointBox(origin),
-        });
-    }
-    None
 }
 
 /// The member geometry the confirmed rule or its candidate answers.

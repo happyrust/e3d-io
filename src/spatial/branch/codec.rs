@@ -41,6 +41,25 @@ use crate::spatial::branch::{
 use crate::spatial::codec::{CodecError, SpamapCodec};
 use crate::spatial::{SpatialState, Walk, WorldAabb};
 
+pub(crate) fn is_non_break_atta(state: &dyn SpatialState, refno: RefNo) -> bool {
+    if state.noun(refno) != Some(e3d_attlib::db1_hash("ATTA")) {
+        return false;
+    }
+    matches!(
+        crate::spatial::rules::atta_breaks_by_its_spkbrk(refno, state),
+        Ok(Some(false))
+    )
+}
+
+pub(crate) enum MemberBoxPolicy<'a> {
+    Given(&'a dyn Fn(RefNo) -> Option<WorldAabb>),
+    ForTargets {
+        needs_k0: &'a dyn Fn(RefNo) -> bool,
+        given: &'a dyn Fn(RefNo) -> Option<WorldAabb>,
+    },
+    FallbackWhenNeeded(&'a dyn Fn(RefNo) -> Option<WorldAabb>),
+}
+
 /// What happened to one entry of an element: written, or deleted.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +199,14 @@ impl<'r> BranchCodec<'r> {
         self
     }
 
+    pub(crate) fn with_shared_templates(
+        mut self,
+        templates: &'r dyn super::design_host::TemplateAccess,
+    ) -> Self {
+        self.geometry = self.geometry.with_shared_templates(templates);
+        self
+    }
+
     /// Whether `owner`'s `Head_Entry` (`k = 1`) holds, for [`crate::spatial::rules::coverage_with_branches`].
     ///
     /// Unlike [`Self::encode_tree`], this asks only whether the head segment
@@ -258,9 +285,19 @@ impl<'r> BranchCodec<'r> {
         owner: RefNo,
         given: &dyn Fn(RefNo) -> Option<WorldAabb>,
     ) -> Result<BranchEncoded, BranchCodecError> {
+        self.encode_tree_with(state, owner, MemberBoxPolicy::Given(given))
+    }
+
+    pub(crate) fn encode_tree_with(
+        &self,
+        state: &dyn SpatialState,
+        owner: RefNo,
+        policy: MemberBoxPolicy<'_>,
+    ) -> Result<BranchEncoded, BranchCodecError> {
         let partial = self.geometry.segments_partial(state, owner)?;
         let order: Vec<RefNo> = partial.iter().map(|segment| segment.element).collect();
         let mut facts = Vec::with_capacity(partial.len());
+        let mut include_member_k0 = Vec::with_capacity(partial.len());
         // `spamap.branch.walk` governs the order and the head points of an empty
         // member list. The reader answers the order structurally, so a candidate
         // that agrees is `relied_on`; a candidate that disagrees is a rule the
@@ -270,7 +307,12 @@ impl<'r> BranchCodec<'r> {
             .map_err(CodecError::Undecodable)?
             .unwrap_or(true);
         for segment in &partial {
-            let mut fact = self.element_facts(state, owner, flags_enabled, segment, given)?;
+            let need_k0 = match &policy {
+                MemberBoxPolicy::ForTargets { needs_k0, .. } => needs_k0(segment.element),
+                _ => true,
+            };
+            let mut fact =
+                self.element_facts_with(state, owner, flags_enabled, segment, &policy)?;
             if walk_pending {
                 fact.needs_unconfirmed.push(RuleId::SpamapBranchWalk);
                 fact.needs_unconfirmed.sort();
@@ -280,9 +322,13 @@ impl<'r> BranchCodec<'r> {
                 fact.relied_on = Walk::sorted(fact.relied_on);
             }
             facts.push(fact);
+            include_member_k0.push(need_k0);
         }
         Self::propagate_catalogue_breaks(&order, &mut facts);
-        let elements = self.assemble(&facts)?;
+        let mut elements = BTreeMap::new();
+        for (fact, need_k0) in facts.iter().zip(include_member_k0) {
+            elements.insert(fact.element, self.assemble_one(fact, need_k0)?);
+        }
         Ok(BranchEncoded {
             owner,
             order,
@@ -362,13 +408,13 @@ impl<'r> BranchCodec<'r> {
     }
 
     /// What one element's segment and box say, as [`ElementFacts`].
-    fn element_facts(
+    fn element_facts_with(
         &self,
         state: &dyn SpatialState,
         _owner: RefNo,
         flags_enabled: bool,
         segment: &PartialSegment,
-        given: &dyn Fn(RefNo) -> Option<WorldAabb>,
+        policy: &MemberBoxPolicy<'_>,
     ) -> Result<ElementFacts, BranchCodecError> {
         let mut walk = Walk::default();
         let mut facts = ElementFacts {
@@ -437,7 +483,8 @@ impl<'r> BranchCodec<'r> {
         }
 
         // A member's k = 0 box, by the D1 order. The owner never has one.
-        if segment.kind != EntryKind::Head {
+        let skip_member_k0 = matches!(policy, MemberBoxPolicy::ForTargets { needs_k0, .. } if !needs_k0(segment.element));
+        if segment.kind != EntryKind::Head && !skip_member_k0 {
             let origin_mm = self
                 .geometry
                 .world_origin(state, segment.element)
@@ -467,14 +514,29 @@ impl<'r> BranchCodec<'r> {
                 has_catalogue_box,
                 catalogue_box_mm,
             };
-            let given_box = given(segment.element);
+            let given_box = match policy {
+                MemberBoxPolicy::Given(f) | MemberBoxPolicy::ForTargets { given: f, .. } => {
+                    f(segment.element)
+                }
+                MemberBoxPolicy::FallbackWhenNeeded(_) => None,
+            };
             if self.rules.state(RuleId::SpamapBranchMemberBox)
                 == crate::core_rules::SlotState::Candidate
                 && !walk.relied_on.contains(&RuleId::SpamapBranchMemberBox)
             {
                 walk.relied_on.push(RuleId::SpamapBranchMemberBox);
             }
-            match member_box(self.rules, &inputs, given_box.as_ref()) {
+            let answer = match (member_box(self.rules, &inputs, given_box.as_ref()), policy) {
+                (BoxAnswer::NeedsCaller, MemberBoxPolicy::FallbackWhenNeeded(fallback)) => {
+                    if let Some(aabb) = fallback(segment.element) {
+                        BoxAnswer::Given(aabb)
+                    } else {
+                        BoxAnswer::NeedsCaller
+                    }
+                }
+                (other, _) => other,
+            };
+            match answer {
                 BoxAnswer::Given(aabb) => {
                     facts.member_box = Some(BoxAnswer::Given(aabb));
                 }
@@ -553,12 +615,16 @@ impl<'r> BranchCodec<'r> {
     ) -> Result<BTreeMap<RefNo, BranchElementOutcome>, BranchCodecError> {
         let mut out = BTreeMap::new();
         for fact in facts {
-            out.insert(fact.element, self.assemble_one(fact)?);
+            out.insert(fact.element, self.assemble_one(fact, true)?);
         }
         Ok(out)
     }
 
-    fn assemble_one(&self, fact: &ElementFacts) -> Result<BranchElementOutcome, BranchCodecError> {
+    fn assemble_one(
+        &self,
+        fact: &ElementFacts,
+        include_member_k0: bool,
+    ) -> Result<BranchElementOutcome, BranchCodecError> {
         if let Some(missing) = &fact.missing {
             return Ok(BranchElementOutcome::MissingInput(missing.clone()));
         }
@@ -571,7 +637,7 @@ impl<'r> BranchCodec<'r> {
         let mut by_k: BTreeMap<u32, KDisposition> = BTreeMap::new();
         let mut member_box = None;
 
-        if fact.kind != EntryKind::Head {
+        if fact.kind != EntryKind::Head && include_member_k0 {
             // Every member has exactly one k = 0 entry, whether or not its box
             // was found (requirement 3.1).
             let aabb = match &fact.member_box {

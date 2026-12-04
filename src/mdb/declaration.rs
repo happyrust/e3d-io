@@ -20,12 +20,11 @@
 //! SYS/COM/MIS/GLB 按文件头自报的库号登记，`DbSet` 按 refno 自带的库号惰性补开。
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::db_element::{template_file_for, DbElementError, DbFilePin, DbFileResolver, DbSet};
-use crate::meta::{DbDescriptor, FileInfo};
+use crate::meta::DbDescriptor;
 use crate::record::descriptor::DescriptorValue;
 use crate::refno::RefNo;
 use crate::schema::SchemaPack;
@@ -866,35 +865,10 @@ fn is_runtime_db_file_name(name: &str) -> bool {
         )
 }
 
-/// 读头两页判断是不是 dabacon 库：页 0 解得成描述符，页 1 的签名字是 [`FileInfo::SIGNATURE`]。
+/// 读头两页判断是不是 dabacon 库：页 0 解得成描述符，页 1 的签名字是 `FileInfo::SIGNATURE`。
 /// `Ok(None)`：不是库文件；`Err`：文件本身读不了（锁住、没有权限）。
 fn probe_descriptor(path: &Path) -> std::io::Result<Option<DbDescriptor>> {
-    let eof_is_not_a_db = |error: std::io::Error| {
-        if error.kind() == std::io::ErrorKind::UnexpectedEof {
-            Ok(None)
-        } else {
-            Err(error)
-        }
-    };
-    let mut file = std::fs::File::open(path)?;
-    let mut header = [0u8; 0x40];
-    if let Err(error) = file.read_exact(&mut header) {
-        return eof_is_not_a_db(error);
-    }
-    let Ok(descriptor) = DbDescriptor::parse(&header) else {
-        return Ok(None);
-    };
-    let mut page1_head = [0u8; 8];
-    file.seek(SeekFrom::Start(u64::from(descriptor.page_size)))?;
-    if let Err(error) = file.read_exact(&mut page1_head) {
-        return eof_is_not_a_db(error);
-    }
-    let signature =
-        u32::from_be_bytes([page1_head[4], page1_head[5], page1_head[6], page1_head[7]]);
-    if signature != FileInfo::SIGNATURE {
-        return Ok(None);
-    }
-    Ok(Some(descriptor))
+    DbDescriptor::probe_file(path)
 }
 
 #[cfg(test)]

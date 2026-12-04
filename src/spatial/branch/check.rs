@@ -26,7 +26,7 @@
 //! `member_given` counts. Both walks read the same state, so the second
 //! differs from the first only for the members it was given boxes for.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use super::codec::{BranchCodec, BranchCodecError, BranchElementOutcome, BranchMissing, KDisposition};
 use super::{BranchGeometryError, EntryKind};
@@ -107,8 +107,6 @@ pub fn check_branches(
     checked
 }
 
-/// One tree, walked twice: without caller boxes, then with the ones the
-/// members that need them get from disk.
 fn check_tree(
     checked: &mut BranchChecked,
     owner: &RefNo,
@@ -117,33 +115,22 @@ fn check_tree(
     branch: &BranchCodec<'_>,
     stored: &BTreeMap<RefNo, Vec<SpamapEntry>>,
 ) {
-    let bare = match branch.encode_tree(state, *owner, &|_| None) {
+    let fallback = |refno: RefNo| -> Option<WorldAabb> {
+        stored
+            .get(&refno)?
+            .iter()
+            .find(|entry| entry.k() == 0)
+            .and_then(|entry| box_of(codec, entry))
+    };
+    let answered = match branch.encode_tree_with(
+        state,
+        *owner,
+        crate::spatial::branch::codec::MemberBoxPolicy::FallbackWhenNeeded(&fallback),
+    ) {
         Ok(encoded) => encoded,
         Err(error) => {
             record_tree_error(checked, *owner, &error);
             return;
-        }
-    };
-    let needs_given: BTreeSet<RefNo> = bare
-        .elements
-        .iter()
-        .filter(|(_, outcome)| matches!(outcome, BranchElementOutcome::MissingInput(BranchMissing::MemberBoxNeeded)))
-        .map(|(refno, _)| *refno)
-        .collect();
-    let answered = if needs_given.is_empty() {
-        bare
-    } else {
-        let given = |refno: RefNo| -> Option<WorldAabb> {
-            if !needs_given.contains(&refno) {
-                return None;
-            }
-            stored.get(&refno)?.iter().find(|entry| entry.k() == 0).and_then(|entry| box_of(codec, entry))
-        };
-        match branch.encode_tree(state, *owner, &given) {
-            Ok(encoded) => encoded,
-            // The second walk cannot be worse than the first: it only adds
-            // inputs. If it refuses, the first walk's answer is the honest one.
-            Err(_) => bare,
         }
     };
 
