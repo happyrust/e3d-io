@@ -152,6 +152,12 @@ pub struct RecordDraft {
     /// directory entry in `explicit_stream` whose address reads `(0, 0)`
     /// until the placer fills it in.
     hunks: Vec<HunkDraft>,
+    /// The explicit fields of the committed record this draft was read from
+    /// ([`Self::from_record_bytes`]), as `(hash, data words)` in record
+    /// order; empty for a draft built any other way. Every change to the
+    /// stream is ordered against it ([`order_like_committed`]), so a value
+    /// is judged against the committed one however often it is set.
+    committed: Vec<(u32, usize)>,
 }
 
 /// A value to be written out of the record, in a hunk (storage type 20–23):
@@ -214,6 +220,7 @@ impl RecordDraft {
             members,
             explicit_stream,
             hunks: Vec::new(),
+            committed: Vec::new(),
         })
     }
 
@@ -333,7 +340,13 @@ impl RecordDraft {
             cursor += 8;
         }
 
-        Self::new(refno, noun_hash, owner, implicit, members, explicit_stream)
+        let mut draft = Self::new(refno, noun_hash, owner, implicit, members, explicit_stream)?;
+        draft.committed = draft
+            .parse_explicit_fields()
+            .iter()
+            .map(|(hash, _, data)| (*hash, data.len()))
+            .collect();
+        Ok(draft)
     }
 
     /// Append a member. The word-10 count and the block grow with it.
@@ -449,7 +462,7 @@ impl RecordDraft {
             return Ok(false);
         };
         field.2 = data;
-        self.explicit_stream = rebuild_explicit_stream(&fields);
+        self.set_fields(fields);
         Ok(true)
     }
 
@@ -479,7 +492,7 @@ impl RecordDraft {
             }
             None => fields.push((hash, type_code, data)),
         }
-        self.explicit_stream = rebuild_explicit_stream(&fields);
+        self.set_fields(fields);
         Ok(())
     }
 
@@ -498,21 +511,13 @@ impl RecordDraft {
             .map(|(_, type_code, data)| (type_code, data))
     }
 
-    /// Set an explicit attribute's stored words verbatim: replaced in place
-    /// when the element carries it, appended to the stream when it does not.
+    /// Set an explicit attribute's stored words verbatim: replaced where it
+    /// stands when the element carries it, appended to the stream when it does
+    /// not — except that on a draft read from a committed record a value that
+    /// takes more data words than the committed one moves to the end
+    /// ([`order_like_committed`]).
     pub fn set_explicit_words(&mut self, hash: u32, type_code: u16, data: Vec<u32>) {
-        self.upsert_explicit(hash, type_code, data, false);
-    }
-
-    /// [`Self::set_explicit_words`], but a field the element lacks goes to the
-    /// **front** of the stream. `core.dll` never does this — an attribute lands
-    /// where it was set, and a new element's `TYPEX` is set right after the
-    /// seeded prefix (`ensure_typex` used to put it here on the belief every
-    /// `TYPEX`-carrying record opens with it; 3 251 of `ams8000_0001`'s 5 941
-    /// open with the seeded `ISOH`, which `TYPEX` follows) — so this
-    /// is for a caller reproducing a specific stream, not for new elements.
-    pub fn set_explicit_words_first(&mut self, hash: u32, type_code: u16, data: Vec<u32>) {
-        self.upsert_explicit(hash, type_code, data, true);
+        self.upsert_explicit(hash, type_code, data);
     }
 
     /// Set a reference attribute that lives in the explicit stream: type code
@@ -634,7 +639,7 @@ impl RecordDraft {
             count,
             words: payload.len() as u32,
         };
-        self.upsert_explicit(hash, entry.type_code(), entry.to_words().to_vec(), false);
+        self.upsert_explicit(hash, entry.type_code(), entry.to_words().to_vec());
         self.hunks.push(HunkDraft {
             hash,
             hunk_type,
@@ -748,7 +753,7 @@ impl RecordDraft {
         if fields.len() == before {
             return false;
         }
-        self.explicit_stream = rebuild_explicit_stream(&fields);
+        self.set_fields(fields);
         true
     }
 
@@ -766,13 +771,13 @@ impl RecordDraft {
                 max: MAX_INLINE_DATA_WORDS,
             });
         }
-        self.upsert_explicit(hash, type_code, data, false);
+        self.upsert_explicit(hash, type_code, data);
         Ok(())
     }
 
     /// Replace or add a field. Whatever value the attribute had is gone,
     /// a pending hunk included; [`Self::set_hunk_words`] re-registers its own.
-    fn upsert_explicit(&mut self, hash: u32, type_code: u16, data: Vec<u32>, at_front: bool) {
+    fn upsert_explicit(&mut self, hash: u32, type_code: u16, data: Vec<u32>) {
         self.hunks.retain(|hunk| hunk.hash != hash);
         let mut fields = self.parse_explicit_fields();
         match fields.iter_mut().find(|(field_hash, _, _)| *field_hash == hash) {
@@ -780,9 +785,15 @@ impl RecordDraft {
                 field.1 = type_code;
                 field.2 = data;
             }
-            None if at_front => fields.insert(0, (hash, type_code, data)),
             None => fields.push((hash, type_code, data)),
         }
+        self.set_fields(fields);
+    }
+
+    /// Replace the explicit stream with `fields`, ordered against the
+    /// committed record.
+    fn set_fields(&mut self, mut fields: Vec<(u32, u16, Vec<u32>)>) {
+        order_like_committed(&self.committed, &mut fields);
         self.explicit_stream = rebuild_explicit_stream(&fields);
     }
 
@@ -1178,6 +1189,8 @@ pub fn three_way_with_standing(
             None => merged_fields.retain(|f| f.0 != hash),
         }
     }
+    // The committed record a merged write replaces is latest's.
+    order_like_committed(&latest.committed, &mut merged_fields);
     let explicit_stream = rebuild_explicit_stream(&merged_fields);
 
     // Members (A3b.4): by default the committed list with the writer's own
@@ -1212,6 +1225,7 @@ pub fn three_way_with_standing(
     };
 
     let mut merged = RecordDraft::new(working.refno, latest.noun_hash, owner, implicit, members, explicit_stream)?;
+    merged.committed = latest.committed.clone();
     // A pending hunk travels with the directory entry that names it: the
     // writer's where the merge took the writer's field, the committed side's
     // where that field stood (only a draft still in memory has one; a record
@@ -1619,6 +1633,27 @@ where
         ascii_only(item.as_ref())?;
     }
     text_list_data(items, TextFormat::Utf8)
+}
+
+/// Order an element's explicit fields the way E3D 3.1 lays them out when it
+/// saves a change to the element (`docs/evidence/2026-12-04-name-order.md`),
+/// given the committed record's fields as `(hash, data words)`:
+///
+/// 1. the committed fields in committed order, each where it stood unless its
+///    value now takes more data words than the committed one (a removed field
+///    is simply absent);
+/// 2. those grown fields, in committed order — not the order they were set;
+/// 3. the fields the committed record lacks, in the order they were first set.
+///
+/// Words decide, not characters: an 11- and a 12-character text both take a
+/// count word and three text words. With no committed record (an inserted
+/// element) every field is in group 3 and the order stands.
+fn order_like_committed(committed: &[(u32, usize)], fields: &mut [(u32, u16, Vec<u32>)]) {
+    fields.sort_by_key(|(hash, _, data)| match committed.iter().position(|(committed_hash, _)| committed_hash == hash) {
+        Some(at) if data.len() <= committed[at].1 => (0, at),
+        Some(at) => (1, at),
+        None => (2, 0),
+    });
 }
 
 /// Serialise explicit fields back into a stream: `[hash][type_code << 16 |
@@ -2741,5 +2776,232 @@ mod tests {
         bad.set_explicit_words(0xDA, SET_TYPE_CODE, vec![5, 1]); // len 5 overruns the data
         let clashes = three_way_clashes(&base, &latest, &bad, MemberMerge::MemberByMember);
         assert!(clashes.iter().any(|c| matches!(c, ClashSite::ExplicitAttribute(0xDA))));
+    }
+    /// The explicit streams of ZONE 24384/47, EQUI 24384/24776, EQUI
+    /// 24384/24798 and ZONE 24384/26199 as ams8000_0001 stores them, and the
+    /// values E3D 3.1 wrote for them in the live probes n01-n15
+    /// (docs/evidence/2026-12-04-name-order.md), word for word.
+    mod grown_fields {
+        use super::*;
+
+        type Field = (u32, u16, Vec<u32>);
+
+        const TYPEX: u32 = 13_396_799;
+        const NAME: u32 = 639_374;
+        const DESC: u32 = 604_480;
+        const FUNC: u32 = 601_269;
+        const DUNIO: u32 = 8_690_980;
+        const CACHID: u32 = 62_869_719;
+        const H642951949: u32 = 642_951_949;
+        const H688051939: u32 = 688_051_939;
+        const H688051938: u32 = 688_051_938;
+
+        enum Op {
+            Set(Field),
+            Remove(u32),
+        }
+
+        fn field(hash: u32, type_code: u16, data: &[u32]) -> Field {
+            (hash, type_code, data.to_vec())
+        }
+
+        fn zone() -> Vec<Field> {
+            vec![
+                field(TYPEX, 0x3800, &[1, 640_493]),
+                field(NAME, 0x3C00, &[11, 791_761_496, 808_660_301, 1_398_099_968]),
+                field(DESC, 0x2800, &[15, 3_851_390_437, 3_130_320_288, 2_263_191_170, 3_867_721_472]),
+                field(FUNC, 0x2800, &[4, 1_162_626_371]),
+                field(DUNIO, 0x0C00, &[2]),
+                field(H642951949, 0x2800, &[7, 1_953_063_278, 1_785_292_032]),
+                field(H688051939, 0x2800, &[6, 1_264_676_455, 2_003_828_736]),
+            ]
+        }
+
+        fn equi_24776() -> Vec<Field> {
+            vec![
+                field(TYPEX, 0x3800, &[1, 724_361]),
+                field(NAME, 0x3C00, &[14, 791_752_012, 1_314_008_401, 808_465_709, 1_347_026_944]),
+                field(H688051938, 0x2800, &[2, 1_246_953_472]),
+                field(CACHID, 0x0C00, &[174]),
+            ]
+        }
+
+        fn equi_24798() -> Vec<Field> {
+            vec![
+                field(TYPEX, 0x3800, &[1, 724_361]),
+                field(CACHID, 0x0C00, &[8]),
+                field(NAME, 0x3C00, &[14, 791_752_012, 1_314_073_941, 892_547_373, 1_347_026_944]),
+            ]
+        }
+
+        fn stream(fields: &[Field]) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            for (hash, type_code, data) in fields {
+                bytes.extend_from_slice(&hash.to_be_bytes());
+                bytes.extend_from_slice(&((u32::from(*type_code) << 16) | data.len() as u32).to_be_bytes());
+                for word in data {
+                    bytes.extend_from_slice(&word.to_be_bytes());
+                }
+            }
+            bytes
+        }
+
+        fn draft(fields: &[Field]) -> RecordDraft {
+            RecordDraft::new(RefNo::new(24_384, 47), 0x9C5ED, RefNo::new(24_384, 46), implicit(&[0; 4]), Vec::new(), stream(fields)).unwrap()
+        }
+
+        /// A draft read back from a committed record carrying these fields.
+        fn committed(fields: &[Field]) -> RecordDraft {
+            RecordDraft::from_record_bytes(&draft(fields).encode(9, 5, PageId::PRIMARY).bytes).unwrap()
+        }
+
+        fn apply(draft: &mut RecordDraft, ops: &[Op]) {
+            for op in ops {
+                match op {
+                    Op::Set((hash, type_code, data)) => draft.set_explicit_words(*hash, *type_code, data.clone()),
+                    Op::Remove(hash) => assert!(draft.remove_explicit(*hash)),
+                }
+            }
+        }
+
+        /// The fields in this order, each with the last value set, else its committed one.
+        fn expected(before: &[Field], ops: &[Op], order: &[u32]) -> Vec<Field> {
+            order
+                .iter()
+                .map(|hash| {
+                    let set = ops.iter().rev().find_map(|op| match op {
+                        Op::Set(f) if f.0 == *hash => Some(f.clone()),
+                        _ => None,
+                    });
+                    set.unwrap_or_else(|| before.iter().find(|f| f.0 == *hash).unwrap().clone())
+                })
+                .collect()
+        }
+
+        fn check(case: &str, before: Vec<Field>, ops: Vec<Op>, order: &[u32]) {
+            let mut d = committed(&before);
+            apply(&mut d, &ops);
+            assert_eq!(d.parse_explicit_fields(), expected(&before, &ops, order), "{case}");
+        }
+
+        const ZONE_ORDER: [u32; 7] = [TYPEX, NAME, DESC, FUNC, DUNIO, H642951949, H688051939];
+
+        fn name_16() -> Field {
+            field(NAME, 0x3C00, &[16, 792_806_964, 760_893_262, 1_160_596_559, 1_313_293_650])
+        }
+
+        fn name_6() -> Field {
+            field(NAME, 0x3C00, &[6, 792_806_964, 1_397_227_520])
+        }
+
+        /// Same or fewer data words: rewritten where it stands. 11 -> 12
+        /// characters (n15) is 4 words either way, so it stays too.
+        #[test]
+        fn a_value_that_fits_its_committed_words_stays_in_place() {
+            let cases = [
+                ("n02 NAME 11 -> 11", field(NAME, 0x3C00, &[11, 792_806_964, 760_430_925, 1_160_596_992])),
+                ("n03 NAME 11 -> 6", name_6()),
+                ("n15 NAME 11 -> 12", field(NAME, 0x3C00, &[12, 792_806_964, 760_430_925, 1_160_589_618])),
+                ("n04 FUNC 4 -> 4", field(FUNC, 0x2800, &[4, 1_095_119_955])),
+                ("n06 DESC 15 -> 15", field(DESC, 0x2800, &[15, 1_095_119_904, 1_886_547_810, 1_696_621_669, 1_935_880_448])),
+            ];
+            for (case, value) in cases {
+                check(case, zone(), vec![Op::Set(value)], &ZONE_ORDER);
+            }
+        }
+
+        #[test]
+        fn a_value_that_takes_more_words_moves_to_the_end() {
+            check("n01 NAME 11 -> 16", zone(), vec![Op::Set(name_16())], &[TYPEX, DESC, FUNC, DUNIO, H642951949, H688051939, NAME]);
+            check(
+                "n05 FUNC 4 -> 21",
+                zone(),
+                vec![Op::Set(field(FUNC, 0x2800, &[21, 1_095_119_904, 1_886_547_810, 1_696_623_727, 1_852_269_938, 543_585_646, 1_660_944_384]))],
+                &[TYPEX, NAME, DESC, DUNIO, H642951949, H688051939, FUNC],
+            );
+            check(
+                "n07 DESC 15 -> 35",
+                zone(),
+                vec![Op::Set(field(
+                    DESC,
+                    0x2800,
+                    &[35, 1_095_119_904, 1_886_547_810, 1_696_620_832, 1_836_409_704, 543_977_326, 1_734_701_600, 1_684_370_275, 1_919_512_692, 1_768_910_336],
+                ))],
+                &[TYPEX, NAME, FUNC, DUNIO, H642951949, H688051939, DESC],
+            );
+            check(
+                "n10 EQUI NAME 14 -> 21",
+                equi_24776(),
+                vec![Op::Set(field(NAME, 0x3C00, &[21, 792_806_964, 759_517_525, 1_227_706_949, 1_312_902_469, 759_975_758, 1_191_182_336]))],
+                &[TYPEX, H688051938, CACHID, NAME],
+            );
+            check(
+                "n11 EQUI NAME 14 -> 14",
+                equi_24776(),
+                vec![Op::Set(field(NAME, 0x3C00, &[14, 792_806_964, 759_517_525, 1_227_707_201, 1_296_367_616]))],
+                &[TYPEX, NAME, H688051938, CACHID],
+            );
+            check(
+                "n12 EQUI last NAME 14 -> 20",
+                equi_24798(),
+                vec![Op::Set(field(NAME, 0x3C00, &[20, 792_806_964, 759_517_525, 1_227_705_409, 1_398_025_548, 1_330_530_130]))],
+                &[TYPEX, CACHID, NAME],
+            );
+        }
+
+        /// n08 / n09: two grown fields go to the end in committed order,
+        /// whichever was set first.
+        #[test]
+        fn grown_fields_append_in_committed_order() {
+            let order = [TYPEX, FUNC, DUNIO, H642951949, H688051939, NAME, DESC];
+            let n08 = vec![
+                Op::Set(field(NAME, 0x3C00, &[16, 792_806_964, 760_893_262, 1_160_598_094, 1_145_393_987])),
+                Op::Set(field(
+                    DESC,
+                    0x2800,
+                    &[33, 1_095_119_904, 1_886_547_810, 1_696_625_253, 1_851_878_757, 544_499_813, 1_847_616_613, 1_935_876_204, 1_869_506_405, 1_912_602_624],
+                )),
+            ];
+            check("n08 NAME then DESC", zone(), n08, &order);
+            let n09 = vec![
+                Op::Set(field(
+                    DESC,
+                    0x2800,
+                    &[33, 1_095_119_904, 1_886_547_810, 1_696_621_669, 1_935_876_212, 1_751_477_792, 1_919_250_017, 1_835_343_980, 1_869_506_405, 1_912_602_624],
+                )),
+                Op::Set(field(NAME, 0x3C00, &[16, 792_806_964, 760_893_262, 1_160_594_501, 1_396_920_910])),
+            ];
+            check("n09 DESC then NAME", zone(), n09, &order);
+        }
+
+        #[test]
+        fn a_new_field_appends_and_a_removed_one_leaves_the_rest() {
+            check(
+                "n13 name an unnamed ZONE",
+                vec![field(TYPEX, 0x3800, &[1, 640_493])],
+                vec![Op::Set(field(NAME, 0x3C00, &[17, 792_806_964, 760_565_326, 1_095_583_044, 760_893_262, 1_157_627_904]))],
+                &[TYPEX, NAME],
+            );
+            check("n14 UNNAME", zone(), vec![Op::Remove(NAME)], &[TYPEX, DESC, FUNC, DUNIO, H642951949, H688051939]);
+        }
+
+        /// The final value is judged against the committed one; what it was
+        /// set to in between does not matter.
+        #[test]
+        fn only_the_final_value_counts() {
+            check("longer then shorter", zone(), vec![Op::Set(name_16()), Op::Set(name_6())], &ZONE_ORDER);
+            check("shorter then longer", zone(), vec![Op::Set(name_6()), Op::Set(name_16())], &[TYPEX, DESC, FUNC, DUNIO, H642951949, H688051939, NAME]);
+            check("removed then set back", zone(), vec![Op::Remove(NAME), Op::Set(name_6())], &ZONE_ORDER);
+        }
+
+        /// A draft not read from a committed record (an inserted element)
+        /// keeps the order its fields were set in.
+        #[test]
+        fn an_inserted_element_keeps_its_order() {
+            let mut d = draft(&zone());
+            d.set_explicit_words(NAME, 0x3C00, name_16().2);
+            let order: Vec<u32> = d.parse_explicit_fields().iter().map(|f| f.0).collect();
+            assert_eq!(order, ZONE_ORDER);
+        }
     }
 }
