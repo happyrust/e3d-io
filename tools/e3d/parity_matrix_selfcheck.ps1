@@ -14,6 +14,10 @@
      setup-xlen, whose ops name the BOX its setup.json minted, PASSes.
   4. parity_matrix.ps1 -RediffOnly on the outputs of 2 and 3 gives every case the verdict
      and the sessions it had, and leaves the compared copies as they were.
+  5. Get-ShutdownVerdict, the live run's check of how E3D ended, taken from
+     parity_matrix.ps1: a run is valid only when E3D left on its own and wrote a
+     reason-15 session after its SAVEWORK session; a killed or timed-out session, one
+     with no such session, or one with no driver evidence is a problem.
 
 .EXAMPLE
   pwsh -File tools/e3d/parity_matrix_selfcheck.ps1
@@ -98,5 +102,23 @@ Assert ((Get-Content -LiteralPath (Join-Path $Scratch 'selfcheck\setup-xlen\e3d_
 $rediffSeeded = Invoke-Rediff (Join-Path $Scratch 'selfcheck') (Join-Path $Scratch 'rediff-selfcheck')
 Assert ($rediffSeeded.ExitCode -eq 1) ("-RediffOnly on a run with a failing case exits 1, not $($rediffSeeded.ExitCode):" + [Environment]::NewLine + $rediffSeeded.Output)
 Assert-SameVerdicts $seeded $rediffSeeded '-RediffOnly on the seeded run'
+
+# The live shutdown check never runs offline either; its verdict function does.
+$verdictAst = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-ShutdownVerdict' }, $true))[0]
+Assert ($null -ne $verdictAst) 'parity_matrix.ps1 defines Get-ShutdownVerdict'
+. ([scriptblock]::Create($verdictAst.Extent.Text))
+function New-Session([int]$sesno, [int]$reason, [int]$runum) { [pscustomobject]@{ sesno = $sesno; tail = [pscustomobject]@{ reason = $reason; runum = $runum } } }
+function New-Attempt([bool]$forced, [bool]$timedOut) { [pscustomobject]@{ forced_after_done = $forced; timed_out = $timedOut; tail_markers = 0 } }
+$withExit = @((New-Session 1216 15 13), (New-Session 1215 0 7), (New-Session 1214 0 3))
+$noExit = @((New-Session 1215 0 7), (New-Session 1214 15 2))
+$clean = Get-ShutdownVerdict ([pscustomobject]@{ attempts = @(New-Attempt $false $false) }) $withExit 1215 120
+Assert ($null -eq $clean.problem -and $clean.exit_session -eq 1216 -and $clean.exit_runum -eq 13 -and -not $clean.forced) "a clean quit with exit session 1216 is valid: $($clean.problem)"
+$retried = Get-ShutdownVerdict ([pscustomobject]@{ attempts = @((New-Attempt $true $false), (New-Attempt $false $false)) }) $withExit 1215 120
+Assert ($null -eq $retried.problem) "the last driver attempt is the one judged: $($retried.problem)"
+$killed = Get-ShutdownVerdict ([pscustomobject]@{ attempts = @(New-Attempt $true $false) }) $withExit 1215 120
+Assert ($killed.forced -and $killed.problem -match 'killed') 'a killed E3D is invalid even when its exit session landed'
+Assert ((Get-ShutdownVerdict ([pscustomobject]@{ attempts = @(New-Attempt $false $true) }) $withExit 1215 120).problem -match 'timed out') 'a timed-out E3D is invalid'
+Assert ((Get-ShutdownVerdict ([pscustomobject]@{ attempts = @(New-Attempt $false $false) }) $noExit 1215 120).problem -match 'no reason-15') 'an exit with no reason-15 session after the SAVEWORK session is invalid'
+Assert ([bool](Get-ShutdownVerdict $null $withExit 1215 120).problem) 'a run with no driver evidence is invalid'
 
 Write-Output "PASS parity-matrix offline ($count assertions)"
