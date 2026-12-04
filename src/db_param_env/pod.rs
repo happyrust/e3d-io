@@ -108,13 +108,6 @@ pub(super) fn plausible_pipe_outside_diameter(value: f64) -> bool {
 }
 
 impl<'d> DesignHostParamEnv<'d> {
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) fn pipe_outside_diameter(&self) -> Option<f64> {
-        self.tube_outside_diameter(self.design.as_deref()?)
-            .ok()
-            .map(|trace| trace.value)
-    }
-
     pub fn pipe_outside_diameter_diagnostic(&self) -> Option<PipeOutsideDiameterAnswer> {
         let design = self.design.as_deref()?;
         Some(match self.tube_outside_diameter(design) {

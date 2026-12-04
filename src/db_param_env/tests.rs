@@ -368,11 +368,18 @@ use crate::refno::RefNo;
         }
     }
 
+    fn tube_diameter(env: &DesignHostParamEnv<'_>) -> Option<f64> {
+        match env.pipe_outside_diameter_diagnostic() {
+            Some(PipeOutsideDiameterAnswer::Tube(trace)) => Some(trace.value),
+            _ => None,
+        }
+    }
+
     /// 没有设计件就没有 `POD` 的链：诊断回 `None`，表达式那一格照旧是 0。
     #[test]
     fn pod_has_no_chain_without_a_design_element() {
         let env = DbElementParamEnv::new(None, None);
-        assert_eq!(env.pipe_outside_diameter(), None);
+        assert_eq!(tube_diameter(&env), None);
         assert_eq!(env.pipe_outside_diameter_diagnostic(), None);
         assert_eq!(env.pipe_outside_diameter_miss(), None);
         assert_eq!(
@@ -450,7 +457,7 @@ use crate::refno::RefNo;
 
         let env = DbElementParamEnv::new(Some(design), None);
         assert_eq!(
-            env.pipe_outside_diameter(),
+            tube_diameter(&env),
             Some(114.3),
             "COMPRE → ELBO → LSTU → SCOM /AAPA1A0NN 的 PARA[2]"
         );
@@ -478,7 +485,7 @@ use crate::refno::RefNo;
         );
         let env = DbElementParamEnv::new(Some(branch), None);
         assert_eq!(
-            env.pipe_outside_diameter(),
+            tube_diameter(&env),
             Some(323.85),
             "形态 B：BRAN → HSTU → SPCO → CATR → SCOM /AAPA1A0WW 的 PARA[2]"
         );
@@ -537,7 +544,7 @@ use crate::refno::RefNo;
 
         let env = DbElementParamEnv::new(Some(design), None);
         assert_eq!(
-            env.pipe_outside_diameter(),
+            tube_diameter(&env),
             Some(323.85),
             "HSTU → SPCO /A3B/PA300 → CATR → SCOM /AAPA1A0WW 的 PARA[2] = DN300 外径"
         );
@@ -573,7 +580,7 @@ use crate::refno::RefNo;
             Some(RefNo::new(15_213, 258_024))
         );
         let env = DbElementParamEnv::new(Some(design), None);
-        assert_eq!(env.pipe_outside_diameter(), Some(35.0));
+        assert_eq!(tube_diameter(&env), Some(35.0));
         let trace = tube_of(&env);
         assert_eq!(trace.source, "LSTU");
         assert_eq!(trace.via, "LSTU", "设计件自己就有 LSTU 时不走 COMPRE");
@@ -643,7 +650,7 @@ use crate::refno::RefNo;
 
             let catalogue = catalogue_of(&design);
             let env = DbElementParamEnv::new(Some(design), Some(catalogue));
-            assert_eq!(env.pipe_outside_diameter(), None, "管取不到");
+            assert_eq!(tube_diameter(&env), None, "管取不到");
             let expected = PipeOutsideDiameterMiss {
                 broke_at: PipeOutsideDiameterBreak::TargetHasNoTube {
                     target: tray,
@@ -1366,13 +1373,12 @@ fn rpro_and_host_section_evaluate_in_memory_via_design_host() {
         full_numbers: HashMap<&'static str, AttributeNumber>,
     }
 
-    struct World<'a> {
+    struct World {
         nodes: HashMap<RefNo, Node>,
-        _phantom: std::marker::PhantomData<&'a ()>,
     }
 
     struct Host<'a> {
-        world: &'a World<'a>,
+        world: &'a World,
         refno: RefNo,
     }
 
@@ -1604,10 +1610,7 @@ fn rpro_and_host_section_evaluate_in_memory_via_design_host() {
         },
     );
 
-    let world = World {
-        nodes,
-        _phantom: std::marker::PhantomData,
-    };
+    let world = World { nodes };
     let env = DesignHostParamEnv::with_hosts(
         Some(Box::new(Host {
             world: &world,

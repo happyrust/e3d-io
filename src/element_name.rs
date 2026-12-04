@@ -280,8 +280,6 @@ fn naming_stored_name(parsed: &ParsedElement) -> Option<String> {
     stored_name(parsed).map(|name| name.trim().to_string())
 }
 
-// ---- 共用游标内核：DbElement 与 ReadOnlyEngine 共用同一条链步与序号算法 --------
-
 struct ChainStep<H> {
     refno: RefNo,
     noun_hash: u32,

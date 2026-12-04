@@ -204,7 +204,6 @@ impl<'d> DesignHostParamEnv<'d> {
         self.design_property(key)
     }
 
-    /// 查名字的顺序：先设计构件，再目录件。
     pub(super) fn hosts(&self) -> impl Iterator<Item = &(dyn DesignHost<'d> + 'd)> {
         self.design
             .as_deref()
@@ -212,7 +211,6 @@ impl<'d> DesignHostParamEnv<'d> {
             .chain(self.catalogue.as_deref())
     }
 
-    /// 在深度预算内跑一段求值，超预算就当答不上。
     pub(super) fn nested<T>(&self, run: impl FnOnce() -> Option<T>) -> Option<T> {
         if self.depth.get() >= MAX_DEPTH {
             return None;
@@ -223,7 +221,6 @@ impl<'d> DesignHostParamEnv<'d> {
         out
     }
 
-    /// 一个名字在宿主上读成数，含它自己可能带的公式。
     pub(super) fn number(&self, name: &str) -> Option<f64> {
         self.nested(|| {
             for host in self.hosts() {

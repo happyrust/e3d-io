@@ -7,7 +7,6 @@ use super::{
 };
 
 impl<'d> DesignHostParamEnv<'d> {
-    /// Resolve the insulation `SCOM` selected by a design element's `ISPE`.
     pub(super) fn selected_insulation_component(
         &self,
         spec: &(dyn DesignHost<'d> + 'd),

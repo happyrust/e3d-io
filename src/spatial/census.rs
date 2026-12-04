@@ -27,7 +27,7 @@ pub fn display_path(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Whether `path` opens with a page 0 that parses as a database descriptor.
+/// Checks whether `path` opens with a valid page-0 database descriptor (`Ok(false)` on truncated/non-db files, `Err` on I/O errors).
 pub fn starts_with_a_database_descriptor(path: &Path) -> Result<bool, String> {
     match DbDescriptor::read_file(path) {
         Ok(_) => Ok(true),
@@ -40,7 +40,7 @@ pub fn starts_with_a_database_descriptor(path: &Path) -> Result<bool, String> {
     }
 }
 
-/// Collect database files from explicit file or directory `inputs`.
+/// Collects sorted deduplicated database paths, optional skipped non-database paths, and read/listing errors from files or directories.
 pub fn collect_database_inputs(
     inputs: &[PathBuf],
     collect_non_databases: bool,
@@ -105,7 +105,7 @@ pub fn census_axis_bucket(entry: &SpamapEntry) -> Option<(usize, i64)> {
     })
 }
 
-/// Produce one database's SPAMAP census at `session` (or latest if `None`).
+/// Builds a JSON SPAMAP bucket/outlier report for one database at `session` (latest if `None`), optionally including branch-flag statistics.
 pub fn census_database(path: &Path, session: Option<u32>, branch_flags: bool) -> Result<Value, String> {
     let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
     let mut view = DbView::open_at(path, at).map_err(|e| format!("open: {e}"))?;
