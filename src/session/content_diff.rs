@@ -53,7 +53,7 @@ use crate::page::PageId;
 use crate::record::block::{block_at, BlockKind};
 use crate::record::read_record_header;
 use crate::refno::RefNo;
-use crate::session::{at, ChangeKind, DbView, SessionPage, SessionSelector};
+use crate::session::{at, ChangeKind, DbView, SessionPage, SessionSelector, TableRoot};
 
 /// Words of the header every record starts with ([`crate::record`]).
 const RECORD_HEADER_WORDS: usize = 11;
@@ -137,6 +137,9 @@ pub struct ContentDiff {
     pub tables: Vec<TableReport>,
     /// Words of physical page 1 that differ.
     pub page1: Vec<WordDiff>,
+    /// Session-page words that root a table at another page on each side
+    /// while the two tables hold the same.
+    pub table_roots: Vec<TableRootWord>,
 }
 
 impl ContentDiff {
@@ -169,6 +172,17 @@ pub struct BaseDiff {
 impl BaseDiff {
     /// How many differing page numbers are kept.
     pub const LISTED: usize = 32;
+}
+
+/// A word of the session page that roots a table at another page on each
+/// side while the two tables hold the same: where each writer put the table,
+/// which follows from the order it appended its pages in, not what the table
+/// holds. The caller compares the session page word by word and sets these
+/// apart as `table_root_page`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableRootWord {
+    pub word: usize,
+    pub table: String,
 }
 
 /// A page of the common base that side A changed in place the way E3D claims
@@ -490,6 +504,13 @@ pub fn compare(a: &Side, b: &Side, base: Option<u32>) -> Result<ContentDiff, Con
 
     let tables = compare_tables(&mut left, &mut right, shared_through)?;
     let page1 = compare_page(&mut left, &mut right, 1)?;
+    let (session_a, session_b) = (left.view.session(), right.view.session());
+    let table_roots = equal_table_roots(
+        (session_a.index_root, &session_a.tables),
+        (session_b.index_root, &session_b.tables),
+        &tables,
+        elements.is_empty(),
+    );
 
     Ok(ContentDiff {
         session_a: left.session,
@@ -503,7 +524,55 @@ pub fn compare(a: &Side, b: &Side, base: Option<u32>) -> Result<ContentDiff, Con
         records,
         tables,
         page1,
+        table_roots,
     })
+}
+
+/// The session-page words that root a table at another page on each side
+/// while the two tables hold the same ([`TableRootWord`]).
+///
+/// A directory table is held alike when both sessions hold it, its walk on
+/// each side found no difference, and it sits at the same place of the
+/// directory on both sides: an entry's words follow from its place, so the
+/// root of a table that moved is not the same word on the two pages. The
+/// index is held alike when the two sessions changed the same elements the
+/// same way: then they index the same RefNos, and where each record is,
+/// which is the rest of an index entry, is placement.
+fn equal_table_roots(
+    (index_a, directory_a): (PageId, &[TableRoot]),
+    (index_b, directory_b): (PageId, &[TableRoot]),
+    tables: &[TableReport],
+    elements_alike: bool,
+) -> Vec<TableRootWord> {
+    let mut out = Vec::new();
+    if index_a.page != index_b.page && elements_alike {
+        out.push(TableRootWord {
+            word: at::INDEX_ROOT_PGNO / 4,
+            table: "INDEX".into(),
+        });
+    }
+    if directory_a.len() != directory_b.len() {
+        return out;
+    }
+    for (place, (a, b)) in directory_a.iter().zip(directory_b).enumerate() {
+        if a.name_hash != b.name_hash || a.root.page == b.root.page {
+            continue;
+        }
+        let name = directory_name(a.name_hash);
+        let alike = tables.iter().any(|table| {
+            table.name == name
+                && table.entries_a.is_some()
+                && table.entries_b.is_some()
+                && table.differences.is_empty()
+        });
+        if alike {
+            out.push(TableRootWord {
+                word: (at::TABLE_DIR + place * at::TABLE_ENTRY_BYTES) / 4 + 1,
+                table: name,
+            });
+        }
+    }
+    out
 }
 
 /// What a session did to one element, with the record it left.
@@ -565,14 +634,10 @@ impl Opened {
         let session = self.view.session();
         let mut out = BTreeMap::new();
         for table in &session.tables {
-            // The claim tree has its own pointer; a directory entry of the
-            // same hash would be another tree and is kept apart.
-            let name = if table.name_hash == DATA_PAGE_MAIN {
-                format!("{}(directory)", name_of(table.name_hash))
-            } else {
-                name_of(table.name_hash)
-            };
-            out.insert(name, (table.name_hash, table.root));
+            out.insert(
+                directory_name(table.name_hash),
+                (table.name_hash, table.root),
+            );
         }
         if session.claim.page != 0 {
             out.insert(name_of(DATA_PAGE_MAIN), (DATA_PAGE_MAIN, session.claim));
@@ -592,6 +657,17 @@ fn io_error(path: &Path) -> impl Fn(std::io::Error) -> ContentDiffError + '_ {
     move |source| ContentDiffError::Io {
         path: path.to_path_buf(),
         source,
+    }
+}
+
+/// The name a directory table is reported under. The claim tree has its own
+/// pointer; a directory entry of the same hash would be another tree and is
+/// kept apart.
+fn directory_name(hash: u32) -> String {
+    if hash == DATA_PAGE_MAIN {
+        format!("{}(directory)", name_of(hash))
+    } else {
+        name_of(hash)
     }
 }
 
@@ -2212,5 +2288,110 @@ mod tests {
         let mut more = session_page(BASE_LAST + 1);
         more[at::CLAIM_PGNO / 4] = 7;
         assert!(!last_page_raised(&more, &base), "another word too");
+    }
+
+    // --- table roots ---------------------------------------------------------
+
+    fn report(name: &str, differences: Vec<TableDifference>) -> TableReport {
+        TableReport {
+            name: name.into(),
+            name_hash: e3d_attlib::db1_hash(name),
+            entries_a: Some(1),
+            entries_b: Some(1),
+            untouched: false,
+            differences,
+        }
+    }
+
+    fn directory(roots: &[(&str, u32)]) -> Vec<TableRoot> {
+        roots
+            .iter()
+            .map(|&(name, page)| TableRoot {
+                name_hash: e3d_attlib::db1_hash(name),
+                root: PageId::new(1, page),
+            })
+            .collect()
+    }
+
+    const INDEX_WORD: usize = 7;
+    const SPAMAP_WORD: usize = 207;
+
+    fn rooted(
+        a: &[(&str, u32)],
+        b: &[(&str, u32)],
+        tables: &[TableReport],
+        index: (u32, u32),
+        elements_alike: bool,
+    ) -> Vec<(usize, String)> {
+        let (directory_a, directory_b) = (directory(a), directory(b));
+        equal_table_roots(
+            (PageId::new(1, index.0), &directory_a),
+            (PageId::new(1, index.1), &directory_b),
+            tables,
+            elements_alike,
+        )
+        .into_iter()
+        .map(|root| (root.word, root.table))
+        .collect()
+    }
+
+    const THREE: [(&str, u32); 3] = [("NAME", 50), ("TYPEX", 51), ("SPAMAP", 52)];
+
+    /// delete-leaf, new-box: the two writers rooted SPAMAP at other pages and
+    /// the two SPAMAPs hold the same.
+    #[test]
+    fn a_root_word_of_a_table_held_alike_is_a_table_root() {
+        let moved = [("NAME", 50), ("TYPEX", 51), ("SPAMAP", 60)];
+        let tables = [report("SPAMAP", vec![])];
+        assert_eq!(
+            rooted(&THREE, &moved, &tables, (9, 9), true),
+            [(SPAMAP_WORD, "SPAMAP".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_root_word_of_a_table_that_differs_is_not() {
+        let moved = [("NAME", 50), ("TYPEX", 51), ("SPAMAP", 60)];
+        let differing = TableDifference {
+            kind: TableDifferenceKind::OnlyA,
+            key: vec![1, 2],
+            a: Some(vec![3]),
+            b: None,
+            element_noun: None,
+        };
+        let tables = [report("SPAMAP", vec![differing])];
+        assert!(rooted(&THREE, &moved, &tables, (9, 9), true).is_empty());
+    }
+
+    #[test]
+    fn a_root_word_of_a_table_not_walked_on_both_sides_is_not() {
+        let moved = [("NAME", 50), ("TYPEX", 51), ("SPAMAP", 60)];
+        let mut one_sided = report("SPAMAP", vec![]);
+        one_sided.entries_b = None;
+        assert!(rooted(&THREE, &moved, &[one_sided], (9, 9), true).is_empty());
+        assert!(
+            rooted(&THREE, &moved, &[], (9, 9), true).is_empty(),
+            "no report at all"
+        );
+    }
+
+    /// The word of an entry follows from its place: a directory in another
+    /// order puts another table's root in that word.
+    #[test]
+    fn a_directory_in_another_order_roots_nothing_alike() {
+        let reordered = [("NAME", 50), ("SPAMAP", 60), ("TYPEX", 51)];
+        let tables = [report("SPAMAP", vec![]), report("TYPEX", vec![])];
+        assert!(rooted(&THREE, &reordered, &tables, (9, 9), true).is_empty());
+    }
+
+    /// rename: the index root moved and the two sessions changed the same
+    /// elements the same way.
+    #[test]
+    fn the_index_root_is_a_table_root_only_when_the_elements_are_alike() {
+        assert_eq!(
+            rooted(&THREE, &THREE, &[], (9, 10), true),
+            [(INDEX_WORD, "INDEX".to_string())]
+        );
+        assert!(rooted(&THREE, &THREE, &[], (9, 10), false).is_empty());
     }
 }
