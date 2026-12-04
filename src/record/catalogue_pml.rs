@@ -555,11 +555,110 @@ pub fn render_with_dictionary(words: &[i32], dictionary: Option<&UdaCatalog>) ->
 /// position specification (`PTCD`'s angles) never see the fast path; those go
 /// through [`evaluate_words_full`].
 pub fn evaluate_words(words: &[i32], env: &dyn ParamEnv) -> Option<f64> {
-    evaluate(words, env, FastPath::AsYparun)
+    evaluate(words, env, FastPath::AsYparun).or_else(|| {
+        let normalized = rewrite_qualified_attribute_calls(words)?;
+        evaluate(&normalized, env, FastPath::AsYparun)
+    })
+}
+
+/// Normalize single-argument qualified calls such as `ATTRIB PWALLT(1)`
+/// (`[106, 2, hash, 1, 1, 0, 2100, 1, 2002, 1601, 1701]`) into standard
+/// stack-subscript form (`[106, 2, hash, -1, -1, 0, 1601, 1701]`).
+pub fn rewrite_qualified_attribute_calls(words: &[i32]) -> Option<Vec<i32>> {
+    if words.len() < 13 || words[0] as usize != words.len() || words[1] != 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(words.len());
+    out.push(0);
+    out.push(words[1]);
+    let mut i = 2usize;
+    let mut changed = false;
+    while i < words.len() {
+        if i + 11 <= words.len()
+            && words[i] == 106
+            && words[i + 1] == 2
+            && words[i + 3] == 1
+            && words[i + 4] == 1
+            && words[i + 5] == 0
+            && words[i + 6] == 2100
+            && words[i + 7] == 1
+            && words[i + 8] == 2002
+            && words[i + 9] == 1601
+            && words[i + 10] == 1701
+        {
+            out.extend_from_slice(&[106, 2, words[i + 2], -1, -1, 0, 1601, 1701]);
+            i += 11;
+            changed = true;
+        } else {
+            out.push(words[i]);
+            i += 1;
+        }
+    }
+    if !changed {
+        return None;
+    }
+    out[0] = i32::try_from(out.len()).ok()?;
+    Some(out)
+}
+
+/// Return the 1-based index when a PML program is solely `ATTRIB DESP[n]` (with optional sign).
+pub fn sole_design_param_index(words: &[i32]) -> Option<usize> {
+    let steps = parse(words)?;
+    let (attr, index) = match steps.as_slice() {
+        [Step::Number(v), Step::Attribute(attr)]
+        | [Step::Number(v), Step::Attribute(attr), Step::Operator(OP_NEGATE)]
+            if attr.subscript_from_stack =>
+        {
+            if *v >= 1.0 && v.fract() == 0.0 && *v <= f64::from(u32::MAX) {
+                (attr, *v as usize)
+            } else {
+                return None;
+            }
+        }
+        [Step::Attribute(attr)] | [Step::Attribute(attr), Step::Operator(OP_NEGATE)]
+            if attr.inline_subscript.is_some_and(|n| n >= 1) =>
+        {
+            (attr, attr.inline_subscript? as usize)
+        }
+        _ => return None,
+    };
+    if attr.name == "DESP"
+        && attr.uda_key.is_none()
+        && attr.qualifier.is_none()
+        && attr.owners.is_empty()
+    {
+        Some(index)
+    } else {
+        None
+    }
+}
+
+/// Return `<key>` when a PML program is solely `ATTRIB RPRO <key>`.
+pub(crate) fn sole_design_property(words: &[i32]) -> Option<String> {
+    let steps = parse(words)?;
+    let [Step::Attribute(attr)] = steps.as_slice() else {
+        return None;
+    };
+    if attr.name != "RPRO"
+        || attr.uda_key.is_some()
+        || attr.subscript_from_stack
+        || attr.inline_subscript.is_some()
+        || !attr.owners.is_empty()
+    {
+        return None;
+    }
+    let key = attr.qualifier.as_deref()?.trim();
+    if key.is_empty() || key.contains(' ') || key.contains('[') {
+        return None;
+    }
+    Some(key.to_string())
 }
 
 /// [`evaluate_words`] without `EXFAST`'s concession: a parameter the instance
 /// does not have is fatal whatever the program's shape.
+///
+/// Rewrites single-argument qualified attribute calls when direct evaluation
+/// misses, matching [`evaluate_words`].
 ///
 /// `dopelib/DPEVAN` (core.dll `0x519D16D`) hands the angle inside `E ( ATTRIB
 /// DESP[1 ] ) N` straight to `exprlib/EXEVRU`; only `pplib/YPARUN` tries
@@ -572,7 +671,10 @@ pub fn evaluate_words(words: &[i32], env: &dyn ParamEnv) -> Option<f64> {
 /// `unable to evaluate` line; `PTCD` gets only the `unable to evaluate` line.
 /// `plant-model-5/outputs/rvm-check-20261010/ida/README.md` §③.3, §④.
 pub fn evaluate_words_full(words: &[i32], env: &dyn ParamEnv) -> Option<f64> {
-    evaluate(words, env, FastPath::Never)
+    evaluate(words, env, FastPath::Never).or_else(|| {
+        let normalized = rewrite_qualified_attribute_calls(words)?;
+        evaluate(&normalized, env, FastPath::Never)
+    })
 }
 
 /// Whether `exppdms/EXFAST` gets a look at the program before the full
@@ -2920,5 +3022,38 @@ mod tests {
             }
         }
         assert_eq!(evaluate_words(&words, &MissingArray), None);
+    }
+
+    #[test]
+    fn rewrites_and_evaluates_single_argument_qualified_call() {
+        let pwallt = i32::from_ne_bytes(e3d_attlib::db1_hash("PWALLT").to_ne_bytes());
+        // Push 1.0 (`101, 6, 0, 0, 1073742847, 0, 0`) then qualified ATTRIB PWALLT(1).
+        let words = [
+            20, 1, 101, 6, 0, 0, 1_073_742_847, 0, 0, 106, 2, pwallt, 1, 1, 0, 2100, 1, 2002,
+            1601, 1701,
+        ];
+        let env = MapParamEnv::new().set_attribute("PWALLT[1]", 12.5);
+        assert_eq!(evaluate_words(&words, &env), Some(12.5));
+        assert_eq!(evaluate_words_full(&words, &env), Some(12.5));
+    }
+
+    #[test]
+    fn recognizes_sole_desp_and_rpro_programs_structurally() {
+        let desp = i32::from_ne_bytes(e3d_attlib::db1_hash("DESP").to_ne_bytes());
+        // Push 2.0 (`101, 6, 0, 0, 1073742848, 0, 0`) then ATTRIB DESP[stack].
+        let exact_desp = vec![
+            17, 1, 101, 6, 0, 0, 1_073_742_848, 0, 0, 106, 2, desp, -1, -1, 0, 1601, 1701,
+        ];
+        assert_eq!(sole_design_param_index(&exact_desp), Some(2));
+
+        let mut negated_desp = exact_desp.clone();
+        negated_desp.push(OP_NEGATE);
+        negated_desp[0] = negated_desp.len() as i32;
+        assert_eq!(sole_design_param_index(&negated_desp), Some(2));
+
+        let rpro = i32::from_ne_bytes(e3d_attlib::db1_hash("RPRO").to_ne_bytes());
+        let tlen = i32::from_ne_bytes(e3d_attlib::db1_hash("TLEN").to_ne_bytes());
+        let rpro_prog = [10, 1, 106, 2, rpro, 1, 1, tlen, 1601, 1701];
+        assert_eq!(sole_design_property(&rpro_prog).as_deref(), Some("TLEN"));
     }
 }

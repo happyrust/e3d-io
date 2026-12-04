@@ -436,6 +436,11 @@ pub fn evaluate_words(words: &[u32], env: &dyn ParamEnv) -> Option<f64> {
     evaluate(&decode(words)?, env)
 }
 
+/// Evaluate one Core3D `DECARG` operand directly without callers encoding a raw four-word tuple.
+pub fn evaluate_decarg(operand: i32, env: &dyn ParamEnv) -> Option<f64> {
+    operand_number(operand, env)
+}
+
 /// One bare operand, evaluated the way a tuple's operand is. A named-angle axis
 /// (`Y PARAM 20 X`, `Y DESP 14 -Z`) stores its angle as such an operand
 /// ([`crate::record::axis_spec`]).
@@ -870,5 +875,20 @@ mod tests {
         assert_eq!(decode(&[4, 40, 7, 1, 2]), None);
         assert_eq!(decode(&[4, 40, 7, 776, 1966]), None);
         assert_eq!(decode(&[4, 40, 7, (-776i32) as u32, 966]), None);
+    }
+
+    #[test]
+    fn evaluate_decarg_matches_unit_scaled_tuple() {
+        let env = crate::record::catalogue_eval::MapParamEnv::new()
+            .with_params([0.0, 0.0, 45.0])
+            .with_desps([0.0, 30.0]);
+        assert_eq!(
+            evaluate_decarg(3, &env),
+            evaluate_words(&[40, 1, 3, 0], &env)
+        );
+        assert_eq!(
+            evaluate_decarg(52, &env),
+            evaluate_words(&[40, 1, 52, 0], &env)
+        );
     }
 }

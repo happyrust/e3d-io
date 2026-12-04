@@ -37,16 +37,17 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
+use crate::attr_formula;
 use crate::element_name::{self, ElementName};
 use crate::engine::{ReadOnlyEngine, ResolveError, ScanTier};
 use crate::error::E3dReaderError;
-use crate::record::catalogue_eval::{AttributeNumber, ExpressionForm, ParamEnv};
+use crate::record::catalogue_eval::{AttributeNumber, ParamEnv};
+use crate::record::catalogue_pml;
 use crate::record::descriptor::{stored_expression_words, DescriptorValue, ElementExtraction};
 use crate::record::element::ParsedElement;
 use crate::record::template::TemplateProvider;
-use crate::record::{catalogue_expr, catalogue_pml};
 use crate::refno::RefNo;
-use crate::uda_catalog::UdaCatalog;
+use crate::uda_catalog::{self, UdaCatalog};
 
 /// 开一个库所需的文件三元组：库文件、该库类型的模板文件、时点。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1253,37 +1254,32 @@ impl DbElement {
     /// 无效（E3D 对 TAPE 问 `:HXYsize` 报 `not valid for element`）。不猜：一个别的库
     /// 恰好同名的定义、或者拿键去猜名字，都不是这个键的值。
     pub fn uda_by_key(&self, key: u32) -> Result<Option<DescriptorValue>, DbElementError> {
-        let uda_error = |noun: String, detail: String| DbElementError::Uda {
+        let parsed = if self.set.uda.is_some() {
+            Some(self.parsed()?)
+        } else {
+            None
+        };
+        let noun_hash = parsed.as_ref().map(|p| p.noun_hash);
+        attr_formula::resolve_uda_value(
+            self.set.uda.as_deref(),
+            noun_hash,
+            key,
+            "DbSet 没挂 UDA 字典（MDB 的 DICT 库要先经 with_uda_catalog 接进来）",
+            || self.element_type().unwrap_or_else(|_| "?".to_string()),
+            |attr_key| {
+                parsed.as_ref().and_then(|p| {
+                    p.explicit_attributes
+                        .iter()
+                        .find(|a| a.hash == attr_key)
+                        .map(|a| uda_catalog::explicit_value(&a.value))
+                })
+            },
+        )
+        .map_err(|(noun, detail)| DbElementError::Uda {
             refno: self.refno,
             noun,
             key,
             detail,
-        };
-        let Some(catalog) = self.set.uda.as_ref() else {
-            return Err(uda_error(
-                self.element_type().unwrap_or_else(|_| "?".to_string()),
-                "DbSet 没挂 UDA 字典（MDB 的 DICT 库要先经 with_uda_catalog 接进来）".to_string(),
-            ));
-        };
-        let parsed = self.parsed()?;
-        let noun = noun_name(parsed.noun_hash);
-        let Some(definition) = catalog.by_key(key) else {
-            return Err(uda_error(
-                noun,
-                "字典里没有这个键（UKEY / OLDKEY 都对不上）——挂的字典不含这个键所属的那本，或键更早就被换过".to_string(),
-            ));
-        };
-        if !definition.applies_to(parsed.noun_hash) {
-            let detail = format!(
-                "字典定义 :{} 对 {noun} 无效（ELEL 不含它）",
-                definition.name
-            );
-            return Err(uda_error(noun, detail));
-        }
-        let (_, value) = definition.value_for(&parsed.explicit_attributes);
-        Ok(match value {
-            DescriptorValue::Unset => None,
-            value => Some(value),
         })
     }
 
@@ -1374,79 +1370,14 @@ impl DbElement {
         };
 
         let parsed = self.parsed()?;
-        if let Some(words) = stored_expression_words(&parsed, attribute.hash) {
-            match explicit_body_shape(words) {
-                ExplicitBodyShape::Program => {
-                    return Ok(match evaluate_program(words, env) {
-                        Some(value) => AttributeNumber::Evaluated {
-                            value,
-                            form: ExpressionForm::Pml,
-                        },
-                        // 是程序却求不出的，照旧按 PML 报未解。
-                        None => AttributeNumber::Unresolved {
-                            form: ExpressionForm::Pml,
-                            text: catalogue_pml::render_with_dictionary(
-                                words,
-                                self.set.uda.as_deref(),
-                            ),
-                        },
-                    });
-                }
-                // 显式流里放的不一定是 PML 程序：ams7324 的 BS 型材库（`SPRE` 直连 SPRF 那
-                // 一族）把 `SPVE.PX` 存成四词元组 `[20, 1, 1, 0]`（`0.5 TIMES PARAM 1`），
-                // 键仍是取负的属性哈希。
-                ExplicitBodyShape::Tuple(tuple) => {
-                    return Ok(match catalogue_expr::evaluate_words(&tuple, env) {
-                        Some(value) => AttributeNumber::Evaluated {
-                            value,
-                            form: ExpressionForm::Tuple,
-                        },
-                        None => AttributeNumber::Unresolved {
-                            form: ExpressionForm::Tuple,
-                            text: catalogue_expr::render(&tuple),
-                        },
-                    });
-                }
-                // 两种都不是：与 `extract_attribute` 同口径，当这条正文不存在，往下读槽位。
-                ExplicitBodyShape::NotAFormula => {}
-            }
-        }
-
-        Ok(match &attribute.value {
-            None | Some(DescriptorValue::Unset) => AttributeNumber::Unset,
-            Some(DescriptorValue::Real(real)) => AttributeNumber::Stored(*real),
-            // `GATRE` 读整型槽也是给实数。
-            Some(DescriptorValue::Int(int)) => AttributeNumber::Stored(f64::from(*int)),
-            // 一个词都没有的词组是这个槽的**零**，不是「读不出数」。SLYK 目录里
-            // `SBOX 16596/14146` 的 `PY` 就存成 `RawWords([])`，同一条链上兄弟属性的
-            // 零写成四词元组 `[0, 1, 0, 0]`（求值 0.0）——两种写法同一个意思。
-            //
-            // E3D 自己盖了章：那只 SBOX 在窄口径 RVM 里照常导出（`lengths
-            // [300, 38, 22]`，与 `PXLE/PYLE/PZLE` 逐位相同），它的世界平移减去构件原点
-            // 之后 PY 那一路是 0.002 mm——就是 0 被 f32 舍了一下。判 `NotNumeric` 会让
-            // 整只图元建不出：SLYK 上 88 只阀门因此各少一块，逐只比 E3D 短 7–10 mm。
-            Some(DescriptorValue::RawWords(words)) if words.is_empty() => {
-                AttributeNumber::Stored(0.0)
-            }
-            Some(DescriptorValue::RawWords(words)) => {
-                match catalogue_expr::evaluate_words(words, env) {
-                    Some(value) => AttributeNumber::Evaluated {
-                        value,
-                        form: ExpressionForm::Tuple,
-                    },
-                    // 元组解得开却求不出，与「压根不是元组」（`TYPEX: [1, 644065]`
-                    // 这类）分开：前者要补环境，后者本来就没数可读。
-                    None => match catalogue_expr::render(words) {
-                        Some(text) => AttributeNumber::Unresolved {
-                            form: ExpressionForm::Tuple,
-                            text: Some(text),
-                        },
-                        None => AttributeNumber::NotNumeric,
-                    },
-                }
-            }
-            Some(_) => AttributeNumber::NotNumeric,
-        })
+        let explicit_words = stored_expression_words(&parsed, attribute.hash);
+        Ok(attr_formula::evaluate_numeric_attribute(
+            explicit_words,
+            attribute.value.as_ref(),
+            env,
+            self.set.uda.as_deref(),
+            evaluate_program,
+        ))
     }
 
     pub fn get_bool(&self, name: &str) -> Result<Option<bool>, DbElementError> {
@@ -1730,40 +1661,10 @@ fn string_projection(value: &DescriptorValue) -> Option<Option<String>> {
     }
 }
 
-/// 显式流里挂在属性**取负哈希**下的那段词是什么形状。
-enum ExplicitBodyShape {
-    /// 整段 PML 程序（首词计整段长度、次词程序标记）：目录公式的常态。
-    Program,
-    /// 四词元组（可带计数前缀）：ams7324 BS 型材库那种 `[20, 1, 1, 0]`。
-    Tuple(Vec<u32>),
-    /// 两者都不是——这段词不是一条能代替槽位的公式。
-    NotAFormula,
-}
-
-/// 与 [`crate::record::descriptor::extract_attribute`] 同口径：只有**整段解得开**的正文才算公式，
-/// 其余当它不存在、读槽位。
-///
-/// 第三档不是假设出来的。aps250110 的四只 NOZZ（`/P_S_01/N1` `N2`、`/P_D_01/N1` `N2`）在
-/// `HEIG` / `POS` / `ORI` 取负的哈希下各挂一条**设计侧属性规则**：`HEIG` 那条是
-/// `[0, 2, 10, 1, 106, 2, 897510, 1, 1, 712463, 1601, 1701]`——前两个词之后才是一段整程序
-/// `( ATTRIB CDPR NHEI )`。规则是注解，值早已算好存在槽位里（`HEIG = 180`，TTY `Q HEIG` 与
-/// RVM 里 180 mm 长的喷嘴都对着它）；Core3D 画图时 `DECARG -5 → GATRE(HEIG)` 读的也是槽位。
-/// 此前这里把它按元组解、解不开就报 `Unresolved`，目录颈段 `SCYL.PHEI = DDHEIGHT` 因此求不出，
-/// 四只喷嘴各少 148–151 mm 的颈段（整站对拍 NOZZ 0 / 4）。
-fn explicit_body_shape(words: &[i32]) -> ExplicitBodyShape {
-    if catalogue_pml::is_program(words) {
-        return ExplicitBodyShape::Program;
-    }
-    let tuple: Vec<u32> = words.iter().map(|word| *word as u32).collect();
-    if catalogue_expr::decode(&tuple).is_some() {
-        return ExplicitBodyShape::Tuple(tuple);
-    }
-    ExplicitBodyShape::NotAFormula
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attr_formula::{explicit_body_shape, ExplicitBodyShape};
 
     /// aps250110 `/P_S_01/N1` 的 `HEIG` 规则正文：不是整段程序（首词 0 不是长度），也不是四词元组，
     /// 所以不算公式——`get_number` 要落到槽位读 180，`DDHEIGHT` 才有数。

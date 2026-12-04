@@ -1,8 +1,11 @@
+pub(crate) mod attr_formula;
 pub mod attlib_metadata;
 pub mod core_rules;
 pub mod dabacon_tags;
 pub mod db_element;
 pub mod db_param_env;
+#[doc(hidden)]
+pub mod design_host;
 pub mod element_name;
 pub mod engine;
 pub mod error;
