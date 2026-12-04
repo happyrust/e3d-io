@@ -686,6 +686,7 @@ impl DbView {
 
         let descriptor = DbDescriptor::parse(pages.get_page(DbDescriptor::PAGE_INDEX)?)?;
         let (session, sessions_read) = resolve(&mut pages, &descriptor, at.into(), path)?;
+        crate::read_stats::note_database_open();
 
         Ok(Self {
             pages,
@@ -791,6 +792,16 @@ impl DbView {
 
     pub fn pages_mut(&mut self) -> &mut PageCache {
         &mut self.pages
+    }
+
+    pub(crate) fn into_parts(self) -> (PageCache, DbDescriptor, SessionPage, u32, PathBuf) {
+        (
+            self.pages,
+            self.descriptor,
+            self.session,
+            self.sessions_read,
+            self.path,
+        )
     }
 
     /// Every session, newest first. See [`walk_chain`].

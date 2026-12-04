@@ -2017,12 +2017,15 @@ fn spamap_census_command(mut args: impl Iterator<Item = String>) -> Result<(), S
 
 /// Whether `path` opens with a page 0 that parses as a database descriptor.
 fn starts_with_a_database_descriptor(path: &Path) -> Result<bool, String> {
-    use std::io::Read;
-    let mut head = Vec::new();
-    fs::File::open(path)
-        .and_then(|file| file.take(4096).read_to_end(&mut head))
-        .map_err(|e| format!("read the first page: {e}"))?;
-    Ok(e3d_io::DbDescriptor::parse(&head).is_ok())
+    match e3d_io::DbDescriptor::read_file(path) {
+        Ok(_) => Ok(true),
+        Err(e3d_io::E3dReaderError::Page(e3d_io::error::PageIoError::Io { source, .. }))
+            if source.kind() != std::io::ErrorKind::UnexpectedEof =>
+        {
+            Err(format!("read the first page: {source}"))
+        }
+        Err(_) => Ok(false),
+    }
 }
 
 /// One database's census, at `session` or the newest; `branch_flags` adds the
@@ -3409,6 +3412,7 @@ fn required<'a>(options: &'a HashMap<String, String>, name: &str) -> Result<&'a 
 /// Which `*vir.dat` `--desvir` gets follows `--template-type`, because that
 /// flag already says which database type is being read — `--template-type
 /// DICT` is how `list-uda` asks for `dicvir.dat`.
+#[allow(deprecated)]
 fn apply_schema_pack(command: &str, options: &mut HashMap<String, String>) -> Result<(), String> {
     let pack = match (options.get("schema"), options.get("schema-root")) {
         (Some(_), Some(_)) => return Err("use either --schema or --schema-root, not both".into()),

@@ -387,4 +387,33 @@ mod tests {
         let info = FileInfo::parse_page1(&page1(&[1, u32::MAX, 5, 24_384, 26_261, 0])).unwrap();
         assert_eq!(info.extent_refs(&descriptor), vec![16_192, 24_384]);
     }
+
+    #[test]
+    fn read_file_and_probe_file_handle_valid_short_and_unsigned_files() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let valid = dir.path().join("valid_db");
+        let mut bytes = ams8000_page0();
+        bytes.extend_from_slice(&page1(&[1, u32::MAX, 2]));
+        std::fs::write(&valid, &bytes).unwrap();
+        let read = DbDescriptor::read_file(&valid).unwrap();
+        assert_eq!(read.db_mark, 8000);
+        assert_eq!(DbDescriptor::probe_file(&valid).unwrap().unwrap().db_mark, 8000);
+
+        let no_sig = dir.path().join("no_page1_sig");
+        let mut unsigned = ams8000_page0();
+        unsigned.extend_from_slice(&page1(&[1, 0x1234_5678, 2]));
+        std::fs::write(&no_sig, &unsigned).unwrap();
+        assert_eq!(DbDescriptor::read_file(&no_sig).unwrap().db_mark, 8000);
+        assert!(DbDescriptor::probe_file(&no_sig).unwrap().is_none());
+
+        let short = dir.path().join("short");
+        std::fs::write(&short, b"too short").unwrap();
+        assert!(DbDescriptor::read_file(&short).is_err());
+        assert!(DbDescriptor::probe_file(&short).unwrap().is_none());
+
+        let missing = dir.path().join("missing");
+        assert!(DbDescriptor::read_file(&missing).is_err());
+        assert!(DbDescriptor::probe_file(&missing).is_err());
+    }
 }

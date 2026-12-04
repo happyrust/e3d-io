@@ -562,6 +562,58 @@ impl RecordDraft {
         (end <= self.implicit.len()).then(|| self.implicit[word_offset..end].to_vec())
     }
 
+    /// Whether `attr` currently holds a value on this draft (present explicit
+    /// attribute or non-zero, non-unset implicit slot; packed bit fields count as
+    /// unset).
+    pub(crate) fn is_attribute_set(&self, attr: &crate::record::template::TemplateAttr) -> bool {
+        let offset = attr.wide.location.word_offset() as usize;
+        if offset == 0 {
+            return self.explicit_words(attr.hash).is_some();
+        }
+        if attr.storage_type_code == 5 {
+            return false;
+        }
+        self.implicit.get(offset).is_some_and(|word| {
+            *word != 0 && !crate::record::descriptor::UNSET_SENTINELS.contains(word)
+        })
+    }
+
+    /// Reads an inline count-prefixed implicit word array or the explicit word
+    /// list for `attr`, returning empty when unset or malformed.
+    pub(crate) fn read_word_array(&self, attr: &crate::record::template::TemplateAttr) -> Vec<u32> {
+        if attr.wide.location.word_offset() != 0 {
+            let at = attr.wide.location.word_offset() as usize;
+            let count = self.implicit.get(at).copied().unwrap_or(0);
+            if count <= attr.wide.storage_words.saturating_sub(1) {
+                self.implicit
+                    .get(at + 1..at + 1 + count as usize)
+                    .unwrap_or_default()
+                    .to_vec()
+            } else {
+                Vec::new()
+            }
+        } else {
+            self.explicit_words(attr.hash)
+                .map(|(_, words)| words)
+                .unwrap_or_default()
+        }
+    }
+
+    /// Replaces any pair matching `old` across the given `(offset, storage_words)`
+    /// implicit slots with `new`.
+    pub(crate) fn rewrite_refno(&mut self, slots: &[(usize, usize)], old: RefNo, new: RefNo) {
+        for &(offset, words) in slots {
+            for at in offset..offset + words.saturating_sub(1) {
+                if self.implicit.get(at) == Some(&old.word0)
+                    && self.implicit.get(at + 1) == Some(&old.word1)
+                {
+                    self.implicit[at] = new.word0;
+                    self.implicit[at + 1] = new.word1;
+                }
+            }
+        }
+    }
+
     /// Set a string-list attribute (storage type 19) inline: the
     /// `[n] { [i][words][bytes][packed text] }*` buffer `db_cxx_put_str_vector`
     /// builds, under type code `19 << 10` with the buffer's own length as the
@@ -2730,5 +2782,63 @@ mod tests {
         bad.set_explicit_words(0xDA, SET_TYPE_CODE, vec![5, 1]); // len 5 overruns the data
         let clashes = three_way_clashes(&base, &latest, &bad, MemberMerge::MemberByMember);
         assert!(clashes.iter().any(|c| matches!(c, ClashSite::ExplicitAttribute(0xDA))));
+    }
+
+    #[test]
+    fn draft_attribute_helpers_read_check_and_rewrite_implicit_slots() {
+        use crate::record::template::{EncodedLocation, StorageDescriptor, TemplateAttr};
+
+        let make_attr = |hash, storage_type_code, offset, storage_words| TemplateAttr {
+            hash,
+            stride: 10,
+            aux: storage_type_code,
+            storage_type_code,
+            logical_count: 1,
+            compact: StorageDescriptor {
+                storage_words: 0,
+                location: EncodedLocation { raw: 0 },
+                flags: 0,
+            },
+            wide: StorageDescriptor {
+                storage_words,
+                location: EncodedLocation { raw: offset },
+                flags: 0,
+            },
+            tail: Vec::new(),
+            authoritative: true,
+        };
+
+        let old = RefNo::new(100, 1);
+        let new = RefNo::new(100, 99);
+        let mut implicit = vec![0u32; HEADER_WORDS + 8];
+        implicit[HEADER_WORDS] = 2;
+        implicit[HEADER_WORDS + 1] = 11;
+        implicit[HEADER_WORDS + 2] = 22;
+        implicit[HEADER_WORDS + 3] = old.word0;
+        implicit[HEADER_WORDS + 4] = old.word1;
+        let mut draft = RecordDraft::new(old, 1, RefNo::new(0, 0), implicit, vec![], vec![]).unwrap();
+
+        let arr_attr = make_attr(0xAA, 10, HEADER_WORDS as u32, 3);
+        let ref_attr = make_attr(0xBB, 4, (HEADER_WORDS + 3) as u32, 2);
+        let empty_attr = make_attr(0xCC, 1, (HEADER_WORDS + 6) as u32, 1);
+        let explicit_attr = make_attr(0xDD, 1, 0, 0);
+        let packed_bool = make_attr(0xEE, 5, (HEADER_WORDS + 1) as u32, 1);
+
+        assert!(draft.is_attribute_set(&arr_attr));
+        assert!(draft.is_attribute_set(&ref_attr));
+        assert!(!draft.is_attribute_set(&empty_attr));
+        assert!(!draft.is_attribute_set(&explicit_attr));
+        assert!(!draft.is_attribute_set(&packed_bool));
+        assert_eq!(draft.read_word_array(&arr_attr), vec![11, 22]);
+
+        draft.set_explicit_words(0xDD, 1, vec![77, 88]);
+        assert!(draft.is_attribute_set(&explicit_attr));
+        assert_eq!(draft.read_word_array(&explicit_attr), vec![77, 88]);
+
+        draft.rewrite_refno(&[(HEADER_WORDS + 3, 2)], old, new);
+        assert_eq!(
+            draft.implicit_words_at(HEADER_WORDS + 3, 2),
+            Some(vec![new.word0, new.word1])
+        );
     }
 }

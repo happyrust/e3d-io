@@ -64,6 +64,22 @@ impl MdbBinding {
         (hits, problems)
     }
 
+    /// 在已打开的 `DbSet` 中按 CURD 序逐个设计库查名字索引，避免每次查询重新开库。
+    pub fn find_named_in_set(&self, set: &Arc<DbSet>, name: &str) -> (Vec<RefNo>, Vec<String>) {
+        let mut hits = Vec::new();
+        let mut problems = Vec::new();
+        for (dbno, path) in self.design_databases() {
+            match set.find_named(dbno, name) {
+                Ok(found) => hits.extend(found),
+                Err(error) => problems.push(format!(
+                    "库 {dbno}（{}）查不了名字：{error}",
+                    path.display()
+                )),
+            }
+        }
+        (hits, problems)
+    }
+
     /// MDB 的 WORLD 下的全部 SITE：CURD 序、每个库按成员表原序，`ordinal` 从 1 连续数。`set` 要能打开这些
     /// 设计库（[`MdbBinding::resolver`] 给的 resolver 就行）。按基本类型 `SITE` 认，基于 SITE 的自定义类型不算。
     pub fn site_roots(&self, set: &Arc<DbSet>) -> Result<Vec<SiteRoot>, WorldError> {

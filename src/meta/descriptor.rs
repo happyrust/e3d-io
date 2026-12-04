@@ -176,6 +176,61 @@ impl DbDescriptor {
         e3d_attlib::db1_dehash(self.db_type_hash)
     }
 
+    /// Reads the 64-byte (`0x40`) page-0 prefix of `path` and parses its descriptor.
+    ///
+    /// Only the fixed 64-byte header prefix is read; extended diagnostics at later
+    /// offsets (`creation_info` at `+0x40/+0x44` and `header_format` at `+0x154`)
+    /// remain `None`. Use [`crate::ReadOnlyEngine`] or pass the full page 0 to
+    /// [`Self::parse`] when extended header fields are required.
+    pub fn read_file(path: &std::path::Path) -> Result<Self, E3dReaderError> {
+        use std::io::Read;
+        let mut header = [0u8; 0x40];
+        let mut file = std::fs::File::open(path).map_err(|source| {
+            E3dReaderError::Page(crate::error::PageIoError::io(path, None, source))
+        })?;
+        file.read_exact(&mut header).map_err(|source| {
+            E3dReaderError::Page(crate::error::PageIoError::io(path, None, source))
+        })?;
+        Self::parse(&header)
+    }
+
+    /// Probes `path` as a Dabacon database by reading page 0's 64-byte prefix
+    /// and verifying page 1's `FileInfo::SIGNATURE`.
+    ///
+    /// As with [`Self::read_file`], `creation_info` and `header_format` remain
+    /// `None` in the returned descriptor. Returns `Ok(None)` when the file is
+    /// shorter than expected or lacks valid page-0/page-1 database headers, and
+    /// propagates non-EOF I/O errors.
+    pub fn probe_file(path: &std::path::Path) -> std::io::Result<Option<Self>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let eof_is_not_a_db = |error: std::io::Error| {
+            if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                Ok(None)
+            } else {
+                Err(error)
+            }
+        };
+        let mut file = std::fs::File::open(path)?;
+        let mut header = [0u8; 0x40];
+        if let Err(error) = file.read_exact(&mut header) {
+            return eof_is_not_a_db(error);
+        }
+        let Ok(descriptor) = Self::parse(&header) else {
+            return Ok(None);
+        };
+        let mut page1_head = [0u8; 8];
+        file.seek(SeekFrom::Start(u64::from(descriptor.page_size)))?;
+        if let Err(error) = file.read_exact(&mut page1_head) {
+            return eof_is_not_a_db(error);
+        }
+        let signature =
+            u32::from_be_bytes([page1_head[4], page1_head[5], page1_head[6], page1_head[7]]);
+        if signature != super::FileInfo::SIGNATURE {
+            return Ok(None);
+        }
+        Ok(Some(descriptor))
+    }
+
     /// Page size as the unit-carrying type. Prefer it over the byte field.
     pub fn page_size_typed(&self) -> PageSize {
         PageSize::from_header_words(self.page_size_words).expect("validated in DbDescriptor::parse")

@@ -14,7 +14,6 @@
 //! SITE（`SITE n of WORLD` 的 n），并按 `--name` 在设计库里找元素。
 
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -260,11 +259,7 @@ fn declare(args: Args) -> ExitCode {
 
 /// 文件页 0 自报的库号。
 fn header_dbno(path: &Path) -> Result<u32, String> {
-    let mut header = [0u8; 0x40];
-    std::fs::File::open(path)
-        .and_then(|mut file| file.read_exact(&mut header))
-        .map_err(|error| error.to_string())?;
-    DbDescriptor::parse(&header)
+    DbDescriptor::read_file(path)
         .map(|descriptor| descriptor.db_mark)
         .map_err(|error| error.to_string())
 }
