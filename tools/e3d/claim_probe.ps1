@@ -23,10 +23,12 @@
 
 .EXAMPLE
   pwsh -File tools/e3d/claim_probe.ps1 -Only a-zone-desc,c-new-box
+  pwsh -File tools/e3d/claim_probe.ps1 -ScenariosFile tools/e3d/live_probe_scenarios.json -Scratch D:\e3dio-live-probes
 #>
 [CmdletBinding()]
 param(
     [string[]]$Only = @(),
+    [string]$ScenariosFile = (Join-Path $PSScriptRoot 'claim_probe_scenarios.json'),
     [string]$Project = $(if (Test-Path -LiteralPath 'D:\work\plant-code\e3d-io-samples\AvevaMarineSample\ams000') { 'D:\work\plant-code\e3d-io-samples\AvevaMarineSample' } else { 'D:\AVEVA\Projects\E3D3.1\AvevaMarineSample' }),
     [string]$Scratch = 'D:\e3dio-claim-probe',
     [string]$GenModel = 'D:\work\plant-code\old\gen-model',
@@ -76,7 +78,7 @@ New-Item -ItemType Directory -Force $logDir | Out-Null
 
 # pwsh -File passes -Only a,b as the single string 'a,b'.
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-$all = (Get-Content (Join-Path $PSScriptRoot 'claim_probe_scenarios.json') -Raw | ConvertFrom-Json).scenarios
+$all = (Get-Content $ScenariosFile -Raw | ConvertFrom-Json).scenarios
 $selected = @($all | Where-Object { -not $Only -or $Only -contains $_.name })
 if (-not $selected) { throw "no scenario named $($Only -join ', ')" }
 $templateText = Get-Content (Join-Path $PSScriptRoot 'claim_probe.mac.template') -Raw
