@@ -135,26 +135,10 @@ pub trait ParamEnv {
         match self.attribute_number(attribute) {
             Some(value) => ParameterLookup::Value(value),
             None if crate::record::catalogue_pml::is_parameter_array(attribute.name) => {
-                #[allow(deprecated)]
-                let out_of_range =
-                    self.fast_path_missing_parameter_is_zero(attribute.name, attribute.subscript);
-                if out_of_range {
-                    ParameterLookup::OutOfRange
-                } else {
-                    ParameterLookup::NoArray
-                }
+                ParameterLookup::OutOfRange
             }
             None => ParameterLookup::Missing,
         }
-    }
-
-    /// Whether `EXFAST` may keep 0 after this parameter-array miss.
-    ///
-    /// Deprecated in favour of [`ParamEnv::lookup_parameter_attribute`].
-    #[deprecated(note = "implement lookup_parameter_attribute instead")]
-    fn fast_path_missing_parameter_is_zero(&self, name: &str, subscript: Option<f64>) -> bool {
-        let _ = (name, subscript);
-        true
     }
 
     /// Whether a bare design property / parameter source in `PTCD` stores a
@@ -163,14 +147,89 @@ pub trait ParamEnv {
         let _ = source;
         false
     }
+}
 
-    /// Deprecated: callers should invoke [`crate::record::catalogue_pml::evaluate_direction_angle`]
-    /// directly and adapters should override [`ParamEnv::rejects_direction_angle_source`].
-    #[deprecated(
-        note = "implement rejects_direction_angle_source and call catalogue_pml::evaluate_direction_angle"
-    )]
-    fn direction_angle(&self, program: &[i32]) -> Option<f64> {
-        crate::record::catalogue_pml::evaluate_direction_angle_any(program, self)
+/// Optional interception hook layered over an inner [`ParamEnv`] via [`ParamEnvOverlay`].
+pub trait ParamEnvHook {
+    fn attribute_number(
+        &self,
+        _attribute: &AttribRef<'_>,
+        _inner: &dyn ParamEnv,
+    ) -> Option<Option<f64>> {
+        None
+    }
+
+    fn lookup_parameter_attribute(
+        &self,
+        attribute: &AttribRef<'_>,
+        inner: &dyn ParamEnv,
+    ) -> Option<ParameterLookup> {
+        self.attribute_number(attribute, inner)
+            .map(|found| found.map_or(ParameterLookup::Missing, ParameterLookup::Value))
+    }
+
+    fn uda_number(
+        &self,
+        _key: u32,
+        _subscript: Option<f64>,
+        _inner: &dyn ParamEnv,
+    ) -> Option<Option<f64>> {
+        None
+    }
+}
+
+/// Composable [`ParamEnv`] adapter that delegates every method to `inner` unless `hook` intercepts.
+pub struct ParamEnvOverlay<E, H> {
+    pub inner: E,
+    pub hook: H,
+}
+
+impl<E, H> ParamEnvOverlay<E, H> {
+    pub fn new(inner: E, hook: H) -> Self {
+        Self { inner, hook }
+    }
+}
+
+impl<E: ParamEnv, H: ParamEnvHook> ParamEnv for ParamEnvOverlay<E, H> {
+    fn param(&self, n: i32) -> Option<f64> {
+        self.inner.param(n)
+    }
+
+    fn iparam(&self, n: i32) -> Option<f64> {
+        self.inner.iparam(n)
+    }
+
+    fn parameter(&self, array: ParamArray, n: i32) -> Option<f64> {
+        self.inner.parameter(array, n)
+    }
+
+    fn design_dimension(&self, id: i32) -> Option<f64> {
+        self.inner.design_dimension(id)
+    }
+
+    fn attribute_number(&self, attribute: &AttribRef<'_>) -> Option<f64> {
+        if let Some(found) = self.hook.attribute_number(attribute, &self.inner) {
+            return found;
+        }
+        self.inner.attribute_number(attribute)
+    }
+
+    fn uda_number(&self, key: u32, subscript: Option<f64>) -> Option<f64> {
+        if let Some(found) = self.hook.uda_number(key, subscript, &self.inner) {
+            return found;
+        }
+        self.inner.uda_number(key, subscript)
+    }
+
+    fn lookup_parameter_attribute(&self, attribute: &AttribRef<'_>) -> ParameterLookup {
+        if let Some(found) = self.hook.lookup_parameter_attribute(attribute, &self.inner) {
+            return found;
+        }
+        self.inner.lookup_parameter_attribute(attribute)
+    }
+
+    fn rejects_direction_angle_source(&self, source: DirectionAngleSource<'_>) -> bool {
+        self.inner.rejects_direction_angle_source(source)
     }
 }
 

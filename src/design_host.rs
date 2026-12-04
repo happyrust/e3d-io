@@ -11,6 +11,9 @@ pub trait DesignHost<'d> {
     fn noun_name(&self) -> Option<String>;
     fn attribute(&self, name: &str) -> Result<Option<DescriptorValue>, DbElementError>;
     fn number(&self, name: &str, env: &dyn ParamEnv) -> Result<AttributeNumber, DbElementError>;
+    fn number_full(&self, name: &str, env: &dyn ParamEnv) -> Result<AttributeNumber, DbElementError> {
+        self.number(name, env)
+    }
     fn attribute_names(&self) -> Result<Vec<String>, DbElementError>;
     fn has_attribute(&self, name: &str) -> Result<bool, DbElementError>;
     fn uda_by_key(&self, key: u32) -> Result<Option<DescriptorValue>, DbElementError>;

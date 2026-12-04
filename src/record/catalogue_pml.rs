@@ -561,47 +561,6 @@ pub fn evaluate_words(words: &[i32], env: &dyn ParamEnv) -> Option<f64> {
     evaluate(words, env, FastPath::AsYparun)
 }
 
-/// Normalize single-argument qualified calls such as `ATTRIB PWALLT(1)`
-/// (`[106, 2, hash, 1, 1, 0, 2100, 1, 2002, 1601, 1701]`) into standard
-/// stack-subscript form (`[106, 2, hash, -1, -1, 0, 1601, 1701]`).
-#[deprecated(note = "parse and evaluate handle qualified attribute calls natively")]
-pub fn rewrite_qualified_attribute_calls(words: &[i32]) -> Option<Vec<i32>> {
-    if words.len() < 13 || words[0] as usize != words.len() || words[1] != 1 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(words.len());
-    out.push(0);
-    out.push(words[1]);
-    let mut i = 2usize;
-    let mut changed = false;
-    while i < words.len() {
-        if i + 11 <= words.len()
-            && words[i] == 106
-            && words[i + 1] == 2
-            && words[i + 3] == 1
-            && words[i + 4] == 1
-            && words[i + 5] == 0
-            && words[i + 6] == 2100
-            && words[i + 7] == 1
-            && words[i + 8] == 2002
-            && words[i + 9] == 1601
-            && words[i + 10] == 1701
-        {
-            out.extend_from_slice(&[106, 2, words[i + 2], -1, -1, 0, 1601, 1701]);
-            i += 11;
-            changed = true;
-        } else {
-            out.push(words[i]);
-            i += 1;
-        }
-    }
-    if !changed {
-        return None;
-    }
-    out[0] = i32::try_from(out.len()).ok()?;
-    Some(out)
-}
-
 /// Return the 1-based index when a PML program is solely `ATTRIB DESP[n]` (with optional sign).
 pub fn sole_design_param_index(words: &[i32]) -> Option<usize> {
     let steps = parse(words)?;

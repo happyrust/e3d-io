@@ -56,6 +56,10 @@ impl<'d> DesignHost<'d> for DbElement {
         self.get_number(name, env)
     }
 
+    fn number_full(&self, name: &str, env: &dyn ParamEnv) -> Result<AttributeNumber, DbElementError> {
+        self.get_number_full(name, env)
+    }
+
     fn attribute_names(&self) -> Result<Vec<String>, DbElementError> {
         DbElement::attribute_names(self)
     }
@@ -227,6 +231,26 @@ impl<'s> StateDesignHost<'s> {
     fn expression_words(&self, hash: u32) -> Option<Vec<i32>> {
         self.state.expression_words(self.refno, hash)
     }
+    fn eval_number(
+        &self,
+        name: &str,
+        env: &dyn ParamEnv,
+        evaluator: fn(&[i32], &dyn ParamEnv) -> Option<f64>,
+    ) -> Result<AttributeNumber, DbElementError> {
+        let hash = self.hash_of(name);
+        let explicit_words = self.expression_words(hash);
+        let value = self
+            .state
+            .attr(self.refno, hash)
+            .map_err(|_| self.undecodable(name, hash))?;
+        Ok(attr_formula::evaluate_numeric_attribute(
+            explicit_words.as_deref(),
+            value.as_ref(),
+            env,
+            self.uda,
+            evaluator,
+        ))
+    }
 }
 
 impl<'d, 's: 'd> DesignHost<'d> for StateDesignHost<'s> {
@@ -254,19 +278,11 @@ impl<'d, 's: 'd> DesignHost<'d> for StateDesignHost<'s> {
     }
 
     fn number(&self, name: &str, env: &dyn ParamEnv) -> Result<AttributeNumber, DbElementError> {
-        let hash = self.hash_of(name);
-        let explicit_words = self.expression_words(hash);
-        let value = self
-            .state
-            .attr(self.refno, hash)
-            .map_err(|_| self.undecodable(name, hash))?;
-        Ok(attr_formula::evaluate_numeric_attribute(
-            explicit_words.as_deref(),
-            value.as_ref(),
-            env,
-            self.uda,
-            catalogue_pml::evaluate_words,
-        ))
+        self.eval_number(name, env, catalogue_pml::evaluate_words)
+    }
+
+    fn number_full(&self, name: &str, env: &dyn ParamEnv) -> Result<AttributeNumber, DbElementError> {
+        self.eval_number(name, env, catalogue_pml::evaluate_words_full)
     }
 
     fn attribute_names(&self) -> Result<Vec<String>, DbElementError> {
