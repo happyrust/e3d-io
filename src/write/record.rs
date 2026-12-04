@@ -515,7 +515,7 @@ impl RecordDraft {
     /// stands when the element carries it, appended to the stream when it does
     /// not — except that on a draft read from a committed record a value that
     /// takes more data words than the committed one moves to the end
-    /// ([`order_like_committed`]).
+    /// (`order_like_committed`).
     pub fn set_explicit_words(&mut self, hash: u32, type_code: u16, data: Vec<u32>) {
         self.upsert_explicit(hash, type_code, data);
     }
