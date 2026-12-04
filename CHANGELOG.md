@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.0 — 2026-12-05
+
+### Added
+
+- **Composable parameter overlays & full numeric reads**: Added `DesignHost::number_full` and `record::catalogue_eval::{ParamEnvHook, ParamEnvOverlay}` so downstream evaluators (such as `e3d-model`'s `PPointParamEnv` and `PreviousElementEnv`) reuse parameter/direction overrides without duplicating forwarding boilerplate (`tests/param_env_source_compat.rs` preserved).
+- **Logical element comparison & delta helpers**: Added `ParsedElement::{implicit_data_equal_logical, explicit_attributes_equal_ignoring_order}` and `ElementDelta::{of_with_view, of_with_engine}` for layout-invariant element diffing.
+- **Shared compilation, census, and locating helpers**: Extracted `schema_compile`, `spatial::census`, `mdb::{database_mark, find_sys_file}`, and exposed `ReadState::templates` (`Arc<TemplateSource>`).
+
+### Changed
+
+- **Session snapshot & template reuse (C8)**: Shared `ReadState` / engine snapshots across `StageContext`, `SpatialStage`, and `plan_side_tables`; dropped `RuleSet::candidates` indirection and duplicate 11-word session header writer (ADR-0003 preserved).
+- **Split `db_param_env` into focused submodules (C7)**: Broke monolithic `db_param_env.rs` into `mod`, `gtoref`, `ispe`, `pod`, `rpro`, and `tests`, removing deprecated PML/ParamEnv helpers while keeping `DbElementParamEnv` compatibility.
+- **Unified element naming & legacy cleanup (C10)**: Unified `element_name` cursor traversal, moved TTY `NAME` lookup to `stored_name`, and retired legacy `atnlog` family modules and stale tests (ADR-0002 preserved for `LegacyAttrInfo`).
+
 ## 0.7.0 — 2026-12-05
 
 ### Added
