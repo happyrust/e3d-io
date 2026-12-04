@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.7.0 — 2026-12-05
+
+### Added
+
+- **Read & extraction seams**: `NounCatalog::enrich_extraction`, `SchemaPack::load_noun_catalog_with_aliases`, and `ReadOnlyEngine::extract_element_with_options` / `extract_element_with_parsed` for single-pass element + UDA enrichment without duplicate index lookups (`S2b` `index_lookups` halved from `600` to `300`).
+- **MDB dictionary & UDA loaders**: `MdbBinding::{dictionary_databases, load_uda_catalog}` and single-lookup `MdbBinding::locate_code` / `MdbWorld::find_named_in_set` routed directly through the NAME B+tree (`DbSet::find_by_name`).
+- **Typed write facade & TTY reconciliation helpers**: `Transaction::set_value` (enforcing dictionary checks and `NAME` table synchronization via `StageContext` and shared `CowStage` CoW table rewrites), `write::attr::read_reference_attribute`, public TTY reconciliation helpers in `e3d_io::tty` (`type_zero`, `read_stream_defaults_as_type_zero`, `resolve_reference_names`, `apply_display_name`), and `SpatialReport::{branch_elements, unused_branch_owners}` for direct CLI reporting without JSON reverse-parsing.
+- **Confirmed-rule registry & merge abstraction**: `core_rules::{define_candidate_enums!, define_rule_registry!}` single-source macros, `RuleSet::override_with`, and `write::merge::MergeSource` (including in-memory merge testing via `MemoryMergeSource`).
+
+### Changed
+
+- **Session view ownership**: `DbView` now owns `SessionChain` with a single forward chain walk reused across `diff_steps` and `diff_sessions`, reducing decoded page reads by `33.5%` on the 201-session chain (`621 -> 413` pages). `ReadOnlyEngine` composes `DbView + FileInfo`.
+- **Single-pass evaluation & spatial branch checks**: Unified `ParamEnv` seams (`ParameterLookup`, `DirectionAngleSource`) with single-pass `qualified_call` and `direction_spec` evaluation; split `write/record.rs` three-way merge into `write/merge/{mod, record_merge}` with single-pass `three_way_merge_and_clashes`; removed `FrameComposer` in favor of `ChainComposer`, unified 3D primitives in `spatial::aabb`, and switched `e3d-descriptor spamap-check` to a shared `BranchTreeCache` via `check_all_with_branches`.
+- **Transaction & write internals**: Removed word-slot drill holes from `Transaction` (`explicit_words_of`, `implicit_words_of`, `gpref_*`), removed duplicate `reverse::UNSET_WORDS` in favor of `descriptor::UNSET_SENTINELS`, and routed `write::group` `GPREF`/`GPRFTY` mutations through `draft.set_attribute` and `read_reference_attr`.
+
+### Performance
+
+Measured interleaved against `v0.6.0` (`74a95dd`, `--release`, Apple M1 Pro 10-core / 16 GiB RAM, AMS NVMe cache, strict digest/output parity across all runs):
+
+- `MdbWorld::locate_code` API (100 queries): `12177.726 ms -> 14.897 ms` (**817.462x** faster; `scan_calls` `300 -> 0`, `scanned_elements` `3,749,600 -> 0`).
+- `e3d-descriptor spamap-check` (`ams8000` + 4 catalogues): `51303.657 ms -> 20476.992 ms` (**2.505x** faster).
+- `DbView` 201-session diff chain (`ams7998_0001`): `40.772 ms -> 24.927 ms` (**1.636x** faster; `pages_read` `621 -> 413`).
+- API batch extract + UDA (300 elements): `28.019 ms -> 22.254 ms` (**1.259x** faster; `index_lookups` `600 -> 300`).
+- `e3d-mdb bind` CLI (15 names): `107.673 ms -> 96.627 ms` (**1.114x** faster).
+- `e3d-descriptor extract --uda on` CLI: `124.030 ms -> 111.964 ms` (**1.108x** faster).
+- `Transaction::commit_reporting` (`OnClash::Refuse` concurrent merge): `17.132 ms -> 17.376 ms` (**0.986x**, parity).
+
+### Compatibility
+
+- Downstream `ParamEnv` implementations (e.g. `e3d-model`'s `PPointParamEnv` and `PreviousElementEnv`) should implement `lookup_parameter_attribute(&self, attribute: &AttribRef<'_>) -> ParameterLookup` and `rejects_direction_angle_source(&self, source: DirectionAngleSource<'_>) -> bool` in place of the removed `fast_path_missing_parameter_is_zero` / `direction_angle` hooks.
+- `spatial::candidates` items remain `#[deprecated]` aliases re-exported for callers migrating to `core_rules::{RuleSet, RuleId, RuleState}`.
+- `SpatialReport` is `#[non_exhaustive]` and adds `branch_elements` and `unused_branch_owners`.
+
 ## 0.6.0 — 2026-12-04
 
 ### Added
