@@ -162,10 +162,36 @@ pub fn set_attribute(
         }
         Encoded::Bit(set) => write_bit(draft, attr, set)?,
         Encoded::Explicit(type_code, data) => {
-            draft.set_explicit_words_checked(hash, type_code, data)?;
+            // Descriptor word 6 (`compact.flags`) bit 1 permits zero-valued
+            // explicit items (`4SCEA` / `4RCEDA`); otherwise zero omits/deletes.
+            if (attr.compact.flags & 2) == 0 && is_explicit_zero(value) {
+                draft.remove_explicit(hash);
+            } else {
+                draft.set_explicit_words_checked(hash, type_code, data)?;
+            }
         }
     }
     Ok(())
+}
+
+/// Whether `4SCEA` treats `value` as zero for explicit omission / deletion.
+fn is_explicit_zero(value: &DescriptorValue) -> bool {
+    match value {
+        DescriptorValue::Unset => true,
+        DescriptorValue::Bool(set) => !set,
+        DescriptorValue::Int(int) => *int == 0,
+        DescriptorValue::Real(real) => *real == 0.0,
+        DescriptorValue::Text(text) => text.is_empty(),
+        DescriptorValue::RefNo(refno) => refno.word0 == 0 && refno.word1 == 0,
+        DescriptorValue::Word { raw, .. } => *raw == 0,
+        DescriptorValue::IntArray(items) => items.is_empty(),
+        DescriptorValue::RealArray(items) => items.is_empty(),
+        DescriptorValue::RefNoArray(items) => items.is_empty(),
+        DescriptorValue::WordArray(items) => items.is_empty(),
+        DescriptorValue::BoolArray(items) => items.is_empty(),
+        DescriptorValue::TextList(items) => items.is_empty(),
+        DescriptorValue::RawWords(_) => false,
+    }
 }
 
 impl RecordDraft {
@@ -698,5 +724,56 @@ mod tests {
             .unwrap();
         let (_, data) = escaped.explicit_words(db1_hash("DESC")).unwrap();
         assert_eq!(data, vec![10, u32::from_be_bytes(*b"&~74"), u32::from_be_bytes(*b"S&6Q"), u32::from_be_bytes(*b" &\0\0")]);
+    }
+
+    #[test]
+    fn explicit_zero_omits_and_deletes_unless_descriptor_word6_bit1_permits() {
+        let mut tpl = template();
+        let keep_zero_hash = db1_hash("HDSHAP");
+        let mut keep_zero_attr = attr(keep_zero_hash, 3, 1, 0, 1);
+        keep_zero_attr.compact.flags = 2;
+        tpl.attrs.push(keep_zero_attr);
+        let explicit_int_hash = db1_hash("CACHID");
+        tpl.attrs.push(attr(explicit_int_hash, 3, 1, 0, 1));
+        let explicit_bool_hash = db1_hash("ISOH");
+        tpl.attrs.push(attr(explicit_bool_hash, 5, 1, 0, 1));
+        let explicit_reals_hash = db1_hash("DESP");
+        tpl.attrs.push(attr(explicit_reals_hash, 6, 100, 0, 201));
+
+        let mut draft = draft();
+        // Omitted on insert when compact.flags & 2 == 0.
+        draft.set_attribute(&tpl, db1_hash("DESC"), &DescriptorValue::Text(String::new()), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, explicit_int_hash, &DescriptorValue::Int(0), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, explicit_bool_hash, &DescriptorValue::Bool(false), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, db1_hash("SPRE"), &DescriptorValue::RefNo(RefNo::new(0, 0)), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, explicit_reals_hash, &DescriptorValue::RealArray(vec![]), TextFormat::Utf8).unwrap();
+        assert!(draft.explicit_words(db1_hash("DESC")).is_none());
+        assert!(draft.explicit_words(explicit_int_hash).is_none());
+        assert!(draft.explicit_words(explicit_bool_hash).is_none());
+        assert!(draft.explicit_words(db1_hash("SPRE")).is_none());
+        assert!(draft.explicit_words(explicit_reals_hash).is_none());
+
+        // Set non-zero, then zero deletes physically (`4RCEDA`).
+        draft.set_attribute(&tpl, db1_hash("DESC"), &DescriptorValue::Text("hello".into()), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, explicit_int_hash, &DescriptorValue::Int(7), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, db1_hash("SPRE"), &DescriptorValue::RefNo(RefNo::new(1, 2)), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, db1_hash("DESC"), &DescriptorValue::Text(String::new()), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, explicit_int_hash, &DescriptorValue::Int(0), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, db1_hash("SPRE"), &DescriptorValue::RefNo(RefNo::new(0, 0)), TextFormat::Utf8).unwrap();
+        assert!(draft.explicit_words(db1_hash("DESC")).is_none());
+        assert!(draft.explicit_words(explicit_int_hash).is_none());
+        assert!(draft.explicit_words(db1_hash("SPRE")).is_none());
+
+        // compact.flags & 2 != 0 preserves explicit zero (`HDSHAP`, etc.).
+        draft.set_attribute(&tpl, keep_zero_hash, &DescriptorValue::Int(0), TextFormat::Utf8).unwrap();
+        assert_eq!(draft.explicit_words(keep_zero_hash), Some((3 << 10, vec![0])));
+
+        // Wrong-type zero (`Int(0)` for `DESC`) still returns TypeMismatch without deleting `DESC`.
+        draft.set_attribute(&tpl, db1_hash("DESC"), &DescriptorValue::Text("kept".into()), TextFormat::Utf8).unwrap();
+        assert!(matches!(
+            draft.set_attribute(&tpl, db1_hash("DESC"), &DescriptorValue::Int(0), TextFormat::Utf8),
+            Err(AttributeWriteError::TypeMismatch { shape: "a text", given: "Int", .. })
+        ));
+        assert!(draft.explicit_words(db1_hash("DESC")).is_some());
     }
 }

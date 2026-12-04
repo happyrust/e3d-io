@@ -279,12 +279,16 @@ A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transac
 - [ ] perf：`write_scale_probe` 的 10 万档不超过 §1.4 基线的 1.2 倍。
 - 等用户评审：改变写出字节的修复都要。
 
-已开出的修复项（都来自 A1 的 live，都还没动）：
+已开出的修复项：
 
-| 项 | 差异 | 查出它的场景 | 修之前要先取证 |
+| 项 | 差异 | 查出它的场景 | 状态与取证摘要 |
 |---|---|---|---|
-| AF-1 | 新建并命名的元素，显式属性流里 `TYPEX` 与 `NAME` 的先后与 E3D 相反 | `NEW EQUI` | 统计语料里 E3D 写的记录中 `TYPEX` 相对其他显式属性的位置。改动会变更写出的字节，116 条金样预计要逐条核对 |
-| AF-2 | 属主只多了一个成员时，e3d-io 把属主的 `CLAIM` 会话号提到当前会话，E3D 不动 | `NEW EQUI` | 在 IDA 里看 `sub_5B06C40`（`src/write/claim.rs` 说它没有实现）；加一个「改 ZONE 自己的属性」的对照场景 |
+| AF-1 | 新建并命名的元素，显式属性流里 `TYPEX` 与 `NAME` 的先后与 E3D 相反 | `NEW EQUI` | 已合入 `wp/af3-cachid-bump` |
+| AF-2 | 属主只多了一个成员时，e3d-io 把属主的 `CLAIM` 会话号提到当前会话，E3D 不动 | `NEW EQUI` | 已合入 `wp/af3-cachid-bump` |
+| AF-3 / AF-4 | `CACHID` 抬高与显式字段增删重写顺序 | `smoke` 与 `attrs` | 已合入 `wp/af3-cachid-bump`（9/9 PASS） |
+| AF-5 | `4SCEA` 显式零值省略/删除（`4RCEDA`，受描述子字 6 bit 1 约束）与类型 19 / hunk 改写后移 | `attrs/desc-empty-zero`、`attrs/text-list-rokeys`、`attrs/hunk-desc-rewrite` | 已在本轮修复并转绿（15/16 PASS） |
+| AF-6 | 写 `EQUI.DESP` 时，E3D 同步写入 `explicit:UNIPAR`（长度匹配的 `640481` 字数组） | `attrs/desp-real-array` | 待开：E3D 设计参数单位数组同步规则（见 `D:\e3dio-af3\a4-live-green\results.json`） |
+| AF-7 | 修改既有载体 `EQUI.NUMB` 时 E3D 将自身 `CACHID` 加 1，而 `PURP` / `BUIL` 不动（仅 `NUMB` 的字典 `DCHC=4`，`PURP`/`BUIL` 为 `0`） | `D:\e3dio-af3\a4-live-red` `int-numb` on `24384/24776` | 待开：核实 `core.dll` 中触发载体自身 `CACHID` 的属性集合 |
 
 ---
 
@@ -425,4 +429,5 @@ A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transac
 - 2026-12-03：用户改定顺序，先做追加写入并与 E3D TTY 的 PML 写入对比。第 2 版分成阶段 A 与阶段 B，§1.1 是对现有对拍门禁的只读盘点。
 - 2026-12-03：用户定了 QA1、QA2、QA3（都选推荐项），从 A0 开始执行。A0 做完：分支 `wp/a0-sample-env`，5 个代码提交加 1 个文档提交，未推送。结果与没做的事写在 §3 的 A0 一节。离线回归 `20261203-015337-8db3f2ae` 为 `offline_passed`（1103 / 0 / 35），真机对拍 PASS。两件纠正：12-02 报的 Q16 自检 96 项不是当时的代码跑的；新的冻结 `ams000` 与 11-30 那份有 30 个文件不同。§8 去掉了 `l3_suite.exe` 一条（已验证能驱动门禁），加了 `EXPNG` 差 2 的一条。
 - 2026-12-03：A1 做完，等评审。分支 `wp/a1-content-diff`，未推送，未合入。比较器第一次比到记录和表，现有的 `NEW EQUI` 场景由 PASS 变成 FAIL：5 处不同，1 处是场景文件的错（已改），2 处是 E3D 会话自己的状态（豁免，待评审），2 处是写入路径的真差异，开成 AF-1 与 AF-2。结果写在 §3 的 A1 一节。
-- 2026-12-04：A0、A1 后续（`base_writer_claim` 与 `table_root_page`）、A2 以及 AF-1 至 AF-4 保留在 `wp/af3-cachid-bump` 分支（尚未合入 `github/main`）；已在 `e0cee2f` 将远程 `github/main`（`74a95dd` / `v0.6.0`）合入 `wp/af3-cachid-bump`。随后在 `E:\reverse\e3d\shadow_e3d31_gen_model_test\core.dll` 应用 `swupdate` 退出补丁并恢复 `parity_matrix.ps1` 干净退出判定（`-QuitGraceSeconds 30`，提交 `47202a1`），`smoke`（5 例：`delete-leaf`、`desc`、`new-box`、`new-equi`、`rename`）与 `attrs`（4 例：`desc-grown`、`desc-shrunk`、`name-desc-grown`、`name-same-words`）真机对拍全部 PASS（9/9，单场景 9.5 至 12.9 秒，均产出 reason 15 退出会话，页 1 字 5 归零，0 未豁免差异，日志见 `D:\e3dio-af3\live-9of9-smoke\results.json` 与 `D:\e3dio-af3\live-9of9-attrs\results.json`）。并在 `d9685d8` 将 P0 FH 哨兵锁偏移从 `0x7FFFFFF6FFFFFFFF` 修正为 `0x7FFFFFF2FFFFFFFF`（对齐 `core.dll` `FHSWIT` `QXMO` `@ 0x5B90720`）且补充 `LockFileEx` 并发写拒斥测试。
+- 2026-12-04：A0、A1 后续（`base_writer_claim` 与 `table_root_page`）、A2 以及 AF-1 至 AF-4 保留在 `wp/af3-cachid-bump` 分支（尚未合入 `github/main`）；已在 `e0cee2f` 将远程 `github/main`（`74a95dd` / `v0.6.0`）合入 `wp/af3-cachid-bump`。随后在 `E:\reverse\e3d\shadow_e3d31_gen_model_test\core.dll` 应用 `swupdate` 退出补丁并恢复 `parity_matrix.ps1` 干净退出判定（`-QuitGraceSeconds 30`，提交 `47202a1`），`smoke`（5 例：`delete-leaf`、`desc`、`new-box`、`new-equi`、`rename`）与 `attrs`（4 例：`desc-grown`、`desc-shrunk`、`name-desc-grown`、`name-same-words`）真机对拍全部 PASS（9/9，单场景 9.5 至 12.9 秒，均产出 reason 15 退出会话，页 1 字 5 归零，0 未豁免差异，日志见 `D:\e3dio-af3\live-9of9-smoke\results.json` 与 `D:\e3dio-af3\live-9of9-attrs\results.json`）。并在 `d9685d8` 将 P0 FH 哨兵锁偏移从 `0x7FFFFFF6FFFFFFFF` 修正为 `0x7FFFFFF2FFFFFFFF`（对齐 `core.dll` `FHSWIT` `QXMO` `@ 0x5B90720`）且补充 `LockFileEx` 并发写拒斥测试，审查通过提交 `edf4fd8` 并快进本地 `write-path`。
+- 2026-12-04（晚）：清理早期已合入 worktree（`e3d-io-af`、`e3d-io-af2`、`e3d-io-af4`）与 4 个空残留目录。扩充 `tools/e3d/parity_cases/attrs/` 12 个 A4 存储类型与 `4SCEA` 用例，并在 `parity_matrix.ps1` 的 `setup.json` 前置构建步骤使用 `--spatial skip`（被比对的 `ops.json` 仍严格保持 `--spatial require`，红灯基线提交 `710f109`）。三轮红灯真机对拍（`D:\e3dio-af3\a4-live-red`、`a4-live-red2`、`a4-live-red-rokeys`）准确暴露 `desc-empty-zero`（`4SCEA` 规则 1）、`hunk-desc-rewrite` 与 `text-list-rokeys`（`4SCEA` 规则 3）失败，同时暴露 AF-6（`desp-real-array` 的 `UNIPAR`）与 AF-7（`EQUI.NUMB` 触发自身 `CACHID` 加 1）。完成 AF-5（`src/write/attr.rs` 与 `src/write/record.rs`）后，实测 `cargo test --lib` 661 passed / 0 failed / 2 ignored、目标集成测试 23 passed / 0 failed、`cargo clippy --all-targets -- -D warnings` 0 警告、`parity_matrix_selfcheck.ps1` 通过 123 项断言；`attrs` 全量 16 例真机绿灯对拍（`D:\e3dio-af3\a4-live-green\results.json`）实测 15/16 PASS、1/16 FAIL（仅 `desp-real-array` 暴露未修 AF-6）、0 ERROR、0 INVALID，16 个场景全部产出 reason 15 退出会话且页 1 归零。

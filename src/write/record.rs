@@ -153,11 +153,11 @@ pub struct RecordDraft {
     /// until the placer fills it in.
     hunks: Vec<HunkDraft>,
     /// The explicit fields of the committed record this draft was read from
-    /// ([`Self::from_record_bytes`]), as `(hash, data words)` in record
-    /// order; empty for a draft built any other way. Every change to the
+    /// ([`Self::from_record_bytes`]), as `(hash, type_code, data words)` in
+    /// record order; empty for a draft built any other way. Every change to the
     /// stream is ordered against it ([`order_like_committed`]), so a value
     /// is judged against the committed one however often it is set.
-    committed: Vec<(u32, usize)>,
+    committed: Vec<(u32, u16, Vec<u32>)>,
 }
 
 /// A value to be written out of the record, in a hunk (storage type 20–23):
@@ -341,11 +341,7 @@ impl RecordDraft {
         }
 
         let mut draft = Self::new(refno, noun_hash, owner, implicit, members, explicit_stream)?;
-        draft.committed = draft
-            .parse_explicit_fields()
-            .iter()
-            .map(|(hash, _, data)| (*hash, data.len()))
-            .collect();
+        draft.committed = draft.parse_explicit_fields();
         Ok(draft)
     }
 
@@ -1688,23 +1684,37 @@ where
 }
 
 /// Order an element's explicit fields the way E3D 3.1 lays them out when it
-/// saves a change to the element (`docs/evidence/2026-12-04-name-order.md`),
-/// given the committed record's fields as `(hash, data words)`:
+/// saves a change to the element (`docs/evidence/2026-12-04-name-order.md` and
+/// `core.dll` `4SCEA` `sub_5AB7B90`), given the committed record's fields as
+/// `(hash, type_code, data words)`:
 ///
 /// 1. the committed fields in committed order, each where it stood unless its
-///    value now takes more data words than the committed one (a removed field
-///    is simply absent);
-/// 2. those grown fields, in committed order — not the order they were set;
+///    value now takes more data words than the committed one, or it is a
+///    modified type-19 (string list) or type-20..=23 (hunk) field (a removed
+///    field is simply absent);
+/// 2. those grown or appended fields, in committed order — not the order they
+///    were set;
 /// 3. the fields the committed record lacks, in the order they were first set.
 ///
 /// Words decide, not characters: an 11- and a 12-character text both take a
 /// count word and three text words. With no committed record (an inserted
 /// element) every field is in group 3 and the order stands.
-fn order_like_committed(committed: &[(u32, usize)], fields: &mut [(u32, u16, Vec<u32>)]) {
-    fields.sort_by_key(|(hash, _, data)| match committed.iter().position(|(committed_hash, _)| committed_hash == hash) {
-        Some(at) if data.len() <= committed[at].1 => (0, at),
-        Some(at) => (1, at),
-        None => (2, 0),
+fn order_like_committed(committed: &[(u32, u16, Vec<u32>)], fields: &mut [(u32, u16, Vec<u32>)]) {
+    fields.sort_by_key(|(hash, type_code, data)| {
+        match committed.iter().position(|(committed_hash, _, _)| committed_hash == hash) {
+            Some(at) => {
+                let (_, committed_type, committed_data) = &committed[at];
+                let involves_append_type =
+                    matches!(type_code >> 10, 19..=23) || matches!(committed_type >> 10, 19..=23);
+                let changed = type_code != committed_type || data != committed_data;
+                if data.len() <= committed_data.len() && !(involves_append_type && changed) {
+                    (0, at)
+                } else {
+                    (1, at)
+                }
+            }
+            None => (2, 0),
+        }
     });
 }
 
@@ -3054,6 +3064,52 @@ mod tests {
             d.set_explicit_words(NAME, 0x3C00, name_16().2);
             let order: Vec<u32> = d.parse_explicit_fields().iter().map(|f| f.0).collect();
             assert_eq!(order, ZONE_ORDER);
+        }
+
+        #[test]
+        fn type19_and_hunk_fields_append_only_when_modified() {
+            let rokeys = e3d_attlib::db1_hash("ROKEYS");
+            let func_anchor = field(FUNC, 0x2800, &[4, 1_162_626_371]);
+            let t19_a = (rokeys, 19 << 10, text_list_data(["K1", "K2"], TextFormat::Utf8).unwrap().0);
+            let t19_b = (rokeys, 19 << 10, text_list_data(["A1", "A2"], TextFormat::Utf8).unwrap().0);
+            assert_eq!(t19_b.2.len(), t19_a.2.len());
+            let hunk_dir = (DESC, 22 << 10, vec![1, 27241, 8193, 72, 18]);
+
+            // Modifying type-19 to same word length moves it after FUNC; touching FUNC keeps ROKEYS in place.
+            check(
+                "type-19 rewrite moves to end",
+                vec![t19_a.clone(), func_anchor.clone()],
+                vec![Op::Set(t19_b.clone())],
+                &[FUNC, rokeys],
+            );
+            check(
+                "unmodified type-19 stays put",
+                vec![t19_a, func_anchor.clone()],
+                vec![Op::Set((FUNC, 0x2800, vec![2, u32::from_be_bytes(*b"XY\0\0")]))],
+                &[rokeys, FUNC],
+            );
+
+            // Rewriting a committed type-22 hunk to shorter inline type-10 moves it after FUNC.
+            check(
+                "hunk replaced by shorter inline moves to end",
+                vec![hunk_dir.clone(), func_anchor.clone()],
+                vec![Op::Set((DESC, 10 << 10, vec![5, u32::from_be_bytes(*b"shor"), u32::from_be_bytes(*b"t\0\0\0")]))],
+                &[FUNC, DESC],
+            );
+
+            // Rewriting a committed hunk to a new pending hunk moves its 5-word directory entry after FUNC.
+            let mut d = committed(&[hunk_dir.clone(), func_anchor.clone()]);
+            d.set_text_hunk(DESC, "new hunk payload", TextFormat::Utf8).unwrap();
+            let order: Vec<u32> = d.parse_explicit_fields().iter().map(|f| f.0).collect();
+            assert_eq!(order, vec![FUNC, DESC]);
+
+            // Unrelated change leaves an untouched committed hunk in place.
+            check(
+                "unmodified hunk stays put",
+                vec![hunk_dir, func_anchor],
+                vec![Op::Set((FUNC, 0x2800, vec![2, u32::from_be_bytes(*b"XY\0\0")]))],
+                &[DESC, FUNC],
+            );
         }
     }
 
