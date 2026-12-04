@@ -258,3 +258,90 @@ rename           INVALID    126.3         -         -         -         -       
 
 在这台机器上，现在没有已知的办法让 E3D 每次都干净退出。不是宽限不够，是 `QUIT` 不返回。08:14 以前那几次 reason 15 会话是硬杀时赶上的。新驱动不再把这种运行当作有效的来比较，所以真机矩阵现在每个场景都是 `INVALID`，直到找到让 `QUIT` 返回的办法。08:14 到 10:10 之间是什么变了，没有查出来。
 
+## 追加：撤回 47f290e 之后重跑（cb88deb，13:30）
+
+47f290e 把被杀掉的运行判成 `INVALID`。这台机器上 E3D 从不走完 `QUIT`，所以每个场景都无效，矩阵给不出任何结论。用户决定撤回这个判定，另查原因；47f290e 由 cb88deb 撤回（cb88deb 之前的 4822195 合入了重新录制的 golden）。cb88deb 的 `tools/` 和 518bc30 相同，驱动又在 `L3-DONE` 5 s 后杀掉 E3D。
+
+smoke，69.7 s（13:30:55 → 13:32:05）：
+
+```text
+case             result  seconds   session     page0      base  elements    record     table     page1
+delete-leaf      FAIL       13.8       8/0       1/0       1/0       0/0       1/1       0/0       0/0
+desc             PASS       15.9       7/0       2/0       1/0       0/0       0/0       0/0       0/0
+new-box          FAIL       12.6       8/0       1/0       1/0       0/0       1/1       0/0       1/1
+new-equi         FAIL       13.1       7/0       1/0       0/0       0/0       0/0       0/0       1/1
+rename           PASS       12.3       9/0       2/0       2/0       0/0       0/0       0/0       0/0
+(each scope: differences/unexempted)
+--- delete-leaf FAIL
+  record: {"a":[3072,175],"b":[3072,174],"detail":null,"exempt":false,"key":"explicit:CACHID","noun":"EQUI","refno":"24384/24776"}
+--- new-box FAIL
+  record: {"a":[3072,175],"b":[3072,174],"detail":null,"exempt":false,"key":"explicit:CACHID","noun":"EQUI","refno":"24384/24776"}
+  page1: word 5
+--- new-equi FAIL
+  page1: word 5
+--- delete-leaf classified, not failed
+  base_writer_claim: page 27228 claim_owner (word 77 22/0)
+  table_root_page: session word 207 roots SPAMAP
+--- desc classified, not failed
+  base_writer_claim: page 27228 claim_owner (word 77 23/0)
+--- new-box classified, not failed
+  base_writer_claim: page 27228 claim_owner (word 77 24/0)
+  table_root_page: session word 207 roots SPAMAP
+--- rename classified, not failed
+  base_writer_claim: page 27226 last_page (word 5 27229/27228)
+  base_writer_claim: page 27227 claim_link (word 9 27229/5158)
+  table_root_page: session word 7 roots INDEX
+  table_root_page: session word 201 roots NAME
+```
+
+attrs，52.4 s（13:32:06 → 13:32:59）：
+
+```text
+case             result  seconds   session     page0      base  elements    record     table     page1
+desc-grown       PASS       13.1       8/0       3/0       2/0       0/0       0/0       0/0       0/0
+desc-shrunk      PASS       13.2       8/0       3/0       2/0       0/0       0/0       0/0       0/0
+name-desc-grown  PASS       12.4       9/0       3/0       2/0       0/0       0/0       0/0       0/0
+name-same-words  PASS       11.8       9/0       3/0       2/0       0/0       0/0       0/0       0/0
+(each scope: differences/unexempted)
+--- desc-grown classified, not failed
+  base_writer_claim: page 27226 last_page (word 5 27229/27228)
+  base_writer_claim: page 27227 claim_link (word 9 27229/5158)
+  table_root_page: session word 7 roots INDEX
+--- desc-shrunk classified, not failed
+  base_writer_claim: page 27226 last_page (word 5 27229/27228)
+  base_writer_claim: page 27227 claim_link (word 9 27229/5158)
+  table_root_page: session word 7 roots INDEX
+--- name-desc-grown classified, not failed
+  base_writer_claim: page 27226 last_page (word 5 27229/27228)
+  base_writer_claim: page 27227 claim_link (word 9 27229/5158)
+  table_root_page: session word 7 roots INDEX
+  table_root_page: session word 201 roots NAME
+--- name-same-words classified, not failed
+  base_writer_claim: page 27226 last_page (word 5 27229/27228)
+  base_writer_claim: page 27227 claim_link (word 9 27229/5158)
+  table_root_page: session word 7 roots INDEX
+  table_root_page: session word 201 roots NAME
+```
+
+每个 E3D 副本 SAVEWORK 之后有没有 reason 15 会话（驱动证据：每个场景都是 `forced_after_done`，收尾标记 0）：
+
+| 场景 | 最新会话 | reason 15 会话 |
+|---|---|---|
+| delete-leaf | 1215，reason 0，runum 22 | 没有 |
+| desc | 1215，reason 0，runum 23 | 没有 |
+| new-box | 1215，reason 0，runum 24 | 没有 |
+| new-equi | 1215，reason 0，runum 25 | 没有 |
+| rename | 1215，reason 0，runum 26 | 没有 |
+| desc-grown | 1215，reason 0，runum 27 | 没有 |
+| desc-shrunk | 1215，reason 0，runum 28 | 没有 |
+| name-desc-grown | 1215，reason 0，runum 30 | 没有 |
+| name-same-words | 1215，reason 0，runum 31 | 没有 |
+
+| 运行（本地时间）| 之前 | 之后 |
+|---|---|---|
+| smoke（13:30:55 → 13:32:05）| `B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56` | `B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56` |
+| attrs（13:32:06 → 13:32:59）| `B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56` | `B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56` |
+
+和预期相同：rename、desc 0 个未豁免差异；delete-leaf 只剩 EQUI `24384/24776` 的 `CACHID`（D1）；new-box 是 `CACHID` 加页 1 字 5；new-equi 只有页 1 字 5（没有赶上 reason 15 会话）；attrs 四个都是 0 个未豁免差异。没有新增豁免。
+
+
