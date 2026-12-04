@@ -840,6 +840,20 @@ impl SchemaPack {
             })
     }
 
+    /// Loads the catalog `NounCatalog` and populates `attlib` storage aliases
+    /// (`DETA` -> `DETR`, etc.) when present in the schema pack.
+    pub fn load_noun_catalog_with_aliases(
+        &self,
+        attlib: &e3d_attlib::AttlibData,
+        metadata: &crate::attlib_metadata::AttributeMetadataCatalog,
+    ) -> Result<Option<crate::noun_catalog::NounCatalog>, SchemaError> {
+        let mut catalog = self.load_noun_catalog()?;
+        if let Some(catalog) = catalog.as_mut() {
+            catalog.apply_attlib_storage_aliases(attlib, metadata);
+        }
+        Ok(catalog)
+    }
+
     /// One of the catalog exports, by the key the manifest files it under
     /// (`noun_layout`, `noun_attr_fields`, …). These live inside the pack, so
     /// unlike the binaries they are not searched for.

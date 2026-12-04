@@ -45,6 +45,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use e3d_attlib::db1_hash;
 
+use crate::record::descriptor::UNSET_SENTINELS;
 use crate::record::template::{NounTemplate, TemplateAttr};
 use crate::refno::RefNo;
 
@@ -58,10 +59,6 @@ pub const REFERENCE_STORAGE_TYPE: u32 = 16;
 pub const REFERENCE_ARRAY_STORAGE_TYPE: u32 = 17;
 /// Storage type of a keyed table attribute (`TYPEX`).
 pub const KEYED_STORAGE_TYPE: u32 = 14;
-
-/// The words `core.dll` writes where a value is unset; a key is never made
-/// from one.
-const UNSET_WORDS: [u32; 2] = [0x8000_0000, 0x8000_0001];
 
 /// The name hash of the `TYPEX` table — `db1_hash("TYPEX")`, 13 396 799, the
 /// constant `DB_Element::checkForUnknownAtts` compares against.
@@ -88,7 +85,7 @@ pub fn table_keys(draft: &RecordDraft, template: &NounTemplate) -> BTreeSet<Tabl
         if type_code == KEYED_TYPE_CODE {
             let count = data.first().copied().unwrap_or(0) as usize;
             for (k, value) in data.iter().skip(1).take(count).enumerate() {
-                if !UNSET_WORDS.contains(value) {
+                if !UNSET_SENTINELS.contains(value) {
                     keys.insert((typex_table_hash(), [*value, me.word0, me.word1, k as u32]));
                 }
             }
@@ -141,7 +138,7 @@ pub fn reference_array(draft: &RecordDraft, template: &NounTemplate, hash: u32) 
     let words: Vec<u32> = if offset != 0 {
         let implicit = draft.implicit();
         let count = *implicit.get(offset)?;
-        if count == 0 || UNSET_WORDS.contains(&count) {
+        if count == 0 || UNSET_SENTINELS.contains(&count) {
             return None;
         }
         let count = (count as usize).min(implicit_array_capacity(attr));
@@ -156,7 +153,7 @@ pub fn reference_array(draft: &RecordDraft, template: &NounTemplate, hash: u32) 
     let (pairs, _odd) = pairs.as_chunks::<2>();
     let targets = pairs
         .iter()
-        .filter(|&&[word0, word1]| !UNSET_WORDS.contains(&word0) && !(word0 == 0 && word1 == 0))
+        .filter(|&&[word0, word1]| !UNSET_SENTINELS.contains(&word0) && !(word0 == 0 && word1 == 0))
         .map(|&[word0, word1]| RefNo::new(word0, word1))
         .collect();
     Some(targets)
@@ -226,7 +223,7 @@ pub fn reference_value(draft: &RecordDraft, template: &NounTemplate, hash: u32) 
         let (_, data) = draft.explicit_words(hash)?;
         (*data.first()?, *data.get(1)?)
     };
-    if UNSET_WORDS.contains(&word0) || (word0 == 0 && word1 == 0) {
+    if UNSET_SENTINELS.contains(&word0) || (word0 == 0 && word1 == 0) {
         return None;
     }
     Some(RefNo::new(word0, word1))

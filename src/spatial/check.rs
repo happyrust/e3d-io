@@ -21,7 +21,11 @@ use std::collections::{BTreeMap, HashMap};
 use e3d_attlib::db1_dehash;
 
 use super::aabb::{AabbOutcome, BuiltInAabb};
-use super::branch::codec::{BranchCodec, BranchCodecError, BranchElementOutcome, BranchEncoded, BranchMissing, KDisposition};
+use super::branch::check::{count_encoded_tree, fallback_k0_box, finalize_unreachable, record_tree_error};
+use super::branch::codec::{
+    BranchCodec, BranchCodecError, BranchElementOutcome, BranchEncoded, BranchMissing, KDisposition,
+    MemberBoxPolicy,
+};
 use super::branch::BranchGeometryError;
 use super::codec::{Encoded, EntriesOf, SpamapCodec};
 use super::rules::{branch_owner_coverage, records_its_members, BranchCoverage};
@@ -162,6 +166,8 @@ impl Authors {
 /// The USER e3d-io's own sessions carry; anything else counts as E3D's.
 pub const E3DIO_USER: &str = "e3dio";
 
+type BranchTreeCache = BTreeMap<RefNo, Result<(BranchEncoded, BranchCoverage), BranchCodecError>>;
+
 /// Run the items over `table`, the entries of one session in key order.
 /// `authored` says whether E3D wrote an element (its latest record is in a
 /// session whose USER is not [`E3DIO_USER`]); `excluded` is the exclusion
@@ -174,7 +180,18 @@ pub fn check(
     authored: &dyn Fn(RefNo) -> bool,
     excluded: &dyn Fn(RefNo) -> bool,
 ) -> Checked {
-    check_inner(table, state, codec, built_in, None, authored, excluded)
+    let mut tree_cache = BranchTreeCache::new();
+    let (checked, _) = check_inner(
+        table,
+        state,
+        codec,
+        built_in,
+        None,
+        &mut tree_cache,
+        authored,
+        excluded,
+    );
+    checked
 }
 
 /// [`check`] with `Branch_Element`s answered by [`BranchCodec`] (requirements
@@ -190,7 +207,90 @@ pub fn check_with_branches(
     authored: &dyn Fn(RefNo) -> bool,
     excluded: &dyn Fn(RefNo) -> bool,
 ) -> Checked {
-    check_inner(table, state, codec, built_in, Some(branch), authored, excluded)
+    let mut tree_cache = BranchTreeCache::new();
+    let (checked, _) = check_inner(
+        table,
+        state,
+        codec,
+        built_in,
+        Some(branch),
+        &mut tree_cache,
+        authored,
+        excluded,
+    );
+    checked
+}
+
+/// Combined single-pass check computing `Checked` (including `checked.branch`)
+/// and element `coverage` while evaluating each `Branch_Owner` tree at most once.
+#[allow(clippy::too_many_arguments)]
+pub fn check_all_with_branches(
+    elements: &[RefNo],
+    table: &[SpamapEntry],
+    state: &dyn SpatialState,
+    rules: &RuleSet,
+    codec: &SpamapCodec<'_>,
+    built_in: &BuiltInAabb<'_>,
+    branch: &BranchCodec<'_>,
+    authored: &dyn Fn(RefNo) -> bool,
+    excluded: &dyn Fn(RefNo) -> bool,
+) -> (Checked, Item) {
+    let mut tree_cache = BranchTreeCache::new();
+    let (mut checked, stored_by_refno) = check_inner(
+        table,
+        state,
+        codec,
+        built_in,
+        Some(branch),
+        &mut tree_cache,
+        authored,
+        excluded,
+    );
+
+    let coverage = reconcile_coverage_with_cache(
+        elements,
+        table,
+        state,
+        rules,
+        Some(branch),
+        &stored_by_refno,
+        codec,
+        &mut tree_cache,
+        authored,
+    );
+
+    let mut owners: Vec<RefNo> = elements
+        .iter()
+        .copied()
+        .filter(|refno| authored(*refno) && !excluded(*refno))
+        .filter(|refno| state.noun(*refno).is_some_and(records_its_members))
+        .collect();
+    owners.sort_unstable();
+    owners.dedup();
+
+    for owner in owners {
+        let entry = encode_tree_for_check_cached(
+            owner,
+            state,
+            codec,
+            branch,
+            &stored_by_refno,
+            &mut tree_cache,
+        );
+        match entry {
+            Ok((encoded, _)) => {
+                count_encoded_tree(&mut checked.branch, state, encoded, &|refno| {
+                    stored_by_refno.get(&refno).cloned().unwrap_or_default()
+                });
+            }
+            Err(error) => {
+                record_tree_error(&mut checked.branch, owner, error);
+            }
+        }
+    }
+    finalize_unreachable(&mut checked.branch);
+
+    (checked, coverage)
 }
 
 fn branch_owner_of(refno: RefNo, state: &dyn SpatialState) -> Option<RefNo> {
@@ -201,35 +301,39 @@ fn branch_owner_of(refno: RefNo, state: &dyn SpatialState) -> Option<RefNo> {
     state.noun(owner).is_some_and(records_its_members).then_some(owner)
 }
 
-fn encode_tree_for_check(
+fn encode_tree_for_check_cached<'a>(
     owner: RefNo,
     state: &dyn SpatialState,
     codec: &SpamapCodec<'_>,
     branch: &BranchCodec<'_>,
     stored_by_refno: &HashMap<RefNo, Vec<SpamapEntry>>,
-) -> Result<BranchEncoded, BranchCodecError> {
-    let fallback = |refno: RefNo| -> Option<WorldAabb> {
-        let entry = stored_by_refno.get(&refno)?.iter().find(|entry| entry.k() == 0)?;
-        let words = codec.decode_words(&entry.aabb_words()).ok()?;
-        let mm = words.map(|word| word as f64 / 10.0);
-        WorldAabb::new([mm[0], mm[1], mm[2]], [mm[3], mm[4], mm[5]]).ok()
-    };
-    branch.encode_tree_with(
-        state,
-        owner,
-        crate::spatial::branch::codec::MemberBoxPolicy::FallbackWhenNeeded(&fallback),
-    )
+    tree_cache: &'a mut BranchTreeCache,
+) -> &'a Result<(BranchEncoded, BranchCoverage), BranchCodecError> {
+    tree_cache.entry(owner).or_insert_with(|| {
+        let fallback = |refno: RefNo| -> Option<WorldAabb> {
+            stored_by_refno
+                .get(&refno)
+                .and_then(|entries| fallback_k0_box(codec, entries))
+        };
+        branch.encode_tree_and_coverage_with(
+            state,
+            owner,
+            MemberBoxPolicy::FallbackWhenNeeded(&fallback),
+        )
+    })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_inner(
     table: &[SpamapEntry],
     state: &dyn SpatialState,
     codec: &SpamapCodec<'_>,
     built_in: &BuiltInAabb<'_>,
     branch: Option<&BranchCodec<'_>>,
+    tree_cache: &mut BranchTreeCache,
     authored: &dyn Fn(RefNo) -> bool,
     excluded: &dyn Fn(RefNo) -> bool,
-) -> Checked {
+) -> (Checked, HashMap<RefNo, Vec<SpamapEntry>>) {
     let mut checked = Checked::default();
     let noun_of = |refno: RefNo| -> String {
         match state.noun(refno) {
@@ -259,7 +363,6 @@ fn check_inner(
         stored_by_refno.entry(entry.refno()).or_default().push(*entry);
     }
 
-    let mut tree_cache: BTreeMap<RefNo, Result<BranchEncoded, BranchCodecError>> = BTreeMap::new();
     let mut counted: HashMap<RefNo, String> = HashMap::new();
     for (refno, stored) in &elements {
         if !authored(*refno) {
@@ -275,11 +378,16 @@ fn check_inner(
         stored_k.sort_unstable();
 
         if let (Some(branch_codec), Some(owner)) = (branch, branch_owner_of(*refno, state)) {
-            let tree = tree_cache
-                .entry(owner)
-                .or_insert_with(|| encode_tree_for_check(owner, state, codec, branch_codec, &stored_by_refno));
+            let tree = encode_tree_for_check_cached(
+                owner,
+                state,
+                codec,
+                branch_codec,
+                &stored_by_refno,
+                tree_cache,
+            );
             let made = match tree {
-                Ok(encoded) => match encoded.elements.get(refno) {
+                Ok((encoded, _)) => match encoded.elements.get(refno) {
                     Some(BranchElementOutcome::Entries { by_k, .. }) => {
                         let mut ks: Vec<u32> = by_k
                             .iter()
@@ -325,7 +433,7 @@ fn check_inner(
         let Some(noun) = counted.get(&entry.refno()) else { continue };
         if let (Some(_), Some(owner)) = (branch, branch_owner_of(entry.refno(), state)) {
             let made = match tree_cache.get(&owner) {
-                Some(Ok(encoded)) => match encoded.elements.get(&entry.refno()) {
+                Some(Ok((encoded, _))) => match encoded.elements.get(&entry.refno()) {
                     Some(BranchElementOutcome::Entries { by_k, .. }) => match by_k.get(&entry.k()) {
                         Some(KDisposition::Write(made_entry)) => {
                             Ok((made_entry.flags() == entry.flags(), vec![made_entry.flags()]))
@@ -356,7 +464,7 @@ fn check_inner(
         };
         checked.flags.count(Some(noun), made, || vec![*entry]);
     }
-    checked
+    (checked, stored_by_refno)
 }
 
 /// Property 7 (requirement 5.7) over `elements`, the elements of the session
@@ -389,6 +497,75 @@ pub fn check_coverage_with_branches(
     authored: &dyn Fn(RefNo) -> bool,
 ) -> Item {
     reconcile_coverage(elements, table, state, rules, Some(branch), authored)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reconcile_coverage_with_cache(
+    elements: &[RefNo],
+    table: &[SpamapEntry],
+    state: &dyn SpatialState,
+    rules: &RuleSet,
+    branch: Option<&BranchCodec<'_>>,
+    stored_by_refno: &HashMap<RefNo, Vec<SpamapEntry>>,
+    codec: &SpamapCodec<'_>,
+    tree_cache: &mut BranchTreeCache,
+    authored: &dyn Fn(RefNo) -> bool,
+) -> Item {
+    let mut item = Item::default();
+    for &refno in elements {
+        if !authored(refno) {
+            continue;
+        }
+        let entries = stored_by_refno.get(&refno);
+        let made = match branch.filter(|_| state.noun(refno).is_some_and(records_its_members)) {
+            Some(branch) => {
+                let cached = encode_tree_for_check_cached(
+                    refno,
+                    state,
+                    codec,
+                    branch,
+                    stored_by_refno,
+                    tree_cache,
+                );
+                match cached {
+                    Ok((_, coverage)) => match coverage {
+                        BranchCoverage::Gives(gives) => {
+                            Ok((*gives == entries.is_some(), vec![u32::from(*gives)]))
+                        }
+                        BranchCoverage::Waiting(ids) => Err(Unmade::Pending(ids.clone())),
+                        BranchCoverage::Unreachable(_) => continue,
+                        BranchCoverage::Missing(why) => Err(Unmade::Missing((*why).to_owned())),
+                    },
+                    Err(BranchCodecError::Codec(error)) => Err(Unmade::Other(error.to_string())),
+                    Err(BranchCodecError::Geometry(BranchGeometryError::Undecodable(error))) => {
+                        Err(Unmade::Other(error.to_string()))
+                    }
+                    Err(BranchCodecError::Geometry(BranchGeometryError::Catalogue(_))) => continue,
+                    Err(BranchCodecError::Geometry(_)) => {
+                        Err(Unmade::Missing("the tree cannot be walked".to_owned()))
+                    }
+                }
+            }
+            None => {
+                let mut walk = Walk::default();
+                match walk.take(RuleId::SpamapCoverage, &rules.coverage) {
+                    None => Err(Unmade::Pending(walk.pending)),
+                    Some(coverage) => match coverage(refno, state) {
+                        Ok(Some(gives)) => Ok((gives == entries.is_some(), vec![u32::from(gives)])),
+                        Ok(None) => Err(Unmade::Pending(vec![RuleId::SpamapCoverage])),
+                        Err(undecodable) => Err(Unmade::Other(undecodable.to_string())),
+                    },
+                }
+            }
+        };
+        let noun = match state.noun(refno) {
+            Some(noun) => db1_dehash(noun).unwrap_or_else(|| format!("#{noun}")),
+            None => "(no element)".to_owned(),
+        };
+        let _ = table;
+        item.count(Some(&noun), made, || entries.cloned().unwrap_or_default());
+    }
+    item
 }
 
 fn reconcile_coverage(
@@ -486,4 +663,147 @@ fn built_in_entries(
 
 fn names(ids: &[RuleId]) -> Vec<String> {
     ids.iter().map(|id| format!("unconfirmed:{}", id.name())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::descriptor::DescriptorValue;
+    use crate::schema::SchemaPack;
+    use crate::spatial::aabb::ChainComposer;
+    use crate::spatial::branch::catalogue::CatalogueSource;
+    use crate::spatial::UndecodableAttr;
+    use e3d_attlib::db1_hash;
+
+    struct StateEntry {
+        noun: u32,
+        owner: Option<RefNo>,
+        attrs: HashMap<u32, DescriptorValue>,
+        members: Vec<RefNo>,
+    }
+
+    #[derive(Default)]
+    struct StateMap(HashMap<RefNo, StateEntry>);
+
+    impl StateMap {
+        fn with(
+            mut self,
+            refno: RefNo,
+            noun: &str,
+            owner: Option<RefNo>,
+            attrs: &[(&str, DescriptorValue)],
+        ) -> Self {
+            if let Some(p) = owner {
+                if let Some(parent) = self.0.get_mut(&p) {
+                    parent.members.push(refno);
+                }
+            }
+            let attr_map = attrs
+                .iter()
+                .map(|(name, val)| (db1_hash(name), val.clone()))
+                .collect();
+            self.0.insert(
+                refno,
+                StateEntry {
+                    noun: db1_hash(noun),
+                    owner,
+                    attrs: attr_map,
+                    members: Vec::new(),
+                },
+            );
+            self
+        }
+    }
+
+    impl SpatialState for StateMap {
+        fn noun(&self, refno: RefNo) -> Option<u32> {
+            self.0.get(&refno).map(|e| e.noun)
+        }
+        fn owner(&self, refno: RefNo) -> Option<RefNo> {
+            self.0.get(&refno).and_then(|e| e.owner)
+        }
+        fn attr(&self, refno: RefNo, hash: u32) -> Result<Option<DescriptorValue>, UndecodableAttr> {
+            Ok(self.0.get(&refno).and_then(|e| e.attrs.get(&hash).cloned()))
+        }
+        fn members(&self, refno: RefNo) -> Option<Vec<RefNo>> {
+            self.0.get(&refno).map(|e| e.members.clone())
+        }
+    }
+
+    #[test]
+    fn check_all_with_branches_matches_the_three_separate_passes() {
+        let pack = SchemaPack::open_version(crate::bundled_schema_root(), "e3d31").unwrap();
+        let catalogue = CatalogueSource::new(&pack).unwrap();
+        let rules = RuleSet::confirmed();
+        let composer = ChainComposer::new(rules);
+        let codec = SpamapCodec::new(rules);
+        let built_in = BuiltInAabb::new(rules, &composer);
+        let branch = BranchCodec::new(rules, &catalogue, &composer);
+
+        let (worl, site, zone, bx, bran_empty, bran_excluded) = (
+            RefNo::new(1, 1),
+            RefNo::new(1, 2),
+            RefNo::new(1, 3),
+            RefNo::new(1, 4),
+            RefNo::new(1, 5),
+            RefNo::new(1, 6),
+        );
+        let state = StateMap::default()
+            .with(worl, "WORL", None, &[])
+            .with(site, "SITE", Some(worl), &[])
+            .with(zone, "ZONE", Some(site), &[])
+            .with(
+                bx,
+                "BOX",
+                Some(zone),
+                &[
+                    ("XLEN", DescriptorValue::Real(100.0)),
+                    ("YLEN", DescriptorValue::Real(100.0)),
+                    ("ZLEN", DescriptorValue::Real(100.0)),
+                ],
+            )
+            .with(bran_empty, "BRAN", Some(zone), &[])
+            .with(bran_excluded, "BRAN", Some(zone), &[]);
+
+        let Encoded::Entries { entries, .. } = codec
+            .encode(bx, &state, &WorldAabb::new([-50.0; 3], [50.0; 3]).unwrap())
+            .unwrap()
+        else {
+            panic!("expected BOX entry");
+        };
+        let elements = vec![worl, site, zone, bx, bran_empty, bran_excluded];
+        let authored = |refno: RefNo| matches!(refno, r if r == bx || r == bran_empty || r == bran_excluded);
+        let excluded = |refno: RefNo| refno == bran_excluded;
+
+        let (all_checked, all_coverage) = check_all_with_branches(
+            &elements,
+            &entries,
+            &state,
+            rules,
+            &codec,
+            &built_in,
+            &branch,
+            &authored,
+            &excluded,
+        );
+        let mut sep_checked =
+            check_with_branches(&entries, &state, &codec, &built_in, &branch, &authored, &excluded);
+        let sep_coverage =
+            check_coverage_with_branches(&elements, &entries, &state, rules, &branch, &authored);
+        sep_checked.branch = super::super::branch::check::check_branches(
+            &elements,
+            &entries,
+            &state,
+            &codec,
+            Some(&branch),
+            &authored,
+            &excluded,
+        );
+
+        assert_eq!(all_checked, sep_checked);
+        assert_eq!(all_coverage, sep_coverage);
+        assert_eq!(all_checked.built_in_aabb.agree, 1);
+        assert_eq!(all_coverage.total, 3);
+        assert_eq!(all_checked.branch.head.total, 1);
+    }
 }

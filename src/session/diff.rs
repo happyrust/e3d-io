@@ -45,7 +45,7 @@ use crate::meta::DbDescriptor;
 use crate::page::cache::PageCache;
 use crate::record::{self, ElementRecordView};
 use crate::refno::RefNo;
-use crate::session::{resolve_pair, walk_chain, SessionPage, SessionSelector};
+use crate::session::{SessionChain, SessionPage, SessionSelector};
 
 /// The index difference between two sessions of one file.
 ///
@@ -194,7 +194,18 @@ pub fn diff_between(
     from: SessionSelector,
     to: SessionSelector,
 ) -> Result<SessionDiff, E3dReaderError> {
-    let ([from, to], _read) = resolve_pair(pages, descriptor, from, to, path)?;
+    let mut chain = SessionChain::new(pages, descriptor);
+    diff_between_with_chain(pages, &mut chain, path, from, to)
+}
+
+pub(crate) fn diff_between_with_chain(
+    pages: &mut PageCache,
+    chain: &mut SessionChain,
+    path: &Path,
+    from: SessionSelector,
+    to: SessionSelector,
+) -> Result<SessionDiff, E3dReaderError> {
+    let ([from, to], _read) = chain.resolve_pair(pages, from, to, path)?;
     diff_pages(pages, path, from, to)
 }
 
@@ -216,16 +227,21 @@ pub fn diff_steps(
     from: SessionSelector,
     to: SessionSelector,
 ) -> Result<Vec<SessionDiff>, E3dReaderError> {
-    let ([from, to], _read) = resolve_pair(pages, descriptor, from, to, path)?;
+    let mut chain = SessionChain::new(pages, descriptor);
+    diff_steps_with_chain(pages, &mut chain, path, from, to)
+}
+
+pub(crate) fn diff_steps_with_chain(
+    pages: &mut PageCache,
+    chain: &mut SessionChain,
+    path: &Path,
+    from: SessionSelector,
+    to: SessionSelector,
+) -> Result<Vec<SessionDiff>, E3dReaderError> {
+    let ([from, to], _read) = chain.resolve_pair(pages, from, to, path)?;
     check_order(path, &from, &to)?;
 
-    // Newest first off the chain; oldest first for stepping.
-    let mut within: Vec<SessionPage> = walk_chain(pages, descriptor)?
-        .into_iter()
-        .filter(|session| session.sesno >= from.sesno && session.sesno <= to.sesno)
-        .collect();
-    within.reverse();
-
+    let within = chain.between(from.sesno, to.sesno);
     let mut steps = Vec::with_capacity(within.len().saturating_sub(1));
     for pair in within.windows(2) {
         steps.push(diff_pages(pages, path, pair[0].clone(), pair[1].clone())?);

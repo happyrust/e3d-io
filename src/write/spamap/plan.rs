@@ -558,6 +558,40 @@ fn collect_recompute_set(end: &impl RecomputeView) -> BTreeMap<RefNo, Vec<Recomp
     set
 }
 
+fn classify_unused_given_aabb<S: RecomputeView>(
+    end: &S,
+    written: RefNo,
+    set: &BTreeMap<RefNo, Vec<RecomputeCause>>,
+    branch_set: &BTreeMap<RefNo, BTreeSet<EntryKind>>,
+    is_blocked: impl FnOnce() -> bool,
+) -> (bool, bool) {
+    let owner_branch = is_branch_owner(end, written);
+    let unused = if owner_branch {
+        true
+    } else if end.owner(written).is_some_and(|o| is_branch_owner(end, o)) {
+        !branch_set
+            .get(&written)
+            .is_some_and(|kinds| kinds.contains(&EntryKind::Member))
+            || is_blocked()
+    } else {
+        !set.contains_key(&written)
+    };
+    (unused, owner_branch)
+}
+
+fn is_branch_element_in_transition<S: RecomputeView>(
+    end: &S,
+    r: RefNo,
+    branch_set: &BTreeMap<RefNo, BTreeSet<EntryKind>>,
+) -> bool {
+    let prev_state = end.previous_state();
+    branch_set.contains_key(&r)
+        || is_branch_owner(end, r)
+        || end.owner(r).is_some_and(|o| is_branch_owner(end, o))
+        || is_branch_owner(prev_state, r)
+        || prev_state.owner(r).is_some_and(|o| is_branch_owner(prev_state, o))
+}
+
 pub(crate) fn plan(
     stage: &SpatialStage,
     end: &EndState<'_, '_>,
@@ -581,18 +615,14 @@ pub(crate) fn plan(
         remint.iter().map(|(&given, &written)| (written, given)).collect();
     for &given in stage.given.keys() {
         let written = *remint.get(&given).unwrap_or(&given);
-        let unused = if is_branch_owner(end, written) {
-            true
-        } else if end.owner(written).is_some_and(|o| is_branch_owner(end, o)) {
-            !branch_set
-                .get(&written)
-                .is_some_and(|kinds| kinds.contains(&EntryKind::Member))
-                || end.blocking_ancestor(written).is_some()
-        } else {
-            !set.contains_key(&written)
-        };
+        let (unused, owner_branch) = classify_unused_given_aabb(end, written, &set, &branch_set, || {
+            end.blocking_ancestor(written).is_some()
+        });
         if unused {
             result.report.unused_aabb.push(given);
+            if owner_branch {
+                result.report.unused_branch_owners.insert(given);
+            }
         }
     }
     result.report.unused_aabb.sort();
@@ -888,6 +918,9 @@ pub(crate) fn plan(
                     k: e.key[3],
                 });
             }
+        }
+        if is_branch_element_in_transition(end, r, &branch_set) {
+            result.report.branch_elements.insert(r);
         }
         result.report.elements.insert(
             r,
@@ -1664,5 +1697,62 @@ mod tests {
 
             prop_assert_eq!(got, expected);
         }
+    }
+
+    #[test]
+    fn report_populates_branch_elements_and_unused_branch_owners() {
+        let owner_ref = RefNo::new(1, 10);
+        let member_ref = RefNo::new(1, 11);
+        let moved_member_ref = RefNo::new(1, 13);
+        let plain_box = RefNo::new(1, 12);
+
+        let mk = |refno, noun_name, owner, members| {
+            let mut d = RecordDraft::new(
+                refno,
+                e3d_attlib::db1_hash(noun_name),
+                owner,
+                vec![0; 11],
+                members,
+                vec![],
+            )
+            .unwrap();
+            d.implicit[10] |= crate::record::template::WIDE_LAYOUT_FLAG;
+            d
+        };
+
+        let mut old_tree = Tree::default();
+        old_tree.0.insert(owner_ref, mk(owner_ref, "BRAN", RefNo::new(1, 1), vec![member_ref]));
+        old_tree.0.insert(moved_member_ref, mk(moved_member_ref, "ELBO", owner_ref, vec![]));
+
+        let mut final_tree = Tree::default();
+        final_tree.0.insert(owner_ref, mk(owner_ref, "BRAN", RefNo::new(1, 1), vec![member_ref]));
+        final_tree.0.insert(member_ref, mk(member_ref, "ELBO", owner_ref, vec![]));
+        final_tree.0.insert(moved_member_ref, mk(moved_member_ref, "ELBO", RefNo::new(1, 1), vec![]));
+        final_tree.0.insert(plain_box, mk(plain_box, "BOX", RefNo::new(1, 1), vec![]));
+
+        let model = Model {
+            old: old_tree,
+            final_tree,
+            edits: BTreeMap::new(),
+            inserted: RefNo::new(0, 0),
+        };
+
+        let mut set = BTreeMap::new();
+        set.insert(plain_box, vec![RecomputeCause::Inserted]);
+        let mut branch_set = BTreeMap::new();
+        branch_set.insert(owner_ref, BTreeSet::from([EntryKind::Head]));
+        branch_set.insert(member_ref, BTreeSet::from([EntryKind::Member, EntryKind::Tube]));
+
+        let (unused, is_owner_unused) =
+            classify_unused_given_aabb(&model, owner_ref, &set, &branch_set, || false);
+        assert!(unused && is_owner_unused);
+        let (unused_box, is_owner_box) =
+            classify_unused_given_aabb(&model, plain_box, &set, &branch_set, || false);
+        assert!(!unused_box && !is_owner_box);
+
+        assert!(is_branch_element_in_transition(&model, owner_ref, &branch_set));
+        assert!(is_branch_element_in_transition(&model, member_ref, &branch_set));
+        assert!(is_branch_element_in_transition(&model, moved_member_ref, &branch_set));
+        assert!(!is_branch_element_in_transition(&model, plain_box, &branch_set));
     }
 }

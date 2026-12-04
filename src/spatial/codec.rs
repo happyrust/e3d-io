@@ -420,7 +420,7 @@ mod tests {
     fn a_flat_short_axis_consults_the_zero_extent_rule() {
         let (state, _) = box_26484();
         let flat = WorldAabb::new([849.5, 1800.0, 2750.0], [849.5, 2200.0, 3250.0]).unwrap();
-        let mut rules = RuleSet::candidates(&candidates::pick());
+        let mut rules = *RuleSet::confirmed();
         rules.zero_extent = Slot::Pending;
         assert_eq!(
             SpamapCodec::new(&rules).encode(BOX_26484, &state, &flat).unwrap(),
@@ -434,7 +434,7 @@ mod tests {
     fn a_pending_zero_extent_rule_leaves_a_flat_boxs_key0_unknown() {
         let (state, _) = box_26484();
         let flat = WorldAabb::new([-20_000_000.0, 1800.0, 2750.0], [-20_000_000.0, 2200.0, 3250.0]).unwrap();
-        let mut rules = RuleSet::candidates(&candidates::pick());
+        let mut rules = *RuleSet::confirmed();
         rules.zero_extent = Slot::Pending;
         assert_eq!(
             SpamapCodec::new(&rules).encode(BOX_26484, &state, &flat).unwrap(),
@@ -446,16 +446,14 @@ mod tests {
     fn a_box_beyond_the_words_is_refused_with_its_axis() {
         let (state, _) = box_26484();
         let far = WorldAabb::new([849.5, 1800.0, 2750.0], [1150.5, 2200.0, 300_000_000.0]).unwrap();
-        let rules = RuleSet::candidates(&candidates::pick());
-        let error = SpamapCodec::new(&rules).encode(BOX_26484, &state, &far).unwrap_err();
+        let rules = RuleSet::confirmed();
+        let error = SpamapCodec::new(rules).encode(BOX_26484, &state, &far).unwrap_err();
         assert!(matches!(error, CodecError::OutOfRange { axis: Axis::Z, .. }), "{error}");
     }
 
     #[test]
     fn key0_of_stored_words_reads_the_native_box() {
-        let rules = RuleSet::candidates(&candidates::pick());
         let words = [4_294_937_282, 76_966, 11_250, 4_294_940_885, 83_113, 16_750];
-        assert_eq!(SpamapCodec::new(&rules).key0_of(&words), Ok(Some(299_969_986)));
         assert_eq!(SpamapCodec::new(RuleSet::confirmed()).key0_of(&words), Ok(Some(299_969_986)));
         let alone = RuleSet::candidates_alone(&CandidatePick::default());
         assert_eq!(

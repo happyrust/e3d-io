@@ -7,7 +7,10 @@ use crate::db_param_env::DesignHostParamEnv;
 use crate::record::catalogue_eval::AttributeNumber;
 use crate::record::descriptor::DescriptorValue;
 use crate::refno::RefNo;
-use crate::spatial::aabb::{WorldFrame, IDENTITY};
+use crate::spatial::aabb::{
+    self, cross, dot, merge_aabb, merge_point, snout_aabb as mbxsno, vec_add_scaled as add_scaled,
+    vec_len, WorldFrame, IDENTITY,
+};
 use crate::spatial::rules::{box_by_mbxbox, pyramid_by_corners};
 use crate::spatial::SpatialState;
 
@@ -724,45 +727,8 @@ fn first_sloo(prim: &DbElement) -> Option<DbElement> {
     None
 }
 
-/// `boxlib/MBXSNO` (`0x55FCA18`).
-fn mbxsno(
-    frame: &WorldFrame,
-    heig_mm: f64,
-    offset_mm: [f64; 2],
-    top_mm: f64,
-    bottom_mm: f64,
-) -> [f64; 6] {
-    let half = [offset_mm[0] * 0.5, offset_mm[1] * 0.5, heig_mm * 0.5];
-    let ends = [(half, top_mm * 0.5), (half.map(|v| -v), bottom_mm * 0.5)];
-    let mut aabb = [0.0; 6];
-    for (end, (centre_own, radius)) in ends.into_iter().enumerate() {
-        for axis in 0..3 {
-            let row = frame.rotation[axis];
-            let centre = row[0] * centre_own[0]
-                + row[1] * centre_own[1]
-                + row[2] * centre_own[2]
-                + frame.origin_mm[axis];
-            let square = 1.0 - row[2] * row[2];
-            let reach = if square >= 0.0 {
-                radius * square.sqrt()
-            } else {
-                0.0
-            };
-            let (low, high) = (centre - reach, centre + reach);
-            if end == 0 {
-                aabb[axis] = low;
-                aabb[axis + 3] = high;
-            } else {
-                if low < aabb[axis] {
-                    aabb[axis] = low;
-                }
-                if high > aabb[axis + 3] {
-                    aabb[axis + 3] = high;
-                }
-            }
-        }
-    }
-    aabb
+fn normalize(v: [f64; 3]) -> Option<[f64; 3]> {
+    aabb::normalize(v, 1e-12)
 }
 
 /// `boxlib/MBXSPH` (`0x55FCC40`).
@@ -927,58 +893,4 @@ fn columns_to_matrix(x: [f64; 3], y: [f64; 3], z: [f64; 3]) -> [[f64; 3]; 3] {
         [x[1], y[1], z[1]],
         [x[2], y[2], z[2]],
     ]
-}
-
-fn add_scaled(org: [f64; 3], dir: [f64; 3], s: f64) -> [f64; 3] {
-    [
-        org[0] + dir[0] * s,
-        org[1] + dir[1] * s,
-        org[2] + dir[2] * s,
-    ]
-}
-
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn vec_len(v: [f64; 3]) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
-}
-
-fn normalize(v: [f64; 3]) -> Option<[f64; 3]> {
-    let l = vec_len(v);
-    if l > 1e-12 && l.is_finite() {
-        Some([v[0] / l, v[1] / l, v[2] / l])
-    } else {
-        None
-    }
-}
-
-fn merge_aabb(acc: &mut Option<[f64; 6]>, bx: [f64; 6]) {
-    match acc {
-        None => *acc = Some(bx),
-        Some(a) => {
-            for i in 0..3 {
-                if bx[i] < a[i] {
-                    a[i] = bx[i];
-                }
-                if bx[i + 3] > a[i + 3] {
-                    a[i + 3] = bx[i + 3];
-                }
-            }
-        }
-    }
-}
-
-fn merge_point(acc: &mut Option<[f64; 6]>, frame: &WorldFrame, local: [f64; 3]) {
-    let p = frame.point(local);
-    merge_aabb(acc, [p[0], p[1], p[2], p[0], p[1], p[2]]);
 }

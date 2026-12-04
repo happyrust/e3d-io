@@ -17,8 +17,9 @@ use e3d_io::session::{
     ChangeKind, ChangedElement, DbView, ElementDelta, SessionDiff, SessionSelector,
 };
 use e3d_io::tty::{
-    apply_reference_names, parse_attlist_capture, reconcile_attlist, CompleteAttributeRow,
-    CompleteAttributeSource, ValueComparison,
+    apply_display_name, apply_reference_names, parse_attlist_capture,
+    read_stream_defaults_as_type_zero, reconcile_attlist, resolve_reference_names,
+    CompleteAttributeRow, CompleteAttributeSource, ValueComparison,
 };
 use e3d_io::uda_catalog::{UdaCatalog, UdaDefaultResolution};
 use e3d_io::ReadOnlyEngine;
@@ -177,7 +178,10 @@ fn run() -> Result<(), String> {
     let attlib_path = required(&options, "attlib")?;
     let attlib = AttlibData::parse_file(attlib_path)?;
     let metadata = AttributeMetadataCatalog::parse_file(attlib_path, &attlib)?;
-    let catalog = load_catalog(&options)?;
+    let mut catalog = load_catalog(&options)?;
+    if let Some(catalog) = catalog.as_mut() {
+        catalog.apply_attlib_storage_aliases(&attlib, &metadata);
+    }
     let template_type = options
         .get("template-type")
         .map(|value| parse_noun(value))
@@ -258,8 +262,8 @@ fn run() -> Result<(), String> {
             let refno = parse_refno(required(&options, "refno")?)?;
             let uda = uda_enabled(&options)?;
             let mut engine = ReadOnlyEngine::open(db).map_err(|e| format!("open database: {e}"))?;
-            let mut extraction = engine
-                .extract_element_with_descriptors(refno, &attlib, &mut provider)
+            let (mut extraction, parsed) = engine
+                .extract_element_with_parsed(refno, &attlib, &mut provider)
                 .map_err(|e| format!("extract element: {e}"))?;
             if command == "extract-complete" {
                 let template = provider
@@ -270,10 +274,7 @@ fn run() -> Result<(), String> {
                 }
             }
             if let Some(catalog) = catalog.as_ref() {
-                catalog.apply_static_defaults(&mut extraction);
-                catalog.apply_runtime_derived(&mut extraction);
-                // Last, so the two above keep first claim on anything they know.
-                catalog.apply_pseudo_defaults(&mut extraction);
+                catalog.enrich_extraction(&mut extraction);
             }
             let dictionary_dbs = dictionary_databases(&options)?;
             if !uda && !dictionary_dbs.is_empty() {
@@ -290,12 +291,6 @@ fn run() -> Result<(), String> {
                 for dictionary_db in dictionary_dbs {
                     uda.merge_in_order(UdaCatalog::read(dictionary_db, dicvir, &attlib)?);
                 }
-                let view = engine
-                    .find_element(refno)
-                    .map_err(|e| format!("reopen element for UDA values: {e}"))?
-                    .ok_or_else(|| format!("element {refno} disappeared during UDA extraction"))?;
-                let parsed = ParsedElement::parse_as(&view.raw_bytes, engine.text_format())
-                    .map_err(|e| format!("parse element for UDA values: {e}"))?;
                 uda.materialize_for_element(&mut extraction, &parsed.explicit_attributes);
             }
             if command == "extract-complete" {
@@ -370,27 +365,7 @@ fn compile_metadata(options: &HashMap<String, String>) -> Result<Value, String> 
     let attlib = AttlibData::parse_file(&attlib_path)?;
     let report_metadata = AttributeMetadataCatalog::parse_file(&attlib_path, &attlib)?;
 
-    let mut template_paths = fs::read_dir(&template_dir)
-        .map_err(|e| format!("read template directory {}: {e}", template_dir.display()))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.to_ascii_lowercase().ends_with("vir.dat"))
-        })
-        .collect::<Vec<_>>();
-    template_paths.sort_by_key(|path| {
-        path.file_name()
-            .map(|name| name.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default()
-    });
-    if template_paths.is_empty() {
-        return Err(format!(
-            "no *vir.dat files found in {}",
-            template_dir.display()
-        ));
-    }
+    let template_paths = collect_vir_templates(&template_dir, true)?;
 
     let mut databases = Vec::with_capacity(template_paths.len());
     let mut source_templates = Vec::with_capacity(template_paths.len());
@@ -577,23 +552,7 @@ fn emit_attr_info(options: &HashMap<String, String>) -> Result<Value, String> {
     };
     let derived_defaults = legacy.learn_default_rule(&catalog);
 
-    let mut template_paths = fs::read_dir(&template_dir)
-        .map_err(|e| format!("read template directory {}: {e}", template_dir.display()))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.to_ascii_lowercase().ends_with("vir.dat"))
-        })
-        .collect::<Vec<_>>();
-    template_paths.sort();
-    if template_paths.is_empty() {
-        return Err(format!(
-            "no *vir.dat files found in {}",
-            template_dir.display()
-        ));
-    }
+    let template_paths = collect_vir_templates(&template_dir, false)?;
 
     let mut by_db = serde_json::Map::new();
     let mut sources = Vec::with_capacity(template_paths.len());
@@ -1617,42 +1576,7 @@ fn session_tail_census_command(mut args: impl Iterator<Item = String>) -> Result
         return Err("session-tail-census needs at least one --input".into());
     }
 
-    let mut databases: Vec<PathBuf> = Vec::new();
-    let mut not_databases: Vec<String> = Vec::new();
-    let mut errors: Vec<(String, String)> = Vec::new();
-    for input in &inputs {
-        if !input.is_dir() {
-            databases.push(input.clone());
-            continue;
-        }
-        let listing = match fs::read_dir(input) {
-            Ok(listing) => listing,
-            Err(error) => {
-                errors.push((display_path(input), format!("list the directory: {error}")));
-                continue;
-            }
-        };
-        for entry in listing {
-            let path = match entry {
-                Ok(entry) => entry.path(),
-                Err(error) => {
-                    errors.push((display_path(input), format!("list the directory: {error}")));
-                    continue;
-                }
-            };
-            if !path.is_file() {
-                continue;
-            }
-            match starts_with_a_database_descriptor(&path) {
-                Ok(true) => databases.push(path),
-                Ok(false) => not_databases.push(display_path(&path)),
-                Err(error) => errors.push((display_path(&path), error)),
-            }
-        }
-    }
-    databases.sort();
-    databases.dedup();
-    not_databases.sort();
+    let (databases, not_databases, mut errors) = collect_database_inputs(&inputs, true, false);
     if let Some(stray) = sessions.keys().find(|file| !databases.contains(file)) {
         return Err(format!(
             "--session names {}, which is not a database among the inputs",
@@ -1954,42 +1878,7 @@ fn spamap_census_command(mut args: impl Iterator<Item = String>) -> Result<(), S
         return Err("spamap-census needs at least one --input".into());
     }
 
-    let mut databases: Vec<PathBuf> = Vec::new();
-    let mut not_databases: Vec<String> = Vec::new();
-    let mut errors: Vec<(String, String)> = Vec::new();
-    for input in &inputs {
-        if !input.is_dir() {
-            databases.push(input.clone());
-            continue;
-        }
-        let listing = match fs::read_dir(input) {
-            Ok(listing) => listing,
-            Err(error) => {
-                errors.push((display_path(input), format!("list the directory: {error}")));
-                continue;
-            }
-        };
-        for entry in listing {
-            let path = match entry {
-                Ok(entry) => entry.path(),
-                Err(error) => {
-                    errors.push((display_path(input), format!("list the directory: {error}")));
-                    continue;
-                }
-            };
-            if !path.is_file() {
-                continue;
-            }
-            match starts_with_a_database_descriptor(&path) {
-                Ok(true) => databases.push(path),
-                Ok(false) => not_databases.push(display_path(&path)),
-                Err(error) => errors.push((display_path(&path), error)),
-            }
-        }
-    }
-    databases.sort();
-    databases.dedup();
-    not_databases.sort();
+    let (databases, not_databases, mut errors) = collect_database_inputs(&inputs, true, false);
     if let Some(stray) = sessions.keys().find(|file| !databases.contains(file)) {
         return Err(format!("--session names {}, which is not a database among the inputs", stray.display()));
     }
@@ -2284,7 +2173,10 @@ fn spamap_check_command(mut args: impl Iterator<Item = String>) -> Result<(), St
     let candidates = e3d_io::spatial::candidates::pick();
     let (rules_name, rules) = match options.get("rules").map(String::as_str).unwrap_or("confirmed") {
         "confirmed" => ("confirmed", *e3d_io::core_rules::RuleSet::confirmed()),
-        "candidates" => ("candidates", e3d_io::core_rules::RuleSet::candidates(&candidates)),
+        "candidates" => (
+            "candidates",
+            e3d_io::core_rules::RuleSet::override_with(&candidates),
+        ),
         other => return Err(format!("--rules takes confirmed or candidates, got {other}")),
     };
     let only = options.get("refno").map(|refno| parse_refno(refno)).transpose()?;
@@ -2298,28 +2190,7 @@ fn spamap_check_command(mut args: impl Iterator<Item = String>) -> Result<(), St
     // printed.
     let catalogue = mount_catalogues(&catalogues, options.get("schema"))?;
 
-    let mut databases: Vec<PathBuf> = Vec::new();
-    let mut errors: Vec<(String, String)> = Vec::new();
-    for input in &inputs {
-        if !input.is_dir() {
-            databases.push(input.clone());
-            continue;
-        }
-        match fs::read_dir(input) {
-            Ok(listing) => {
-                for path in listing.filter_map(Result::ok).map(|entry| entry.path()).filter(|path| path.is_file()) {
-                    match starts_with_a_database_descriptor(&path) {
-                        Ok(true) => databases.push(path),
-                        Ok(false) => {}
-                        Err(error) => errors.push((display_path(&path), error)),
-                    }
-                }
-            }
-            Err(error) => errors.push((display_path(input), format!("list the directory: {error}"))),
-        }
-    }
-    databases.sort();
-    databases.dedup();
+    let (databases, _, mut errors) = collect_database_inputs(&inputs, false, true);
 
     let mut reports = Vec::new();
     for path in &databases {
@@ -2418,7 +2289,7 @@ fn mount_catalogues(
 impl SpamapCheck<'_> {
     fn database(&self, path: &Path, session: Option<u32>) -> Result<Value, String> {
         use e3d_io::spatial::check::{
-            check, check_coverage, check_coverage_with_branches, check_with_branches, Authors,
+            check, check_coverage, Authors,
         };
         use e3d_io::spatial::SpatialState;
         let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
@@ -2471,10 +2342,6 @@ impl SpamapCheck<'_> {
         let branch_codec = self
             .catalogue
             .map(|catalogue| e3d_io::spatial::branch::codec::BranchCodec::new(self.rules, catalogue, &composer));
-        let mut checked = match &branch_codec {
-            Some(branch) => check_with_branches(&entries, &state, &codec, &built_in, branch, &authored, &excluded),
-            None => check(&entries, &state, &codec, &built_in, &authored, &excluded),
-        };
         let elements: Vec<RefNo> = match &target_refs {
             Some(refs) => refs.clone(),
             None => {
@@ -2485,23 +2352,33 @@ impl SpamapCheck<'_> {
                     .map_err(|e| format!("read an indexed element: {e}"))?
             }
         };
-        let coverage = match &branch_codec {
-            Some(branch) => check_coverage_with_branches(&elements, &entries, &state, self.rules, branch, &authored),
-            None => check_coverage(&elements, &entries, &state, self.rules, &authored),
+        let (checked, coverage) = match &branch_codec {
+            Some(branch) => e3d_io::spatial::check::check_all_with_branches(
+                &elements,
+                &entries,
+                &state,
+                self.rules,
+                &codec,
+                &built_in,
+                branch,
+                &authored,
+                &excluded,
+            ),
+            None => {
+                let mut checked = check(&entries, &state, &codec, &built_in, &authored, &excluded);
+                let coverage = check_coverage(&elements, &entries, &state, self.rules, &authored);
+                checked.branch = e3d_io::spatial::branch::check::check_branches(
+                    &elements,
+                    &entries,
+                    &state,
+                    &codec,
+                    None,
+                    &authored,
+                    &excluded,
+                );
+                (checked, coverage)
+            }
         };
-        // Requirement 4.9: the branch items, over the same elements and the
-        // same exclusion list. `None` when no catalogue was named: every
-        // branch element then waits, with "no catalogue is mounted" as its
-        // reason.
-        checked.branch = e3d_io::spatial::branch::check::check_branches(
-            &elements,
-            &entries,
-            &state,
-            &codec,
-            branch_codec.as_ref(),
-            &authored,
-            &excluded,
-        );
         let item = |item: &e3d_io::spatial::check::Item| {
             json!({
                 "agree": item.agree,
@@ -2574,7 +2451,7 @@ impl SpamapCheck<'_> {
 /// chain with each link's POS and ORI as stored, the world frame composed
 /// from them, the World_AABB, and the entries the codec encodes that box to.
 fn world_frame_command(options: &HashMap<String, String>) -> Result<Value, String> {
-    use e3d_io::spatial::aabb::{AabbOutcome, BuiltInAabb, ChainComposer, FrameComposer, FrameOutcome};
+    use e3d_io::spatial::aabb::{AabbOutcome, BuiltInAabb, ChainComposer, FrameOutcome};
     use e3d_io::spatial::codec::{Encoded, SpamapCodec};
     use e3d_io::spatial::SpatialState;
 
@@ -2590,7 +2467,10 @@ fn world_frame_command(options: &HashMap<String, String>) -> Result<Value, Strin
     let candidates = e3d_io::spatial::candidates::pick();
     let (rules_name, rules) = match options.get("rules").map(String::as_str).unwrap_or("confirmed") {
         "confirmed" => ("confirmed", *e3d_io::core_rules::RuleSet::confirmed()),
-        "candidates" => ("candidates", e3d_io::core_rules::RuleSet::candidates(&candidates)),
+        "candidates" => (
+            "candidates",
+            e3d_io::core_rules::RuleSet::override_with(&candidates),
+        ),
         other => return Err(format!("--rules takes confirmed or candidates, got {other}")),
     };
     let attlib = AttlibData::parse_file(attlib).map_err(|e| format!("attlib: {e}"))?;
@@ -2754,7 +2634,7 @@ fn branch_geometry_command(mut args: impl Iterator<Item = String>) -> Result<(),
         "confirmed" => ("confirmed", *e3d_io::core_rules::RuleSet::confirmed()),
         "candidates" => (
             "candidates",
-            e3d_io::core_rules::RuleSet::candidates(&candidates),
+            e3d_io::core_rules::RuleSet::override_with(&candidates),
         ),
         other => {
             return Err(format!(
@@ -3535,200 +3415,86 @@ fn reference_databases<'a>(
         .collect()
 }
 
-/// Read an attribute the element does not store as its type's zero rather than
-/// as the value the noun declares it defaults to.
-///
-/// `sub_5B03B90` answers a `GCEA` for an unstored attribute out of the noun's
-/// own defaults in `*vir.dat`, and the extractor follows it. Listing an
-/// element's attributes does not come that way. Of the 30 rows in the
-/// 128-element TTY sample where such a default says anything the attribute's
-/// type zero does not, E3D printed the zero for 29 and the declared default
-/// for one. The other 31 in the sample declare the zero anyway, so nothing
-/// turns on them either way.
-///
-/// The 29 are all `WORD` or `STRING` — `NAPP 2`, `QTYPE ANY`, `CLUTCH AUTO`,
-/// `WELDTY MANU`, `FISSUE -1`, `FINPUT Unknown` — and the one that goes the
-/// other way, `TABGRO.Fixedb`, is the only `BOOL` among them. So the rule is
-/// held to the types it was learned from: a boolean keeps what the noun
-/// declared. That leaves the rest of the sample where it was. Twenty-seven of
-/// the sampled nouns' booleans declare `true`, and only two of them ever reach
-/// this path: `TABGRO.Fixedb`, which E3D prints as `true`, and `CCTA.Activ`,
-/// which E3D answers with a sentence about how many users are active.
-///
-/// The declared default is still what tells us the attribute's shape, so it is
-/// emptied rather than discarded: `NAPP` reads back as the integer 0 and
-/// `PDSHAP` as four zero words, which is what `q att` shows for both. Only the
-/// explicit stream is treated this way. Chunk 1 holds defaults for attributes
-/// living in the implicit region, reached by offset rather than by hash, and
-/// no noun the sample covers has one.
-fn read_stream_defaults_as_type_zero(
-    extraction: &mut ElementExtraction,
-    template: &NounTemplate,
-) -> usize {
-    let mut zeroed = 0;
-    for extracted in &mut extraction.attributes {
-        if extracted.status != AttributeExtractionStatus::TemplateDefault {
-            continue;
-        }
-        if matches!(extracted.value, Some(DescriptorValue::Bool(_))) {
-            continue;
-        }
-        let from_explicit_stream = template
-            .attrs
-            .iter()
-            .find(|attr| attr.hash == extracted.hash)
-            .is_some_and(|attr| attr.wide.location.word_offset() == 0)
-            && template.defaults.explicit_for(extracted.hash).is_some();
-        if !from_explicit_stream {
-            continue;
-        }
-        extracted.value = extracted.value.as_ref().map(type_zero);
-        // The same answer the catalog gives everywhere else it knows a type
-        // but the element stored nothing: a default, not a reading.
-        extracted.status = AttributeExtractionStatus::CatalogDefault;
-        zeroed += 1;
-    }
-    zeroed
-}
-
-/// The zero of a value's own type — what E3D reports for an attribute of that
-/// type with nothing behind it.
-fn type_zero(value: &DescriptorValue) -> DescriptorValue {
-    match value {
-        DescriptorValue::Unset
-        | DescriptorValue::Text(_)
-        | DescriptorValue::TextList(_)
-        | DescriptorValue::RefNoArray(_) => DescriptorValue::Unset,
-        // An empty word slot is not the same as `unset`, and which of the two
-        // E3D writes depends on the attribute rather than the value: `NAPP`
-        // shows `0` and `QTYPE` shows `unset`, both from a word holding zero.
-        DescriptorValue::Word { .. } => DescriptorValue::Word { raw: 0, text: None },
-        DescriptorValue::Bool(_) => DescriptorValue::Bool(false),
-        DescriptorValue::Int(_) => DescriptorValue::Int(0),
-        DescriptorValue::Real(_) => DescriptorValue::Real(0.0),
-        DescriptorValue::RefNo(_) => DescriptorValue::RefNo(RefNo::new(0, 0)),
-        DescriptorValue::IntArray(values) => DescriptorValue::IntArray(vec![0; values.len()]),
-        DescriptorValue::RealArray(values) => DescriptorValue::RealArray(vec![0.0; values.len()]),
-        DescriptorValue::WordArray(values) => DescriptorValue::WordArray(vec![0; values.len()]),
-        DescriptorValue::BoolArray(values) => DescriptorValue::BoolArray(vec![false; values.len()]),
-        DescriptorValue::RawWords(values) => DescriptorValue::RawWords(vec![0; values.len()]),
-    }
-}
-
-/// The name E3D shows for each reference the TTY capture named rather than
-/// numbered.
-///
-/// Two passes, because a stored name outranks a built one: every database is
-/// asked for a `NAME` record first, and only what nobody could name that way
-/// falls through to the positional description E3D composes for nameless
-/// elements — `SCYLINDER 1 of GMSET /GRZGG00-G3-8`. Running the fallback per
-/// database would let a nameless copy in the first file beat a named copy in
-/// the second.
-fn resolve_reference_names(
-    rows: &[CompleteAttributeRow],
-    databases: &[&str],
-    catalog: Option<&NounCatalog>,
-) -> Result<HashMap<RefNo, String>, String> {
-    let mut unresolved = rows
-        .iter()
-        .filter(|row| row.comparison == ValueComparison::NeedsReferenceResolution)
-        .flat_map(|row| match row.binary_value.as_ref() {
-            Some(DescriptorValue::RefNo(refno)) => vec![*refno],
-            Some(DescriptorValue::RefNoArray(refnos)) => refnos.clone(),
-            _ => Vec::new(),
+fn collect_vir_templates(
+    template_dir: &Path,
+    sort_by_lowercase_name: bool,
+) -> Result<Vec<PathBuf>, String> {
+    let mut paths = fs::read_dir(template_dir)
+        .map_err(|e| format!("read template directory {}: {e}", template_dir.display()))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.to_ascii_lowercase().ends_with("vir.dat"))
         })
-        .filter(|refno| refno.word0 != 0 || refno.word1 != 0)
-        .collect::<HashSet<_>>();
-    let mut names = HashMap::new();
-    let name_hash = db1_hash("NAME");
-    for database in databases {
-        if unresolved.is_empty() {
-            break;
-        }
-        let mut engine = ReadOnlyEngine::open(database)
-            .map_err(|error| format!("open reference database {database}: {error}"))?;
-        for refno in unresolved.clone() {
-            let Some(view) = engine
-                .find_element(refno)
-                .map_err(|error| format!("resolve {refno} in {database}: {error}"))?
-            else {
-                continue;
-            };
-            let parsed = ParsedElement::parse_as(&view.raw_bytes, engine.text_format())
-                .map_err(|error| format!("parse reference {refno} in {database}: {error}"))?;
-            let Some(name) = parsed
-                .explicit_attributes
-                .iter()
-                .rev()
-                .find_map(|attribute| {
-                    (attribute.hash == name_hash)
-                        .then_some(&attribute.value)
-                        .and_then(|value| match value {
-                            e3d_io::record::explicit::ExplicitValue::Text(value) => {
-                                Some(value.clone())
-                            }
-                            _ => None,
-                        })
-                })
-            else {
-                continue;
-            };
-            names.insert(refno, name);
-            unresolved.remove(&refno);
-        }
+        .collect::<Vec<_>>();
+    if sort_by_lowercase_name {
+        paths.sort_by_key(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default()
+        });
+    } else {
+        paths.sort();
     }
-    let Some(catalog) = catalog else {
-        return Ok(names);
-    };
-    for database in databases {
-        if unresolved.is_empty() {
-            break;
-        }
-        let mut engine = ReadOnlyEngine::open(database)
-            .map_err(|error| format!("open reference database {database}: {error}"))?;
-        for refno in unresolved.clone() {
-            let Some(display) = e3d_io::element_name::display_name(&mut engine, catalog, refno)
-            else {
-                continue;
-            };
-            names.insert(refno, display);
-            unresolved.remove(&refno);
-        }
+    if paths.is_empty() {
+        return Err(format!(
+            "no *vir.dat files found in {}",
+            template_dir.display()
+        ));
     }
-    Ok(names)
+    Ok(paths)
 }
 
-/// Answer the `Name` row for an element that stores no name.
-///
-/// Nothing in the record holds it — E3D builds it from the owner chain — so it
-/// is filled in here, beside reference resolution, rather than pretended to be
-/// a decoded value.
-///
-/// `Name` is a pseudo attribute, so the catalog fallback offers `unset` for
-/// it. That answer is displaced here rather than left in place: E3D always
-/// prints something for `Name`, and the owner chain is where it comes from.
-fn apply_display_name(
-    rows: &mut [CompleteAttributeRow],
-    engine: &mut ReadOnlyEngine,
-    catalog: &NounCatalog,
-    refno: RefNo,
-) {
-    let Some(row) = rows.iter_mut().find(|row| {
-        row.name.eq_ignore_ascii_case("name")
-            && matches!(row.binary_value, None | Some(DescriptorValue::Unset))
-    }) else {
-        return;
-    };
-    let Some(display) = e3d_io::element_name::display_name(engine, catalog, refno) else {
-        return;
-    };
-    row.comparison = if display.eq_ignore_ascii_case(row.rendered_value.trim()) {
-        ValueComparison::Equivalent
-    } else {
-        ValueComparison::Mismatch
-    };
-    row.binary_value = Some(DescriptorValue::Text(display));
-    row.source = CompleteAttributeSource::RuntimeDerived;
+fn collect_database_inputs(
+    inputs: &[PathBuf],
+    collect_non_databases: bool,
+    ignore_entry_errors: bool,
+) -> (Vec<PathBuf>, Vec<String>, Vec<(String, String)>) {
+    let mut databases: Vec<PathBuf> = Vec::new();
+    let mut not_databases: Vec<String> = Vec::new();
+    let mut errors: Vec<(String, String)> = Vec::new();
+    for input in inputs {
+        if !input.is_dir() {
+            databases.push(input.clone());
+            continue;
+        }
+        let listing = match fs::read_dir(input) {
+            Ok(listing) => listing,
+            Err(error) => {
+                errors.push((display_path(input), format!("list the directory: {error}")));
+                continue;
+            }
+        };
+        for entry in listing {
+            let path = match entry {
+                Ok(entry) => entry.path(),
+                Err(error) => {
+                    if !ignore_entry_errors {
+                        errors.push((display_path(input), format!("list the directory: {error}")));
+                    }
+                    continue;
+                }
+            };
+            if !path.is_file() {
+                continue;
+            }
+            match starts_with_a_database_descriptor(&path) {
+                Ok(true) => databases.push(path),
+                Ok(false) => {
+                    if collect_non_databases {
+                        not_databases.push(display_path(&path));
+                    }
+                }
+                Err(error) => errors.push((display_path(&path), error)),
+            }
+        }
+    }
+    databases.sort();
+    databases.dedup();
+    not_databases.sort();
+    (databases, not_databases, errors)
 }
 
 fn load_catalog(options: &HashMap<String, String>) -> Result<Option<NounCatalog>, String> {

@@ -6,7 +6,6 @@ use crate::index::reference::ReferenceTable;
 use crate::index::{IndexCursor, IndexEntry, SearchResult};
 use crate::meta::{DbDescriptor, FileInfo};
 use crate::page::cache::PageCache;
-use crate::page::io::PageReader;
 use crate::page::{PageHeader, PageId};
 use crate::record::element::ParsedElement;
 use crate::record::text::TextFormat;
@@ -52,6 +51,13 @@ pub struct ScannedElement {
     pub name: Option<String>,
     /// The parsed record, on [`ScanTier::Full`].
     pub parsed: Option<ParsedElement>,
+}
+
+/// Optional enrichment steps for [`ReadOnlyEngine::extract_element_with_options`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ExtractionOptions<'a> {
+    pub catalog: Option<&'a crate::noun_catalog::NounCatalog>,
+    pub uda: Option<&'a crate::uda_catalog::UdaCatalog>,
 }
 
 /// A streaming pass over every element the selected session indexes.
@@ -159,14 +165,8 @@ pub struct DatabaseHeaderDiagnostics {
 
 /// Read-only engine for supported E3D 2.1/3.1 database files, as of one session.
 pub struct ReadOnlyEngine {
-    cache: PageCache,
-    descriptor: DbDescriptor,
+    view: crate::session::DbView,
     file_info: FileInfo,
-    path: PathBuf,
-    /// The newest session, read once at open. Its index root is the only tree
-    /// this engine descends.
-    session: SessionPage,
-    sessions_read: u32,
 }
 
 /// Open a database read-only and return its descriptor/latest-session
@@ -225,47 +225,20 @@ impl ReadOnlyEngine {
         at: SessionSelector,
         cache_capacity: usize,
     ) -> Result<Self, E3dReaderError> {
-        let path = path.as_ref();
-        let reader = PageReader::open(path)?;
-        let mut cache = PageCache::new(reader, cache_capacity);
-
-        let page0 = cache.get_page(0)?;
-        let descriptor = DbDescriptor::parse(page0)?;
-
-        let page1 = cache.get_page(FileInfo::PAGE_INDEX)?;
-        let file_info = FileInfo::parse_page1(page1)?;
-
-        let (session, sessions_read) = crate::session::resolve(&mut cache, &descriptor, at, path)?;
-        crate::read_stats::note_database_open();
-
-        Ok(Self {
-            path: path.to_path_buf(),
-            cache,
-            descriptor,
-            file_info,
-            session,
-            sessions_read,
-        })
+        let view = crate::session::DbView::open_at_with_cache(path, at, cache_capacity)?;
+        Self::from_view(view)
     }
 
     /// Promotes an already-open [`crate::session::DbView`] without reopening
     /// the file, re-walking the session chain, or recounting a database open.
-    pub(crate) fn from_view(view: crate::session::DbView) -> Result<Self, E3dReaderError> {
-        let (mut cache, descriptor, session, sessions_read, path) = view.into_parts();
-        let page1 = cache.get_page(FileInfo::PAGE_INDEX)?;
+    pub(crate) fn from_view(mut view: crate::session::DbView) -> Result<Self, E3dReaderError> {
+        let page1 = view.pages_mut().get_page(FileInfo::PAGE_INDEX)?;
         let file_info = FileInfo::parse_page1(page1)?;
-        Ok(Self {
-            path,
-            cache,
-            descriptor,
-            file_info,
-            session,
-            sessions_read,
-        })
+        Ok(Self { view, file_info })
     }
 
     pub fn descriptor(&self) -> &DbDescriptor {
-        &self.descriptor
+        self.view.descriptor()
     }
 
     /// How this database stores text, from the header's `FORMAT` word
@@ -274,7 +247,7 @@ impl ReadOnlyEngine {
     /// string, and what every record and session page parsed through this
     /// engine decodes under. See [`crate::record::text`].
     pub fn text_format(&self) -> TextFormat {
-        TextFormat::from_header(self.descriptor.header_format)
+        self.view.text_format()
     }
 
     /// Header diagnostics for the session this engine was opened at.
@@ -283,16 +256,18 @@ impl ReadOnlyEngine {
     /// selected historical session, including the DAB engine tag stored on
     /// that exact session page.
     pub fn header_diagnostics(&self) -> DatabaseHeaderDiagnostics {
+        let descriptor = self.view.descriptor();
+        let session = self.view.session();
         DatabaseHeaderDiagnostics {
-            database: self.path.clone(),
-            template_type_hash: self.descriptor.db_type_hash,
-            template_type_name: self.descriptor.db_type_name(),
-            template_version: self.descriptor.template_version,
-            creation_info: self.descriptor.creation_info.clone(),
-            header_format: self.descriptor.header_format,
-            session_page: self.session.page,
-            session_number: self.session.sesno,
-            dabacon_version_tag: self.session.dabacon_version_tag.clone(),
+            database: self.view.path().to_path_buf(),
+            template_type_hash: descriptor.db_type_hash,
+            template_type_name: descriptor.db_type_name(),
+            template_version: descriptor.template_version,
+            creation_info: descriptor.creation_info.clone(),
+            header_format: descriptor.header_format,
+            session_page: session.page,
+            session_number: session.sesno,
+            dabacon_version_tag: session.dabacon_version_tag.clone(),
         }
     }
 
@@ -301,19 +276,19 @@ impl ReadOnlyEngine {
     }
 
     pub fn page_size(&self) -> u32 {
-        self.cache.page_size()
+        self.view.pages().page_size()
     }
 
     pub fn io_stats(&self) -> crate::page::IoStats {
-        self.cache.stats()
+        self.view.stats()
     }
 
     pub fn sessions_read(&self) -> u32 {
-        self.sessions_read
+        self.view.sessions_read()
     }
 
     pub fn pages_mut(&mut self) -> &mut PageCache {
-        &mut self.cache
+        self.view.pages_mut()
     }
 
     /// Complete pages addressable in this file.
@@ -323,18 +298,18 @@ impl ReadOnlyEngine {
     /// cursor target — a refno prefix — which capped `ams7000_0001` at 15192
     /// of its 53406 pages.
     pub fn readable_page_count(&self) -> u32 {
-        self.cache.physical_page_count()
+        self.view.pages().physical_page_count()
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        self.view.path()
     }
 
     /// The files this engine reads, as `(extent number, path)` in extent
     /// order: the primary it was opened on and the sibling extents the open
     /// attached (see [`crate::page::io::PageReader::extent_paths`]).
     pub fn extent_paths(&self) -> Vec<(u16, PathBuf)> {
-        self.cache.reader().extent_paths()
+        self.view.pages().reader().extent_paths()
     }
 
     /// Read raw page bytes.
@@ -345,7 +320,7 @@ impl ReadOnlyEngine {
                 total_pages: self.readable_page_count(),
             });
         }
-        self.cache.get_page(page_no)
+        self.view.pages_mut().get_page(page_no)
     }
 
     /// Parse the header of a page.
@@ -359,55 +334,35 @@ impl ReadOnlyEngine {
 
     /// Every session, newest first.
     ///
-    /// Delegates to [`crate::session::walk_chain`] so there is one session
-    /// reader in the crate. The hand-written walk this replaced started from
-    /// the descriptor's `session_page_no` (+0x30) — the *oldest* session — read
-    /// exactly one page, and never followed `last_ses_pgno`: on `ams8000_0001`
-    /// it returned a one-element vector describing session 1 of 264, with no
-    /// error to say so.
+    /// Delegates to [`crate::session::DbView::walk_sessions`] so every session
+    /// page is read and parsed at most once over this engine's lifetime.
     pub fn sessions(&mut self) -> Result<Vec<SessionInfo>, E3dReaderError> {
-        let chain = crate::session::walk_chain(&mut self.cache, &self.descriptor)?;
+        let chain = self.view.walk_sessions()?;
         Ok(chain.iter().map(SessionInfo::from).collect())
     }
 
     /// The session this engine answers as of, and the root it descends from.
-    ///
-    /// One root, taken from the session page, which is where the index root is
-    /// written. The rule this replaces read every page in the file and kept
-    /// the index pages no other index page named — so it found the current
-    /// tree along with every tree left behind by an earlier session, because
-    /// the index is copy-on-write and nothing points at the old ones.
     pub fn session(&self) -> &SessionPage {
-        &self.session
+        self.view.session()
     }
 
     pub fn index_root(&self) -> PageId {
-        self.session.index_root
+        self.view.index_root()
     }
 
     /// Shared cursor over this engine's pinned session, for internal planners.
     pub(crate) fn index_cursor(&mut self) -> IndexCursor<'_> {
-        IndexCursor::at_root(&mut self.cache, self.session.index_root)
+        let root = self.view.index_root();
+        IndexCursor::at_root(self.view.pages_mut(), root)
     }
 
     /// What changed between two sessions of this file.
-    ///
-    /// Independent of the session this engine was opened at: the two roots
-    /// come off the chain, not off `self.session`. See
-    /// [`crate::session::diff::diff_between`] for the semantics — a range is
-    /// the net difference of its ends, and `from` must be the older one.
     pub fn diff_sessions(
         &mut self,
         from: impl Into<SessionSelector>,
         to: impl Into<SessionSelector>,
     ) -> Result<SessionDiff, E3dReaderError> {
-        crate::session::diff::diff_between(
-            &mut self.cache,
-            &self.descriptor,
-            &self.path,
-            from.into(),
-            to.into(),
-        )
+        self.view.diff_sessions(from, to)
     }
 
     /// The same range one retained session at a time. See
@@ -417,27 +372,18 @@ impl ReadOnlyEngine {
         from: impl Into<SessionSelector>,
         to: impl Into<SessionSelector>,
     ) -> Result<Vec<SessionDiff>, E3dReaderError> {
-        crate::session::diff::diff_steps(
-            &mut self.cache,
-            &self.descriptor,
-            &self.path,
-            from.into(),
-            to.into(),
-        )
+        self.view.diff_steps(from, to)
     }
 
     /// The records behind a diff, read through this engine's cache. See
     /// [`SessionDiff::elements`].
     pub fn changed_elements<'a>(&'a mut self, diff: &'a SessionDiff) -> ChangedElements<'a> {
-        diff.elements(&mut self.cache)
+        self.view.changed_elements(diff)
     }
 
     /// The named trees this session points at, beyond the refno index.
-    ///
-    /// See [`crate::index::reference`]: most of them are reverse-reference
-    /// tables, one per reference attribute.
     pub fn tables(&self) -> &[TableRoot] {
-        &self.session.tables
+        self.view.tables()
     }
 
     /// One reverse-reference table of the selected session, or `None` when the
@@ -446,8 +392,8 @@ impl ReadOnlyEngine {
     /// `name_hash` is `db1_hash("SPRE")` and the like — the reference
     /// attribute, not the `SPBREF`-style pseudo-attribute that reads it back.
     pub fn reference_table(&mut self, name_hash: u32) -> Option<ReferenceTable<'_>> {
-        let root = self.session.table_root(name_hash)?;
-        Some(ReferenceTable::at_root(&mut self.cache, root, name_hash))
+        let root = self.view.table_root(name_hash)?;
+        Some(ReferenceTable::at_root(self.view.pages_mut(), root, name_hash))
     }
 
     /// Everything **in this database** that references `target` through
@@ -481,8 +427,12 @@ impl ReadOnlyEngine {
     /// `core.dll` keeps a type-15 attribute's uniqueness in.
     pub fn name_table(&mut self) -> Option<crate::index::NamedTable<'_>> {
         let hash = crate::index::name_table_hash();
-        let root = self.session.table_root(hash)?;
-        Some(crate::index::NamedTable::at_root(&mut self.cache, root, hash))
+        let root = self.view.table_root(hash)?;
+        Some(crate::index::NamedTable::at_root(
+            self.view.pages_mut(),
+            root,
+            hash,
+        ))
     }
 
     /// The element stored under exactly `name` (leading `/` included), by one
@@ -506,8 +456,8 @@ impl ReadOnlyEngine {
     /// Delegates to [`IndexCursor`], which is the crate's only descent.
     pub fn search_index(&mut self, target: RefNo) -> Result<Option<SearchResult>, E3dReaderError> {
         crate::read_stats::note_index_point_lookup();
-        let root = self.session.index_root;
-        let found = IndexCursor::at_root(&mut self.cache, root)
+        let root = self.view.index_root();
+        let found = IndexCursor::at_root(self.view.pages_mut(), root)
             .seek(target)
             .map_err(|source| E3dReaderError::IndexError {
                 page_no: root.page,
@@ -529,9 +479,9 @@ impl ReadOnlyEngine {
     /// 789 831 the live trees hold, so 16% of what it returned was an address
     /// out of a tree no session can reach.
     pub fn indexed_refnos(&mut self) -> Result<Vec<(RefNo, u32, u32)>, E3dReaderError> {
-        let root = self.session.index_root;
+        let root = self.view.index_root();
         let mut out = Vec::new();
-        for found in IndexCursor::at_root(&mut self.cache, root).walk() {
+        for found in IndexCursor::at_root(self.view.pages_mut(), root).walk() {
             let found = found.map_err(|source| E3dReaderError::IndexError {
                 page_no: root.page,
                 detail: source.to_string(),
@@ -555,9 +505,10 @@ impl ReadOnlyEngine {
     /// the scan's page reads run in tree order.
     pub fn scan_elements(&mut self, tier: ScanTier) -> Result<ElementScan<'_>, E3dReaderError> {
         crate::read_stats::note_scan_call();
-        let root = self.session.index_root;
+        let root = self.view.index_root();
+        let text_format = self.text_format();
         let mut entries = Vec::new();
-        for found in IndexCursor::at_root(&mut self.cache, root).walk() {
+        for found in IndexCursor::at_root(self.view.pages_mut(), root).walk() {
             let found = found.map_err(|source| E3dReaderError::IndexError {
                 page_no: root.page,
                 detail: source.to_string(),
@@ -565,8 +516,8 @@ impl ReadOnlyEngine {
             entries.push(found.entry());
         }
         Ok(ElementScan {
-            text_format: self.text_format(),
-            cache: &mut self.cache,
+            text_format,
+            cache: self.view.pages_mut(),
             ext: root.ext,
             tier,
             entries: entries.into_iter(),
@@ -595,8 +546,8 @@ impl ReadOnlyEngine {
         // The entry names a page but not a file. Every page of the descended
         // tree inherits the root's extent — the rule `RecordLoc` states — so
         // the root's extent is the entry's.
-        let ext = self.session.index_root.ext;
-        let view = record::read_element_record(&mut self.cache, ext, &found.entry)?;
+        let ext = self.view.index_root().ext;
+        let view = record::read_element_record(self.view.pages_mut(), ext, &found.entry)?;
         let stated = RefNo::new(
             u32::from_be_bytes(view.raw_bytes[4..8].try_into().expect("record header")),
             u32::from_be_bytes(view.raw_bytes[8..12].try_into().expect("record header")),
@@ -625,7 +576,7 @@ impl ReadOnlyEngine {
     /// This is the tree-root entry point that replaces "scan the database for
     /// the `WORL` noun": one B+tree descent and one record read per database.
     pub fn world(&mut self) -> Result<Option<ElementRecordView>, E3dReaderError> {
-        let refno = self.descriptor.world_refno();
+        let refno = self.descriptor().world_refno();
         let Some(view) = self.find_element(refno)? else {
             return Ok(None);
         };
@@ -661,7 +612,7 @@ impl ReadOnlyEngine {
             offset_words,
             flag: 0,
         };
-        record::read_element_record(&mut self.cache, PageId::PRIMARY, &entry)
+        record::read_element_record(self.view.pages_mut(), PageId::PRIMARY, &entry)
     }
 
     /// Resolve an attribute value for an element by RefNo, walking the
@@ -1113,11 +1064,24 @@ impl ReadOnlyEngine {
         attlib: &e3d_attlib::AttlibData,
         provider: &mut record::template::TemplateProvider,
     ) -> Result<record::descriptor::ElementExtraction, ResolveError> {
+        let (extraction, _) = self.extract_element_with_parsed(refno, attlib, provider)?;
+        Ok(extraction)
+    }
+
+    /// Single-pass extraction returning both decoded attributes and the
+    /// hunk-resolved [`ParsedElement`], so callers never re-read the record
+    /// from disk or miss [`Self::resolve_hunks`] when materializing UDAs.
+    pub fn extract_element_with_parsed(
+        &mut self,
+        refno: RefNo,
+        attlib: &e3d_attlib::AttlibData,
+        provider: &mut record::template::TemplateProvider,
+    ) -> Result<(record::descriptor::ElementExtraction, ParsedElement), ResolveError> {
         let view = self
             .find_element(refno)
             .map_err(ResolveError::Io)?
             .ok_or(ResolveError::ElementNotFound(refno))?;
-        let mut parsed = record::element::ParsedElement::parse_as(&view.raw_bytes, self.text_format())
+        let mut parsed = ParsedElement::parse_as(&view.raw_bytes, self.text_format())
             .map_err(ResolveError::ParseFailed)?;
         self.resolve_hunks(&mut parsed)?;
         let template = provider
@@ -1125,7 +1089,29 @@ impl ReadOnlyEngine {
             .map_err(ResolveError::TemplateLoad)?
             .ok_or(ResolveError::TemplateMissing(parsed.noun_hash))?;
 
-        self.extract_parsed_element_with_descriptors(refno, &parsed, attlib, template)
+        let extraction =
+            self.extract_parsed_element_with_descriptors(refno, &parsed, attlib, template)?;
+        Ok((extraction, parsed))
+    }
+
+    /// Extract one element and apply optional logical-catalog enrichment and
+    /// UDA materialization in a single disk read and hunk-resolution pass.
+    pub fn extract_element_with_options(
+        &mut self,
+        refno: RefNo,
+        attlib: &e3d_attlib::AttlibData,
+        provider: &mut record::template::TemplateProvider,
+        options: ExtractionOptions<'_>,
+    ) -> Result<record::descriptor::ElementExtraction, ResolveError> {
+        let (mut extraction, parsed) =
+            self.extract_element_with_parsed(refno, attlib, provider)?;
+        if let Some(catalog) = options.catalog {
+            catalog.enrich_extraction(&mut extraction);
+        }
+        if let Some(uda) = options.uda {
+            uda.materialize_for_element(&mut extraction, &parsed.explicit_attributes);
+        }
+        Ok(extraction)
     }
 
     /// Replace every hunk directory entry in `parsed`'s explicit stream with
@@ -1142,8 +1128,8 @@ impl ReadOnlyEngine {
     ) -> Result<usize, record::hunk::HunkError> {
         // Every page of the descended tree inherits the root's extent, and a
         // hunk is on the writer's output page beside its record.
-        let ext = self.session.index_root.ext;
-        record::hunk::resolve_hunks(&mut self.cache, ext, parsed)
+        let ext = self.view.index_root().ext;
+        record::hunk::resolve_hunks(self.view.pages_mut(), ext, parsed)
     }
 
     /// Decode a record the caller already holds. Delegates to the free

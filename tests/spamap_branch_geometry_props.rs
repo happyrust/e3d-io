@@ -30,7 +30,7 @@ use e3d_io::core_rules::{CandidatePick, RuleId, RuleSet};
 use e3d_io::record::descriptor::DescriptorValue;
 use e3d_io::record::template::TemplateProvider;
 use e3d_io::refno::RefNo;
-use e3d_io::spatial::aabb::{ChainComposer, FrameComposer};
+use e3d_io::spatial::aabb::ChainComposer;
 use e3d_io::spatial::branch::catalogue::CatalogueSource;
 use e3d_io::spatial::branch::geometry::BranchGeometry;
 use e3d_io::spatial::branch::{BranchGeometryError, EntryKind};
@@ -353,7 +353,7 @@ proptest! {
 fn pinned_reader<'r>(
     rules: &'r RuleSet,
     source: &'r CatalogueSource,
-    composer: &'r dyn FrameComposer,
+    composer: &'r ChainComposer<'r>,
     templates: &'r RefCell<TemplateProvider>,
 ) -> BranchGeometry<'r> {
     BranchGeometry::new(rules, source, composer).with_templates(templates)

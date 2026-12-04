@@ -42,7 +42,9 @@ use std::cell::{Cell, RefCell};
 
 use crate::db_element::{DbElement, DbElementError};
 use crate::design_host::DesignHost;
-use crate::record::catalogue_eval::{AttribRef, AttributeNumber, ParamArray, ParamEnv};
+use crate::record::catalogue_eval::{
+    AttribRef, AttributeNumber, DirectionAngleSource, ParamArray, ParamEnv, ParameterLookup,
+};
 use crate::record::descriptor::DescriptorValue;
 use crate::refno::RefNo;
 
@@ -663,6 +665,25 @@ impl<'d> DesignHostParamEnv<'d> {
 
     /// `PTYP DIST` cannot be the degrees `DPEVAN` asks for. A missing row or
     /// any other `PTYP` (including `ANGL`) is not this rejection.
+    fn design_param_unit_is_distance(&self, index: usize) -> bool {
+        let Some(slot) = index.checked_sub(1) else {
+            return false;
+        };
+        let Some(design) = self.design.as_ref() else {
+            return false;
+        };
+        match design.attribute(DESIGN_PARAM_UNITS) {
+            Ok(Some(DescriptorValue::RawWords(words) | DescriptorValue::WordArray(words))) => {
+                words.get(slot).copied() == Some(DIST_TYPE)
+            }
+            Ok(Some(DescriptorValue::IntArray(words))) => {
+                words.get(slot).map(|word| *word as u32) == Some(DIST_TYPE)
+            }
+            Ok(Some(DescriptorValue::Word { raw, .. })) => slot == 0 && raw == DIST_TYPE,
+            _ => false,
+        }
+    }
+
     fn design_property_ptype_is_distance(&self, key: &str) -> bool {
         let Some(catalogue) = self.catalogue.as_ref() else {
             return false;
@@ -670,7 +691,7 @@ impl<'d> DesignHostParamEnv<'d> {
         let Some(row) = design_table_row(catalogue, key) else {
             return false;
         };
-        word_text(&row, "PTYP").as_deref() == Some("DIST")
+        word_or_text(&row, "PTYP").as_deref() == Some("DIST")
     }
 
     /// 设计表里命中的那一行怎么读成数。
@@ -718,7 +739,7 @@ impl<'d> DesignHostParamEnv<'d> {
 
     /// `PURP` 指定的取值源。
     fn design_property_source(&self, row: &DbElement, key: &str) -> Option<f64> {
-        match word_text(row, "PURP")?.as_str() {
+        match word_or_text(row, "PURP")?.as_str() {
             purpose::CATALOGUE_PARAM => self.param(whole_number(row, "NUMB")?),
             purpose::DESIGN_PARAM => self.design_parameter(whole_number(row, "NUMB")?),
             // `NUMB` 在这一类行上也有值（`HEIG` 行是 1），但它不是下标——`HEIG`
@@ -1414,7 +1435,7 @@ fn design_table_row(catalogue: &DbElement, key: &str) -> Option<DbElement> {
             continue;
         };
         for row in rows {
-            if word_text(&row, "DKEY").as_deref() == Some(key) {
+            if word_or_text(&row, "DKEY").as_deref() == Some(key) {
                 return Some(row);
             }
         }
@@ -1431,18 +1452,9 @@ fn readable_noun(element: &(dyn DesignHost<'_> + '_)) -> Result<String, DbElemen
     })
 }
 
-/// 一个 word 属性的文本形态（`DKEY` / `PURP` 存的都是 `db1_hash` 词）。
-fn word_text(element: &(dyn DesignHost<'_> + '_), name: &str) -> Option<String> {
-    match element.attribute(name) {
-        Ok(Some(DescriptorValue::Word { text, .. })) => text,
-        Ok(Some(DescriptorValue::Text(text))) => Some(text),
-        _ => None,
-    }
-}
-
-/// Selection metadata mixes WORD questions (`QUES=TEMP`) with textual answers
-/// (`TANS=INSU`).  Read either representation without applying expression
-/// evaluation to catalogue control records.
+/// Selection metadata mixes WORD questions (`QUES=TEMP` / `PTYP` / `PURP`)
+/// with textual answers (`TANS=INSU`). Read either representation without
+/// applying expression evaluation to catalogue control records.
 fn word_or_text(element: &(dyn DesignHost<'_> + '_), name: &str) -> Option<String> {
     match element.attribute(name) {
         Ok(Some(DescriptorValue::Word {
@@ -1686,57 +1698,62 @@ impl ParamEnv for DesignHostParamEnv<'_> {
         None
     }
 
-    fn fast_path_missing_parameter_is_zero(&self, name: &str, subscript: Option<f64>) -> bool {
-        let _ = subscript;
-        // Wall-door `FITT`s sit on `STWALL`, so the `SCTN` climb for `ODES`
-        // finds nothing (GATPAR 202). `EXFAST` does not turn 202 into 0, and
-        // the frame `SEXT`s that read `ODES[1]` then fail and are skipped —
-        // E3D's export of these doors is the panel alone. Other nouns keep
-        // the segment-3 zero: `/Copy-of-R211-M01` (a `FIXING`) is exact
-        // against B1 only while a missing owner array still reads as 0.
-        if name != "ODES" && name != "OPAR" {
-            return true;
-        }
-        let Some(design) = self.design.as_deref() else {
-            return true;
-        };
-        if design.noun_name().as_deref() != Some("FITT") {
-            return true;
-        }
-        match related_array(name) {
-            Some(array) => self.related_parameters(array).is_some(),
-            None => true,
-        }
-    }
-
-    fn direction_angle(&self, program: &[i32]) -> Option<f64> {
-        // Wall-door `FITT`s and wall `FIXING`s. These doors' panel axis is
-        // `AXIS -Y ( ATTRIB RPRO H ) Z` and `H` is `PTYP DIST` (门开角度 stored
-        // as a distance). `DPEVAN` asks for degrees, the conversion fails, and
-        // `DPARAM` uses +Y — the panel stays in the wall. Reading 90 as
-        // degrees swings it out. FIXING `/Copy-of-R211-M01` (简图1-双开门,
-        // `Y ( ATTRIB RPRO G ) Z`) is the same turn: E3D TTY logs `unable to
-        // evaluate catalogue expression for attribute PTCD` for its P8 / P12
-        // and `Q PDIR 8` answers the FIXING's own +Y.
-        let fitting = self
-            .design
-            .as_deref()
-            .and_then(|design| design.noun_name())
-            .is_some_and(|noun| noun == "FITT" || noun == "FIXING");
-        if fitting {
-            if let Some(key) = sole_design_property(program) {
-                if self.design_property_ptype_is_distance(&key) {
-                    return None;
+    fn lookup_parameter_attribute(&self, attribute: &AttribRef<'_>) -> ParameterLookup {
+        if attribute.owner_chain.is_empty() && attribute.qualifier.is_none() {
+            if let (Some(subscript), Some(array)) =
+                (attribute.subscript, related_array(attribute.name))
+            {
+                if subscript.fract() == 0.0 {
+                    return match self.related_parameters(array) {
+                        Some(values) => usize::try_from(subscript as i32)
+                            .ok()
+                            .and_then(|index| index.checked_sub(1))
+                            .and_then(|slot| values.get(slot).copied())
+                            .map_or(ParameterLookup::OutOfRange, ParameterLookup::Value),
+                        None => {
+                            let missing_fitt_owner_array = (attribute.name == "ODES"
+                                || attribute.name == "OPAR")
+                                && self
+                                    .design
+                                    .as_deref()
+                                    .and_then(|design| design.noun_name())
+                                    .as_deref()
+                                    == Some("FITT");
+                            if missing_fitt_owner_array {
+                                ParameterLookup::NoArray
+                            } else {
+                                ParameterLookup::OutOfRange
+                            }
+                        }
+                    };
                 }
             }
         }
-        crate::record::catalogue_pml::evaluate_words_full(program, self)
+        match self.attribute_number(attribute) {
+            Some(value) => ParameterLookup::Value(value),
+            None if crate::record::catalogue_pml::is_parameter_array(attribute.name) => {
+                ParameterLookup::OutOfRange
+            }
+            None => ParameterLookup::Missing,
+        }
     }
-}
 
-/// A direction angle whose whole program is `ATTRIB RPRO <key>`.
-fn sole_design_property(program: &[i32]) -> Option<String> {
-    crate::record::catalogue_pml::sole_design_property(program)
+    fn rejects_direction_angle_source(&self, source: DirectionAngleSource<'_>) -> bool {
+        // Wall-door `FITT`s and wall `FIXING`s store door opening angles as
+        // `DIST` (`PTYP DIST` or `UNIPAR[n] == DIST`), which `dopelib/DPEVAN`
+        // (asking unit 35 degrees) rejects so `DPARAM` falls back to +Y.
+        match source {
+            DirectionAngleSource::DesignProperty(key) => {
+                let fitting = self
+                    .design
+                    .as_deref()
+                    .and_then(|design| design.noun_name())
+                    .is_some_and(|noun| noun == "FITT" || noun == "FIXING");
+                fitting && self.design_property_ptype_is_distance(key)
+            }
+            DirectionAngleSource::DesignParam(index) => self.design_param_unit_is_distance(index),
+        }
+    }
 }
 
 /// 目录键指到的定义在这个宿主上是 unset。按名字再找同名定义，取第一条能读成数的。
@@ -3059,5 +3076,79 @@ mod tests {
         );
 
         assert_eq!(env.iparam(1), Some(0.0));
+    }
+
+    #[test]
+    fn direction_angle_rejects_distance_typed_design_param_and_lookup_distinguishes_no_array() {
+        let wall = RefNo::new(24_384, 60);
+        let fitting = RefNo::new(24_384, 61);
+        let state = Elements(vec![
+            Element {
+                refno: wall,
+                noun: "STWALL",
+                owner: None,
+                attrs: vec![("DESP", DescriptorValue::RealArray(vec![500.0]))],
+            },
+            Element {
+                refno: fitting,
+                noun: "FITT",
+                owner: Some(wall),
+                attrs: vec![
+                    ("DESP", DescriptorValue::RealArray(vec![90.0, 45.0])),
+                    (
+                        "UNIPAR",
+                        DescriptorValue::WordArray(vec![DIST_TYPE, NONE_TYPE]),
+                    ),
+                ],
+            },
+        ]);
+        let env = state.env(fitting);
+
+        // Build `X ( ATTRIB DESP[n] ) Z`: DESP[1] (DIST) fails and DESP[2] (unitless) yields +45° turn.
+        let desp = i32::from_ne_bytes(e3d_attlib::db1_hash("DESP").to_ne_bytes()) as u32;
+        let ptcd_for = |exp_word: u32| -> [u32; 24] {
+            [
+                24,
+                5,
+                2,
+                22,
+                11,
+                17,
+                1,
+                101,
+                6,
+                0,
+                0,
+                exp_word,
+                0,
+                0,
+                106,
+                2,
+                desp,
+                u32::MAX,
+                u32::MAX,
+                0,
+                1601,
+                1701,
+                15,
+                61,
+            ]
+        };
+        let ptcd_desp1 = ptcd_for(1_073_742_847);
+        let ptcd_desp2 = ptcd_for(1_073_742_848);
+        assert_eq!(crate::record::direction_spec::direction(&ptcd_desp1, &env), None);
+        let turned = crate::record::direction_spec::direction(&ptcd_desp2, &env)
+            .expect("unitless DESP[2] angle resolves");
+        let root_half = 0.5_f64.sqrt();
+        assert!((turned[0] - root_half).abs() < 1e-12);
+        assert!((turned[2] - root_half).abs() < 1e-12);
+        assert_eq!(
+            env.lookup_parameter_attribute(&AttribRef::subscripted("ODES", 1.0)),
+            ParameterLookup::NoArray
+        );
+        assert_eq!(
+            env.lookup_parameter_attribute(&AttribRef::subscripted("DESP", 9.0)),
+            ParameterLookup::OutOfRange
+        );
     }
 }

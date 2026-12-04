@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 
 use e3d_attlib::db1_hash;
 
-use super::aabb::{multiply, Link, WorldFrame, IDENTITY};
+use super::aabb::{multiply, WorldFrame};
 use super::{Axis, EntryBoxes, SpatialState, UndecodableAttr};
 use crate::core_rules::{candidate, CandidatePick};
 use crate::record::descriptor::DescriptorValue;
@@ -238,20 +238,6 @@ fn about_z(degrees: f64) -> [[f64; 3]; 3] {
     [[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]]
 }
 
-// --- aabb.compose ------------------------------------------------------------------
-
-/// Every link's pose counts, each in its owner's frame: the world frame is
-/// the top link's pose, the next link's within it, and so on down to the
-/// element's own. A link without POS sits on its owner's origin, one without
-/// ORI on its owner's axes. The native BOX's own POS and ORI are 0, its pose
-/// is its EQUI's, and its ZONE and SITE sit on the origin (milestone B plan
-/// §2).
-pub fn every_pose_in_its_owners_frame(chain: &[Link]) -> Option<WorldFrame> {
-    Some(chain.iter().rev().fold(WorldFrame::WORLD, |frame, link| {
-        frame.then(link.pos_mm.unwrap_or([0.0; 3]), link.rotation.unwrap_or(IDENTITY))
-    }))
-}
-
 // --- aabb.cyli ---------------------------------------------------------------------
 
 /// The world bound of the box of these half-lengths along the frame's own
@@ -291,55 +277,11 @@ pub fn cylinder_by_its_own_box(frame: &WorldFrame, diam_mm: f64, heig_mm: f64) -
 
 // --- aabb.degenerate ---------------------------------------------------------------
 
-/// A size of zero measures as 0.5 mm, one below zero as its magnitude. The
-/// two CYLI of DIAM 0 and HEIG 0 in TES023 (`17419/184`, `17419/284`) are
-/// stored as boxes 0.5 mm on every axis about their origin; that cannot tell
-/// a size of 0.5 from a least extent of 0.5 laid on the box afterwards.
-pub fn zero_as_half_a_millimetre(size_mm: f64) -> Option<f64> {
-    Some(if size_mm == 0.0 { 0.5 } else { size_mm.abs() })
-}
-
 /// A size below zero measures as its magnitude and zero as zero: a flat box,
 /// a cylinder of no height. Misses the two TES023 CYLI above.
 pub fn size_as_its_magnitude(size_mm: f64) -> Option<f64> {
     Some(size_mm.abs())
 }
-
-// --- spamap.branch.walk (confirmed in rules.rs) ------------------------------------
-
-pub use super::rules::walk_tail_first_then_the_head;
-
-// --- spamap.branch.member_box (confirmed in rules.rs) ------------------------------
-
-pub use super::rules::member_box_from_catalogue;
-
-// --- spamap.branch.tube_spec (confirmed in rules.rs) ------------------------------
-
-pub use super::rules::tube_spec_from_the_catalogue;
-
-// --- spamap.branch.tube_box (confirmed in rules.rs) -------------------------------
-
-pub use super::rules::tube_box_by_the_two_routines;
-
-// --- spamap.branch.tube_condition (confirmed in rules.rs) --------------------------
-
-pub use super::rules::segment_holds_by_the_conjunction;
-
-// --- spamap.branch.connect (confirmed in rules.rs) ---------------------------------
-
-pub use super::rules::connects_by_limpoks_quantities;
-
-// --- spamap.branch.atta_break (confirmed in rules.rs) ------------------------------
-
-pub use super::rules::atta_breaks_by_its_spkbrk;
-
-// --- spamap.branch.flags (confirmed in rules.rs) ----------------------------------
-
-pub use super::rules::flags_by_the_three_bits;
-
-// --- spamap.branch.hngt_variants (confirmed in rules.rs) ---------------------------
-
-pub use super::rules::hngt_attributes_by_owner_noun;
 
 #[cfg(test)]
 mod tests {

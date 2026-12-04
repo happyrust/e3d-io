@@ -30,17 +30,16 @@
 use e3d_attlib::db1_hash;
 
 use super::transaction::{MemberPosition, Transaction, TransactionError};
+use crate::record::descriptor::DescriptorValue;
 use crate::refno::RefNo;
 
 /// `GPREF` 的属性名。`GPITEM` 模板声明了它（desvir.dat 2.10 实锤），是隐式属性，
-/// 值走 [`RecordDraft::set_explicit_refno`](super::record::RecordDraft::set_explicit_refno)。
+/// 值通过 [`RecordDraft::set_attribute`](super::record::RecordDraft::set_attribute) 落盘。
 const GPREF: &str = "GPREF";
 /// `SCOSEL` 的属性名。`GPSET` 模板声明它是 int 数组，值走 type-20 hunk。
 const SCOSEL: &str = "SCOSEL";
 /// `GPRFTY` 的属性名。`putAtt` 用它标出目标是隐含管身 `TUBI`；普通元素不写。
 const GPRFTY: &str = "GPRFTY";
-/// 显式整数的 type code：存储类型 3 左移 10（`0x0C00`），读侧解成一个整数词。
-const INTEGER_TYPE_CODE: u16 = 3 << 10;
 
 /// [`Transaction::insert_gpset_member`] 的结果：新造的 GPITEM，或本组已有的那个。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,27 +119,22 @@ impl<'a> Transaction<'a> {
         }
         let noun = db1_hash("GPITEM");
         let gpref = db1_hash(GPREF);
+        let format = self.text_format();
         let item = self.insert(gpset, noun, None, move |draft, template| {
-            // `GPREF` 是**隐式**属性：`desvir.dat` 里 GPITEM 把它声明在 wide 区的
-            // 第 11 个词槽（两个词）。读侧按 wide 偏移从 implicit 取，所以写进
-            // 显式流的那一份永远读不回来——属性回落到模板默认 0，分组静默变空。
-            // 模板把它摆在隐式区就写隐式区；只有模板真声明成显式（wide 偏移 0）
-            // 时才走显式流。
-            //
-            // `GPRFTY` 不在这条隐式槽上：`putAtt` 把它写成显式整数。非 0 才落盘，
-            // 0 保持「不写」。显式块仍由记录编码器按实际字数填字 6..10。
-            let slot = template
-                .attrs
-                .iter()
-                .find(|attr| attr.hash == gpref)
-                .map(|attr| attr.wide.location.word_offset() as usize)
-                .filter(|offset| *offset != 0);
-            match slot {
-                Some(offset) => draft.set_implicit_refno(gpref, target, offset)?,
-                None => draft.set_explicit_refno(gpref, target),
-            }
+            // 统一交由 `set_attribute` 按模板权威布局写入：
+            // `GPREF` 在 `GPITEM` 模板中声明于 wide 隐式槽（offset 11）；
+            // `GPRFTY` 声明为显式 word（storage 3），非 0 才落盘。
+            draft.set_attribute(template, gpref, &DescriptorValue::RefNo(target), format)?;
             if gprfty != 0 {
-                draft.set_explicit_words(db1_hash(GPRFTY), INTEGER_TYPE_CODE, vec![gprfty]);
+                draft.set_attribute(
+                    template,
+                    db1_hash(GPRFTY),
+                    &DescriptorValue::Word {
+                        raw: gprfty,
+                        text: None,
+                    },
+                    format,
+                )?;
             }
             Ok(())
         })?;
@@ -183,32 +177,12 @@ impl<'a> Transaction<'a> {
             if self.noun_of(member)? != item_noun {
                 continue;
             }
-            // 读的口径必须与写的口径一致：`GPREF` 在 GPITEM 模板里是隐式槽，
-            // 只读显式流会永远读不到，去重随之失效（同一 target 会反复加 GPITEM）。
-            if self.gpref_of(member, gpref)? == Some(target) {
+            // 读的口径与写对偶，统一经 `read_reference_attr` 读取（过滤 Unset 哨兵且不物化更新）。
+            if self.read_reference_attr(member, gpref)? == Some(target) {
                 return Ok(Some(member));
             }
         }
         Ok(None)
-    }
-
-    /// `GPITEM` 的 `GPREF` 当前指向谁。隐式槽按模板布局读，显式流兜底——
-    /// 与 [`Self::insert_gpset_member`] 的写入口径对偶。
-    fn gpref_of(
-        &mut self,
-        item: RefNo,
-        gpref: u32,
-    ) -> Result<Option<RefNo>, TransactionError> {
-        let implicit = self.gpref_implicit_words(item, gpref)?;
-        if let Some(words) = implicit {
-            if words.len() == 2 && (words[0] != 0 || words[1] != 0) {
-                return Ok(Some(RefNo::new(words[0], words[1])));
-            }
-        }
-        let Some(words) = self.explicit_words_of(item, gpref)? else {
-            return Ok(None);
-        };
-        Ok((words.len() == 2).then(|| RefNo::new(words[0], words[1])))
     }
 }
 

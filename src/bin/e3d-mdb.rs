@@ -16,10 +16,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::time::Instant;
 
-use e3d_io::db_element::DbSet;
 use e3d_io::mdb::{
     locate_code, locate_project_folder, scan_roots, MdbBinding, MdbDeclaration,
     DEFAULT_ROOT_SCAN_TIMEOUT,
@@ -380,6 +378,7 @@ fn bind(args: Args) -> ExitCode {
     let check_ms = millis(started);
     let (resolver, resolver_problems) = binding.resolver(&pack);
     let resolver_pins = resolver.dbnos().count();
+    let opened = binding.open_db_set(&pack).map(|(set, _)| set);
 
     let started = Instant::now();
     let names: Vec<Value> = args
@@ -388,7 +387,10 @@ fn bind(args: Args) -> ExitCode {
         .into_iter()
         .flatten()
         .map(|name| {
-            let (hits, problems) = binding.find_named(name);
+            let (hits, problems) = match &opened {
+                Ok(set) => binding.find_named_in_set(set, name),
+                Err(_) => binding.find_named(name),
+            };
             let hits: Vec<String> = hits.iter().map(ToString::to_string).collect();
             json!({ "name": name, "hits": hits, "problems": problems })
         })
@@ -396,18 +398,10 @@ fn bind(args: Args) -> ExitCode {
     let names_ms = millis(started);
 
     let started = Instant::now();
-    let opened = pack
-        .attlib()
+    let sites = match opened
         .map_err(|error| error.to_string())
-        .and_then(|attlib| {
-            DbSet::with_attlib_file_and_resolver(attlib, Box::new(resolver))
-                .map_err(|error| error.to_string())
-        });
-    let sites = match opened.and_then(|set| {
-        binding
-            .site_roots(&Arc::new(set))
-            .map_err(|error| error.to_string())
-    }) {
+        .and_then(|set| binding.site_roots(&set).map_err(|error| error.to_string()))
+    {
         Ok(sites) => json!(sites
             .iter()
             .map(|site| json!({

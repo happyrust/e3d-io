@@ -566,3 +566,82 @@ fn a_value_set_by_name_as_a_hunk_is_stored_out_of_the_record_and_reads_back() {
     assert_eq!(value(&fixing_x, "ROKEYS"), Some(DescriptorValue::TextList(vec!["K1".into(), "K2".into()])));
     assert_eq!(value(&fixing_x, "ROVALS"), Some(DescriptorValue::TextList(vec!["V1".into(), "V2".into()])));
 }
+
+#[test]
+fn set_value_writes_typed_descriptors_enforces_dictionary_and_updates_name_table() {
+    if common::missing(&[AMS8000, DESVIR, ATTLIB, DICTIONARY]) {
+        return;
+    }
+    let copy = DbCopy::of(AMS8000);
+    let zone = first_zone(&copy.path);
+    let dict = Dictionary::read(DICTIONARY).expect("dictionary");
+
+    let (equi, the_box) = {
+        let mut prov = provider();
+        let mut tx = Transaction::open(&copy.path, &mut prov)
+            .expect("open")
+            .with_spatial(e3d_io::spatial::SpatialPolicy::Off)
+            .with_dictionary(&dict);
+        let equi = tx
+            .insert(zone, db1_hash("EQUI"), Some("/E3DIO-SETVAL-INIT"), |_, _| Ok(()))
+            .expect("equi");
+        tx.set_value(equi, "DESC", &DescriptorValue::Text("typed description".into()))
+            .expect("DESC");
+        tx.set_value(
+            equi,
+            "POS",
+            &DescriptorValue::RealArray(vec![100.0, 200.0, 300.0]),
+        )
+        .expect("POS");
+        tx.set_value(equi, "NAME", &DescriptorValue::Text("/E3DIO-SETVAL-EQUI".into()))
+            .expect("rename via set_value");
+
+        let the_box = tx.insert(zone, db1_hash("BOX"), None, |_, _| Ok(())).expect("box");
+        tx.set_value(the_box, "XLEN", &DescriptorValue::Real(450.0))
+            .expect("XLEN");
+        tx.set_value(the_box, "NAME", &DescriptorValue::Text("/E3DIO-SETVAL-BOX".into()))
+            .expect("box name");
+        tx.commit(&request("e3d-io T1b: set_value initial"))
+            .expect("commit");
+        (equi, the_box)
+    };
+
+    assert_eq!(named(&copy.path, "/E3DIO-SETVAL-INIT"), None);
+    assert_eq!(named(&copy.path, "/E3DIO-SETVAL-EQUI"), Some(equi));
+    assert_eq!(named(&copy.path, "/E3DIO-SETVAL-BOX"), Some(the_box));
+    let equi_x = extract(&copy.path, equi);
+    assert_eq!(value(&equi_x, "DESC"), Some(DescriptorValue::Text("typed description".into())));
+    assert_eq!(value(&equi_x, "POS"), Some(DescriptorValue::RealArray(vec![100.0, 200.0, 300.0])));
+
+    // Refusal paths: non-text NAME, dictionary Unknown/Pseudo/SetOnce, and read-only zone untouched.
+    let s1 = latest(&copy.path);
+    {
+        let mut prov = provider();
+        let mut tx = Transaction::open(&copy.path, &mut prov)
+            .expect("open")
+            .with_spatial(e3d_io::spatial::SpatialPolicy::Off)
+            .with_dictionary(&dict);
+        let bad_name = tx.set_value(equi, "NAME", &DescriptorValue::Int(42));
+        assert!(matches!(
+            bad_name,
+            Err(TransactionError::Attribute(
+                e3d_io::write::AttributeWriteError::TypeMismatch { .. }
+            ))
+        ), "unexpected non-text NAME result: {bad_name:?}");
+        // Attempting a dictionary-forbidden write on untouched `zone` must not materialize an Update.
+        let pseudo = tx.set_value(zone, "TYPE", &DescriptorValue::Text("NOPE".into()));
+        assert!(pseudo.is_err());
+        let unknown = tx.set_value(zone, "NOPEATTR", &DescriptorValue::Int(1));
+        assert!(matches!(unknown, Err(TransactionError::UnknownAttribute { .. })));
+
+        // Unset NAME removes from NAME table; set_value RefNo works on fixing CREF.
+        tx.set_value(the_box, "NAME", &DescriptorValue::Unset)
+            .expect("unset NAME");
+        tx.commit(&request("e3d-io T1b: set_value unset NAME"))
+            .expect("commit");
+    }
+    let s2 = latest(&copy.path);
+    assert_eq!(named(&copy.path, "/E3DIO-SETVAL-BOX"), None);
+    // Only `the_box` was modified, proving refused writes on `zone` did not mark `zone` dirty.
+    assert_eq!(tally(&copy.path, s1, s2), (0, 0, 1));
+}

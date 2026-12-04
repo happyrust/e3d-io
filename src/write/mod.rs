@@ -984,22 +984,88 @@ pub(crate) fn stage_session_with_base(
 ) -> Result<StagedSession, WriteError> {
     let mut file = PageFile::open(path.as_ref())?;
     file.lock_for_write()?;
-    stage_session_locked(path, request, elements, name_edits, base_sesno, templates, spatial, file, None, None)
+    stage_session_locked(StageContext {
+        request,
+        elements,
+        name_edits,
+        base_sesno,
+        templates,
+        spatial,
+        file,
+        expected: None,
+        page1: None,
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn stage_session_locked(
-    path: impl AsRef<Path>, request: &SessionRequest<'_>, elements: &[ElementWrite],
-    name_edits: &[NamedEdit], base_sesno: Option<u32>, mut templates: Option<&mut TemplateProvider>,
-    spatial: Option<&crate::write::spamap::SpatialStage>, mut file: PageFile, expected: Option<u32>,
-    page1: Option<Vec<u8>>,
-) -> Result<StagedSession, WriteError> {
+pub(crate) struct StageContext<'a> {
+    pub request: &'a SessionRequest<'a>,
+    pub elements: &'a [ElementWrite],
+    pub name_edits: &'a [NamedEdit],
+    pub base_sesno: Option<u32>,
+    pub templates: Option<&'a mut TemplateProvider>,
+    pub spatial: Option<&'a crate::write::spamap::SpatialStage>,
+    pub file: PageFile,
+    pub expected: Option<u32>,
+    pub page1: Option<Vec<u8>>,
+}
+
+struct CowStage<'a> {
+    file: &'a mut PageFile,
+    page_words: usize,
+    page_limit: u32,
+    next: &'a mut u32,
+    appended: &'a mut Vec<(u32, Vec<u8>)>,
+}
+
+impl CowStage<'_> {
+    fn rewrite<R, E>(
+        &mut self,
+        run: impl FnOnce(
+            usize,
+            u32,
+            &mut dyn FnMut(u32) -> Result<Vec<u8>, String>,
+            &mut dyn FnMut() -> u32,
+        ) -> Result<R, E>,
+        into_parts: impl FnOnce(R) -> (PageId, Vec<(u32, Vec<u8>)>),
+    ) -> Result<(PageId, Vec<u32>), WriteError>
+    where
+        WriteError: From<E>,
+    {
+        let file = &mut *self.file;
+        let next = &mut *self.next;
+        let mut read_page = |page_no: u32| file.read_page(page_no).map_err(|error| error.to_string());
+        let mut alloc = || {
+            let page = *next;
+            *next += 1;
+            page
+        };
+        let rewrite = run(self.page_words, self.page_limit, &mut read_page, &mut alloc)?;
+        let (root, pages) = into_parts(rewrite);
+        let page_nos = pages.iter().map(|(page, _)| *page).collect();
+        self.appended.extend(pages);
+        Ok((root, page_nos))
+    }
+}
+
+pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSession, WriteError> {
+    let StageContext {
+        request,
+        elements,
+        name_edits,
+        base_sesno,
+        mut templates,
+        spatial,
+        mut file,
+        expected,
+        page1,
+    } = ctx;
+    let path = file.path().to_path_buf();
     let (mut page0, descriptor, previous_bytes, previous) = read_base(&mut file)?;
     if let Some(expected) = expected {
-        if previous.page.page != expected { return Err(WriteError::Moved { path: path.as_ref().to_path_buf(), expected, found: previous.page.page }); }
+        if previous.page.page != expected { return Err(WriteError::Moved { path, expected, found: previous.page.page }); }
     }
     let prepared = match (spatial, templates.as_deref_mut()) {
-        (Some(stage), Some(provider)) => Some(stage.prepare(path.as_ref(), previous.sesno, elements, provider)?),
+        (Some(stage), Some(provider)) => Some(stage.prepare(&path, previous.sesno, elements, provider)?),
         _ => None,
     };
     let elements = prepared.as_ref().map_or(elements, |(_, writes)| writes.as_slice());
@@ -1007,7 +1073,7 @@ pub(crate) fn stage_session_locked(
     // Compute it only after the sentinel lock and base session are fixed, so
     // no concurrent writer can invalidate the plan before the first append.
     let side = match templates {
-        Some(templates) => Some(plan_side_tables(path.as_ref(), previous.sesno, elements, templates)?),
+        Some(templates) => Some(plan_side_tables(&path, previous.sesno, elements, templates)?),
         None => None,
     };
     let elements: &[ElementWrite] = side
@@ -1067,192 +1133,136 @@ pub(crate) fn stage_session_locked(
     }
 
     let page_limit = file.physical_page_count()?.max(1);
-    // A names-only session leaves the refno index alone: no element moved, so
-    // its root and every one of its pages stay.
-    let index_root = if edits.is_empty() {
-        previous.index_root
-    } else {
-        let rewrite = {
-            let mut read_page =
-                |page_no: u32| file.read_page(page_no).map_err(|error| error.to_string());
-            let mut alloc = || {
-                let page = next;
-                next += 1;
-                page
-            };
-            index_cow::rewrite_index(
-                previous.index_root,
-                page_words,
-                &edits,
-                &mut read_page,
-                &mut alloc,
-                page_limit,
-            )?
-        };
-        for page in rewrite.pages {
-            appended.push(page);
-        }
-        rewrite.root
-    };
-
-    // --- the NAME table: a second copy-on-write pass when a name was written ---
     let mut table_overrides: Vec<(u32, PageId)> = Vec::new();
-    if !name_edits.is_empty() {
-        let name_hash = crate::index::named::name_table_hash();
-        let root = previous
-            .table_root(name_hash)
-            .ok_or(WriteError::NoNameTable { name_hash })?;
-        let named = {
-            let mut read_page =
-                |page_no: u32| file.read_page(page_no).map_err(|error| error.to_string());
-            let mut alloc = || {
-                let page = next;
-                next += 1;
-                page
-            };
-            named_cow::rewrite_named_table(
-                root,
-                page_words,
-                name_edits,
-                &mut read_page,
-                &mut alloc,
-                page_limit,
-            )?
-        };
-        for page in named.pages {
-            appended.push(page);
-        }
-        table_overrides.push((name_hash, named.root));
-    }
-
-    // --- the keyed tables: TYPEX and one reverse-reference table per type-16
-    // attribute touched, each rewritten copy-on-write; a table the directory
-    // has none of is built for its first key and listed behind the others ---
     let mut table_additions: Vec<(u32, PageId)> = Vec::new();
-    if let Some(work) = &side {
-        for (table, edits) in work.keyed.iter() {
-            let root = previous.table_root(table);
-            // Withdrawing keys from a table that does not exist is nothing to
-            // do (core's 523 is tolerated on a delete); only an insert builds one.
-            if root.is_none() && edits.iter().all(|edit| edit.kind == KeyedEditKind::Delete) {
-                continue;
-            }
-            let rewrite = {
-                let mut read_page =
-                    |page_no: u32| file.read_page(page_no).map_err(|error| error.to_string());
-                let mut alloc = || {
-                    let page = next;
-                    next += 1;
-                    page
-                };
-                keyed_cow::rewrite_keyed_table(
-                    root,
-                    table,
-                    page_words,
-                    edits,
-                    &mut read_page,
-                    &mut alloc,
-                    page_limit,
-                )?
-            };
-            for page in rewrite.pages {
-                appended.push(page);
-            }
-            match root {
-                Some(_) => table_overrides.push((table, rewrite.root)),
-                None => table_additions.push((table, rewrite.root)),
-            }
-        }
-    }
-
-    // --- the claim tree: the primary-element session index, one CoW pass over
-    // the previous session's tree; carried over when nothing primary changed ---
-    let claim_root = match &side {
-        Some(work) if !work.claims.is_empty() => {
-            let rewrite = {
-                let mut read_page =
-                    |page_no: u32| file.read_page(page_no).map_err(|error| error.to_string());
-                let mut alloc = || {
-                    let page = next;
-                    next += 1;
-                    page
-                };
-                claim_cow::rewrite_claim_table(
-                    previous.claim,
-                    page_words,
-                    &work.claims,
-                    &mut read_page,
-                    &mut alloc,
-                    page_limit,
-                )?
-            };
-            for page in rewrite.pages {
-                appended.push(page);
-            }
-            rewrite.root
-        }
-        _ => previous.claim,
-    };
-
-    // --- SPAMAP: after all ordinary side tables, before the session page ---
     let mut spatial_report = crate::spatial::SpatialReport::default();
-    if let Some((plan, _)) = prepared {
-        spatial_report = plan.report;
-        if !plan.edits.inserts.is_empty() || !plan.edits.deletes.is_empty() {
-            let root = previous.table_root(crate::index::SPAMAP_NAME_HASH);
-            let edits: Vec<crate::write::keyed_cow::TableEdit<7>> = plan
-                .edits
-                .deletes
-                .into_iter()
-                .map(|key| crate::write::keyed_cow::TableEdit {
-                    key,
-                    kind: crate::write::keyed_cow::TableEditKind::Delete,
-                })
-                .chain(plan.edits.inserts.into_iter().map(|(key, value)| {
-                    crate::write::keyed_cow::TableEdit {
-                        key,
-                        kind: crate::write::keyed_cow::TableEditKind::Insert(value),
-                    }
-                }))
-                .collect();
-            let rewrite = {
-                let mut read_page =
-                    |page_no: u32| file.read_page(page_no).map_err(|error| error.to_string());
-                let mut alloc = || {
-                    let page = next;
-                    next += 1;
-                    page
-                };
-                keyed_cow::rewrite_table::<7>(
-                    root,
-                    crate::index::SPAMAP_NAME_HASH,
-                    1,
-                    page_words,
-                    &edits,
-                    &mut read_page,
-                    &mut alloc,
-                    page_limit,
-                )?
-            };
-            spatial_report.pages = rewrite.pages.iter().map(|(page, _)| *page).collect();
-            spatial_report.table = if root.is_some() {
-                crate::spatial::SpamapTableChange::Rewritten {
-                    root: rewrite.root.page,
+    let (index_root, claim_root) = {
+        let mut cow = CowStage {
+            file: &mut file,
+            page_words,
+            page_limit,
+            next: &mut next,
+            appended: &mut appended,
+        };
+
+        // A names-only session leaves the refno index alone: no element moved, so
+        // its root and every one of its pages stay.
+        let index_root = if edits.is_empty() {
+            previous.index_root
+        } else {
+            cow.rewrite(
+                |pw, pl, rp, al| index_cow::rewrite_index(previous.index_root, pw, &edits, rp, al, pl),
+                |r| (r.root, r.pages),
+            )?
+            .0
+        };
+
+        // --- the NAME table: a second copy-on-write pass when a name was written ---
+        if !name_edits.is_empty() {
+            let name_hash = crate::index::named::name_table_hash();
+            let root = previous
+                .table_root(name_hash)
+                .ok_or(WriteError::NoNameTable { name_hash })?;
+            let (new_root, _) = cow.rewrite(
+                |pw, pl, rp, al| named_cow::rewrite_named_table(root, pw, name_edits, rp, al, pl),
+                |r| (r.root, r.pages),
+            )?;
+            table_overrides.push((name_hash, new_root));
+        }
+
+        // --- the keyed tables: TYPEX and one reverse-reference table per type-16
+        // attribute touched, each rewritten copy-on-write; a table the directory
+        // has none of is built for its first key and listed behind the others ---
+        if let Some(work) = &side {
+            for (table, edits) in work.keyed.iter() {
+                let root = previous.table_root(table);
+                // Withdrawing keys from a table that does not exist is nothing to
+                // do (core's 523 is tolerated on a delete); only an insert builds one.
+                if root.is_none() && edits.iter().all(|edit| edit.kind == KeyedEditKind::Delete) {
+                    continue;
                 }
-            } else {
-                crate::spatial::SpamapTableChange::Created {
-                    root: rewrite.root.page,
+                let (new_root, _) = cow.rewrite(
+                    |pw, pl, rp, al| {
+                        keyed_cow::rewrite_keyed_table(root, table, pw, edits, rp, al, pl)
+                    },
+                    |r| (r.root, r.pages),
+                )?;
+                match root {
+                    Some(_) => table_overrides.push((table, new_root)),
+                    None => table_additions.push((table, new_root)),
                 }
-            };
-            for page in rewrite.pages {
-                appended.push(page);
-            }
-            match root {
-                Some(_) => table_overrides.push((crate::index::SPAMAP_NAME_HASH, rewrite.root)),
-                None => table_additions.push((crate::index::SPAMAP_NAME_HASH, rewrite.root)),
             }
         }
-    }
+
+        // --- the claim tree: the primary-element session index, one CoW pass over
+        // the previous session's tree; carried over when nothing primary changed ---
+        let claim_root = match &side {
+            Some(work) if !work.claims.is_empty() => {
+                cow.rewrite(
+                    |pw, pl, rp, al| {
+                        claim_cow::rewrite_claim_table(previous.claim, pw, &work.claims, rp, al, pl)
+                    },
+                    |r| (r.root, r.pages),
+                )?
+                .0
+            }
+            _ => previous.claim,
+        };
+
+        // --- SPAMAP: after all ordinary side tables, before the session page ---
+        if let Some((plan, _)) = prepared {
+            spatial_report = plan.report;
+            if !plan.edits.inserts.is_empty() || !plan.edits.deletes.is_empty() {
+                let root = previous.table_root(crate::index::SPAMAP_NAME_HASH);
+                let edits: Vec<crate::write::keyed_cow::TableEdit<7>> = plan
+                    .edits
+                    .deletes
+                    .into_iter()
+                    .map(|key| crate::write::keyed_cow::TableEdit {
+                        key,
+                        kind: crate::write::keyed_cow::TableEditKind::Delete,
+                    })
+                    .chain(plan.edits.inserts.into_iter().map(|(key, value)| {
+                        crate::write::keyed_cow::TableEdit {
+                            key,
+                            kind: crate::write::keyed_cow::TableEditKind::Insert(value),
+                        }
+                    }))
+                    .collect();
+                let (new_root, page_nos) = cow.rewrite(
+                    |pw, pl, rp, al| {
+                        keyed_cow::rewrite_table::<7>(
+                            root,
+                            crate::index::SPAMAP_NAME_HASH,
+                            1,
+                            pw,
+                            &edits,
+                            rp,
+                            al,
+                            pl,
+                        )
+                    },
+                    |r| (r.root, r.pages),
+                )?;
+                spatial_report.pages = page_nos;
+                spatial_report.table = if root.is_some() {
+                    crate::spatial::SpamapTableChange::Rewritten {
+                        root: new_root.page,
+                    }
+                } else {
+                    crate::spatial::SpamapTableChange::Created {
+                        root: new_root.page,
+                    }
+                };
+                match root {
+                    Some(_) => table_overrides.push((crate::index::SPAMAP_NAME_HASH, new_root)),
+                    None => table_additions.push((crate::index::SPAMAP_NAME_HASH, new_root)),
+                }
+            }
+        }
+
+        (index_root, claim_root)
+    };
 
     // --- the session page, last, naming the new index root ---
     let new_sesno = previous.sesno + 1;

@@ -783,13 +783,10 @@ fn catalogues_report_json(report: &SpatialReport) -> Value {
     )
 }
 
-fn branch_entries_report_json(
-    report: &SpatialReport,
-    base_branch_elements: &std::collections::HashSet<RefNo>,
-) -> Value {
+fn branch_entries_report_json(report: &SpatialReport) -> Value {
     let mut list = Vec::new();
     for (r, elem) in &report.elements {
-        let is_branch = base_branch_elements.contains(r)
+        let is_branch = report.branch_elements.contains(r)
             || elem
                 .causes
                 .iter()
@@ -878,10 +875,6 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
         None
     };
 
-    let latest_before = ReadOnlyEngine::open(&args.db)
-        .map_err(|e| setup(format!("{db}: {e}")))?
-        .session()
-        .sesno;
     let selector = match args.base {
         Some(sesno) => SessionSelector::Exact(sesno),
         None => SessionSelector::Latest,
@@ -896,6 +889,14 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
     if let Some(dictionary) = &dictionary {
         tx = tx.with_dictionary(dictionary);
     }
+    let latest_before = if args.base.is_some() {
+        e3d_io::session::DbView::open(&args.db)
+            .map_err(|e| setup(format!("{db}: {e}")))?
+            .session()
+            .sesno
+    } else {
+        tx.base_sesno()
+    };
 
     // Validate and mount `--catalogue` databases in CLI order BEFORE applying
     // any instruction (requirements 8.1, 8.2, 8.3).
@@ -1243,17 +1244,13 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
             .map_err(|e| out.refused_spatial("staging", e, &mut resolver.engine))?;
         let (previous, summary) = (staged.previous(), staged.staged());
         let pages = summary.end.page.saturating_sub(previous.end.page);
-        let base_branch_refs =
-            collect_branch_elements_for_report(staged.spatial(), &mut resolver.engine, &out.ops);
         let spatial = spatial_report_json(staged.spatial());
         let cats_json = catalogues_report_json(staged.spatial());
-        let branch_json = branch_entries_report_json(staged.spatial(), &base_branch_refs);
-        for &r in &staged.spatial().unused_aabb {
-            if is_branch_owner_in_run(r, &mut resolver.engine, &out.ops) {
-                out.say(format!(
-                    "  unused aabb      : {r} (Branch_Owner 没有 k = 0 条目)"
-                ));
-            }
+        let branch_json = branch_entries_report_json(staged.spatial());
+        for &r in &staged.spatial().unused_branch_owners {
+            out.say(format!(
+                "  unused aabb      : {r} (Branch_Owner 没有 k = 0 条目)"
+            ));
         }
         staged.rollback().map_err(|e| Failure::Refused {
             op: None,
@@ -1295,21 +1292,17 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
             }
         }
     }
-    let base_branch_refs =
-        collect_branch_elements_for_report(&commit.spatial, &mut resolver.engine, &out.ops);
-    for &r in &commit.spatial.unused_aabb {
-        if is_branch_owner_in_run(r, &mut resolver.engine, &out.ops) {
-            out.say(format!(
-                "  unused aabb      : {r} (Branch_Owner 没有 k = 0 条目)"
-            ));
-        }
+    for &r in &commit.spatial.unused_branch_owners {
+        out.say(format!(
+            "  unused aabb      : {r} (Branch_Owner 没有 k = 0 条目)"
+        ));
     }
     out.report.insert("staged".into(), Value::Null);
     out.report
         .insert("catalogues".into(), catalogues_report_json(&commit.spatial));
     out.report.insert(
         "branch_entries".into(),
-        branch_entries_report_json(&commit.spatial, &base_branch_refs),
+        branch_entries_report_json(&commit.spatial),
     );
     out.report
         .insert("spatial".into(), spatial_report_json(&commit.spatial));
@@ -1350,110 +1343,6 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
         commit.report.appended_pages.len()
     ));
     Ok(())
-}
-
-/// Identify elements in `report.elements` or `ops` that are `Branch_Owner`s or
-/// `Branch_Member`s in the base session or inserted as such in this batch.
-fn collect_branch_elements_for_report(
-    report: &SpatialReport,
-    base_engine: &mut ReadOnlyEngine,
-    ops: &[Value],
-) -> std::collections::HashSet<RefNo> {
-    let mut set = std::collections::HashSet::new();
-    let mut inserted_branch_owners = std::collections::HashSet::new();
-    for op in ops {
-        if op.get("op").and_then(Value::as_str) == Some("insert") {
-            if let (Some(noun), Some(ref_str)) = (
-                op.get("noun").and_then(Value::as_str),
-                op.get("refno").and_then(Value::as_str),
-            ) {
-                if let Some((w0, w1)) = ref_str
-                    .split_once('/')
-                    .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
-                {
-                    let r = RefNo::new(w0, w1);
-                    if e3d_io::spatial::rules::records_its_members(e3d_attlib::db1_hash(noun)) {
-                        inserted_branch_owners.insert(r);
-                        set.insert(r);
-                    }
-                }
-            }
-        }
-    }
-    for &r in report.elements.keys() {
-        if let Ok(Some(view)) = base_engine.find_element(r) {
-            let hdr = view.header();
-            if e3d_io::spatial::rules::records_its_members(hdr.noun_hash) {
-                set.insert(r);
-                continue;
-            }
-            if hdr.owner.is_valid() {
-                if let Ok(Some(owner_view)) = base_engine.find_element(hdr.owner) {
-                    if e3d_io::spatial::rules::records_its_members(owner_view.header().noun_hash) {
-                        set.insert(r);
-                        continue;
-                    }
-                }
-            }
-        }
-    }
-    for op in ops {
-        if op.get("op").and_then(Value::as_str) == Some("insert") {
-            if let (Some(owner_str), Some(ref_str)) = (
-                op.get("owner").and_then(Value::as_str),
-                op.get("refno").and_then(Value::as_str),
-            ) {
-                if let (Some((ow0, ow1)), Some((rw0, rw1))) = (
-                    owner_str
-                        .split_once('/')
-                        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))),
-                    ref_str
-                        .split_once('/')
-                        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))),
-                ) {
-                    let owner = RefNo::new(ow0, ow1);
-                    let r = RefNo::new(rw0, rw1);
-                    let owner_is_branch = inserted_branch_owners.contains(&owner)
-                        || base_engine
-                            .find_element(owner)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|v| {
-                                e3d_io::spatial::rules::records_its_members(v.header().noun_hash)
-                            });
-                    if owner_is_branch {
-                        set.insert(r);
-                    }
-                }
-            }
-        }
-    }
-    set
-}
-
-fn is_branch_owner_in_run(
-    r: RefNo,
-    base_engine: &mut ReadOnlyEngine,
-    ops: &[Value],
-) -> bool {
-    if let Ok(Some(view)) = base_engine.find_element(r) {
-        if e3d_io::spatial::rules::records_its_members(view.header().noun_hash) {
-            return true;
-        }
-    }
-    let target = r.to_string();
-    for op in ops {
-        if op.get("op").and_then(Value::as_str) == Some("insert")
-            && op.get("refno").and_then(Value::as_str) == Some(target.as_str())
-            && op
-                .get("noun")
-                .and_then(Value::as_str)
-                .is_some_and(|n| e3d_io::spatial::rules::records_its_members(e3d_attlib::db1_hash(n)))
-        {
-            return true;
-        }
-    }
-    false
 }
 
 /// One attribute of an instruction onto the transaction: `set`, or `set_hunk`.

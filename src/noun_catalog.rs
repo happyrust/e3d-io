@@ -342,56 +342,29 @@ impl NounCatalog {
     /// AUTO`, `WELDTY MANU` — is not what `q att` prints for an element that
     /// stores nothing. All six such rows in the 128-element TTY sample print
     /// `unset`, and no row in it is answered by a non-zero declared default.
-    pub fn apply_static_defaults(&self, extraction: &mut ElementExtraction) -> usize {
-        let Some(noun) = self.noun(extraction.noun_hash) else {
-            return 0;
-        };
-        let mut catalog_by_hash: HashMap<u32, VecDeque<&CatalogAttribute>> = HashMap::new();
-        for attribute in &noun.attrs {
-            catalog_by_hash
-                .entry(attribute.hash)
-                .or_default()
-                .push_back(attribute);
-        }
-
-        let mut resolved = 0;
-        for extracted in &mut extraction.attributes {
-            let Some(catalog) = catalog_by_hash
-                .get_mut(&extracted.hash)
-                .and_then(VecDeque::pop_front)
-            else {
-                continue;
-            };
-            if extracted.status != AttributeExtractionStatus::NonImplicit || catalog.is_pseudo {
-                continue;
-            }
-            let Some(value) = type_zero(catalog, extracted.storage_type_code) else {
-                continue;
-            };
-            extracted.value = Some(value);
-            extracted.status = AttributeExtractionStatus::CatalogDefault;
-            resolved += 1;
-        }
-        resolved
+    /// Enrich an extracted element in the single order E3D's descriptor
+    /// pipeline expects: storage aliases -> static type-zero defaults ->
+    /// local runtime-derived rules -> pseudo type-zero defaults.
+    pub fn enrich_extraction(&self, extraction: &mut ElementExtraction) -> usize {
+        self.apply_storage_aliases(extraction)
+            + self.apply_static_defaults(extraction)
+            + self.apply_runtime_derived(extraction)
+            + self.apply_pseudo_defaults(extraction)
     }
 
-    /// The value a pseudo attribute reports when nothing else has claimed one.
-    ///
-    /// A pseudo attribute has no storage — E3D computes it on demand — which
-    /// is why [`Self::apply_static_defaults`] leaves it alone. But where the
-    /// computation has nothing to work from it does not decline: it hands back
-    /// the type's zero, and `q att` prints `unset`, `Nulref`, `0` or `false`.
-    /// That is what E3D printed for 117 of the 121 unresolved pseudo
-    /// attributes in the 128-element TTY sample.
-    ///
-    /// This deliberately runs after [`Self::apply_runtime_derived`], so a
-    /// pseudo attribute whose real rule is known has already answered and is
-    /// left untouched. The handful the sample disagrees with — `Bthkness`,
-    /// whose expression is a PML formula held elsewhere, and `SkeyScale`,
-    /// which E3D reports as 100 — are not hidden by this: the row is still
-    /// compared against TTY and now reads as a disagreement instead of as
-    /// nothing at all.
+    /// Type-zero defaults for stored attributes that the descriptor leaves
+    /// `NonImplicit`.
+    pub fn apply_static_defaults(&self, extraction: &mut ElementExtraction) -> usize {
+        self.apply_defaults_filtered(extraction, false)
+    }
+
+    /// Type-zero fallback defaults for pseudo attributes left `NonImplicit`
+    /// after [`Self::apply_runtime_derived`].
     pub fn apply_pseudo_defaults(&self, extraction: &mut ElementExtraction) -> usize {
+        self.apply_defaults_filtered(extraction, true)
+    }
+
+    fn apply_defaults_filtered(&self, extraction: &mut ElementExtraction, pseudo: bool) -> usize {
         let Some(noun) = self.noun(extraction.noun_hash) else {
             return 0;
         };
@@ -411,7 +384,9 @@ impl NounCatalog {
             else {
                 continue;
             };
-            if extracted.status != AttributeExtractionStatus::NonImplicit || !catalog.is_pseudo {
+            if extracted.status != AttributeExtractionStatus::NonImplicit
+                || catalog.is_pseudo != pseudo
+            {
                 continue;
             }
             let Some(value) = type_zero(catalog, extracted.storage_type_code) else {
@@ -1107,6 +1082,73 @@ mod tests {
             catalog.apply_storage_aliases(&mut extraction),
             0,
             "BRAN 上不改"
+        );
+    }
+
+    #[test]
+    fn enrich_extraction_runs_aliases_and_defaults_in_order() {
+        let deta = db1_hash("DETA");
+        let spref_hash = db1_hash("SPREF");
+        let atta_hash = db1_hash("ATTA");
+        let layout = format!(
+            r#"[{{"noun":"ATTA","short":"ATTA","hash":{atta_hash},"base":"BASE","hard":"HARD","isUdet":false,"isPseudo":false,"isWorld":false,"isPrimary":true,"visible":true,"dbTypes":[1],"attrs":[{{"name":"DETA","hash":{deta},"type":4,"typeName":"REF","isArray":false,"maxSize":1,"trueSize":0,"isUda":false,"isPseudo":false,"hidden":false,"noClaim":false,"def":""}},{{"name":"SPREF","hash":{spref_hash},"type":4,"typeName":"REF","isArray":false,"maxSize":1,"trueSize":0,"isUda":false,"isPseudo":true,"hidden":false,"noClaim":false,"def":""}}]}}]"#
+        );
+        let fields = format!(
+            r#"{{"{deta}":{{"name":"DETA","f":{{}}}},"{spref_hash}":{{"name":"SPREF","f":{{}}}}}}"#
+        );
+        let mut catalog = NounCatalog::parse(&layout, &fields).unwrap();
+        catalog.storage_aliases.insert(
+            (atta_hash, deta),
+            StorageAlias {
+                name: "DETR".into(),
+                attribute_hash: db1_hash("DETR"),
+                heading: "Detref".into(),
+            },
+        );
+        let deta_desc = TemplateAttr::single_word(deta);
+        let spref_desc = TemplateAttr::single_word(spref_hash);
+        let mut extraction = ElementExtraction {
+            refno: RefNo::new(24_384, 2),
+            owner: RefNo::new(24_384, 1),
+            noun_hash: atta_hash,
+            noun_name: Some("ATTA".into()),
+            implicit_word_count: 0,
+            format_word_10: 0,
+            layout: crate::record::template::StorageLayout::Compact,
+            attributes: vec![
+                ExtractedAttribute {
+                    hash: deta,
+                    name: "DETA".into(),
+                    storage_type_code: 4,
+                    semantic_type_code: Some(4),
+                    semantic_size: Some(1),
+                    layout: crate::record::template::StorageLayout::Compact,
+                    storage: deta_desc.storage(crate::record::template::StorageLayout::Compact),
+                    status: AttributeExtractionStatus::NonImplicit,
+                    value: None,
+                },
+                ExtractedAttribute {
+                    hash: spref_hash,
+                    name: "SPREF".into(),
+                    storage_type_code: 4,
+                    semantic_type_code: Some(4),
+                    semantic_size: Some(1),
+                    layout: crate::record::template::StorageLayout::Compact,
+                    storage: spref_desc.storage(crate::record::template::StorageLayout::Compact),
+                    status: AttributeExtractionStatus::NonImplicit,
+                    value: None,
+                },
+            ],
+        };
+        assert_eq!(catalog.enrich_extraction(&mut extraction), 3);
+        assert_eq!(extraction.attributes[0].name, "DETR");
+        assert_eq!(
+            extraction.attributes[0].status,
+            AttributeExtractionStatus::CatalogDefault
+        );
+        assert_eq!(
+            extraction.attributes[1].status,
+            AttributeExtractionStatus::CatalogDefault
         );
     }
 }

@@ -1,12 +1,17 @@
 //! Parser and reconciler for an E3D TTY `ATTLIST` authority capture.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::attlib_metadata::AttributeMetadataCatalog;
+use crate::element_name;
 use crate::noun_catalog::NounCatalog;
 use crate::record::descriptor::{
     AttributeExtractionStatus, DescriptorValue, ElementExtraction, ExtractedAttribute,
 };
+use crate::record::element::ParsedElement;
+use crate::record::explicit::ExplicitValue;
+use crate::record::template::NounTemplate;
+use crate::{ReadOnlyEngine, RefNo};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TtyAttributeRow {
@@ -318,6 +323,163 @@ pub fn apply_reference_names(
         };
         row.resolved_reference_name = Some(named);
     }
+}
+
+/// Replace template defaults coming from a noun's explicit-stream chunk 2 with
+/// typed zero values so extraction output matches TTY `ATTLIST`.
+///
+/// Only attributes located in the explicit stream (wide word offset 0) with a
+/// chunk-2 default entry are turned into [`AttributeExtractionStatus::CatalogDefault`].
+/// Boolean template defaults are preserved.
+pub fn read_stream_defaults_as_type_zero(
+    extraction: &mut ElementExtraction,
+    template: &NounTemplate,
+) -> usize {
+    let mut zeroed = 0;
+    for extracted in &mut extraction.attributes {
+        if extracted.status != AttributeExtractionStatus::TemplateDefault {
+            continue;
+        }
+        if matches!(extracted.value, Some(DescriptorValue::Bool(_))) {
+            continue;
+        }
+        let from_explicit_stream = template
+            .attrs
+            .iter()
+            .find(|attr| attr.hash == extracted.hash)
+            .is_some_and(|attr| attr.wide.location.word_offset() == 0)
+            && template.defaults.explicit_for(extracted.hash).is_some();
+        if !from_explicit_stream {
+            continue;
+        }
+        extracted.value = extracted.value.as_ref().map(type_zero);
+        extracted.status = AttributeExtractionStatus::CatalogDefault;
+        zeroed += 1;
+    }
+    zeroed
+}
+
+/// The zero of a value's own type — what E3D reports for an attribute of that
+/// type with nothing behind it.
+pub fn type_zero(value: &DescriptorValue) -> DescriptorValue {
+    match value {
+        DescriptorValue::Unset
+        | DescriptorValue::Text(_)
+        | DescriptorValue::TextList(_)
+        | DescriptorValue::RefNoArray(_) => DescriptorValue::Unset,
+        DescriptorValue::Word { .. } => DescriptorValue::Word { raw: 0, text: None },
+        DescriptorValue::Bool(_) => DescriptorValue::Bool(false),
+        DescriptorValue::Int(_) => DescriptorValue::Int(0),
+        DescriptorValue::Real(_) => DescriptorValue::Real(0.0),
+        DescriptorValue::RefNo(_) => DescriptorValue::RefNo(RefNo::new(0, 0)),
+        DescriptorValue::IntArray(values) => DescriptorValue::IntArray(vec![0; values.len()]),
+        DescriptorValue::RealArray(values) => DescriptorValue::RealArray(vec![0.0; values.len()]),
+        DescriptorValue::WordArray(values) => DescriptorValue::WordArray(vec![0; values.len()]),
+        DescriptorValue::BoolArray(values) => DescriptorValue::BoolArray(vec![false; values.len()]),
+        DescriptorValue::RawWords(values) => DescriptorValue::RawWords(vec![0; values.len()]),
+    }
+}
+
+/// Resolve names for reference rows marked `NeedsReferenceResolution`.
+///
+/// Strictly two-pass across `databases`: pass 1 scans every database for stored
+/// explicit `NAME` values (reusing opened engines); pass 2 falls back to
+/// [`element_name::display_name`] only for remaining unresolved refs.
+pub fn resolve_reference_names(
+    rows: &[CompleteAttributeRow],
+    databases: &[&str],
+    catalog: Option<&NounCatalog>,
+) -> Result<HashMap<RefNo, String>, String> {
+    let mut unresolved = rows
+        .iter()
+        .filter(|row| row.comparison == ValueComparison::NeedsReferenceResolution)
+        .flat_map(|row| match row.binary_value.as_ref() {
+            Some(DescriptorValue::RefNo(refno)) => vec![*refno],
+            Some(DescriptorValue::RefNoArray(refnos)) => refnos.clone(),
+            _ => Vec::new(),
+        })
+        .filter(|refno| refno.word0 != 0 || refno.word1 != 0)
+        .collect::<HashSet<_>>();
+    let mut names = HashMap::new();
+    let name_hash = e3d_attlib::db1_hash("NAME");
+    let mut engines: Vec<(&str, ReadOnlyEngine)> = Vec::with_capacity(databases.len());
+    for database in databases {
+        if unresolved.is_empty() {
+            break;
+        }
+        let mut engine = ReadOnlyEngine::open(database)
+            .map_err(|error| format!("open reference database {database}: {error}"))?;
+        let text_format = engine.text_format();
+        for refno in unresolved.clone() {
+            let Some(view) = engine
+                .find_element(refno)
+                .map_err(|error| format!("resolve {refno} in {database}: {error}"))?
+            else {
+                continue;
+            };
+            let parsed = ParsedElement::parse_as(&view.raw_bytes, text_format)
+                .map_err(|error| format!("parse reference {refno} in {database}: {error}"))?;
+            let Some(name) = parsed
+                .explicit_attributes
+                .iter()
+                .rev()
+                .find_map(|attribute| {
+                    (attribute.hash == name_hash)
+                        .then_some(&attribute.value)
+                        .and_then(|value| match value {
+                            ExplicitValue::Text(value) => Some(value.clone()),
+                            _ => None,
+                        })
+                })
+            else {
+                continue;
+            };
+            names.insert(refno, name);
+            unresolved.remove(&refno);
+        }
+        engines.push((*database, engine));
+    }
+    let Some(catalog) = catalog else {
+        return Ok(names);
+    };
+    for (_database, engine) in &mut engines {
+        if unresolved.is_empty() {
+            break;
+        }
+        for refno in unresolved.clone() {
+            let Some(display) = element_name::display_name(engine, catalog, refno) else {
+                continue;
+            };
+            names.insert(refno, display);
+            unresolved.remove(&refno);
+        }
+    }
+    Ok(names)
+}
+
+/// Populate the derived `Name` row for an element whose stored `NAME` is unset.
+pub fn apply_display_name(
+    rows: &mut [CompleteAttributeRow],
+    engine: &mut ReadOnlyEngine,
+    catalog: &NounCatalog,
+    refno: RefNo,
+) {
+    let Some(row) = rows.iter_mut().find(|row| {
+        row.name.eq_ignore_ascii_case("name")
+            && matches!(row.binary_value, None | Some(DescriptorValue::Unset))
+    }) else {
+        return;
+    };
+    let Some(display) = element_name::display_name(engine, catalog, refno) else {
+        return;
+    };
+    row.comparison = if display.eq_ignore_ascii_case(row.rendered_value.trim()) {
+        ValueComparison::Equivalent
+    } else {
+        ValueComparison::Mismatch
+    };
+    row.binary_value = Some(DescriptorValue::Text(display));
+    row.source = CompleteAttributeSource::RuntimeDerived;
 }
 
 /// What E3D shows for a reference value once every target it names is known.
@@ -1432,5 +1594,140 @@ mod tests {
         apply_reference_names(&mut rows, &names);
         assert_eq!(rows[0].comparison, ValueComparison::Equivalent);
         assert_eq!(rows[0].resolved_reference_name.as_deref(), Some("/VMB1"));
+    }
+
+    #[test]
+    fn type_zero_covers_every_descriptor_shape() {
+        assert_eq!(type_zero(&DescriptorValue::Unset), DescriptorValue::Unset);
+        assert_eq!(type_zero(&DescriptorValue::Text("x".into())), DescriptorValue::Unset);
+        assert_eq!(
+            type_zero(&DescriptorValue::TextList(vec!["a".into()])),
+            DescriptorValue::Unset
+        );
+        assert_eq!(
+            type_zero(&DescriptorValue::RefNoArray(vec![RefNo::new(1, 2)])),
+            DescriptorValue::Unset
+        );
+        assert_eq!(
+            type_zero(&DescriptorValue::Word {
+                raw: 99,
+                text: Some("ABCD".into()),
+            }),
+            DescriptorValue::Word { raw: 0, text: None }
+        );
+        assert_eq!(type_zero(&DescriptorValue::Bool(true)), DescriptorValue::Bool(false));
+        assert_eq!(type_zero(&DescriptorValue::Int(42)), DescriptorValue::Int(0));
+        assert_eq!(type_zero(&DescriptorValue::Real(3.5)), DescriptorValue::Real(0.0));
+        assert_eq!(
+            type_zero(&DescriptorValue::RefNo(RefNo::new(7, 8))),
+            DescriptorValue::RefNo(RefNo::new(0, 0))
+        );
+        assert_eq!(
+            type_zero(&DescriptorValue::IntArray(vec![1, 2, 3])),
+            DescriptorValue::IntArray(vec![0, 0, 0])
+        );
+        assert_eq!(
+            type_zero(&DescriptorValue::RealArray(vec![1.0, 2.0])),
+            DescriptorValue::RealArray(vec![0.0, 0.0])
+        );
+        assert_eq!(
+            type_zero(&DescriptorValue::WordArray(vec![1, 2])),
+            DescriptorValue::WordArray(vec![0, 0])
+        );
+        assert_eq!(
+            type_zero(&DescriptorValue::BoolArray(vec![true, false])),
+            DescriptorValue::BoolArray(vec![false, false])
+        );
+        assert_eq!(
+            type_zero(&DescriptorValue::RawWords(vec![11, 22, 33, 44])),
+            DescriptorValue::RawWords(vec![0, 0, 0, 0])
+        );
+    }
+
+    #[test]
+    fn read_stream_defaults_as_type_zero_only_touches_explicit_template_defaults() {
+        use crate::record::template::{NounDefaultEntry, NounDefaults, TemplateAttr};
+
+        let napp = e3d_attlib::db1_hash("NAPP");
+        let flag = e3d_attlib::db1_hash("FLAG");
+        let impli = e3d_attlib::db1_hash("IMPLI");
+        let desc = e3d_attlib::db1_hash("DESC");
+
+        let mk_attr = |hash, offset| TemplateAttr {
+            hash,
+            stride: 10,
+            aux: 3,
+            storage_type_code: 3,
+            logical_count: 1,
+            compact: StorageDescriptor {
+                storage_words: 1,
+                location: EncodedLocation { raw: offset },
+                flags: 0,
+            },
+            wide: StorageDescriptor {
+                storage_words: 1,
+                location: EncodedLocation { raw: offset },
+                flags: 0,
+            },
+            tail: Vec::new(),
+            authoritative: true,
+        };
+        let template = NounTemplate {
+            noun_hash: 1,
+            attrs: vec![mk_attr(napp, 0), mk_attr(flag, 0), mk_attr(impli, 12), mk_attr(desc, 0)],
+            defaults: NounDefaults {
+                implicit: Vec::new(),
+                explicit: vec![
+                    NounDefaultEntry { hash: napp, storage_type_code: 3, words: vec![5] },
+                    NounDefaultEntry { hash: flag, storage_type_code: 5, words: vec![1] },
+                    NounDefaultEntry { hash: impli, storage_type_code: 3, words: vec![7] },
+                ],
+            },
+            ..NounTemplate::default()
+        };
+        let mk_ext = |hash, name: &str, status, value| ExtractedAttribute {
+            hash,
+            name: name.into(),
+            storage_type_code: 3,
+            semantic_type_code: None,
+            semantic_size: None,
+            layout: StorageLayout::Wide,
+            storage: StorageDescriptor {
+                storage_words: 1,
+                location: EncodedLocation { raw: 0 },
+                flags: 0,
+            },
+            status,
+            value: Some(value),
+        };
+
+        let mut extraction = ElementExtraction {
+            refno: RefNo::new(1, 1),
+            owner: RefNo::new(0, 0),
+            noun_hash: 1,
+            noun_name: Some("TEST".into()),
+            implicit_word_count: 15,
+            format_word_10: 0,
+            layout: StorageLayout::Wide,
+            attributes: vec![
+                mk_ext(napp, "NAPP", AttributeExtractionStatus::TemplateDefault, DescriptorValue::Int(5)),
+                mk_ext(flag, "FLAG", AttributeExtractionStatus::TemplateDefault, DescriptorValue::Bool(true)),
+                mk_ext(impli, "IMPLI", AttributeExtractionStatus::TemplateDefault, DescriptorValue::Int(7)),
+                mk_ext(desc, "DESC", AttributeExtractionStatus::DecodedExplicit, DescriptorValue::Text("kept".into())),
+            ],
+        };
+
+        let count = read_stream_defaults_as_type_zero(&mut extraction, &template);
+        assert_eq!(count, 1);
+        assert_eq!(extraction.attributes[0].value, Some(DescriptorValue::Int(0)));
+        assert_eq!(extraction.attributes[0].status, AttributeExtractionStatus::CatalogDefault);
+        // Bool defaults stay untouched
+        assert_eq!(extraction.attributes[1].value, Some(DescriptorValue::Bool(true)));
+        assert_eq!(extraction.attributes[1].status, AttributeExtractionStatus::TemplateDefault);
+        // Implicit slot defaults stay untouched
+        assert_eq!(extraction.attributes[2].value, Some(DescriptorValue::Int(7)));
+        assert_eq!(extraction.attributes[2].status, AttributeExtractionStatus::TemplateDefault);
+        // Decoded explicit values stay untouched
+        assert_eq!(extraction.attributes[3].value, Some(DescriptorValue::Text("kept".into())));
     }
 }

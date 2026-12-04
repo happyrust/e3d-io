@@ -60,7 +60,7 @@ use std::fmt::Write as _;
 use e3d_attlib::system_names::SYSTEM_HASH_MAX;
 use e3d_attlib::{db1_dehash, lookup_system_name};
 
-use crate::record::catalogue_eval::{AttribRef, ParamEnv};
+use crate::record::catalogue_eval::{AttribRef, DirectionAngleSource, ParamEnv, ParameterLookup};
 use crate::uda_catalog::UdaCatalog;
 
 /// Word 0 of the program, before any opcode. Every sampled blob carries it.
@@ -316,6 +316,9 @@ pub const PREVIOUS_ELEMENT_NAME: &str = "PREV";
 const SUBSCRIPT_FROM_STACK: [i32; 2] = [-1, -1];
 /// The qualifier of an attribute named by a second word instead.
 const SECOND_NAME_FOLLOWS: [i32; 2] = [1, 1];
+/// Trailer words of a single-argument qualified attribute call such as `ATTRIB PWALLT(1)`.
+const QUALIFIED_CALL_TRAILER: [i32; 3] = [2100, 1, 2002];
+const QUALIFIED_CALL_WORDS: usize = 11;
 
 /// Word 2 of a number sets this bit when the number is an IEEE double.
 const DOUBLE_FLAG: i32 = 0x4000_0000;
@@ -555,15 +558,13 @@ pub fn render_with_dictionary(words: &[i32], dictionary: Option<&UdaCatalog>) ->
 /// position specification (`PTCD`'s angles) never see the fast path; those go
 /// through [`evaluate_words_full`].
 pub fn evaluate_words(words: &[i32], env: &dyn ParamEnv) -> Option<f64> {
-    evaluate(words, env, FastPath::AsYparun).or_else(|| {
-        let normalized = rewrite_qualified_attribute_calls(words)?;
-        evaluate(&normalized, env, FastPath::AsYparun)
-    })
+    evaluate(words, env, FastPath::AsYparun)
 }
 
 /// Normalize single-argument qualified calls such as `ATTRIB PWALLT(1)`
 /// (`[106, 2, hash, 1, 1, 0, 2100, 1, 2002, 1601, 1701]`) into standard
 /// stack-subscript form (`[106, 2, hash, -1, -1, 0, 1601, 1701]`).
+#[deprecated(note = "parse and evaluate handle qualified attribute calls natively")]
 pub fn rewrite_qualified_attribute_calls(words: &[i32]) -> Option<Vec<i32>> {
     if words.len() < 13 || words[0] as usize != words.len() || words[1] != 1 {
         return None;
@@ -657,24 +658,38 @@ pub(crate) fn sole_design_property(words: &[i32]) -> Option<String> {
 /// [`evaluate_words`] without `EXFAST`'s concession: a parameter the instance
 /// does not have is fatal whatever the program's shape.
 ///
-/// Rewrites single-argument qualified attribute calls when direct evaluation
-/// misses, matching [`evaluate_words`].
+/// Evaluate a `PTCD` direction-turn angle in degrees (`dopelib/DPEVAN` -> `EXEVRU`, unit 35).
 ///
-/// `dopelib/DPEVAN` (core.dll `0x519D16D`) hands the angle inside `E ( ATTRIB
-/// DESP[1 ] ) N` straight to `exprlib/EXEVRU`; only `pplib/YPARUN` tries
-/// `EXFAST` first. So on a valve with no `DESP` the attribute `PX = ( 0.1 *
-/// ATTRIB PARA[13 ] * SIN ( ATTRIB DESP[1 ] ) )` and the direction `E ( ATTRIB
-/// DESP[1 ] ) N` both fail — but a direction `E ( ATTRIB DESP[1 ] + 10 ) N`
-/// fails too, where the same program as an attribute would read 10. E3D's
-/// export log for `/1WCC318VN` shows it: `PX` / `PY` each get a `parameter
-/// number ( 1 ) out of range` line (the fast path tried and cleared it) and an
-/// `unable to evaluate` line; `PTCD` gets only the `unable to evaluate` line.
-/// `plant-model-5/outputs/rvm-check-20261010/ida/README.md` §③.3, §④.
+/// Rejects bare `ATTRIB RPRO <key>` or `(±) ATTRIB DESP[n]` sources whose design unit
+/// or design property type is a distance (`DIST`) rather than an angle.
+pub(crate) fn evaluate_direction_angle_any<E: ParamEnv + ?Sized>(
+    words: &[i32],
+    env: &E,
+) -> Option<f64> {
+    if let Some(key) = sole_design_property(words) {
+        if env.rejects_direction_angle_source(DirectionAngleSource::DesignProperty(&key)) {
+            return None;
+        }
+    }
+    if let Some(index) = sole_design_param_index(words) {
+        if env.rejects_direction_angle_source(DirectionAngleSource::DesignParam(index)) {
+            return None;
+        }
+    }
+    evaluate(words, env, FastPath::Never)
+}
+
+/// Evaluate a `PTCD` direction-turn angle in degrees (`dopelib/DPEVAN` -> `EXEVRU`, unit 35).
+///
+/// Rejects bare `ATTRIB RPRO <key>` or `(±) ATTRIB DESP[n]` sources whose design unit
+/// or design property type is a distance (`DIST`) rather than an angle.
+pub fn evaluate_direction_angle(words: &[i32], env: &dyn ParamEnv) -> Option<f64> {
+    evaluate_direction_angle_any(words, env)
+}
+
+/// Full-path evaluator matching `exprlib/EXEVRU` (`FastPath::Never`).
 pub fn evaluate_words_full(words: &[i32], env: &dyn ParamEnv) -> Option<f64> {
-    evaluate(words, env, FastPath::Never).or_else(|| {
-        let normalized = rewrite_qualified_attribute_calls(words)?;
-        evaluate(&normalized, env, FastPath::Never)
-    })
+    evaluate(words, env, FastPath::Never)
 }
 
 /// Whether `exppdms/EXFAST` gets a look at the program before the full
@@ -687,7 +702,7 @@ enum FastPath {
     Never,
 }
 
-fn evaluate(words: &[i32], env: &dyn ParamEnv, fast_path: FastPath) -> Option<f64> {
+fn evaluate<E: ParamEnv + ?Sized>(words: &[i32], env: &E, fast_path: FastPath) -> Option<f64> {
     let mut stack: Vec<Value> = Vec::new();
     let steps = parse(words)?;
     let fast_path = fast_path == FastPath::AsYparun && fast_path_eligible(&steps);
@@ -728,52 +743,47 @@ fn evaluate(words: &[i32], env: &dyn ParamEnv, fast_path: FastPath) -> Option<f6
                     qualifier: attribute.qualifier.as_deref(),
                     owner_chain: &owners,
                 };
-                let mut value = env.attribute_number(&reference);
                 // The plain shape is `[1, 1]` — inline subscript 1. On a scalar
                 // that is the value itself; on an array (`ATTRIB PARA` written
                 // with `[1, 1]`) it is the first entry, which the unsubscripted
                 // lookup cannot give.
-                if value.is_none()
-                    && subscript.is_none()
-                    && attribute.qualifier.is_none()
-                    && owners.is_empty()
-                {
-                    value = env.attribute_number(&AttribRef {
-                        subscript: Some(1.0),
-                        ..reference
-                    });
-                }
-                let value = match value {
-                    Some(value) => value,
-                    // `EXFAST`'s one concession: a parameter the instance does
-                    // not have reads as 0 and the program goes on. See
-                    // [`fast_path_eligible`].
-                    None if fast_path
-                        && is_parameter_array(&attribute.name)
-                        && env.fast_path_missing_parameter_is_zero(&attribute.name, subscript) =>
+                let lookup = match env.lookup_parameter_attribute(&reference) {
+                    ParameterLookup::Value(value) => ParameterLookup::Value(value),
+                    other
+                        if subscript.is_none()
+                            && attribute.qualifier.is_none()
+                            && owners.is_empty() =>
                     {
-                        0.0
+                        match env.lookup_parameter_attribute(&AttribRef {
+                            subscript: Some(1.0),
+                            ..reference
+                        }) {
+                            ParameterLookup::Value(value) => ParameterLookup::Value(value),
+                            fallback if matches!(other, ParameterLookup::Missing) => fallback,
+                            _ => other,
+                        }
                     }
-                    // Full path. 223 (the array is there, the index is not) stays
-                    // on the stack as `Unset`: `UNSET` turns it true and `OR`
-                    // counts it false. 202 (no array — a `FITT`'s `ODES`/`OPAR`
-                    // with no `SCTN`) is a fault, and `UNSET` does not clear it.
-                    // `fast_path_missing_parameter_is_zero` is that split: true
-                    // means 223. The fast path already returned 0 or `None`
-                    // above; a program `EXFAST` would run never contains `UNSET`.
-                    None if !fast_path && is_parameter_array(&attribute.name) => {
-                        let out_of_range = env.fast_path_missing_parameter_is_zero(
-                            &attribute.name,
-                            subscript,
-                        );
-                        stack.push(if out_of_range {
-                            Value::Unset
+                    other => other,
+                };
+                let value = match lookup {
+                    ParameterLookup::Value(value) => value,
+                    ParameterLookup::OutOfRange => {
+                        if fast_path {
+                            0.0
                         } else {
-                            Value::Fault
-                        });
-                        continue;
+                            stack.push(Value::Unset);
+                            continue;
+                        }
                     }
-                    None => return None,
+                    ParameterLookup::NoArray => {
+                        if fast_path {
+                            return None;
+                        } else {
+                            stack.push(Value::Fault);
+                            continue;
+                        }
+                    }
+                    ParameterLookup::Missing => return None,
                 };
                 if !value.is_finite() {
                     return None;
@@ -798,7 +808,7 @@ const PARAMETER_ARRAYS: &[&str] = &[
     "PARA", "DESP", "IPAR", "CPAR", "DDES", "APAR", "ADES", "OPAR", "ODES",
 ];
 
-fn is_parameter_array(name: &str) -> bool {
+pub(crate) fn is_parameter_array(name: &str) -> bool {
     PARAMETER_ARRAYS.contains(&name)
 }
 
@@ -1268,6 +1278,25 @@ fn parse_attribute(words: &[i32]) -> Option<(Step, usize)> {
     }
     if let Some(found) = parse_owner_chain(words) {
         return Some(found);
+    }
+    if let [OP_ATTRIBUTE, ATTRIBUTE_SHAPE, name, 1, 1, 0, t0, t1, t2, end_first, end_second, ..] =
+        words
+    {
+        if [*t0, *t1, *t2] == QUALIFIED_CALL_TRAILER && [*end_first, *end_second] == ATTRIBUTE_END
+        {
+            let (name, uda_key) = attribute_name(*name)?;
+            return Some((
+                Step::Attribute(Attribute {
+                    name,
+                    uda_key,
+                    subscript_from_stack: true,
+                    inline_subscript: None,
+                    qualifier: None,
+                    owners: Vec::new(),
+                }),
+                QUALIFIED_CALL_WORDS,
+            ));
+        }
     }
     let [OP_ATTRIBUTE, ATTRIBUTE_SHAPE, name, first, second, third, end_first, end_second, ..] =
         words
@@ -3014,24 +3043,26 @@ mod tests {
             ) -> Option<f64> {
                 None
             }
-            fn fast_path_missing_parameter_is_zero(&self, _: &str, _: Option<f64>) -> bool {
-                false
-            }
-            fn direction_angle(&self, _: &[i32]) -> Option<f64> {
-                None
+            fn lookup_parameter_attribute(
+                &self,
+                _: &crate::record::catalogue_eval::AttribRef<'_>,
+            ) -> ParameterLookup {
+                ParameterLookup::NoArray
             }
         }
         assert_eq!(evaluate_words(&words, &MissingArray), None);
     }
 
     #[test]
-    fn rewrites_and_evaluates_single_argument_qualified_call() {
+    fn parses_renders_and_evaluates_single_argument_qualified_call() {
         let pwallt = i32::from_ne_bytes(e3d_attlib::db1_hash("PWALLT").to_ne_bytes());
         // Push 1.0 (`101, 6, 0, 0, 1073742847, 0, 0`) then qualified ATTRIB PWALLT(1).
         let words = [
             20, 1, 101, 6, 0, 0, 1_073_742_847, 0, 0, 106, 2, pwallt, 1, 1, 0, 2100, 1, 2002,
             1601, 1701,
         ];
+        assert!(parse(&words).is_some());
+        assert_eq!(render(&words).as_deref(), Some("( ATTRIB PWALLT[1 ] )"));
         let env = MapParamEnv::new().set_attribute("PWALLT[1]", 12.5);
         assert_eq!(evaluate_words(&words, &env), Some(12.5));
         assert_eq!(evaluate_words_full(&words, &env), Some(12.5));

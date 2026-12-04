@@ -83,7 +83,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::record::descriptor::DescriptorValue;
-use crate::record::template::{MemberListKind, NounTemplate, TemplateProvider};
+use crate::record::template::{MemberListKind, NounTemplate, TemplateAttr, TemplateProvider};
 use crate::record::text::{TextEncodeError, TextFormat};
 use crate::refno::RefNo;
 use crate::session::SessionSelector;
@@ -516,6 +516,21 @@ impl<'a> Transaction<'a> {
         self.set_stored(refno, name, value, true)
     }
 
+    /// Set attribute `name` of `refno` to a pre-parsed [`DescriptorValue`].
+    ///
+    /// Shares attribute lookup, dictionary enforcement, `NAME` table updates,
+    /// `FORMAT` handling, and staging diff generation with [`Transaction::set`],
+    /// without parsing from text.
+    pub fn set_value(
+        &mut self,
+        refno: RefNo,
+        name: &str,
+        value: &DescriptorValue,
+    ) -> Result<(), TransactionError> {
+        let (template, attr) = self.resolve_attr_for_set(refno, name)?;
+        self.apply_resolved_value(refno, name, &template, &attr, value, false, None)
+    }
+
     fn set_stored(
         &mut self,
         refno: RefNo,
@@ -523,6 +538,26 @@ impl<'a> Transaction<'a> {
         value: &str,
         hunk: bool,
     ) -> Result<(), TransactionError> {
+        let (template, attr) = self.resolve_attr_for_set(refno, name)?;
+        let parsed = {
+            let engine = &mut self.engine;
+            parse_value(&attr, value, &mut |named: &str| {
+                engine.find_by_name(named).map_err(|e| e.to_string())
+            })
+        }
+        .map_err(|source| TransactionError::Value {
+            name: name.to_string(),
+            input: value.to_string(),
+            source,
+        })?;
+        self.apply_resolved_value(refno, name, &template, &attr, &parsed, hunk, Some(value))
+    }
+
+    fn resolve_attr_for_set(
+        &mut self,
+        refno: RefNo,
+        name: &str,
+    ) -> Result<(NounTemplate, TemplateAttr), TransactionError> {
         let noun = self.draft_noun(refno, "set")?;
         let template = self
             .templates
@@ -539,43 +574,55 @@ impl<'a> Transaction<'a> {
                 name: name.to_string(),
             })?
             .clone();
-        let parsed = {
-            let engine = &mut self.engine;
-            parse_value(&attr, value, &mut |named: &str| {
-                engine.find_by_name(named).map_err(|e| e.to_string())
-            })
-        }
-        .map_err(|source| TransactionError::Value {
-            name: name.to_string(),
-            input: value.to_string(),
-            source,
-        })?;
+        Ok((template, attr))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_resolved_value(
+        &mut self,
+        refno: RefNo,
+        name: &str,
+        template: &NounTemplate,
+        attr: &TemplateAttr,
+        value: &DescriptorValue,
+        hunk: bool,
+        raw_input: Option<&str>,
+    ) -> Result<(), TransactionError> {
         if let Some(dictionary) = self.dictionary {
-            let already_set = self.attribute_is_set(refno, &attr)?;
-            dictionary.check(hash, name, &parsed, already_set)?;
+            let already_set = self.attribute_is_set(refno, attr)?;
+            dictionary.check(attr.hash, name, value, already_set)?;
         }
         if hunk {
-            return self.set_as_hunk(refno, name, &attr, &parsed);
+            return self.set_as_hunk(refno, name, attr, value);
         }
-        if hash == e3d_attlib::db1_hash("NAME") {
-            return match &parsed {
+        if attr.hash == e3d_attlib::db1_hash("NAME") {
+            return match value {
                 DescriptorValue::Text(new_name) => {
-                    self.set_name_to(refno, &template, Some(new_name))
+                    self.set_name_to(refno, template, Some(new_name))
                 }
-                DescriptorValue::Unset => self.set_name_to(refno, &template, None),
-                other => Err(TransactionError::Value {
-                    name: name.to_string(),
-                    input: value.to_string(),
-                    source: ValueParseError::Token {
-                        token: format!("{other:?}"),
-                        expected: "a name",
-                    },
-                }),
+                DescriptorValue::Unset => self.set_name_to(refno, template, None),
+                other => match raw_input {
+                    Some(input) => Err(TransactionError::Value {
+                        name: name.to_string(),
+                        input: input.to_string(),
+                        source: ValueParseError::Token {
+                            token: format!("{other:?}"),
+                            expected: "a name",
+                        },
+                    }),
+                    None => Err(AttributeWriteError::TypeMismatch {
+                        hash: attr.hash,
+                        storage_type: attr.storage_type_code,
+                        shape: "a text",
+                        given: super::attr::value_name(other),
+                    }
+                    .into()),
+                },
             };
         }
         let format = self.text_format;
         let draft = self.draft_mut(refno, "set")?;
-        super::attr::set_attribute(draft, &template, hash, &parsed, format)?;
+        super::attr::set_attribute(draft, template, attr.hash, value, format)?;
         Ok(())
     }
 
@@ -1128,10 +1175,12 @@ impl<'a> Transaction<'a> {
                 extract_flush: false,
                 on_clash: prepared.on_clash,
             };
-            super::merge::prepare_merge(
-                &prepared.path,
-                prepared.base_sesno,
-                latest,
+            let latest_engine = snapshot
+                .as_mut()
+                .expect("opened latest engine when latest != base_sesno");
+            super::merge::prepare_merge_with(
+                &mut prepared.base_engine,
+                latest_engine,
                 &prepared.elements,
                 &prepared.names,
                 &mut options,
@@ -1171,18 +1220,17 @@ impl<'a> Transaction<'a> {
             base_sesno: prepared.base_sesno,
             catalogue: prepared.catalogue.clone(),
         };
-        Ok(super::stage_session_locked(
-            &prepared.path,
+        Ok(super::stage_session_locked(super::StageContext {
             request,
-            &rebased,
-            &prepared.names,
-            (latest != prepared.base_sesno).then_some(prepared.base_sesno),
-            Some(prepared.templates),
-            Some(&spatial_stage),
+            elements: &rebased,
+            name_edits: &prepared.names,
+            base_sesno: (latest != prepared.base_sesno).then_some(prepared.base_sesno),
+            templates: Some(prepared.templates),
+            spatial: Some(&spatial_stage),
             file,
-            Some(pinned.page.page),
+            expected: Some(pinned.page.page),
             page1,
-        )?)
+        })?)
     }
 
     /// Give every insert whose refno the newest session already indexes a
@@ -1630,22 +1678,23 @@ impl<'a> Transaction<'a> {
         })
     }
 
-    /// The explicit attribute `hash` of `refno` as it stands right now (the
-    /// pending draft's, else the base record's), or `None` when it carries
-    /// none. A group writer uses it to find a `GPITEM`'s `GPREF` without
-    /// re-reading the file.
-    ///
-    /// Read-only: an element that is only in the base is parsed here rather
-    /// than through [`Self::draft_mut`], which would register an update and
-    /// make every probe a write.
-    pub(crate) fn explicit_words_of(
+    /// Read single-reference attribute `hash` of `refno` as it stands right now
+    /// (pending draft if inserted/updated, otherwise the base record). Read-only:
+    /// an untouched base element is parsed directly without calling [`Self::draft_mut`].
+    pub(crate) fn read_reference_attr(
         &mut self,
         refno: RefNo,
         hash: u32,
-    ) -> Result<Option<Vec<u32>>, TransactionError> {
+    ) -> Result<Option<RefNo>, TransactionError> {
         match self.writes.get(&refno) {
             Some(ElementWrite::Insert(draft) | ElementWrite::Update(draft)) => {
-                Ok(draft.explicit_words(hash).map(|(_, data)| data))
+                let template = self.templates.template_for(draft.noun_hash)?;
+                Ok(match template {
+                    Some(t) => super::attr::read_reference_attribute(draft, t, hash),
+                    None => draft
+                        .explicit_words(hash)
+                        .and_then(|(_, words)| super::attr::refno_from_explicit_words(&words)),
+                })
             }
             Some(ElementWrite::Delete(_)) => Ok(None),
             None => {
@@ -1657,95 +1706,14 @@ impl<'a> Transaction<'a> {
                     self.text_format,
                 )
                 .map_err(|detail| TransactionError::Parse { refno, detail })?;
-                Ok(parsed
-                    .explicit_attributes
-                    .iter()
-                    .find(|attr| attr.hash == hash)
-                    .and_then(|attr| match &attr.value {
-                        crate::record::explicit::ExplicitValue::RawWords(words) => {
-                            Some(words.clone())
-                        }
-                        crate::record::explicit::ExplicitValue::RefNo(target) => {
-                            Some(vec![target.word0, target.word1])
-                        }
-                        _ => None,
-                    }))
+                let template = self.templates.template_for(parsed.noun_hash)?;
+                Ok(super::attr::read_reference_from_parsed(
+                    &parsed,
+                    template,
+                    hash,
+                ))
             }
         }
-    }
-
-    /// The `width` words the element's **implicit** region holds at
-    /// `word_offset`. The read counterpart of
-    /// [`RecordDraft::set_implicit_words`], for attributes the noun's template
-    /// declares in the wide layout (`GPITEM`'s `GPREF` at offset 11).
-    pub(crate) fn implicit_words_of(
-        &mut self,
-        refno: RefNo,
-        word_offset: usize,
-        width: usize,
-    ) -> Result<Option<Vec<u32>>, TransactionError> {
-        match self.writes.get(&refno) {
-            Some(ElementWrite::Insert(draft) | ElementWrite::Update(draft)) => {
-                Ok(draft.implicit_words_at(word_offset, width))
-            }
-            Some(ElementWrite::Delete(_)) => Ok(None),
-            None => {
-                let Some(view) = self.engine.find_element(refno)? else {
-                    return Ok(None);
-                };
-                let parsed = crate::record::element::ParsedElement::parse_as(
-                    &view.raw_bytes,
-                    self.text_format,
-                )
-                .map_err(|detail| TransactionError::Parse { refno, detail })?;
-                let Some(end) = word_offset.checked_add(width) else {
-                    return Ok(None);
-                };
-                // Dabacon 记录的隐式区按 32-bit 大端字存储（与 `attrs::read_refno`
-                // 及 `RecordDraft::encode` 一致），此处必须用 `from_be_bytes`。
-                let words: Vec<u32> = parsed
-                    .implicit_data
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|chunk| u32::from_be_bytes(*chunk))
-                    .collect();
-                Ok((end <= words.len()).then(|| words[word_offset..end].to_vec()))
-            }
-        }
-    }
-
-    /// `GPITEM` 模板把 `gpref` 摆在哪——`Some(offset)` 是隐式槽，`None` 表示模板
-    /// 没在 wide 区给它留位置（那才该走显式流）。
-    pub(crate) fn gpref_slot(
-        &mut self,
-        noun: u32,
-        gpref: u32,
-    ) -> Result<Option<usize>, TransactionError> {
-        Ok(self
-            .templates
-            .template_for(noun)?
-            .and_then(|template| {
-                template
-                    .attrs
-                    .iter()
-                    .find(|attr| attr.hash == gpref)
-                    .map(|attr| attr.wide.location.word_offset() as usize)
-            })
-            .filter(|offset| *offset != 0))
-    }
-
-    /// 按模板布局读 `GPITEM` 的 `GPREF` 隐式槽；模板没给槽时回 `None`。
-    pub(crate) fn gpref_implicit_words(
-        &mut self,
-        item: RefNo,
-        gpref: u32,
-    ) -> Result<Option<Vec<u32>>, TransactionError> {
-        let noun = self.noun_of(item)?;
-        let Some(offset) = self.gpref_slot(noun, gpref)? else {
-            return Ok(None);
-        };
-        self.implicit_words_of(item, offset, 2)
     }
 
     fn member_list_is_referenced(&mut self, noun: u32) -> Result<bool, TransactionError> {

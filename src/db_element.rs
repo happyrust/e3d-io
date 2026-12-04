@@ -877,6 +877,15 @@ impl DbSet {
         })
     }
 
+    /// 按存储的 NAME 精确匹配走 `NAME` B+树索引找元素，至多返回一个。
+    pub fn find_by_name(&self, dbno: u32, name: &str) -> Result<Option<RefNo>, DbElementError> {
+        self.with_db(dbno, |db| {
+            db.engine
+                .find_by_name(name)
+                .map_err(|source| DbElementError::Io { dbno, source })
+        })
+    }
+
     /// 按存储的 NAME 精确匹配找元素，重名不折叠，原序返回。
     ///
     /// **一次 Named 档全树扫**——原生语义就没有 name 索引（见模块头）。
@@ -1829,5 +1838,15 @@ mod tests {
             dir.join("glbvir.dat")
         );
         assert!(template_file_for(dir, "DI").is_err());
+    }
+
+    #[test]
+    fn find_by_name_reports_unregistered_db() {
+        let set = Arc::new(DbSet::new(Arc::new(e3d_attlib::AttlibData::default())));
+        let error = set.find_by_name(7999, "/NO-SUCH").unwrap_err();
+        assert!(
+            matches!(error, DbElementError::DbNotRegistered { dbno: 7999 }),
+            "{error}"
+        );
     }
 }

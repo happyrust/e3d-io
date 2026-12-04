@@ -25,6 +25,18 @@ use crate::core_rules::RuleId;
 use crate::refno::RefNo;
 use crate::spatial::UndecodableAttr;
 
+/// The canonical branch geometry segment rules in `RuleId` order.
+pub(crate) const BRANCH_SEGMENT_RULES: &[RuleId] = &[
+    RuleId::SpamapBranchWalk,
+    RuleId::SpamapBranchMemberBox,
+    RuleId::SpamapBranchTubeSpec,
+    RuleId::SpamapBranchTubeBox,
+    RuleId::SpamapBranchTubeCondition,
+    RuleId::SpamapBranchConnect,
+    RuleId::SpamapBranchAttaBreak,
+    RuleId::SpamapBranchHngtVariants,
+];
+
 /// A catalogue reference that does not resolve: which element asked, which
 /// attribute, which value, and where the chain stopped
 /// (requirement 2.5, requirement 6.8).
@@ -338,22 +350,12 @@ impl std::fmt::Debug for SpecInputs<'_> {
     }
 }
 
-/// An oriented rectangular duct section (`MBXDUC`, non-TUBE tube spec).
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DuctSection {
-    pub section2_mm: f64,
-    pub offset_mm: [f64; 2],
-    pub world_rotation: [[f64; 3]; 3],
-}
-
 /// The two ends of a segment as a candidate for `spamap.branch.tube_box`
 /// takes them.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SegmentEnds {
     pub ends_mm: [[f64; 3]; 2],
-    pub duct: Option<DuctSection>,
 }
 
 /// Endpoint pair and validity flags handed to `build/LIMPOK`

@@ -340,44 +340,14 @@ pub fn box_by_mbxbox(frame: &WorldFrame, size_mm: [f64; 3]) -> [f64; 6] {
 /// `BOXELE`'s box type 2 (CYLI and NCYL): core's `boxlib/MBXSNO` with no
 /// offset and DIAM at both ends.
 pub fn cylinder_by_end_circles(frame: &WorldFrame, diam_mm: f64, heig_mm: f64) -> [f64; 6] {
-    snout_by_end_circles(frame, heig_mm, [0.0, 0.0], diam_mm, diam_mm)
+    super::aabb::snout_aabb(frame, heig_mm, [0.0, 0.0], diam_mm, diam_mm)
 }
 
 /// `BOXELE`'s box type 5 (CONE and NCON): a DTOP or DBOT below 0 as 0, then
 /// `MBXSNO` with no offset, DTOP at the top end and DBOT at the bottom.
 pub fn cone_by_end_circles(frame: &WorldFrame, heig_mm: f64, dtop_mm: f64, dbot_mm: f64) -> [f64; 6] {
     let at_least_0 = |diam_mm: f64| if diam_mm < 0.0 { 0.0 } else { diam_mm };
-    snout_by_end_circles(frame, heig_mm, [0.0, 0.0], at_least_0(dtop_mm), at_least_0(dbot_mm))
-}
-
-/// Core's `boxlib/MBXSNO`: the top disc's centre placed by `CONCAT` at
-/// `(xoff, yoff, h) / 2` in the frame, the bottom one's at its negation, each
-/// bounded by `MBXCIR` at `r·√(1 − z_i²)` per world axis, the bottom disc
-/// joined to the top one.
-fn snout_by_end_circles(frame: &WorldFrame, heig_mm: f64, offset_mm: [f64; 2], top_mm: f64, bottom_mm: f64) -> [f64; 6] {
-    let half = [offset_mm[0] * 0.5, offset_mm[1] * 0.5, heig_mm * 0.5];
-    let ends = [(half, top_mm * 0.5), (half.map(|value| -value), bottom_mm * 0.5)];
-    let mut aabb = [0.0; 6];
-    for (end, (centre_own, radius)) in ends.into_iter().enumerate() {
-        for axis in 0..3 {
-            let row = frame.rotation[axis];
-            let centre = row[0] * centre_own[0] + row[1] * centre_own[1] + row[2] * centre_own[2] + frame.origin_mm[axis];
-            let square = 1.0 - row[2] * row[2];
-            let reach = if square >= 0.0 { radius * square.sqrt() } else { 0.0 };
-            let (low, high) = (centre - reach, centre + reach);
-            if end == 0 {
-                (aabb[axis], aabb[axis + 3]) = (low, high);
-            } else {
-                if low < aabb[axis] {
-                    aabb[axis] = low;
-                }
-                if high > aabb[axis + 3] {
-                    aabb[axis + 3] = high;
-                }
-            }
-        }
-    }
-    aabb
+    super::aabb::snout_aabb(frame, heig_mm, [0.0, 0.0], at_least_0(dtop_mm), at_least_0(dbot_mm))
 }
 
 // --- aabb.pyramid ------------------------------------------------------------------
@@ -838,27 +808,13 @@ pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> 
     }
     let previous = &inputs.previous;
     let this = &inputs.this;
-    let segment = [
-        previous.position_mm[0] - this.position_mm[0],
-        previous.position_mm[1] - this.position_mm[1],
-        previous.position_mm[2] - this.position_mm[2],
-    ];
-    let length = (segment[0] * segment[0] + segment[1] * segment[1] + segment[2] * segment[2]).sqrt();
-    if length <= 0.0 || !length.is_finite() {
+    let segment = super::aabb::vec_sub(previous.position_mm, this.position_mm);
+    let length = super::aabb::vec_len(segment);
+    let Some(unit) = super::aabb::normalize(segment, 0.0) else {
         return Some(false);
-    }
-    let unit = [segment[0] / length, segment[1] / length, segment[2] / length];
-    let cross_length = |direction: [f64; 3]| {
-        let cross = [
-            unit[1] * direction[2] - unit[2] * direction[1],
-            unit[2] * direction[0] - unit[0] * direction[2],
-            unit[0] * direction[1] - unit[1] * direction[0],
-        ];
-        (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt()
     };
-    let dot = |direction: [f64; 3]| {
-        unit[0] * direction[0] + unit[1] * direction[1] + unit[2] * direction[2]
-    };
+    let cross_length = |direction: [f64; 3]| super::aabb::vec_len(super::aabb::cross(unit, direction));
+    let dot = |direction: [f64; 3]| super::aabb::dot(unit, direction);
     const ANGLE_TOLERANCE: f64 = 0.001;
     const DISTANCE_TOLERANCE_MM: f64 = 1.0;
     let s1 = cross_length(this.direction);
@@ -1070,58 +1026,26 @@ pub fn tube_box_by_the_two_routines(
     segment: &super::branch::SegmentEnds,
     spec: &super::branch::TubeSpec,
 ) -> Option<[f64; 6]> {
-    let [first, second] = segment.ends_mm;
-    let delta = [second[0] - first[0], second[1] - first[1], second[2] - first[2]];
-    let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
-    if length <= 0.0 || !length.is_finite() {
+    if spec.type_word != 631_901 {
         return None;
     }
-    if spec.type_word == 631_901 {
-        let axis = [delta[0] / length, delta[1] / length, delta[2] / length];
-        let radius = spec.diameter_mm.abs() * 0.5;
-        let mut aabb = [0.0; 6];
-        for i in 0..3 {
-            let sq = 1.0 - axis[i] * axis[i];
-            let reach = if sq >= 0.0 { radius * sq.sqrt() } else { 0.0 };
-            let (low, high) = if first[i] <= second[i] {
-                (first[i], second[i])
-            } else {
-                (second[i], first[i])
-            };
-            aabb[i] = low - reach;
-            aabb[i + 3] = high + reach;
-        }
-        Some(aabb)
-    } else if let Some(duct) = &segment.duct {
-        let mid = [
-            (first[0] + second[0]) * 0.5,
-            (first[1] + second[1]) * 0.5,
-            (first[2] + second[2]) * 0.5,
-        ];
-        let off = [duct.offset_mm[0], 0.0, duct.offset_mm[1]];
-        let rot = duct.world_rotation;
-        let centre = [
-            mid[0] + rot[0][0] * off[0] + rot[0][1] * off[1] + rot[0][2] * off[2],
-            mid[1] + rot[1][0] * off[0] + rot[1][1] * off[1] + rot[1][2] * off[2],
-            mid[2] + rot[2][0] * off[0] + rot[2][1] * off[1] + rot[2][2] * off[2],
-        ];
-        let half = [
-            spec.diameter_mm.abs() * 0.5,
-            length * 0.5,
-            duct.section2_mm.abs() * 0.5,
-        ];
-        let mut aabb = [0.0; 6];
-        for i in 0..3 {
-            let reach = rot[i][0].abs() * half[0]
-                + rot[i][1].abs() * half[1]
-                + rot[i][2].abs() * half[2];
-            aabb[i] = centre[i] - reach;
-            aabb[i + 3] = centre[i] + reach;
-        }
-        Some(aabb)
-    } else {
-        None
+    let [first, second] = segment.ends_mm;
+    let delta = super::aabb::vec_sub(second, first);
+    let axis = super::aabb::normalize(delta, 0.0)?;
+    let radius = spec.diameter_mm.abs() * 0.5;
+    let mut aabb = [0.0; 6];
+    for i in 0..3 {
+        let sq = 1.0 - axis[i] * axis[i];
+        let reach = if sq >= 0.0 { radius * sq.sqrt() } else { 0.0 };
+        let (low, high) = if first[i] <= second[i] {
+            (first[i], second[i])
+        } else {
+            (second[i], first[i])
+        };
+        aabb[i] = low - reach;
+        aabb[i + 3] = high + reach;
     }
+    Some(aabb)
 }
 
 /// `MPBXBR` segment conjunctions (`docs/evidence/2026-11-04-spamap-branch-walk.md`,
@@ -1138,8 +1062,7 @@ pub fn segment_holds_by_the_conjunction(
     let Some(ends) = facts.ends_mm else {
         return Some(Err(super::branch::SegmentFailure::EndMissing));
     };
-    let delta = [ends[1][0] - ends[0][0], ends[1][1] - ends[0][1], ends[1][2] - ends[0][2]];
-    let distance2 = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+    let distance2 = super::aabb::vec_len_sq(super::aabb::vec_sub(ends[1], ends[0]));
     match facts.kind {
         super::branch::EntryKind::Tube => {
             if distance2 < 1.0 {
