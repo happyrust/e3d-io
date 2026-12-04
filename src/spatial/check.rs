@@ -208,28 +208,17 @@ fn encode_tree_for_check(
     branch: &BranchCodec<'_>,
     stored_by_refno: &HashMap<RefNo, Vec<SpamapEntry>>,
 ) -> Result<BranchEncoded, BranchCodecError> {
-    let bare = branch.encode_tree(state, owner, &|_| None)?;
-    let needs_given: std::collections::BTreeSet<RefNo> = bare
-        .elements
-        .iter()
-        .filter(|(_, outcome)| {
-            matches!(outcome, BranchElementOutcome::MissingInput(BranchMissing::MemberBoxNeeded))
-        })
-        .map(|(refno, _)| *refno)
-        .collect();
-    if needs_given.is_empty() {
-        return Ok(bare);
-    }
-    let given = |refno: RefNo| -> Option<WorldAabb> {
-        if !needs_given.contains(&refno) {
-            return None;
-        }
+    let fallback = |refno: RefNo| -> Option<WorldAabb> {
         let entry = stored_by_refno.get(&refno)?.iter().find(|entry| entry.k() == 0)?;
         let words = codec.decode_words(&entry.aabb_words()).ok()?;
         let mm = words.map(|word| word as f64 / 10.0);
         WorldAabb::new([mm[0], mm[1], mm[2]], [mm[3], mm[4], mm[5]]).ok()
     };
-    Ok(branch.encode_tree(state, owner, &given).unwrap_or(bare))
+    branch.encode_tree_with(
+        state,
+        owner,
+        crate::spatial::branch::codec::MemberBoxPolicy::FallbackWhenNeeded(&fallback),
+    )
 }
 
 fn check_inner(

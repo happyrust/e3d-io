@@ -251,6 +251,30 @@ impl CatalogueSource {
         self.mounts.iter().any(|mount| mount.dbno == dbno)
     }
 
+    pub(crate) fn component_hop_attr(noun: &str) -> Option<&'static str> {
+        match noun {
+            "SPCO" | "GPART" | "PRTELE" => Some("CATR"),
+            "TABITE" | "TABITEM" => Some("PRTREF"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn resolve_component_start(&self, start: RefNo) -> Option<DbElement> {
+        let mut cursor = self.get(start)?;
+        for _ in 0..8 {
+            let noun = cursor.element_type().ok()?;
+            let Some(via) = Self::component_hop_attr(noun.as_str()) else {
+                return Some(cursor);
+            };
+            let target = cursor.get_ref(via).ok().flatten()?;
+            if !target.is_valid() {
+                return None;
+            }
+            cursor = self.get(target)?;
+        }
+        None
+    }
+
     /// Look up `target` when its database is mounted and holds the element.
     pub(crate) fn get(&self, target: RefNo) -> Option<DbElement> {
         if !target.is_valid() || !self.mounted(target.dbno()) {

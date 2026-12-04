@@ -156,13 +156,7 @@ fn is_branch_owner(state: &dyn SpatialState, r: RefNo) -> bool {
 }
 
 fn is_non_break_atta(state: &dyn SpatialState, r: RefNo) -> bool {
-    if state.noun(r) != Some(e3d_attlib::db1_hash("ATTA")) {
-        return false;
-    }
-    matches!(
-        crate::spatial::rules::atta_breaks_by_its_spkbrk(r, state),
-        Ok(Some(false))
-    )
+    crate::spatial::branch::codec::is_non_break_atta(state, r)
 }
 
 /// Headward neighbour along `state.members(owner)`: `MPBXBR` walks tail-to-head
@@ -447,37 +441,7 @@ fn collect_branch_recompute(
 }
 fn collect_recompute_set(end: &impl RecomputeView) -> BTreeMap<RefNo, Vec<RecomputeCause>> {
     let mut set = BTreeMap::new();
-    // Reordered children need not have a draft themselves.
-    let mut reordered = BTreeSet::new();
-    for (&r, draft) in end.drafts() {
-        if let (Some(draft), Some(old)) = (draft, end.old_record(r)) {
-            let members: HashSet<_> = draft.members().iter().copied().collect();
-            let shared: HashSet<_> = old
-                .members()
-                .iter()
-                .copied()
-                .filter(|m| members.contains(m))
-                .collect();
-            let before: Vec<_> = old
-                .members()
-                .iter()
-                .filter(|m| shared.contains(m))
-                .copied()
-                .collect();
-            let after: Vec<_> = draft
-                .members()
-                .iter()
-                .filter(|m| shared.contains(m))
-                .copied()
-                .collect();
-            for (a, b) in before.iter().zip(&after) {
-                if a != b {
-                    reordered.insert(*a);
-                    reordered.insert(*b);
-                }
-            }
-        }
-    }
+    let reordered = detect_reordered(end);
     let touched: BTreeSet<_> = end
         .drafts()
         .keys()
@@ -668,44 +632,30 @@ pub(crate) fn plan(
     let mut tree_level_missing: BTreeMap<RefNo, MissingReason> = BTreeMap::new();
     if !trees_to_encode.is_empty() {
         if let Some(catalogue) = stage.catalogue.as_deref() {
-            let branch_codec = BranchCodec::new(RuleSet::confirmed(), catalogue, &composer);
-            let dummy_box =
-                WorldAabb::from_mm([0.0, 0.0, 0.0, 0.0, 0.0, 0.0]).expect("zero point box");
+            let branch_codec = BranchCodec::new(RuleSet::confirmed(), catalogue, &composer)
+                .with_shared_templates(&**end.previous.templates());
             for (&owner, tree_targets) in &trees_to_encode {
+                let needs_k0 = |member: RefNo| -> bool {
+                    !is_branch_owner(end, member)
+                        && tree_targets
+                            .get(&member)
+                            .is_some_and(|k| k.contains(&EntryKind::Member))
+                };
                 let given_fn = |member: RefNo| -> Option<WorldAabb> {
-                    if is_branch_owner(end, member) {
-                        return None;
-                    }
-                    let member_k0_in_set = tree_targets
-                        .get(&member)
-                        .is_some_and(|k| k.contains(&EntryKind::Member));
-                    if !member_k0_in_set {
-                        // `member`'s k = 0 is not in `Recompute_Set` (its existing
-                        // disk k = 0 entry will be retained verbatim). Supply its
-                        // existing disk box or a placeholder so `encode_tree` can
-                        // still produce its k = 1 `Tube_Entry` without falsely
-                        // failing with `MemberBoxNeeded`.
-                        if let Some(old_entries) = old_by_refno.get(&member) {
-                            if let Some(k0) = old_entries.iter().find(|e| e.k() == 0) {
-                                if let Ok(words) = codec.decode_words(&k0.aabb_words()) {
-                                    let mm = words.map(|w| w as f64 / 10.0);
-                                    if let Ok(aabb) =
-                                        WorldAabb::new([mm[0], mm[1], mm[2]], [mm[3], mm[4], mm[5]])
-                                    {
-                                        return Some(aabb);
-                                    }
-                                }
-                            }
-                        }
-                        return Some(dummy_box);
-                    }
                     if end.given_invalidated(member) {
                         return None;
                     }
                     let given_key = remint_rev.get(&member).copied().unwrap_or(member);
                     stage.given.get(&given_key).copied()
                 };
-                match branch_codec.encode_tree(end, owner, &given_fn) {
+                match branch_codec.encode_tree_with(
+                    end,
+                    owner,
+                    crate::spatial::branch::codec::MemberBoxPolicy::ForTargets {
+                        needs_k0: &needs_k0,
+                        given: &given_fn,
+                    },
+                ) {
                     Ok(encoded) => {
                         encoded_trees.insert(owner, encoded);
                     }
