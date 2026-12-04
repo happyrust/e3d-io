@@ -105,15 +105,14 @@ pub struct BranchGeometry<'r> {
     /// attribute lookup that goes through a selector is an error rather than an
     /// answer, so a caller that has one passes it with
     /// [`BranchGeometry::with_templates`].
-    templates: Option<&'r std::cell::RefCell<TemplateProvider>>,
-    shared_templates: Option<&'r dyn super::design_host::TemplateAccess>,
+    templates: Option<&'r dyn super::design_host::TemplateAccess>,
 }
 
 impl std::fmt::Debug for BranchGeometry<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BranchGeometry")
             .field("catalogue", &self.catalogue.mounts().len())
-            .field("templates", &(self.templates.is_some() || self.shared_templates.is_some()))
+            .field("templates", &self.templates.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -129,7 +128,6 @@ impl<'r> BranchGeometry<'r> {
             catalogue,
             composer,
             templates: None,
-            shared_templates: None,
         }
     }
 
@@ -147,7 +145,7 @@ impl<'r> BranchGeometry<'r> {
         mut self,
         templates: &'r dyn super::design_host::TemplateAccess,
     ) -> Self {
-        self.shared_templates = Some(templates);
+        self.templates = Some(templates);
         self
     }
 
@@ -952,8 +950,8 @@ impl<'r> BranchGeometry<'r> {
     ) -> DesignHostParamEnv<'s> {
         DesignHostParamEnv::with_design_host(
             Some(Box::new(
-                StateDesignHost::new(state, member, self.templates, None)
-                    .with_shared_templates(self.shared_templates)
+                StateDesignHost::new(state, member, None, None)
+                    .with_shared_templates(self.templates)
                     .with_catalogue(self.catalogue),
             )),
             Some(component.clone()),
@@ -1428,7 +1426,6 @@ impl<'r> BranchGeometry<'r> {
             design_element,
             catalogue: Some(self.catalogue),
             templates: self.templates,
-            shared_templates: self.shared_templates,
         };
         Ok(spec_fn(&inputs))
     }

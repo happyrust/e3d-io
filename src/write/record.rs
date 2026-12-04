@@ -871,6 +871,28 @@ impl RecordDraft {
         }
     }
 
+    /// Write the 11-word record header into `dst` (at least 11 words).
+    pub(crate) fn write_header_words(
+        &self,
+        dst: &mut [u32],
+        explicit_addr: (u32, u32),
+        member_addr: (u32, u32),
+        explicit_words: usize,
+    ) {
+        let member_words = self.members.len() * 2;
+        dst[0] = self.implicit.len() as u32;
+        dst[1] = self.refno.word0;
+        dst[2] = self.refno.word1;
+        dst[3] = self.noun_hash;
+        dst[4] = self.owner.word0;
+        dst[5] = self.owner.word1;
+        dst[6] = explicit_addr.0;
+        dst[7] = explicit_addr.1;
+        dst[8] = member_addr.0;
+        dst[9] = member_addr.1;
+        dst[10] = wide_format_word(member_words, explicit_words);
+    }
+
     /// Lay the record out at `word_offset` on `page`, in extent `ext`.
     ///
     /// The header's two block addresses are set to point at the member block
@@ -880,33 +902,21 @@ impl RecordDraft {
     /// `(0, 0)`; the session placer is what lays a record with hunks down.
     pub fn encode(&self, page: u32, word_offset: u32, ext: u16) -> PlacedRecord {
         let mut words = self.implicit.clone();
-        let member_words = self.members.len() * 2;
         let explicit_words = self.explicit_stream.len() / 4;
 
         let members_at = word_offset + self.implicit.len() as u32;
         let explicit_at = members_at + self.member_block_words() as u32;
-
-        words[0] = self.implicit.len() as u32;
-        words[1] = self.refno.word0;
-        words[2] = self.refno.word1;
-        words[3] = self.noun_hash;
-        words[4] = self.owner.word0;
-        words[5] = self.owner.word1;
-        if self.explicit_stream.is_empty() {
-            words[6] = 0;
-            words[7] = 0;
+        let explicit_addr = if self.explicit_stream.is_empty() {
+            (0, 0)
         } else {
-            words[6] = page;
-            words[7] = pack_offset(explicit_at, ext);
-        }
-        if self.members.is_empty() {
-            words[8] = 0;
-            words[9] = 0;
+            (page, pack_offset(explicit_at, ext))
+        };
+        let member_addr = if self.members.is_empty() {
+            (0, 0)
         } else {
-            words[8] = page;
-            words[9] = pack_offset(members_at, ext);
-        }
-        words[10] = wide_format_word(member_words, explicit_words);
+            (page, pack_offset(members_at, ext))
+        };
+        self.write_header_words(&mut words, explicit_addr, member_addr, explicit_words);
 
         let mut bytes = Vec::with_capacity(self.encoded_len_words() * 4);
         for word in &words {

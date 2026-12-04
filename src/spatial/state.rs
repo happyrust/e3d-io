@@ -73,6 +73,10 @@ impl ReadState {
         self.engine.borrow().session().sesno
     }
 
+    pub fn templates(&self) -> &RefCell<TemplateProvider> {
+        &self.templates
+    }
+
     /// The page the element's record starts on, or `None` when there is no
     /// such element or its record cannot be read.
     pub fn record_page(&self, refno: RefNo) -> Option<u32> {

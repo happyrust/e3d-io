@@ -671,15 +671,6 @@ impl RuleSet {
         &CONFIRMED_SET
     }
 
-    /// Legacy compatibility: fills only `Pending` slots on `CONFIRMED`.
-    #[doc(hidden)]
-    #[deprecated(
-        note = "all 41 rules are confirmed; use RuleSet::confirmed() or RuleSet::override_with(&pick) for ablation"
-    )]
-    pub fn candidates(pick: &CandidatePick) -> RuleSet {
-        Self::fill_slots(CONFIRMED, pick, false)
-    }
-
     /// The confirmed rules with every picked slot explicitly overridden by its
     /// candidate — for ablation tests and Codec_Check, never for writing.
     #[doc(hidden)]

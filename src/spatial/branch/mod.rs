@@ -337,8 +337,7 @@ pub struct SpecInputs<'s> {
     pub state: &'s dyn super::SpatialState,
     pub design_element: RefNo,
     pub catalogue: Option<&'s catalogue::CatalogueSource>,
-    pub templates: Option<&'s std::cell::RefCell<crate::record::template::TemplateProvider>>,
-    pub(crate) shared_templates: Option<&'s dyn design_host::TemplateAccess>,
+    pub(crate) templates: Option<&'s dyn design_host::TemplateAccess>,
 }
 
 impl std::fmt::Debug for SpecInputs<'_> {

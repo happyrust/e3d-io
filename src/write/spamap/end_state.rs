@@ -16,9 +16,30 @@ type Values = RefCell<HashMap<(RefNo, u32), Result<Option<DescriptorValue>, Unde
 type ParsedCache = RefCell<HashMap<RefNo, Result<Rc<ParsedElement>, ()>>>;
 type ExtractionCache = RefCell<HashMap<RefNo, Result<Rc<ElementExtraction>, ()>>>;
 
+pub(crate) enum EngineHandle<'a> {
+    Owned(Box<ReadOnlyEngine>),
+    Borrowed(&'a mut ReadOnlyEngine),
+}
+
+impl EngineHandle<'_> {
+    fn as_ref(&self) -> &ReadOnlyEngine {
+        match self {
+            Self::Owned(engine) => engine,
+            Self::Borrowed(engine) => engine,
+        }
+    }
+
+    fn as_mut(&mut self) -> &mut ReadOnlyEngine {
+        match self {
+            Self::Owned(engine) => engine,
+            Self::Borrowed(engine) => engine,
+        }
+    }
+}
+
 /// Lazy exact-session view; merge views share the caller's schema.
 pub(crate) struct Snapshot<'a> {
-    engine: RefCell<ReadOnlyEngine>,
+    engine: RefCell<EngineHandle<'a>>,
     templates: Templates<'a>,
     records: RefCell<Records>,
     values: Values,
@@ -31,18 +52,40 @@ impl<'a> Snapshot<'a> {
         sesno: u32,
         templates: Templates<'a>,
     ) -> Result<Self, WriteError> {
-        Ok(Self {
-            engine: RefCell::new(ReadOnlyEngine::open_at(path, sesno)?),
+        Ok(Self::from_handle(
+            EngineHandle::Owned(Box::new(ReadOnlyEngine::open_at(path, sesno)?)),
+            templates,
+        ))
+    }
+
+    pub(crate) fn from_engine(
+        engine: &'a mut ReadOnlyEngine,
+        templates: Templates<'a>,
+    ) -> Self {
+        Self::from_handle(EngineHandle::Borrowed(engine), templates)
+    }
+
+    fn from_handle(engine: EngineHandle<'a>, templates: Templates<'a>) -> Self {
+        Self {
+            engine: RefCell::new(engine),
             templates,
             records: RefCell::new(HashMap::new()),
             values: RefCell::default(),
             parsed_cache: RefCell::default(),
             extractions: RefCell::default(),
+        }
+    }
+
+    pub(crate) fn text_format(&self) -> crate::record::text::TextFormat {
+        self.engine.borrow().as_ref().text_format()
+    }
+
+    pub(crate) fn view_mut(&self) -> std::cell::RefMut<'_, crate::session::DbView> {
+        std::cell::RefMut::map(self.engine.borrow_mut(), |handle| {
+            handle.as_mut().view_mut()
         })
     }
-    pub(crate) fn text_format(&self) -> crate::record::text::TextFormat {
-        self.engine.borrow().text_format()
-    }
+
     pub(crate) fn templates(&self) -> &Templates<'a> {
         &self.templates
     }
@@ -56,6 +99,7 @@ impl<'a> Snapshot<'a> {
         let record = self
             .engine
             .borrow_mut()
+            .as_mut()
             .find_element(r)
             .map_err(|e| e.to_string())
             .and_then(|v| {
@@ -104,7 +148,7 @@ impl<'a> Snapshot<'a> {
     }
     fn parsed(&self, draft: &RecordDraft) -> Result<ParsedElement, ()> {
         let error = || ();
-        let text = self.engine.borrow().text_format();
+        let text = self.engine.borrow().as_ref().text_format();
         let mut parsed =
             ParsedElement::parse_as(&draft.encode(0, 0, 0).bytes, text).map_err(|_| error())?;
         // Pending hunks have no disk address; decode before following retained entries.
@@ -123,6 +167,7 @@ impl<'a> Snapshot<'a> {
         }
         self.engine
             .borrow_mut()
+            .as_mut()
             .resolve_hunks(&mut parsed)
             .map_err(|_| error())?;
         Ok(parsed)

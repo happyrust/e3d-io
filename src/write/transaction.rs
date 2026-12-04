@@ -1220,6 +1220,10 @@ impl<'a> Transaction<'a> {
             base_sesno: prepared.base_sesno,
             catalogue: prepared.catalogue.clone(),
         };
+        let (latest_engine, base_engine) = match snapshot.as_mut() {
+            Some(latest_engine) => (Some(latest_engine), Some(&mut prepared.base_engine)),
+            None => (Some(&mut prepared.base_engine), None),
+        };
         Ok(super::stage_session_locked(super::StageContext {
             request,
             elements: &rebased,
@@ -1227,6 +1231,8 @@ impl<'a> Transaction<'a> {
             base_sesno: (latest != prepared.base_sesno).then_some(prepared.base_sesno),
             templates: Some(prepared.templates),
             spatial: Some(&spatial_stage),
+            latest_engine,
+            base_engine,
             file,
             expected: Some(pinned.page.page),
             page1,

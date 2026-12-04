@@ -348,10 +348,11 @@ pub fn stage_merge_session_with(
     file.lock_for_write()?;
     let (_, _, _, latest) = super::read_base(&mut file)?;
     let mut options = options;
-    let rebased = prepare_merge(
-        path.as_ref(),
-        base_sesno,
-        latest.sesno,
+    let mut base = ReadOnlyEngine::open_at(path.as_ref(), base_sesno)?;
+    let mut latest_engine = ReadOnlyEngine::open_at(path.as_ref(), latest.sesno)?;
+    let rebased = prepare_merge_with(
+        &mut base,
+        &mut latest_engine,
         elements,
         name_edits,
         &mut options,
@@ -363,24 +364,12 @@ pub fn stage_merge_session_with(
         base_sesno: Some(base_sesno),
         templates: options.templates,
         spatial: None,
+        latest_engine: Some(&mut latest_engine),
+        base_engine: Some(&mut base),
         file,
         expected: Some(latest.page.page),
         page1: None,
     })
-}
-
-/// Scan and rebase against the same session fixed by the caller's write lock.
-pub(crate) fn prepare_merge(
-    path: &std::path::Path,
-    base_sesno: u32,
-    latest_sesno: u32,
-    elements: &[ElementWrite],
-    name_edits: &[NamedEdit],
-    options: &mut MergeOptions<'_>,
-) -> Result<Vec<ElementWrite>, WriteError> {
-    let mut base = ReadOnlyEngine::open_at(path, base_sesno)?;
-    let mut latest = ReadOnlyEngine::open_at(path, latest_sesno)?;
-    prepare_merge_with(&mut base, &mut latest, elements, name_edits, options)
 }
 
 /// Scan conflicts and rebase updates against already-opened `base` and `latest`

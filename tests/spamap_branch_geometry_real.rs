@@ -495,8 +495,8 @@ fn the_k1_entries_e3d_wrote_are_counted_and_the_reader_refuses_to_guess() {
     let composer = ChainComposer::new(confirmed);
     let reader = BranchGeometry::new(confirmed, &source, &composer);
     let pick = e3d_io::core_rules::CandidatePick::default();
-    let candidates = RuleSet::candidates(&pick);
-    let candidate_reader = BranchGeometry::new(&candidates, &source, &composer);
+    let overridden = RuleSet::override_with(&pick);
+    let candidate_reader = BranchGeometry::new(&overridden, &source, &composer);
 
     if confirmed.state(e3d_io::core_rules::RuleId::SpamapBranchTubeCondition)
         == e3d_io::core_rules::SlotState::Pending

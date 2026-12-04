@@ -250,6 +250,10 @@ impl ReadOnlyEngine {
         self.view.text_format()
     }
 
+    pub(crate) fn view_mut(&mut self) -> &mut crate::session::DbView {
+        &mut self.view
+    }
+
     /// Header diagnostics for the session this engine was opened at.
     ///
     /// [`Self::open`] reports the newest session. [`Self::open_at`] reports the

@@ -58,7 +58,7 @@ fn every_corpus_table_is_checked_in_three_items_counted_apart() {
     if common::missing(&[DESVIR, ATTLIB]) || common::missing(CORPUS) {
         return;
     }
-    let candidates = RuleSet::candidates(&candidates::pick());
+    let candidates = RuleSet::override_with(&candidates::pick());
     let sessions = std::iter::once((SPAMAP_BASELINE, SessionSelector::Exact(SPAMAP_BASELINE_SESSION)))
         .chain(CORPUS.iter().map(|path| (*path, SessionSelector::Latest)));
     for (path, at) in sessions {
@@ -118,7 +118,7 @@ fn a_mismatch_planted_in_one_item_moves_that_items_count_alone() {
     }
     let session = Session::open(SPAMAP_BASELINE, SessionSelector::Exact(SPAMAP_BASELINE_SESSION))
         .expect("the baseline lists a SPAMAP table");
-    let rules = RuleSet::candidates(&candidates::pick());
+    let rules = RuleSet::override_with(&candidates::pick());
     let before = session.check(&rules, &session.table);
 
     // Where each item agrees now, checked one entry or one element at a

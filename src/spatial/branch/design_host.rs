@@ -135,8 +135,7 @@ impl TemplateAccess for RefCell<&mut TemplateProvider> {
 pub struct StateDesignHost<'s> {
     state: &'s dyn SpatialState,
     refno: RefNo,
-    templates: Option<&'s RefCell<TemplateProvider>>,
-    shared_templates: Option<&'s dyn TemplateAccess>,
+    templates: Option<&'s dyn TemplateAccess>,
     uda: Option<&'s UdaCatalog>,
     catalogue: Option<&'s super::catalogue::CatalogueSource>,
 }
@@ -155,8 +154,7 @@ impl<'s> StateDesignHost<'s> {
         Self {
             state,
             refno,
-            templates,
-            shared_templates: None,
+            templates: templates.map(|provider| provider as &dyn TemplateAccess),
             uda,
             catalogue: None,
         }
@@ -166,7 +164,7 @@ impl<'s> StateDesignHost<'s> {
         mut self,
         templates: Option<&'s dyn TemplateAccess>,
     ) -> Self {
-        self.shared_templates = templates;
+        self.templates = templates;
         self
     }
 
@@ -186,10 +184,7 @@ impl<'s> StateDesignHost<'s> {
                 refno: self.refno,
                 detail: "no such element in this state".into(),
             })?;
-        let template_access = self
-            .shared_templates
-            .or_else(|| self.templates.map(|provider| provider as &dyn TemplateAccess));
-        if let Some(templates) = template_access {
+        if let Some(templates) = self.templates {
             let hashes = templates
                 .attr_hashes(noun)
                 .map_err(|error| DbElementError::Parse {
@@ -329,7 +324,6 @@ impl<'d, 's: 'd> DesignHost<'d> for StateDesignHost<'s> {
                 state: self.state,
                 refno,
                 templates: self.templates,
-                shared_templates: self.shared_templates,
                 uda: self.uda,
                 catalogue: self.catalogue,
             }));

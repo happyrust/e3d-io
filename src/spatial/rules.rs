@@ -876,10 +876,10 @@ pub fn tube_spec_from_the_catalogue(
             let host = StateDesignHost::new(
                 inputs.state,
                 inputs.design_element,
-                inputs.templates,
+                None,
                 None,
             )
-            .with_shared_templates(inputs.shared_templates)
+            .with_shared_templates(inputs.templates)
             .with_catalogue(catalogue);
             let env = DesignHostParamEnv::with_design_host(Some(Box::new(host)), Some(scom.clone()));
             if insulated { env } else { env.without_insulation() }

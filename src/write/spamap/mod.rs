@@ -31,6 +31,8 @@ impl SpatialStage {
         latest: u32,
         elements: &[super::ElementWrite],
         templates: &mut crate::record::template::TemplateProvider,
+        latest_engine: Option<&mut crate::ReadOnlyEngine>,
+        base_engine: Option<&mut crate::ReadOnlyEngine>,
     ) -> Result<(SpamapPlan, Vec<super::ElementWrite>), super::WriteError> {
         let mut elements = elements.to_vec();
         if self.policy == SpatialPolicy::Off {
@@ -43,9 +45,19 @@ impl SpatialStage {
             ));
         }
         let shared = std::rc::Rc::new(std::cell::RefCell::new(templates));
-        let previous = Snapshot::open(path, latest, shared.clone())?;
+        let previous = match latest_engine {
+            Some(engine) if engine.session().sesno == latest => {
+                Snapshot::from_engine(engine, shared.clone())
+            }
+            _ => Snapshot::open(path, latest, shared.clone())?,
+        };
         let base = if self.base_sesno != latest {
-            Some(Snapshot::open(path, self.base_sesno, shared.clone())?)
+            Some(match base_engine {
+                Some(engine) if engine.session().sesno == self.base_sesno => {
+                    Snapshot::from_engine(engine, shared.clone())
+                }
+                _ => Snapshot::open(path, self.base_sesno, shared.clone())?,
+            })
         } else {
             None
         };
@@ -55,7 +67,7 @@ impl SpatialStage {
         let old = if recompute_set.is_empty() && branch_recompute.is_empty() {
             None
         } else {
-            let mut view = crate::session::DbView::open_at(path, latest)?;
+            let mut view = previous.view_mut();
             match crate::index::read_spamap(&mut view)
                 .map_err(crate::spatial::SpatialError::MalformedTable)?
             {

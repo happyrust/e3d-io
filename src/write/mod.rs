@@ -571,12 +571,20 @@ fn plan_side_tables(
     latest: u32,
     elements: &[ElementWrite],
     templates: &mut TemplateProvider,
+    latest_engine: Option<&mut crate::ReadOnlyEngine>,
 ) -> Result<SideTableWork, WriteError> {
     // The session this write becomes, for the claim sessions filed below.
     let new_sesno = latest + 1;
     // One read-only view of the newest session, for the records an update or
     // delete replaces and for the owner-climb the claim plan needs.
-    let mut engine = crate::ReadOnlyEngine::open_at(path, latest)?;
+    let mut owned_engine;
+    let engine = match latest_engine {
+        Some(engine) if engine.session().sesno == latest => engine,
+        _ => {
+            owned_engine = crate::ReadOnlyEngine::open_at(path, latest)?;
+            &mut owned_engine
+        }
+    };
     let mut old: HashMap<RefNo, RecordDraft> = HashMap::new();
     for element in elements {
         let refno = match element {
@@ -826,22 +834,15 @@ impl DataPagePacker<'_> {
 
         // Header (slots 6..9 back-patched once the blocks land) then the implicit
         // region past the header verbatim.
-        let member_words = draft.members().len() * 2;
         let explicit_words = explicit_payload.len();
-        let format = record::wide_format_word(member_words, explicit_words);
+        let mut header_words_buf = [0u32; 11];
+        draft.write_header_words(&mut header_words_buf, (0, 0), (0, 0), explicit_words);
         for (index, word) in implicit.iter().enumerate() {
             put_word(&mut cursor.working.1, header_off + index, *word);
         }
-        put_word(&mut cursor.working.1, header_off, header_words as u32);
-        put_word(&mut cursor.working.1, header_off + 1, draft.refno.word0);
-        put_word(&mut cursor.working.1, header_off + 2, draft.refno.word1);
-        put_word(&mut cursor.working.1, header_off + 3, draft.noun_hash);
-        put_word(&mut cursor.working.1, header_off + 4, draft.owner.word0);
-        put_word(&mut cursor.working.1, header_off + 5, draft.owner.word1);
-        for slot in 6..10 {
-            put_word(&mut cursor.working.1, header_off + slot, 0);
+        for (slot, word) in header_words_buf.iter().enumerate() {
+            put_word(&mut cursor.working.1, header_off + slot, *word);
         }
-        put_word(&mut cursor.working.1, header_off + 10, format);
         cursor.working.2 += header_words;
 
         edits.push(LeafEdit {
@@ -991,6 +992,8 @@ pub(crate) fn stage_session_with_base(
         base_sesno,
         templates,
         spatial,
+        latest_engine: None,
+        base_engine: None,
         file,
         expected: None,
         page1: None,
@@ -1004,6 +1007,8 @@ pub(crate) struct StageContext<'a> {
     pub base_sesno: Option<u32>,
     pub templates: Option<&'a mut TemplateProvider>,
     pub spatial: Option<&'a crate::write::spamap::SpatialStage>,
+    pub latest_engine: Option<&'a mut crate::ReadOnlyEngine>,
+    pub base_engine: Option<&'a mut crate::ReadOnlyEngine>,
     pub file: PageFile,
     pub expected: Option<u32>,
     pub page1: Option<Vec<u8>>,
@@ -1055,6 +1060,8 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
         base_sesno,
         mut templates,
         spatial,
+        mut latest_engine,
+        base_engine,
         mut file,
         expected,
         page1,
@@ -1065,7 +1072,14 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
         if previous.page.page != expected { return Err(WriteError::Moved { path, expected, found: previous.page.page }); }
     }
     let prepared = match (spatial, templates.as_deref_mut()) {
-        (Some(stage), Some(provider)) => Some(stage.prepare(&path, previous.sesno, elements, provider)?),
+        (Some(stage), Some(provider)) => Some(stage.prepare(
+            &path,
+            previous.sesno,
+            elements,
+            provider,
+            latest_engine.as_deref_mut(),
+            base_engine,
+        )?),
         _ => None,
     };
     let elements = prepared.as_ref().map_or(elements, |(_, writes)| writes.as_slice());
@@ -1073,7 +1087,13 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
     // Compute it only after the sentinel lock and base session are fixed, so
     // no concurrent writer can invalidate the plan before the first append.
     let side = match templates {
-        Some(templates) => Some(plan_side_tables(&path, previous.sesno, elements, templates)?),
+        Some(templates) => Some(plan_side_tables(
+            &path,
+            previous.sesno,
+            elements,
+            templates,
+            latest_engine,
+        )?),
         None => None,
     };
     let elements: &[ElementWrite] = side

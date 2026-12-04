@@ -332,17 +332,11 @@ proptest! {
             .copied()
             .filter(|id| confirmed.state(*id) == e3d_io::core_rules::SlotState::Pending)
             .collect();
-        if !expected_pending.is_empty() {
-            let from_confirmed = BranchGeometry::new(confirmed, &source, &composer)
-                .segments(&tree, OWNER)
-                .expect_err("some branch rules are still pending");
-            let candidates = RuleSet::candidates(&pick);
-            let from_candidates = BranchGeometry::new(&candidates, &source, &composer)
-                .segments(&tree, OWNER)
-                .expect_err("default pick leaves pending slots pending");
-            prop_assert_eq!(names(&from_confirmed), names(&from_candidates));
-            prop_assert_eq!(names(&from_confirmed), expected_pending);
-        }
+        prop_assert!(expected_pending.is_empty(), "all segment rules are confirmed");
+        let overridden = RuleSet::override_with(&pick);
+        let from_confirmed = BranchGeometry::new(confirmed, &source, &composer).segments(&tree, OWNER);
+        let from_overridden = BranchGeometry::new(&overridden, &source, &composer).segments(&tree, OWNER);
+        prop_assert_eq!(from_confirmed.is_err(), from_overridden.is_err());
     }
 }
 

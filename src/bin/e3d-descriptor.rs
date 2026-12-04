@@ -2170,15 +2170,7 @@ fn spamap_check_command(mut args: impl Iterator<Item = String>) -> Result<(), St
         (None, Some(desvir), Some(attlib)) => (PathBuf::from(desvir), PathBuf::from(attlib)),
         _ => return Err("spamap-check needs --schema PACK_DIR, or --desvir and --attlib".into()),
     };
-    let candidates = e3d_io::spatial::candidates::pick();
-    let (rules_name, rules) = match options.get("rules").map(String::as_str).unwrap_or("confirmed") {
-        "confirmed" => ("confirmed", *e3d_io::core_rules::RuleSet::confirmed()),
-        "candidates" => (
-            "candidates",
-            e3d_io::core_rules::RuleSet::override_with(&candidates),
-        ),
-        other => return Err(format!("--rules takes confirmed or candidates, got {other}")),
-    };
+    let (rules_name, rules) = parse_rules_flag(&options)?;
     let only = options.get("refno").map(|refno| parse_refno(refno)).transpose()?;
     let exclusions = match options.get("exclude") {
         Some(file) => read_exclusions(Path::new(file))?,
@@ -2464,15 +2456,7 @@ fn world_frame_command(options: &HashMap<String, String>) -> Result<Value, Strin
     let (Some(desvir), Some(attlib)) = (options.get("desvir"), options.get("attlib")) else {
         return Err("world-frame needs --schema PACK_DIR, or --desvir and --attlib".into());
     };
-    let candidates = e3d_io::spatial::candidates::pick();
-    let (rules_name, rules) = match options.get("rules").map(String::as_str).unwrap_or("confirmed") {
-        "confirmed" => ("confirmed", *e3d_io::core_rules::RuleSet::confirmed()),
-        "candidates" => (
-            "candidates",
-            e3d_io::core_rules::RuleSet::override_with(&candidates),
-        ),
-        other => return Err(format!("--rules takes confirmed or candidates, got {other}")),
-    };
+    let (rules_name, rules) = parse_rules_flag(options)?;
     let attlib = AttlibData::parse_file(attlib).map_err(|e| format!("attlib: {e}"))?;
     let templates = TemplateProvider::open(desvir, Some(DESIGN_TEMPLATE_TYPE)).map_err(|e| format!("templates: {e}"))?;
     let state = e3d_io::spatial::state::ReadState::open(db, at, attlib, templates)
@@ -2625,23 +2609,7 @@ fn branch_geometry_command(mut args: impl Iterator<Item = String>) -> Result<(),
             .map_err(|error| format!("mount catalogue: {error}"))?;
     }
 
-    let candidates = e3d_io::spatial::candidates::pick();
-    let (rules_name, rules) = match options
-        .get("rules")
-        .map(String::as_str)
-        .unwrap_or("confirmed")
-    {
-        "confirmed" => ("confirmed", *e3d_io::core_rules::RuleSet::confirmed()),
-        "candidates" => (
-            "candidates",
-            e3d_io::core_rules::RuleSet::override_with(&candidates),
-        ),
-        other => {
-            return Err(format!(
-                "--rules takes confirmed or candidates, got {other}"
-            ))
-        }
-    };
+    let (rules_name, rules) = parse_rules_flag(&options)?;
     let attlib = AttlibData::parse_file(&attlib_path).map_err(|e| format!("attlib: {e}"))?;
     let templates = TemplateProvider::open(&desvir, Some(DESIGN_TEMPLATE_TYPE))
         .map_err(|e| format!("templates: {e}"))?;
@@ -2649,14 +2617,8 @@ fn branch_geometry_command(mut args: impl Iterator<Item = String>) -> Result<(),
     let state = e3d_io::spatial::state::ReadState::open(&db, at, attlib, templates)
         .map_err(|e| format!("open database {db}: {e}"))?;
     let sesno = state.sesno();
-    // A second provider for the reader's design-side lookups: `ReadState` owns
-    // its own, and `with_templates` borrows rather than shares.
-    let reader_templates = std::cell::RefCell::new(
-        TemplateProvider::open(&desvir, Some(DESIGN_TEMPLATE_TYPE))
-            .map_err(|e| format!("templates: {e}"))?,
-    );
     let composer = e3d_io::spatial::aabb::ChainComposer::new(&rules);
-    let reader = BranchGeometry::new(&rules, &source, &composer).with_templates(&reader_templates);
+    let reader = BranchGeometry::new(&rules, &source, &composer).with_templates(state.templates());
     let mounts = source
         .mounts()
         .iter()
@@ -2828,13 +2790,9 @@ fn branch_members_command(mut args: impl Iterator<Item = String>) -> Result<(), 
         .map_err(|e| format!("templates: {e}"))?;
     let state = e3d_io::spatial::state::ReadState::open(&db, SessionSelector::Exact(sesno), attlib, templates)
         .map_err(|e| format!("open database {db}: {e}"))?;
-    let reader_templates = std::cell::RefCell::new(
-        TemplateProvider::open(&desvir, Some(DESIGN_TEMPLATE_TYPE))
-            .map_err(|e| format!("templates: {e}"))?,
-    );
     let rules = e3d_io::core_rules::RuleSet::confirmed();
     let composer = ChainComposer::new(rules);
-    let reader = BranchGeometry::new(rules, &source, &composer).with_templates(&reader_templates);
+    let reader = BranchGeometry::new(rules, &source, &composer).with_templates(state.templates());
 
     #[derive(Default)]
     struct Bucket {
@@ -3759,6 +3717,25 @@ fn layout_name(layout: StorageLayout) -> &'static str {
     match layout {
         StorageLayout::Compact => "compact",
         StorageLayout::Wide => "wide",
+    }
+}
+
+fn parse_rules_flag(
+    options: &HashMap<String, String>,
+) -> Result<(&'static str, e3d_io::core_rules::RuleSet), String> {
+    match options
+        .get("rules")
+        .map(String::as_str)
+        .unwrap_or("confirmed")
+    {
+        "confirmed" => Ok(("confirmed", *e3d_io::core_rules::RuleSet::confirmed())),
+        "candidates" => Ok((
+            "candidates",
+            e3d_io::core_rules::RuleSet::override_with(&e3d_io::spatial::candidates::pick()),
+        )),
+        other => Err(format!(
+            "--rules takes confirmed or candidates, got {other}"
+        )),
     }
 }
 
