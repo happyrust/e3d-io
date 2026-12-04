@@ -218,18 +218,18 @@ A1 的结果（2026-12-03，分支 `wp/a1-content-diff`，等用户评审）：
 
 ### A2 对拍矩阵运行器与冒烟场景
 
-- [ ] 依赖：A1。
-- [ ] 文件：`tools/e3d/parity_matrix.ps1`（新）、`tools/e3d/parity_matrix_selfcheck.ps1`（新）、`tools/e3d/parity_cases/smoke/`（新）、`tools/e3d/regression.ps1`。
-- [ ] 改动：把 `parity_gate.ps1` 的一个场景推广成按目录跑。一个场景一个目录，里面三个文件：
+- [x] 依赖：A1。
+- [x] 文件：`tools/e3d/parity_matrix.ps1`（新）、`tools/e3d/parity_matrix_selfcheck.ps1`（新）、`tools/e3d/parity_cases/smoke/`（新）、`tools/e3d/regression.ps1`。
+- [x] 改动：把 `parity_gate.ps1` 的一个场景推广成按目录跑。一个场景一个目录，里面三个文件：
   - `e3d.pml`：E3D 在 `SAVEWORK` 之前执行的 PML，指令行写法沿用 `spamap_probe.ps1` 的 `-- setup:`、`{{SETUP0}}`。
   - `ops.json`：同一个操作写给 `e3d-write apply` 的指令。
   - `setup.json`（可选）：两份副本都先由 e3d-io 写入的前置状态。
   运行器对每个场景：从钉住的样本重置两份副本，写前置状态，E3D 一边经 `l3_suite --check-driver` 执行，e3d-io 一边 `apply`，然后 `session-diff --content`。输出每个场景的 PASS 或 FAIL 与一份 `results.json`。`regression.ps1` 的全量模式加一段 `parity`。
   冒烟场景 5 个：`NEW EQUI`（现有）；`NEW BOX` 并设 `POS` 与 `XLEN`；改一个已有元素的 `DESC`；删一个叶子元素；改名。
-- [ ] 看到的结果：一条命令跑完一个目录下的全部场景，打印一张「场景、结果、各作用域的不同数」的表。
-- [ ] unit：`parity_matrix_selfcheck.ps1` 用存好的日志验证判定逻辑；种一个必败的场景，运行器退出码为 1；每个场景的 `ops.json` 在钉住的样本上 `e3d-write apply --dry-run` 通过。
-- [ ] live：5 个冒烟场景在真 E3D 上跑完。每个要么 PASS，要么差异列入发现清单并开出 AF 修复项。
-- [ ] perf：指标是每个场景的墙钟时间。参照是 11-30 分支探针的实测，6 个探针约 80 秒。失败线：单个场景超过 120 秒，或 40 个场景的矩阵超过 30 分钟。
+- [x] 看到的结果：一条命令跑完一个目录下的全部场景，打印一张「场景、结果、各作用域的不同数」的表。
+- [x] unit：`parity_matrix_selfcheck.ps1` 用存好的日志验证判定逻辑；种一个必败的场景，运行器退出码为 1；每个场景的 `ops.json` 在钉住的样本上 `e3d-write apply --dry-run` 通过。
+- [x] live：5 个冒烟场景在真 E3D 上跑完。每个要么 PASS，要么差异列入发现清单并开出 AF 修复项。
+- [x] perf：指标是每个场景的墙钟时间。参照是 11-30 分支探针的实测，6 个探针约 80 秒。失败线：单个场景超过 120 秒，或 40 个场景的矩阵超过 30 分钟。
 - 等用户评审：场景目录的格式定下来以后，后面六个场景族都按它写。
 
 ### AM 写侧实现状态矩阵
@@ -425,3 +425,4 @@ A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transac
 - 2026-12-03：用户改定顺序，先做追加写入并与 E3D TTY 的 PML 写入对比。第 2 版分成阶段 A 与阶段 B，§1.1 是对现有对拍门禁的只读盘点。
 - 2026-12-03：用户定了 QA1、QA2、QA3（都选推荐项），从 A0 开始执行。A0 做完：分支 `wp/a0-sample-env`，5 个代码提交加 1 个文档提交，未推送。结果与没做的事写在 §3 的 A0 一节。离线回归 `20261203-015337-8db3f2ae` 为 `offline_passed`（1103 / 0 / 35），真机对拍 PASS。两件纠正：12-02 报的 Q16 自检 96 项不是当时的代码跑的；新的冻结 `ams000` 与 11-30 那份有 30 个文件不同。§8 去掉了 `l3_suite.exe` 一条（已验证能驱动门禁），加了 `EXPNG` 差 2 的一条。
 - 2026-12-03：A1 做完，等评审。分支 `wp/a1-content-diff`，未推送，未合入。比较器第一次比到记录和表，现有的 `NEW EQUI` 场景由 PASS 变成 FAIL：5 处不同，1 处是场景文件的错（已改），2 处是 E3D 会话自己的状态（豁免，待评审），2 处是写入路径的真差异，开成 AF-1 与 AF-2。结果写在 §3 的 A1 一节。
+- 2026-12-04：A2、A1 后续（`base_writer_claim` 与 `table_root_page`）以及 AF-1 至 AF-4 在 `wp/af3-cachid-bump` 完成并合入远程 `github/main`（`74a95dd` / `v0.6.0`，合并提交 `e0cee2f`）。在 `E:\reverse\e3d\shadow_e3d31_gen_model_test\core.dll` 应用 `swupdate` 退出补丁并恢复 `parity_matrix.ps1` 干净退出判定（`-QuitGraceSeconds 30`）后，`smoke`（5 例：`delete-leaf`、`desc`、`new-box`、`new-equi`、`rename`）与 `attrs`（4 例：`desc-grown`、`desc-shrunk`、`name-desc-grown`、`name-same-words`）真机对拍全部 PASS（9/9，单场景 9.5 至 12.9 秒，均产出 reason 15 退出会话，页 1 字 5 归零，0 未豁免差异，日志见 `D:\e3dio-af3\live-9of9-smoke\results.json` 与 `D:\e3dio-af3\live-9of9-attrs\results.json`）。
