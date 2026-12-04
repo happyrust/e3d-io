@@ -89,6 +89,7 @@ use crate::session::SessionSelector;
 use crate::ReadOnlyEngine;
 
 use super::attr::AttributeWriteError;
+use super::cachid;
 use super::dictionary::{Dictionary, DictionaryError};
 use super::merge::{MergeClash, MergeConflict, MergeOptions, OnClash};
 use super::named_cow::{NamedEdit, NamedEditKind};
@@ -1158,7 +1159,8 @@ impl<'a> Transaction<'a> {
             let latest_engine = snapshot.insert(ReadOnlyEngine::open_at(path, latest)?);
             Self::remint_taken_refnos(latest_engine, templates, elements.as_mut_slice(), names.as_mut_slice(), reminted)?;
         }
-        let rebased = if latest != base_sesno {
+        let raised = Self::cachid_carriers(base_engine, templates, elements)?;
+        let mut rebased = if latest != base_sesno {
             let mut options = MergeOptions { templates: Some(&mut *templates), extract_flush: false, on_clash };
             super::merge::prepare_merge(path, base_sesno, latest, elements, names, &mut options)
                 .map_err(|error| match error {
@@ -1178,6 +1180,7 @@ impl<'a> Transaction<'a> {
             Some(latest_engine) => latest_engine,
             None => base_engine,
         };
+        Self::raise_cachid(pinned_engine, &mut rebased, &raised)?;
         let page1 = match page1 {
             Some(page) => super::bucket::raised_page1(crate::core_rules::RuleSet::confirmed(), pinned_engine, &page, &inserted)?,
             None => None,
@@ -1192,6 +1195,71 @@ impl<'a> Transaction<'a> {
         Ok(super::stage_session_locked(path, request, &rebased, names,
             (latest != base_sesno).then_some(base_sesno), Some(templates),
             Some(&spatial_stage), file, Some(pinned.page.page), page1)?)
+    }
+
+    /// The carriers whose `CACHID` this batch raises ([`cachid`]), judged
+    /// against the base the transaction was opened at.
+    fn cachid_carriers(
+        base: &mut ReadOnlyEngine,
+        templates: &mut TemplateProvider,
+        elements: &[ElementWrite],
+    ) -> Result<Vec<RefNo>, TransactionError> {
+        let mut touched = Vec::with_capacity(elements.len());
+        for element in elements {
+            let (refno, noun_hash, owner, change) = match element {
+                ElementWrite::Insert(draft) => (draft.refno, draft.noun_hash, draft.owner, cachid::Change::Inserted),
+                ElementWrite::Delete(refno) => {
+                    let Some(view) = base.find_element(*refno)? else { continue };
+                    let header = view.header();
+                    (*refno, header.noun_hash, header.owner, cachid::Change::Deleted)
+                }
+                ElementWrite::Update(draft) => {
+                    let Some(view) = base.find_element(draft.refno)? else { continue };
+                    let stored = RecordDraft::from_record_bytes(&view.raw_bytes)?;
+                    let template = templates.template_for(draft.noun_hash)?;
+                    (draft.refno, draft.noun_hash, draft.owner, cachid::updated(template, &stored, draft))
+                }
+            };
+            touched.push(cachid::Touched { refno, noun_hash, owner, change });
+        }
+        let mut read_error = None;
+        let raised = cachid::carriers_to_raise(&touched, |refno| match base.find_element(refno) {
+            Ok(found) => found.map(|view| (view.header().noun_hash, view.header().owner)),
+            Err(error) => {
+                read_error.get_or_insert(error);
+                None
+            }
+        });
+        match read_error {
+            Some(error) => Err(error.into()),
+            None => Ok(raised),
+        }
+    }
+
+    /// Raise each of `carriers` in the staged batch: in its draft when the
+    /// batch writes it, else as a new update of the record `pinned` holds.
+    fn raise_cachid(
+        pinned: &mut ReadOnlyEngine,
+        batch: &mut Vec<ElementWrite>,
+        carriers: &[RefNo],
+    ) -> Result<(), TransactionError> {
+        for &carrier in carriers {
+            let written = batch.iter_mut().find(|element| match element {
+                ElementWrite::Insert(draft) | ElementWrite::Update(draft) => draft.refno == carrier,
+                ElementWrite::Delete(refno) => *refno == carrier,
+            });
+            match written {
+                Some(ElementWrite::Insert(draft) | ElementWrite::Update(draft)) => cachid::raise(draft),
+                Some(ElementWrite::Delete(_)) => {}
+                None => {
+                    let Some(view) = pinned.find_element(carrier)? else { continue };
+                    let mut draft = RecordDraft::from_record_bytes(&view.raw_bytes)?;
+                    cachid::raise(&mut draft);
+                    batch.push(ElementWrite::Update(draft));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Give every insert whose refno the newest session already indexes a

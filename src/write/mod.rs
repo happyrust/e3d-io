@@ -42,6 +42,7 @@
 pub mod attr;
 pub(crate) mod alloc;
 pub(crate) mod bucket;
+pub(crate) mod cachid;
 pub use alloc::{AllocationBasis, CounterUse, ExtentAllocationBasis};
 // The copy-on-write mechanics of the tree tables and the claim plan are the
 // write path's internals — a caller drives the three steps (open a transaction

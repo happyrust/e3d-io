@@ -58,7 +58,7 @@ use crate::record::text::{self, TextEncodeError, TextFormat};
 use crate::refno::RefNo;
 
 /// Words of header before the first implicit attribute.
-const HEADER_WORDS: usize = 11;
+pub(crate) const HEADER_WORDS: usize = 11;
 
 /// Bit 29 of the format word: the wide record layout, the one every sampled
 /// element uses.
