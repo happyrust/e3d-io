@@ -30,7 +30,7 @@ foreach($sample in @(@('ams','E3DIO_SAMPLES_AMS000',(Join-Path $AMSProject 'ams0
 $run=Join-Path $OutputRoot ((Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Path $run | Out-Null
 Write-Host "SAMPLES ams=$($sampleRoots.ams); tes=$($sampleRoots.tes)"
-$stageNames=@('tests','clippy','doc','q13-offline','q14-offline','q15-offline','q16-offline','write','alternate','format0')
+$stageNames=@('tests','clippy','doc','q13-offline','q14-offline','q15-offline','q16-offline','write','alternate','format0','parity')
 $results=[ordered]@{ schema='e3dio-regression/v1'; mode=$(if($OfflineOnly){'offline'}else{'full'}); started_at=[DateTimeOffset]::Now.ToString('o'); head=''; working_tree=@(); samples=$sampleRoots; tools=@(); stages=@(); integrity=@{}; status='failed'; errors=@(); tty_verified=$false }
 foreach($name in $stageNames) { $results.stages+= [ordered]@{name=$name;status='not_run';exit_code=$null;command=$null;started_at=$null;ended_at=$null;elapsed_seconds=$null;details=$null} }
 function Write-Json($Value,[string]$Path) { [IO.File]::WriteAllText($Path,(ConvertTo-Json -InputObject $Value -Depth 30),[Text.UTF8Encoding]::new($false)) }
@@ -60,6 +60,8 @@ function Invoke-RegressionStage([string]$Name,[string]$Exe,[string[]]$Arguments)
     } elseif ($Name -like '*-offline') {
         $id=$Name.Split('-')[0].ToUpperInvariant()
         if ($text -notmatch "(?m)^PASS $id offline") { throw "$Name missing offline verdict" }
+    } elseif ($Name -eq 'parity') {
+        if(-not(Test-RegressionEvidence (Join-Path $run 'parity') @('results.json'))){throw 'parity missing results.json'}
     } else {
         $required=switch($Name) {
             write { @('Q0','Q1','Q2','Q3a','Q3b','Q3c','Q3d','Q3e','Q3f','Q4a','Q4b','Q5','Q6','Q6b','Q7','Q8a','Q8b','Q9a','Q9b','Q9c','Q9d','Q10','Q11a','Q11b','Q12a','Q12b','Q12c','Q12d','Q12e','Q13','Q13a','Q13b','Q13c','Q13d','Q13e','Q13f','Q13g','Q13h','Q14','Q16','Q16a','Q16b','Q16c','Q16d','Q16e') }
@@ -124,6 +126,7 @@ try {
         Invoke-RegressionStage 'write' 'pwsh' @('-NoProfile','-File',(Join-Path $PSScriptRoot 'write_gate.ps1'),'-Project',$AMSProject,'-Scratch',(Join-Path $run 'write'),'-GenModel',$GenModel,'-L3Exe',$L3Exe)
         Invoke-RegressionStage 'alternate' 'pwsh' @('-NoProfile','-File',(Join-Path $PSScriptRoot 'alternate_write_gate.ps1'),'-Rounds','5','-Project',$AMSProject,'-Scratch',(Join-Path $run 'alternate'),'-GenModel',$GenModel,'-L3Exe',$L3Exe)
         Invoke-RegressionStage 'format0' 'pwsh' @('-NoProfile','-File',(Join-Path $PSScriptRoot 'format0_gate.ps1'),'-Project',$TESProject,'-Scratch',(Join-Path $run 'format0'),'-Launcher',$Format0Launcher)
+        Invoke-RegressionStage 'parity' 'pwsh' @('-NoProfile','-File',(Join-Path $PSScriptRoot 'parity_matrix.ps1'),'-Project',$AMSProject,'-Scratch',(Join-Path $run 'parity'),'-GenModel',$GenModel,'-L3Exe',$L3Exe)
     }
     $results.status=Get-RegressionStatus $results.stages $OfflineOnly.IsPresent $results.errors.Count
 } catch { $results.errors+=Protect-RegressionText $_.Exception.Message }
@@ -142,7 +145,7 @@ finally {
     $results.tty_verified=($results.status -eq 'passed' -and -not $OfflineOnly)
     $results.ended_at=[DateTimeOffset]::Now.ToString('o')
     # Only text evidence leaves scratch; project databases are deliberately excluded.
-    foreach($name in @('write','alternate','format0')) {
+    foreach($name in @('write','alternate','format0','parity')) {
         $scratch=Join-Path $run $name
         if(-not(Test-Path $scratch)){continue}
         $archive=Join-Path $run "evidence\$name"
@@ -163,7 +166,7 @@ finally {
     $summary+=@($tests.skip_lines)
     $summary+=@('',"TTY acceptance: $(if($results.tty_verified){'verified'}else{'未验收真实 TTY'})",'',($results.errors -join "`n"))
     [IO.File]::WriteAllLines((Join-Path $run 'summary.md'),[string[]]$summary)
-    $manifest=@(Get-ChildItem $run -File -Recurse | Where-Object { $_.FullName -notlike "$run\write\*" -and $_.FullName -notlike "$run\alternate\*" -and $_.FullName -notlike "$run\format0\*" -and $_.Name -ne 'manifest.json' } | Sort-Object FullName | ForEach-Object { @{path=[IO.Path]::GetRelativePath($run,$_.FullName);length=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName).Hash} })
+    $manifest=@(Get-ChildItem $run -File -Recurse | Where-Object { $_.FullName -notlike "$run\write\*" -and $_.FullName -notlike "$run\alternate\*" -and $_.FullName -notlike "$run\format0\*" -and $_.FullName -notlike "$run\parity\*" -and $_.Name -ne 'manifest.json' } | Sort-Object FullName | ForEach-Object { @{path=[IO.Path]::GetRelativePath($run,$_.FullName);length=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName).Hash} })
     Write-Json $manifest (Join-Path $run 'manifest.json')
     foreach($variable in $sampleEnv.Keys){[Environment]::SetEnvironmentVariable($variable,$sampleEnv[$variable])}
     Pop-Location
