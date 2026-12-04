@@ -9,7 +9,9 @@
 //!
 //! * changes: every element whose record differs between the two sessions
 //!   (DbView::diff_sessions), one JSON line each, with its stream before and
-//!   after. A relocated record (same bytes) is skipped.
+//!   after and the record words that differ (word index: before, after) when
+//!   both records have the same length. A relocated record (same bytes) is
+//!   skipped.
 //! * show: the named elements at one session.
 //! * unnamed: elements of one noun whose stream holds no NAME.
 //!
@@ -72,6 +74,18 @@ fn changes(path: &Path, from: SessionSelector, to: SessionSelector) -> Result<()
         let side = |record: &Option<e3d_io::record::ElementRecordView>| {
             record.as_ref().map(|r| stream(&r.raw_bytes)).unwrap_or(Value::Null)
         };
+        let words = match (&change.before, &change.after) {
+            (Some(a), Some(b)) if a.raw_bytes.len() == b.raw_bytes.len() => {
+                let word = |bytes: &[u8], i: usize| u32::from_be_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+                let differing: Vec<Value> = (0..a.raw_bytes.len() / 4)
+                    .filter(|i| word(&a.raw_bytes, *i) != word(&b.raw_bytes, *i))
+                    .map(|i| json!([i, word(&a.raw_bytes, i), word(&b.raw_bytes, i)]))
+                    .collect();
+                json!(differing)
+            }
+            (Some(a), Some(b)) => json!({ "lengths": [a.raw_bytes.len(), b.raw_bytes.len()] }),
+            _ => Value::Null,
+        };
         println!(
             "{}",
             json!({
@@ -79,6 +93,7 @@ fn changes(path: &Path, from: SessionSelector, to: SessionSelector) -> Result<()
                 "kind": change.kind.name(),
                 "before": side(&change.before),
                 "after": side(&change.after),
+                "differing_words": words,
             })
         );
     }

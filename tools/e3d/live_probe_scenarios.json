@@ -53,6 +53,14 @@
       ]
     },
     {
+      "name": "o2-new-sube-empty",
+      "why": "control for o: an empty SUBE is made under an EQUI, nothing under it: does inserting a carrier child count for the EQUI, and is the SUBE born with CACHID",
+      "body": [
+        "=24384/24776",
+        "NEW SUBE /AF3-O2"
+      ]
+    },
+    {
       "name": "p-stru-frmw",
       "why": "a FRMW is made under a STRU: does E3D 3.1 maintain CACHID on STRU",
       "body": [
