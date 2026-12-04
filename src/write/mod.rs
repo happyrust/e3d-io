@@ -31,7 +31,7 @@
 //! batch, and `commit` hands it here.
 //!
 //! Entering write mode takes `core.dll`'s sentinel lock — an exclusive
-//! `LockFileEx` on one byte at `0x7FFFFFF6FFFFFFFF` (A9),
+//! `LockFileEx` on one byte at `0x7FFFFFF2FFFFFFFF` (`FHSWIT` `QXMO`, `0x5B90720`),
 //! [`PageFile::lock_for_write`] — so a file a real E3D (or another instance of
 //! this crate) is writing is refused at once with [`WriteError::Locked`],
 //! nothing written; the lock is held until the [`StagedSession`] commits or

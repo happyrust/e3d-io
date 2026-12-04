@@ -59,7 +59,8 @@ impl PageFile {
 
     /// Take `core.dll`'s write-mode sentinel lock before appending anything:
     /// an exclusive lock on one byte at [`sentinel::LOCK_OFFSET`]
-    /// (`0x7FFFFFF6FFFFFFFF`, A9 of the write-path note), which `core.dll` holds
+    /// (`0x7FFFFFF2FFFFFFFF`, `FHSWIT` `QXMO`/`QSRE` at `0x5B90720`; `0x7FFFFFF6FFFFFFFF`
+    /// is only `FHLOCK (BRIEF)` at `0x5B8F880`), which `core.dll` holds
     /// while a database is open for writing. A file another writer — this crate
     /// or a real E3D in write mode — is mid-write on is refused at once with
     /// [`WriteError::Locked`], nothing having been written; the lock is released
@@ -164,18 +165,20 @@ impl Drop for PageFile {
 }
 
 /// `core.dll`'s write-mode sentinel lock, by hand — two `extern "system"`
-/// declarations, no crate (Q5). `core.dll` (`FHSWIT`, A9) takes an exclusive
-/// `LockFileEx` on one byte at `0x7FFFFFF6FFFFFFFF` when a database enters write
-/// mode and drops it with `UnlockFileEx` on the way out; locking the same byte
-/// is how this crate and E3D exclude each other.
+/// declarations, no crate (Q5). `core.dll` (`FHSWIT`, `0x5B90720`) takes an exclusive
+/// `LockFileEx` on one byte at `0x7FFFFFF2FFFFFFFF` when a database enters `QXMO`
+/// write mode and drops it with `UnlockFileEx` on the way out (`0x7FFFFFF6FFFFFFFF`
+/// is only `FHLOCK (BRIEF)` at `0x5B8F880`); locking `0x7FFFFFF2FFFFFFFF` is how
+/// this crate and E3D exclude each other.
 #[cfg(windows)]
 mod sentinel {
     use std::fs::File;
     use std::os::windows::io::{AsRawHandle, RawHandle};
 
-    /// The byte `core.dll` locks. Beyond any real file length — Windows locks a
-    /// range past end-of-file fine, and the point is the marker, not the byte.
-    pub const LOCK_OFFSET: u64 = 0x7FFF_FFF6_FFFF_FFFF;
+    /// The byte `core.dll` holds across `QXMO`/`QSRE` (`fh_switch_file_mode_impl`).
+    /// Beyond any real file length — Windows locks a range past end-of-file fine,
+    /// and the point is the marker, not the byte.
+    pub const LOCK_OFFSET: u64 = 0x7FFF_FFF2_FFFF_FFFF;
     const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x0000_0001;
     const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x0000_0002;
 
