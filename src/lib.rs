@@ -18,6 +18,7 @@ pub mod read_stats;
 pub mod record;
 pub mod refno;
 pub mod schema;
+pub mod schema_compile;
 pub mod session;
 pub mod spatial;
 pub mod tty;

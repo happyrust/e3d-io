@@ -5,9 +5,8 @@
 //! `pdms-io-fork-engine-v2/docs/ida-3.1-structures.md §14`). Each
 //! "noun template" is a per-noun attribute schema with variable-length
 //! attribute records chained by a `stride` field; this is the
-//! authoritative layout the IDA runtime uses, replacing the global
-//! ATGTDF-position heuristic used by the legacy `summarize_element`
-//! path.
+//! authoritative layout the IDA runtime uses, replacing global
+//! ATGTDF-position heuristics.
 //!
 //! `TemplateProvider` loads the authoritative descriptor payload from
 //! `*vir.dat`. The ATGTSX constructor remains only as a non-authoritative

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::path::{Path, PathBuf};
 
-use e3d_attlib::{db1_dehash, db1_hash, lookup_system_name, AttlibData};
+use e3d_attlib::{db1_dehash, db1_hash, AttlibData};
 use e3d_io::attlib_metadata::AttributeMetadataCatalog;
 use e3d_io::engine::ScanTier;
 use e3d_io::index::{read_spamap, SpamapEntry, SpamapRead};
@@ -13,8 +13,15 @@ use e3d_io::record::template::{NounTemplate, StorageLayout, TemplateProvider};
 use e3d_io::record::template_file::TemplateFile;
 use e3d_io::refno::RefNo;
 use e3d_io::schema::SchemaPack;
+use e3d_io::schema_compile::{
+    attribute_name, collect_vir_templates, compile_metadata_document, compile_uda_table_document,
+    file_name, sha256_bytes, sha256_file, slot_json, source_file_json, write_output,
+};
 use e3d_io::session::{
     ChangeKind, ChangedElement, DbView, ElementDelta, SessionDiff, SessionSelector,
+};
+use e3d_io::spatial::census::{
+    census_database, collect_database_inputs, display_path, entry_words, CENSUS_KEY0_READING,
 };
 use e3d_io::tty::{
     apply_display_name, apply_reference_names, parse_attlist_capture,
@@ -24,7 +31,6 @@ use e3d_io::tty::{
 use e3d_io::uda_catalog::{UdaCatalog, UdaDefaultResolution};
 use e3d_io::ReadOnlyEngine;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::fs;
 
 const DESIGN_TEMPLATE_TYPE: u32 = 0x000B_0692;
@@ -352,163 +358,13 @@ fn compile_metadata(options: &HashMap<String, String>) -> Result<Value, String> 
     let fields_path = PathBuf::from(required(options, "catalog-fields")?);
     let output_path = PathBuf::from(required(options, "output")?);
 
-    let layout_text = fs::read_to_string(&layout_path)
-        .map_err(|e| format!("read {}: {e}", layout_path.display()))?;
-    let fields_text = fs::read_to_string(&fields_path)
-        .map_err(|e| format!("read {}: {e}", fields_path.display()))?;
-    // Validate the two live exports before copying them into the compiled file.
-    let catalog = NounCatalog::parse(&layout_text, &fields_text)
-        .map_err(|e| format!("validate noun catalog: {e}"))?;
-    let noun_layout: Value = serde_json::from_str(&layout_text).map_err(|e| e.to_string())?;
-    let attribute_fields: Value = serde_json::from_str(&fields_text).map_err(|e| e.to_string())?;
-
-    let attlib = AttlibData::parse_file(&attlib_path)?;
-    let report_metadata = AttributeMetadataCatalog::parse_file(&attlib_path, &attlib)?;
-
-    let template_paths = collect_vir_templates(&template_dir, true)?;
-
-    let mut databases = Vec::with_capacity(template_paths.len());
-    let mut source_templates = Vec::with_capacity(template_paths.len());
-    let mut noun_payloads: HashMap<u32, Vec<String>> = HashMap::new();
-    let mut variant_count = 0usize;
-    let mut descriptor_count = 0usize;
-    let mut empty_template_count = 0usize;
-
-    for path in &template_paths {
-        let file_name = file_name(path)?;
-        let file_sha256 = sha256_file(path)?;
-        let file_bytes = fs::metadata(path)
-            .map_err(|e| format!("stat {}: {e}", path.display()))?
-            .len();
-        let mut file = TemplateFile::open(path).map_err(|e| e.to_string())?;
-        let header = file.read_header().map_err(|e| e.to_string())?;
-        let children = file.read_children(&header).map_err(|e| e.to_string())?;
-        let mut nouns = Vec::with_capacity(children.len());
-
-        for child in &children {
-            let payload = file.read_payload(child).map_err(|e| {
-                format!("read template {} noun 0x{:08X}: {e}", file_name, child.hash)
-            })?;
-            let payload_sha256 = sha256_words(&payload);
-            noun_payloads
-                .entry(child.hash)
-                .or_default()
-                .push(payload_sha256.clone());
-            variant_count += 1;
-
-            let (physical_status, attributes) = if payload.len() < 14 {
-                empty_template_count += 1;
-                ("empty", Vec::new())
-            } else {
-                let template =
-                    NounTemplate::parse_template_payload(&payload, child.hash).map_err(|e| {
-                        format!(
-                            "parse template {} noun 0x{:08X}: {e}",
-                            file_name, child.hash
-                        )
-                    })?;
-                descriptor_count += template.attrs.len();
-                let attributes = template
-                    .attrs
-                    .iter()
-                    .enumerate()
-                    .map(|(ordinal, descriptor)| {
-                        let def = attlib.attr_def(descriptor.hash);
-                        json!({
-                            "ordinal": ordinal,
-                            "hash": descriptor.hash,
-                            "name": attribute_name(descriptor.hash),
-                            "report_name": report_metadata.report_name(descriptor.hash),
-                            "stride": descriptor.stride,
-                            "storage_type_code": descriptor.storage_type_code,
-                            "logical_count": descriptor.logical_count,
-                            "semantic_type_code": def.map(|value| value.data_type),
-                            "semantic_kind": def.map(|value| value.kind),
-                            "semantic_size": def.map(|value| value.size),
-                            "compact": storage_json(descriptor.compact),
-                            "wide": storage_json(descriptor.wide),
-                            "tail": descriptor.tail,
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                ("descriptor", attributes)
-            };
-
-            nouns.push(json!({
-                "noun_hash": child.hash,
-                "noun_name": db1_dehash(child.hash),
-                "physical_status": physical_status,
-                "payload_words": payload.len(),
-                "payload_sha256": payload_sha256,
-                "attributes": attributes,
-            }));
-        }
-
-        source_templates.push(json!({
-            "file": file_name,
-            "sha256": file_sha256,
-            "bytes": file_bytes,
-            "db_type_hash": header.template_type,
-            "db_type": db1_dehash(header.template_type),
-            "noun_count": children.len(),
-        }));
-        databases.push(json!({
-            "db_type_hash": header.template_type,
-            "db_type": db1_dehash(header.template_type),
-            "template_file": file_name,
-            "nouns": nouns,
-        }));
-    }
-
-    let reused_nouns = noun_payloads
-        .values()
-        .filter(|payloads| payloads.len() > 1)
-        .count();
-    let differing_layout_nouns = noun_payloads
-        .values()
-        .filter(|payloads| payloads.len() > 1)
-        .filter(|payloads| payloads.iter().collect::<HashSet<_>>().len() > 1)
-        .count();
-
-    let compiled = json!({
-        "schema_version": 1,
-        "format": "e3d-parser-metadata",
-        "generator": format!("e3d-io/{}", env!("CARGO_PKG_VERSION")),
-        "sources": {
-            "templates": source_templates,
-            "attlib": source_file_json(&attlib_path)?,
-            "noun_layout": source_file_json(&layout_path)?,
-            "noun_attr_fields": source_file_json(&fields_path)?,
-        },
-        "counts": {
-            "database_types": databases.len(),
-            "noun_variants": variant_count,
-            "unique_nouns": noun_payloads.len(),
-            "reused_nouns": reused_nouns,
-            "differing_layout_nouns": differing_layout_nouns,
-            "physical_descriptors": descriptor_count,
-            "empty_templates": empty_template_count,
-            "logical_nouns": catalog.noun_count(),
-            "logical_declarations": catalog.declaration_count(),
-            "attribute_fields": catalog.field_count(),
-            "attribute_field_values": catalog.attribute_field_value_count(),
-        },
-        "databases": databases,
-        "noun_layout": noun_layout,
-        "attribute_fields": attribute_fields,
-    });
-
+    let compiled =
+        compile_metadata_document(&template_dir, &attlib_path, &layout_path, &fields_path)?;
     // Keep the checked-in artifact compact: the source catalogs already carry
     // 203k field values and pretty-printing more than doubles the byte size.
-    // serde_json's default map order is deterministic, so compact output still
-    // supports byte-for-byte regeneration checks.
     let mut bytes = serde_json::to_vec(&compiled).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
-    if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("create output directory {}: {e}", parent.display()))?;
-    }
-    fs::write(&output_path, &bytes).map_err(|e| format!("write {}: {e}", output_path.display()))?;
+    write_output(&output_path, &bytes)?;
 
     Ok(json!({
         "output": output_path.display().to_string(),
@@ -824,111 +680,7 @@ fn emit_uda_table(options: &HashMap<String, String>) -> Result<Value, String> {
         return Err("emit-uda-table requires --dictionary-db or --dictionary-db-list".into());
     }
 
-    let attlib = AttlibData::parse_file(&attlib_path)?;
-
-    // MDB search order decides which definition wins a duplicated UKEY, so the
-    // list is merged in the order it was given rather than sorted.
-    let mut catalog = UdaCatalog::default();
-    let mut sources = Vec::with_capacity(dictionaries.len());
-    for path in &dictionaries {
-        let path = Path::new(path);
-        let one = UdaCatalog::read(path, &dicvir_path, &attlib)?;
-        sources.push(json!({
-            "file": file_name(path)?,
-            "sha256": sha256_file(path)?,
-            "definitions": one.definitions().len(),
-            "issues": one.issues().len(),
-        }));
-        catalog.merge_in_order(one);
-    }
-
-    let mut definitions = Vec::with_capacity(catalog.definitions().len());
-    let mut by_noun: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    let mut named = 0usize;
-    let mut with_default = 0usize;
-    let mut invalid_defaults = 0usize;
-    for definition in catalog.definitions() {
-        if definition.name.is_empty() {
-            continue;
-        }
-        named += 1;
-        let value_type = definition.value_type.as_deref().unwrap_or("");
-        let att_type = uda_att_type(value_type);
-        // A UDA the Dictionary gives no usable default reads as `unset` in
-        // `q att`, not as its type's zero — `:TPress` is a REAL and E3D prints
-        // `unset`, never `0`. Ordinary attributes go the other way (`JNTC 0`),
-        // so the absence has to survive into the table rather than being
-        // flattened here. `type_zero` stays available for typed consumers.
-        let resolution = definition.resolve_default();
-        let (default_val, default_source) = match &resolution {
-            UdaDefaultResolution::Value(value) => {
-                with_default += 1;
-                (attr_val_json(value, att_type), "dictionary")
-            }
-            UdaDefaultResolution::Invalid { .. } => {
-                invalid_defaults += 1;
-                (Value::Null, "invalid")
-            }
-            UdaDefaultResolution::Unset => (Value::Null, "unset"),
-        };
-        for noun in &definition.applicable_nouns {
-            by_noun.entry(*noun).or_default().push(definition.key);
-        }
-        definitions.push(json!({
-            "ukey": definition.key,
-            "old_key": definition.old_key,
-            "name": definition.name,
-            "attr_name": format!(":{}", definition.name),
-            "element_name": definition.element_name,
-            "dynamic_name": definition.dynamic_name,
-            "is_pseudo": definition.is_pseudo,
-            "value_type": definition.value_type,
-            "att_type": att_type,
-            "is_array": value_type.ends_with("AR"),
-            "length": definition.length,
-            "nouns": definition.applicable_nouns,
-            "default_val": default_val,
-            "default_source": default_source,
-            "type_zero": att_type_zero(att_type),
-            "default_text": definition.default_text,
-        }));
-    }
-    definitions.sort_by_key(|entry| entry["ukey"].as_u64().unwrap_or_default());
-    for keys in by_noun.values_mut() {
-        keys.sort_unstable();
-        keys.dedup();
-    }
-
-    let issues = catalog
-        .issues()
-        .iter()
-        .map(|issue| json!({"refno": issue.refno.to_string(), "detail": issue.detail}))
-        .collect::<Vec<_>>();
-
-    let document = json!({
-        "schema": "e3d-uda-table/v1",
-        "generator": format!("e3d-io/{}", env!("CARGO_PKG_VERSION")),
-        "sources": {
-            "dictionaries": sources,
-            "dicvir": source_file_json(&dicvir_path)?,
-            "attlib": source_file_json(&attlib_path)?,
-        },
-        "counts": {
-            "definitions": catalog.definitions().len(),
-            "named": named,
-            "with_dictionary_default": with_default,
-            "invalid_defaults": invalid_defaults,
-            "nouns": by_noun.len(),
-            "issues": issues.len(),
-        },
-        "issues": issues,
-        "by_noun": by_noun
-            .iter()
-            .map(|(noun, keys)| (noun.to_string(), json!(keys)))
-            .collect::<serde_json::Map<_, _>>(),
-        "definitions": definitions,
-    });
-
+    let document = compile_uda_table_document(&dictionaries, &dicvir_path, &attlib_path)?;
     let mut bytes = serde_json::to_vec(&document).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
     write_output(&output_path, &bytes)?;
@@ -939,72 +691,6 @@ fn emit_uda_table(options: &HashMap<String, String>) -> Result<Value, String> {
         "bytes": bytes.len(),
         "counts": document["counts"].clone(),
     }))
-}
-
-/// `UTYP` in the spelling the consumer's `DbAttributeType` uses. Array UDAs
-/// keep their element type; `is_array` carries the rest.
-fn uda_att_type(value_type: &str) -> &'static str {
-    match value_type.trim_end_matches("AR") {
-        "TEXT" => "STRING",
-        "WORD" => "WORD",
-        "LOG" => "BOOL",
-        "INT" => "INTEGER",
-        "REAL" => "DOUBLE",
-        "REF" => "ELEMENT",
-        _ => "Unknown",
-    }
-}
-
-/// What the attribute reads as when the Dictionary declares no usable default.
-fn att_type_zero(att_type: &str) -> Value {
-    match att_type {
-        "WORD" => json!({"WordType": "unset"}),
-        "BOOL" => json!({"BoolType": false}),
-        "INTEGER" => json!({"IntegerType": 0}),
-        "DOUBLE" => json!({"DoubleType": 0.0}),
-        "ELEMENT" => json!({"ElementType": ""}),
-        _ => json!({"StringType": ""}),
-    }
-}
-
-fn attr_val_json(value: &DescriptorValue, att_type: &str) -> Value {
-    match value {
-        DescriptorValue::Text(text) => json!({"StringType": text}),
-        DescriptorValue::Word { raw, text } => json!({
-            "WordType": text.clone().unwrap_or_else(|| db1_dehash(*raw).unwrap_or_default())
-        }),
-        DescriptorValue::Bool(flag) => json!({"BoolType": flag}),
-        DescriptorValue::Int(number) => json!({"IntegerType": number}),
-        DescriptorValue::Real(number) => json!({"DoubleType": number}),
-        DescriptorValue::RefNo(refno) => json!({
-            "ElementType": if refno.word0 == 0 && refno.word1 == 0 {
-                String::new()
-            } else {
-                refno.to_string()
-            }
-        }),
-        _ => att_type_zero(att_type),
-    }
-}
-
-fn write_output(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("create output directory {}: {e}", parent.display()))?;
-        }
-    }
-    fs::write(path, bytes).map_err(|e| format!("write {}: {e}", path.display()))
-}
-
-fn slot_json(slot: e3d_io::record::template::StorageDescriptor) -> Value {
-    json!({
-        "storage_words": slot.storage_words,
-        "encoded_location": slot.location.raw,
-        "word_offset": slot.location.word_offset(),
-        "bool_bit": slot.location.bool_bit_index(),
-        "flags": slot.flags,
-    })
 }
 
 /// `DbAttributeType` variant name implied by the logical catalog.
@@ -1161,40 +847,6 @@ impl DefaultRule {
     ) -> Option<&Value> {
         self.table.get(&Self::key(att_type, fields))
     }
-}
-
-fn source_file_json(path: &Path) -> Result<Value, String> {
-    Ok(json!({
-        "file": file_name(path)?,
-        "sha256": sha256_file(path)?,
-        "bytes": fs::metadata(path)
-            .map_err(|e| format!("stat {}: {e}", path.display()))?
-            .len(),
-    }))
-}
-
-fn file_name(path: &Path) -> Result<String, String> {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .map(String::from)
-        .ok_or_else(|| format!("path has no UTF-8 file name: {}", path.display()))
-}
-
-fn sha256_file(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|e| format!("read {} for hash: {e}", path.display()))?;
-    Ok(sha256_bytes(&bytes))
-}
-
-fn sha256_words(words: &[u32]) -> String {
-    let mut hasher = Sha256::new();
-    for word in words {
-        hasher.update(word.to_be_bytes());
-    }
-    format!("{:x}", hasher.finalize())
-}
-
-fn sha256_bytes(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn complete_extraction_json(
@@ -1823,33 +1475,6 @@ fn waits(miss: &e3d_io::spatial::check::Miss) -> bool {
         && miss.reasons.iter().all(|reason| reason.starts_with("unconfirmed:") || reason.starts_with("missing input:"))
 }
 
-fn entry_words(entry: &SpamapEntry) -> Value {
-    json!(entry.key.iter().chain(&entry.value).copied().collect::<Vec<u32>>())
-}
-
-/// What the census says about how it reads Key0; printed with every census so
-/// the histograms carry their own definition.
-const CENSUS_KEY0_READING: &str = "key0 = N * 10^8 + min, min the signed 0.1 mm minimum the value stores for one axis, \
-     N = 6 * axis (x 0, y 1, z 2) + bucket (1..5); an entry no axis reads that way counts as key0_mismatch \
-     (docs/evidence/2026-09-22-e3d-spamap-consequences.md, section 0 item 7)";
-
-/// How many entries of the first kind a census lists in full.
-const CENSUS_LISTED: usize = 100;
-
-/// `spamap-census --input FILE_OR_DIR [--input …] [--session FILE=N …]
-/// [--branch-flags on|off]` (requirement 3.7–3.12, and 1.9 / 3.4 for the
-/// branch part): per database, the SPAMAP table's size and, per noun of the
-/// session's refno index, how many entries its elements have and what those
-/// entries say; with `--branch-flags on`, also the Branch_Element entries
-/// counted by `k` and by each Spatial_Flags value.
-///
-/// Read only. The same inputs at the same sessions print the same bytes:
-/// inputs sorted, every tally a `BTreeMap`, no clock. A file in an input
-/// directory whose first page is no database descriptor is listed as not a
-/// database; a database that cannot be read is listed with its error, the
-/// census goes on, and the exit code is then 1. The branch counts are an
-/// addition: without the flag the output is what it was before the flag
-/// existed, byte for byte.
 fn spamap_census_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut inputs: Vec<PathBuf> = Vec::new();
     let mut sessions: BTreeMap<PathBuf, u32> = BTreeMap::new();
@@ -1904,238 +1529,6 @@ fn spamap_census_command(mut args: impl Iterator<Item = String>) -> Result<(), S
     Ok(())
 }
 
-/// Whether `path` opens with a page 0 that parses as a database descriptor.
-fn starts_with_a_database_descriptor(path: &Path) -> Result<bool, String> {
-    match e3d_io::DbDescriptor::read_file(path) {
-        Ok(_) => Ok(true),
-        Err(e3d_io::E3dReaderError::Page(e3d_io::error::PageIoError::Io { source, .. }))
-            if source.kind() != std::io::ErrorKind::UnexpectedEof =>
-        {
-            Err(format!("read the first page: {source}"))
-        }
-        Err(_) => Ok(false),
-    }
-}
-
-/// One database's census, at `session` or the newest; `branch_flags` adds the
-/// Branch_Element entries counted by `k` and flags.
-fn census_database(path: &Path, session: Option<u32>, branch_flags: bool) -> Result<Value, String> {
-    let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
-    let mut view = DbView::open_at(path, at).map_err(|e| format!("open: {e}"))?;
-    let sesno = view.selected_session();
-    let spamap = read_spamap(&mut view).map_err(|e| format!("read the SPAMAP: {e}"))?;
-    let mut engine = ReadOnlyEngine::open_at(path, sesno).map_err(|e| format!("open the engine: {e}"))?;
-    let mut nouns: HashMap<RefNo, u32> = HashMap::new();
-    let mut owners: HashMap<RefNo, RefNo> = HashMap::new();
-    for element in engine.scan_elements(ScanTier::Header).map_err(|e| format!("walk the refno index: {e}"))? {
-        let element = element.map_err(|e| format!("read an element record: {e}"))?;
-        nouns.insert(element.refno, element.noun_hash);
-        owners.insert(element.refno, element.owner);
-    }
-
-    let (table, entries): (Value, &[SpamapEntry]) = match &spamap {
-        SpamapRead::NoTable { .. } => (json!("no_table"), &[]),
-        SpamapRead::Table { table, .. } => (
-            json!({ "root_page": table.root.page, "pages": table.pages.len(), "entries": table.entries().len() }),
-            table.entries(),
-        ),
-    };
-    let mut owned: HashMap<RefNo, Vec<&SpamapEntry>> = HashMap::new();
-    let mut dangling: Vec<&SpamapEntry> = Vec::new();
-    let mut key0_mismatch: Vec<&SpamapEntry> = Vec::new();
-    for entry in entries {
-        if !nouns.contains_key(&entry.refno()) {
-            dangling.push(entry);
-            continue;
-        }
-        if census_axis_bucket(entry).is_none() {
-            key0_mismatch.push(entry);
-        }
-        owned.entry(entry.refno()).or_default().push(entry);
-    }
-
-    #[derive(Default)]
-    struct NounTally {
-        elements: u64,
-        by_entry_count: [u64; 4],
-        axis_bucket: BTreeMap<String, u64>,
-        flags: BTreeMap<u32, u64>,
-        k: BTreeMap<u32, u64>,
-        k_combinations: BTreeMap<String, u64>,
-    }
-    let mut tallies: BTreeMap<String, NounTally> = BTreeMap::new();
-    for (refno, &noun) in &nouns {
-        let tally = tallies.entry(db1_dehash(noun).unwrap_or_else(|| format!("#{noun}"))).or_default();
-        tally.elements += 1;
-        let mine = owned.get(refno).map_or(&[][..], Vec::as_slice);
-        tally.by_entry_count[mine.len().min(3)] += 1;
-        if mine.is_empty() {
-            continue;
-        }
-        let mut ks: Vec<u32> = mine.iter().map(|entry| entry.k()).collect();
-        ks.sort_unstable();
-        let combination = ks.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-        *tally.k_combinations.entry(combination).or_default() += 1;
-        for entry in mine {
-            let cell = match census_axis_bucket(entry) {
-                Some((axis, bucket)) => format!("{}{bucket}", ["x", "y", "z"][axis]),
-                None => "key0_mismatch".to_owned(),
-            };
-            *tally.axis_bucket.entry(cell).or_default() += 1;
-            *tally.flags.entry(entry.flags()).or_default() += 1;
-            *tally.k.entry(entry.k()).or_default() += 1;
-        }
-    }
-
-    let counted = |tally: &BTreeMap<u32, u64>| -> BTreeMap<String, u64> {
-        tally.iter().map(|(value, count)| (value.to_string(), *count)).collect()
-    };
-    // The same three histograms over every entry of the table, dangling ones
-    // included: what the table holds, whatever the index says.
-    let mut totals_axis_bucket: BTreeMap<String, u64> = BTreeMap::new();
-    let mut totals_flags: BTreeMap<u32, u64> = BTreeMap::new();
-    let mut totals_k: BTreeMap<u32, u64> = BTreeMap::new();
-    for entry in entries {
-        let cell = match census_axis_bucket(entry) {
-            Some((axis, bucket)) => format!("{}{bucket}", ["x", "y", "z"][axis]),
-            None => "key0_mismatch".to_owned(),
-        };
-        *totals_axis_bucket.entry(cell).or_default() += 1;
-        *totals_flags.entry(entry.flags()).or_default() += 1;
-        *totals_k.entry(entry.k()).or_default() += 1;
-    }
-    let nouns_json: BTreeMap<String, Value> = tallies
-        .iter()
-        .map(|(noun, tally)| {
-            let [none, one, two, more] = tally.by_entry_count;
-            let report = json!({
-                "elements": tally.elements,
-                "elements_by_entry_count": { "0": none, "1": one, "2": two, "3+": more },
-                "axis_bucket": tally.axis_bucket,
-                "flags": counted(&tally.flags),
-                "k": counted(&tally.k),
-                "k_combinations": tally.k_combinations,
-            });
-            (noun.clone(), report)
-        })
-        .collect();
-    let mut report = json!({
-        "path": display_path(path),
-        "sesno": sesno,
-        "spamap": table,
-        "elements": nouns.len(),
-        "dangling": {
-            "entries": dangling.len(),
-            "first": dangling.iter().take(CENSUS_LISTED).map(|entry| entry_words(entry)).collect::<Vec<_>>(),
-        },
-        "key0_mismatch": {
-            "entries": key0_mismatch.len(),
-            "first": key0_mismatch.iter().take(CENSUS_LISTED).map(|entry| entry_words(entry)).collect::<Vec<_>>(),
-        },
-        "totals": {
-            "axis_bucket": totals_axis_bucket,
-            "flags": counted(&totals_flags),
-            "k": counted(&totals_k),
-        },
-        "nouns": nouns_json,
-    });
-    if branch_flags {
-        report["branch_flags_by_k"] = branch_flags_by_k(&nouns, &owners, entries);
-    }
-    Ok(report)
-}
-
-/// The Branch_Element entries of one table, counted by `k` and by each
-/// Spatial_Flags value (requirement 1.9, 3.4): what `tasks.md` 2.8 asks the
-/// census to say, which the per-noun histograms cannot — they hold a noun's
-/// flags and its `k` apart, and a member's k = 0 entry is not told from an
-/// element's own MPBOX2 one.
-///
-/// A Branch_Owner is an element whose noun `spatial::rules::records_its_members`
-/// names (BRAN, or a noun whose `HNGT` is set); a Branch_Member is an element
-/// whose owner is one. Both are Branch_Elements, and every entry naming one is
-/// counted — its k = 0 Member_Entry, its k = 1 Tube_Entry or Head_Entry, and
-/// any other `k` apart under `other_k` rather than silently folded in.
-fn branch_flags_by_k(
-    nouns: &HashMap<RefNo, u32>,
-    owners: &HashMap<RefNo, RefNo>,
-    entries: &[SpamapEntry],
-) -> Value {
-    let is_owner = |refno: RefNo| nouns.get(&refno).is_some_and(|&noun| e3d_io::spatial::rules::records_its_members(noun));
-    let is_member = |refno: RefNo| owners.get(&refno).is_some_and(|&owner| is_owner(owner));
-
-    let mut owners_count = 0u64;
-    let mut members_count = 0u64;
-    for &refno in nouns.keys() {
-        if is_owner(refno) {
-            owners_count += 1;
-        } else if is_member(refno) {
-            members_count += 1;
-        }
-    }
-
-    // k = 0 and k = 1 apart, each a value → count map; a `k` no rule gives
-    // is counted, not dropped. Owners and members apart as well, because a
-    // k = 1 entry means a head tube on one and a tube leaving on the other.
-    let mut by_k: [BTreeMap<u32, u64>; 2] = Default::default();
-    let mut by_role: BTreeMap<&str, [BTreeMap<u32, u64>; 2]> = BTreeMap::new();
-    let mut other_k = 0u64;
-    let mut counted = 0u64;
-    for entry in entries {
-        let refno = entry.refno();
-        if !nouns.contains_key(&refno) {
-            continue;
-        }
-        let owner = is_owner(refno);
-        if !owner && !is_member(refno) {
-            continue;
-        }
-        counted += 1;
-        let k = entry.k();
-        let flags = entry.flags();
-        let slot = match k {
-            0 => 0,
-            1 => 1,
-            _ => {
-                other_k += 1;
-                continue;
-            }
-        };
-        *by_k[slot].entry(flags).or_default() += 1;
-        let role = if owner { "owner" } else { "member" };
-        *by_role.entry(role).or_default()[slot].entry(flags).or_default() += 1;
-    }
-    let counted_maps = |maps: &[BTreeMap<u32, u64>; 2]| -> BTreeMap<String, BTreeMap<String, u64>> {
-        [("0".to_owned(), &maps[0]), ("1".to_owned(), &maps[1])]
-            .into_iter()
-            .map(|(k, map)| (k, map.iter().map(|(flags, count)| (flags.to_string(), *count)).collect()))
-            .collect()
-    };
-    json!({
-        "branch_owners": owners_count,
-        "branch_members": members_count,
-        "entries": counted,
-        "k": counted_maps(&by_k),
-        "by_role": by_role
-            .iter()
-            .map(|(role, maps)| ((*role).to_owned(), counted_maps(maps)))
-            .collect::<BTreeMap<_, _>>(),
-        "other_k": other_k,
-    })
-}
-
-/// `spamap-check --input FILE_OR_DIR … [--session FILE=N …] (--schema PACK |
-/// --desvir PATH --attlib PATH) [--rules confirmed|candidates] [--exclude
-/// FILE] [--refno W0/W1]` (requirements 4.10, 4.11, 4.15–4.17, 6.9): per
-/// database, the codec under the chosen rules held against its SPAMAP table
-/// in three items — Key0 from each entry's own words, entry count and k,
-/// flags — and the entries of each BOX and CYLI encoded from the built-in
-/// AABB held against the stored ones whole; each with agree / total, how many
-/// misses wait on a pending rule, by noun, and its first misses with the
-/// rules they wait on. `--exclude` names elements taken out of the count and flags items,
-/// one `DATABASE<TAB>W0/W1<TAB>evidence` per line. Inputs as `spamap-census`
-/// takes them; a database that cannot be read is listed, and the exit code is
-/// then 1.
 fn spamap_check_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut inputs: Vec<PathBuf> = Vec::new();
     let mut sessions: BTreeMap<PathBuf, u32> = BTreeMap::new();
@@ -2933,22 +2326,6 @@ fn tube_segment_json(segment: &e3d_io::spatial::branch::TubeSegment) -> Value {
     })
 }
 
-/// The census's own reading of Key0 ([`CENSUS_KEY0_READING`]), as
-/// `(axis, bucket)`; `None` is a Key0 mismatch. Independent of the codec's
-/// rules, confirmed or not.
-fn census_axis_bucket(entry: &SpamapEntry) -> Option<(usize, i64)> {
-    const STEP: i64 = 100_000_000;
-    let key0 = i64::from(entry.key0());
-    (0..3).find_map(|axis| {
-        let rest = key0 - i64::from(entry.value[axis] as i32);
-        if rest < 0 || rest % STEP != 0 {
-            return None;
-        }
-        let n = rest / STEP;
-        (n / 6 == axis as i64 && (1..=5).contains(&(n % 6))).then_some((axis, n % 6))
-    })
-}
-
 /// `diff --db PATH --from N [--to N] [--at-or-before on] [--steps on]
 /// [--content on] [--limit N] [--desvir PATH --attlib PATH [--template-type T]]`.
 ///
@@ -3047,11 +2424,14 @@ fn diff_json(
     let tally = diff.tally();
     let mut changes = Vec::with_capacity(diff.changes().len().min(limit));
     if content {
-        let text_format = view.text_format();
-        for element in view.changed_elements(diff).take(limit) {
-            let element = element.map_err(|e| format!("read a changed record: {e}"))?;
+        let elements = view
+            .changed_elements(diff)
+            .take(limit)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("read a changed record: {e}"))?;
+        for element in elements {
             let mut delta =
-                ElementDelta::of_as(&element, text_format).map_err(|e| e.to_string())?;
+                ElementDelta::of_with_view(&element, view).map_err(|e| e.to_string())?;
             if let Some((attlib, provider)) = templates.as_deref_mut() {
                 delta.with_attribute_rows(attlib, provider);
             }
@@ -3320,10 +2700,6 @@ fn auto_schema_command(command: &str) -> bool {
     matches!(command, "extract" | "extract-complete" | "list-uda")
 }
 
-fn display_path(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
-}
-
 /// Whether to read UDA values at all.
 ///
 /// Off by default: a UDA's value is stored in a dictionary database, and which
@@ -3371,88 +2747,6 @@ fn reference_databases<'a>(
                 .filter(|path| !path.is_empty()),
         )
         .collect()
-}
-
-fn collect_vir_templates(
-    template_dir: &Path,
-    sort_by_lowercase_name: bool,
-) -> Result<Vec<PathBuf>, String> {
-    let mut paths = fs::read_dir(template_dir)
-        .map_err(|e| format!("read template directory {}: {e}", template_dir.display()))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.to_ascii_lowercase().ends_with("vir.dat"))
-        })
-        .collect::<Vec<_>>();
-    if sort_by_lowercase_name {
-        paths.sort_by_key(|path| {
-            path.file_name()
-                .map(|name| name.to_string_lossy().to_ascii_lowercase())
-                .unwrap_or_default()
-        });
-    } else {
-        paths.sort();
-    }
-    if paths.is_empty() {
-        return Err(format!(
-            "no *vir.dat files found in {}",
-            template_dir.display()
-        ));
-    }
-    Ok(paths)
-}
-
-fn collect_database_inputs(
-    inputs: &[PathBuf],
-    collect_non_databases: bool,
-    ignore_entry_errors: bool,
-) -> (Vec<PathBuf>, Vec<String>, Vec<(String, String)>) {
-    let mut databases: Vec<PathBuf> = Vec::new();
-    let mut not_databases: Vec<String> = Vec::new();
-    let mut errors: Vec<(String, String)> = Vec::new();
-    for input in inputs {
-        if !input.is_dir() {
-            databases.push(input.clone());
-            continue;
-        }
-        let listing = match fs::read_dir(input) {
-            Ok(listing) => listing,
-            Err(error) => {
-                errors.push((display_path(input), format!("list the directory: {error}")));
-                continue;
-            }
-        };
-        for entry in listing {
-            let path = match entry {
-                Ok(entry) => entry.path(),
-                Err(error) => {
-                    if !ignore_entry_errors {
-                        errors.push((display_path(input), format!("list the directory: {error}")));
-                    }
-                    continue;
-                }
-            };
-            if !path.is_file() {
-                continue;
-            }
-            match starts_with_a_database_descriptor(&path) {
-                Ok(true) => databases.push(path),
-                Ok(false) => {
-                    if collect_non_databases {
-                        not_databases.push(display_path(&path));
-                    }
-                }
-                Err(error) => errors.push((display_path(&path), error)),
-            }
-        }
-    }
-    databases.sort();
-    databases.dedup();
-    not_databases.sort();
-    (databases, not_databases, errors)
 }
 
 fn load_catalog(options: &HashMap<String, String>) -> Result<Option<NounCatalog>, String> {
@@ -3541,8 +2835,8 @@ fn describe_json(
                         "logical_count": descriptor.logical_count,
                         "semantic_type_code": def.map(|def| def.data_type),
                         "semantic_size": def.map(|def| def.size),
-                        "compact": storage_json(descriptor.compact),
-                        "wide": storage_json(descriptor.wide),
+                        "compact": slot_json(descriptor.compact),
+                        "wide": slot_json(descriptor.wide),
                         "tail": descriptor.tail,
                     })
                 });
@@ -3704,13 +2998,6 @@ fn value_json(value: &DescriptorValue) -> Value {
             None => json!(value),
         },
     }
-}
-
-fn attribute_name(hash: u32) -> String {
-    lookup_system_name(hash)
-        .map(String::from)
-        .or_else(|| db1_dehash(hash))
-        .unwrap_or_else(|| format!("0x{hash:08X}"))
 }
 
 fn layout_name(layout: StorageLayout) -> &'static str {

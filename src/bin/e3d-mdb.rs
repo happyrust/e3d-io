@@ -19,10 +19,9 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use e3d_io::mdb::{
-    locate_code, locate_project_folder, scan_roots, MdbBinding, MdbDeclaration,
-    DEFAULT_ROOT_SCAN_TIMEOUT,
+    database_mark, find_sys_file, locate_code, locate_project_folder, scan_roots, MdbBinding,
+    MdbDeclaration, DEFAULT_ROOT_SCAN_TIMEOUT,
 };
-use e3d_io::meta::DbDescriptor;
 use e3d_io::SchemaPack;
 use serde_json::{json, Value};
 
@@ -255,29 +254,6 @@ fn declare(args: Args) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// 文件页 0 自报的库号。
-fn header_dbno(path: &Path) -> Result<u32, String> {
-    DbDescriptor::read_file(path)
-        .map(|descriptor| descriptor.db_mark)
-        .map_err(|error| error.to_string())
-}
-
-/// `<代号>sys`，文件名不分大小写。
-fn find_sys(dirs: &[PathBuf], code: &str) -> Option<PathBuf> {
-    let wanted = format!("{code}sys");
-    dirs.iter()
-        .filter_map(|dir| std::fs::read_dir(dir).ok())
-        .flat_map(|entries| entries.flatten())
-        .map(|entry| entry.path())
-        .find(|path| {
-            path.is_file()
-                && path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.eq_ignore_ascii_case(&wanted))
-        })
-}
-
 fn bind(args: Args) -> ExitCode {
     let pack = match schema(&args) {
         Ok(pack) => pack,
@@ -306,7 +282,7 @@ fn bind(args: Args) -> ExitCode {
             location.code
         ));
     }
-    let Some(sys) = find_sys(&location.db_dirs, &location.code) else {
+    let Some(sys) = find_sys_file(&location.db_dirs, &location.code) else {
         return fail(format!(
             "{} 下没有 {}sys",
             paths(&location.db_dirs),
@@ -350,7 +326,7 @@ fn bind(args: Args) -> ExitCode {
         .databases
         .iter()
         .map(|bound| {
-            let header = bound.path.as_deref().map(header_dbno);
+            let header = bound.path.as_deref().map(database_mark);
             let matches = match &header {
                 Some(Ok(dbno)) => Some(*dbno == bound.declared.dbno),
                 _ => None,

@@ -9,7 +9,6 @@ use crate::record::descriptor::{
     AttributeExtractionStatus, DescriptorValue, ElementExtraction, ExtractedAttribute,
 };
 use crate::record::element::ParsedElement;
-use crate::record::explicit::ExplicitValue;
 use crate::record::template::NounTemplate;
 use crate::{ReadOnlyEngine, RefNo};
 
@@ -401,7 +400,6 @@ pub fn resolve_reference_names(
         .filter(|refno| refno.word0 != 0 || refno.word1 != 0)
         .collect::<HashSet<_>>();
     let mut names = HashMap::new();
-    let name_hash = e3d_attlib::db1_hash("NAME");
     let mut engines: Vec<(&str, ReadOnlyEngine)> = Vec::with_capacity(databases.len());
     for database in databases {
         if unresolved.is_empty() {
@@ -419,19 +417,7 @@ pub fn resolve_reference_names(
             };
             let parsed = ParsedElement::parse_as(&view.raw_bytes, text_format)
                 .map_err(|error| format!("parse reference {refno} in {database}: {error}"))?;
-            let Some(name) = parsed
-                .explicit_attributes
-                .iter()
-                .rev()
-                .find_map(|attribute| {
-                    (attribute.hash == name_hash)
-                        .then_some(&attribute.value)
-                        .and_then(|value| match value {
-                            ExplicitValue::Text(value) => Some(value.clone()),
-                            _ => None,
-                        })
-                })
-            else {
+            let Some(name) = element_name::stored_name(&parsed) else {
                 continue;
             };
             names.insert(refno, name);

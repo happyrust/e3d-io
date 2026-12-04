@@ -280,6 +280,201 @@ fn naming_stored_name(parsed: &ParsedElement) -> Option<String> {
     stored_name(parsed).map(|name| name.trim().to_string())
 }
 
+// ---- 共用游标内核：DbElement 与 ReadOnlyEngine 共用同一条链步与序号算法 --------
+
+struct ChainStep<H> {
+    refno: RefNo,
+    noun_hash: u32,
+    stored_name: Option<String>,
+    owner: Option<H>,
+}
+
+enum ChainAbort<E> {
+    Missing,
+    DepthLimit,
+    Cycle { start: RefNo, at: RefNo },
+    Source(E),
+}
+
+trait NameChainSource {
+    type Handle: Clone;
+    type Err;
+
+    fn read_step(&mut self, handle: &Self::Handle) -> Result<Option<ChainStep<Self::Handle>>, Self::Err>;
+    fn type_ordinal(
+        &mut self,
+        owner: &Self::Handle,
+        child: RefNo,
+        noun_hash: u32,
+    ) -> Result<Option<usize>, Self::Err>;
+    fn noun_word(&self, noun_hash: u32) -> String;
+}
+
+fn walk_owner_links<S: NameChainSource>(
+    source: &mut S,
+    start_owner: S::Handle,
+    start_refno: RefNo,
+    initial_visited: Vec<RefNo>,
+    max_depth: Option<usize>,
+) -> Result<Vec<NameLink>, ChainAbort<S::Err>> {
+    let mut links = Vec::new();
+    let mut visited = initial_visited;
+    let mut current = start_owner;
+    loop {
+        let step = source
+            .read_step(&current)
+            .map_err(ChainAbort::Source)?
+            .ok_or(ChainAbort::Missing)?;
+        if max_depth.is_some_and(|limit| visited.len() >= limit) {
+            return Err(ChainAbort::DepthLimit);
+        }
+        if visited.contains(&step.refno) {
+            return Err(ChainAbort::Cycle {
+                start: start_refno,
+                at: step.refno,
+            });
+        }
+        visited.push(step.refno);
+        let Some(next) = step.owner else {
+            links.push(NameLink::root());
+            break;
+        };
+        let noun = source.noun_word(step.noun_hash);
+        if let Some(name) = step.stored_name {
+            links.push(NameLink::named(noun, name));
+            break;
+        }
+        let ordinal = source
+            .type_ordinal(&next, step.refno, step.noun_hash)
+            .map_err(ChainAbort::Source)?
+            .ok_or(ChainAbort::Missing)?;
+        links.push(NameLink::unnamed(noun, ordinal));
+        current = next;
+    }
+    Ok(links)
+}
+
+fn walk_element_chain<S: NameChainSource>(
+    source: &mut S,
+    start: S::Handle,
+    max_depth: Option<usize>,
+) -> Result<Vec<NameLink>, ChainAbort<S::Err>> {
+    let step = source
+        .read_step(&start)
+        .map_err(ChainAbort::Source)?
+        .ok_or(ChainAbort::Missing)?;
+    let noun = source.noun_word(step.noun_hash);
+    if let Some(name) = step.stored_name {
+        return Ok(vec![NameLink::named(noun, name)]);
+    }
+    let Some(owner) = step.owner else {
+        return Ok(vec![NameLink::unnamed(noun, 1)]);
+    };
+    let ordinal = source
+        .type_ordinal(&owner, step.refno, step.noun_hash)
+        .map_err(ChainAbort::Source)?
+        .ok_or(ChainAbort::Missing)?;
+    let mut chain = vec![NameLink::unnamed(noun, ordinal)];
+    let tail_links = walk_owner_links(source, owner, step.refno, vec![step.refno], max_depth)?;
+    chain.extend(tail_links);
+    Ok(chain)
+}
+
+struct DbElementNameSource;
+
+impl NameChainSource for DbElementNameSource {
+    type Handle = DbElement;
+    type Err = DbElementError;
+
+    fn read_step(&mut self, handle: &DbElement) -> Result<Option<ChainStep<DbElement>>, DbElementError> {
+        let parsed = handle.parsed()?;
+        let owner = handle.owner()?;
+        Ok(Some(ChainStep {
+            refno: handle.refno(),
+            noun_hash: parsed.noun_hash,
+            stored_name: naming_stored_name(&parsed),
+            owner,
+        }))
+    }
+
+    fn type_ordinal(
+        &mut self,
+        owner: &DbElement,
+        child: RefNo,
+        noun_hash: u32,
+    ) -> Result<Option<usize>, DbElementError> {
+        let mut ordinal = 1;
+        for member in owner.members()? {
+            if member.refno() == child {
+                break;
+            }
+            if !member.is_null() && member.noun_hash()? == noun_hash {
+                ordinal += 1;
+            }
+        }
+        Ok(Some(ordinal))
+    }
+
+    fn noun_word(&self, noun_hash: u32) -> String {
+        noun_name(noun_hash)
+    }
+}
+
+struct EngineNameSource<'a> {
+    engine: &'a mut ReadOnlyEngine,
+    catalog: Option<&'a NounCatalog>,
+}
+
+impl NameChainSource for EngineNameSource<'_> {
+    type Handle = RefNo;
+    type Err = std::convert::Infallible;
+
+    fn read_step(
+        &mut self,
+        handle: &RefNo,
+    ) -> Result<Option<ChainStep<RefNo>>, std::convert::Infallible> {
+        let Some(parsed) = read(self.engine, *handle) else {
+            return Ok(None);
+        };
+        Ok(Some(ChainStep {
+            refno: *handle,
+            noun_hash: parsed.noun_hash,
+            stored_name: naming_stored_name(&parsed),
+            owner: (!is_null(parsed.owner)).then_some(parsed.owner),
+        }))
+    }
+
+    fn type_ordinal(
+        &mut self,
+        owner: &RefNo,
+        child: RefNo,
+        noun_hash: u32,
+    ) -> Result<Option<usize>, std::convert::Infallible> {
+        let Some(owner_parsed) = read(self.engine, *owner) else {
+            return Ok(None);
+        };
+        let mut ordinal = 1;
+        for member in owner_parsed.members {
+            if member == child {
+                break;
+            }
+            if !is_null(member) {
+                let Some(member_parsed) = read(self.engine, member) else {
+                    return Ok(None);
+                };
+                if member_parsed.noun_hash == noun_hash {
+                    ordinal += 1;
+                }
+            }
+        }
+        Ok(Some(ordinal))
+    }
+
+    fn noun_word(&self, noun_hash: u32) -> String {
+        noun_word(noun_hash, self.catalog)
+    }
+}
+
 // ---- DbElement 门面：gen-model 的树与属性接口走这里 -----------------------------
 
 /// 一个元素的显示名（[`DbElement::display_name`]）。
@@ -288,18 +483,15 @@ fn naming_stored_name(parsed: &ParsedElement) -> Option<String> {
 /// 并沿属主的成员表数一次同名词序号。整批兄弟要名字用 [`member_names`]，
 /// 别在循环里逐个调这条：尾巴与序号那两样东西整批是共用的。
 pub(crate) fn element_name(element: &DbElement) -> Result<ElementName, DbElementError> {
-    let parsed = element.parsed()?;
-    if let Some(name) = naming_stored_name(&parsed) {
-        return Ok(ElementName::named(name));
+    let mut source = DbElementNameSource;
+    match walk_element_chain(&mut source, element.clone(), None) {
+        Ok(chain) => Ok(ElementName::from_chain(&chain)),
+        Err(ChainAbort::Cycle { start, at }) => Err(DbElementError::OwnerCycle { start, at }),
+        Err(ChainAbort::Source(err)) => Err(err),
+        Err(ChainAbort::Missing | ChainAbort::DepthLimit) => {
+            unreachable!("DbElement chain without depth limit does not abort silently")
+        }
     }
-    let noun = noun_name(parsed.noun_hash);
-    let Some(owner) = element.owner()? else {
-        // 自己就是库根还没名字（E3D 里不会有）：没有兄弟可数，链上也没有别人。
-        return Ok(ElementName::unnamed(&noun, 1, ""));
-    };
-    let ordinal = type_ordinal(&owner, element.refno(), parsed.noun_hash)?;
-    let tail = owner_tail(&owner_links(&owner)?);
-    Ok(ElementName::unnamed(&noun, ordinal, &tail))
 }
 
 /// 一个属主的全部成员连同各自的显示名，文件原序（[`DbElement::member_names`]）。
@@ -311,6 +503,7 @@ pub(crate) fn element_name(element: &DbElement) -> Result<ElementName, DbElement
 pub(crate) fn member_names(
     owner: &DbElement,
 ) -> Result<Vec<(DbElement, ElementName)>, DbElementError> {
+    let mut source = DbElementNameSource;
     let mut out = Vec::new();
     let mut ordinals: HashMap<u32, usize> = HashMap::new();
     let mut tail: Option<String> = None;
@@ -330,7 +523,23 @@ pub(crate) fn member_names(
             Some(name) => ElementName::named(name),
             None => {
                 if tail.is_none() {
-                    tail = Some(owner_tail(&owner_links(owner)?));
+                    let links = match walk_owner_links(
+                        &mut source,
+                        owner.clone(),
+                        owner.refno(),
+                        Vec::new(),
+                        None,
+                    ) {
+                        Ok(links) => links,
+                        Err(ChainAbort::Cycle { start, at }) => {
+                            return Err(DbElementError::OwnerCycle { start, at });
+                        }
+                        Err(ChainAbort::Source(err)) => return Err(err),
+                        Err(ChainAbort::Missing | ChainAbort::DepthLimit) => {
+                            unreachable!("DbElement owner walk without depth limit does not abort silently")
+                        }
+                    };
+                    tail = Some(owner_tail(&links));
                 }
                 ElementName::unnamed(
                     &noun_name(parsed.noun_hash),
@@ -342,57 +551,6 @@ pub(crate) fn member_names(
         out.push((member, name));
     }
     Ok(out)
-}
-
-/// `owner` 起的 OWNER 链，到第一个有名字的祖先、或到库根为止——`FLNM` 的尾巴。
-///
-/// 每一级先看它有没有 OWNER：没有就是库根，**不看名字**就收手（WORLD 有名字 `/*XXX`，
-/// 但不进名字）。有 OWNER 而有名字的收尾；无名的为它在属主成员表里数一次同名词序号，
-/// 再往上走。链转回头是坏文件，报 [`DbElementError::OwnerCycle`]，不猜。
-fn owner_links(owner: &DbElement) -> Result<Vec<NameLink>, DbElementError> {
-    let mut links = Vec::new();
-    let mut visited: Vec<RefNo> = Vec::new();
-    let mut current = owner.clone();
-    loop {
-        if visited.contains(&current.refno()) {
-            return Err(DbElementError::OwnerCycle {
-                start: owner.refno(),
-                at: current.refno(),
-            });
-        }
-        visited.push(current.refno());
-        let parsed = current.parsed()?;
-        let Some(next) = current.owner()? else {
-            links.push(NameLink::root());
-            break;
-        };
-        let noun = noun_name(parsed.noun_hash);
-        if let Some(name) = naming_stored_name(&parsed) {
-            links.push(NameLink::named(noun, name));
-            break;
-        }
-        let ordinal = type_ordinal(&next, current.refno(), parsed.noun_hash)?;
-        links.push(NameLink::unnamed(noun, ordinal));
-        current = next;
-    }
-    Ok(links)
-}
-
-/// `ITYPOS`：`child` 在 `owner` 的同名词成员里排第几，从 1 起。
-///
-/// `child` 不在成员表里是数据不一致，这里给的是「排在全部同名词成员之后」；
-/// 导航面上的 [`DbElement::next`] 对同一情形报错，名字这一路宁可给一个能显示的。
-fn type_ordinal(owner: &DbElement, child: RefNo, noun_hash: u32) -> Result<usize, DbElementError> {
-    let mut ordinal = 1;
-    for member in owner.members()? {
-        if member.refno() == child {
-            break;
-        }
-        if !member.is_null() && member.noun_hash()? == noun_hash {
-            ordinal += 1;
-        }
-    }
-    Ok(ordinal)
 }
 
 // ---- ReadOnlyEngine 一路：`e3d-descriptor` 的 `Name` 行 -------------------------
@@ -409,66 +567,12 @@ pub fn display_name(
     catalog: &NounCatalog,
     refno: RefNo,
 ) -> Option<String> {
-    Some(ElementName::from_chain(&engine_chain(engine, Some(catalog), refno)?).full)
-}
-
-fn engine_chain(
-    engine: &mut ReadOnlyEngine,
-    catalog: Option<&NounCatalog>,
-    refno: RefNo,
-) -> Option<Vec<NameLink>> {
-    let parsed = read(engine, refno)?;
-    let noun = noun_word(parsed.noun_hash, catalog);
-    if let Some(name) = naming_stored_name(&parsed) {
-        return Some(vec![NameLink::named(noun, name)]);
-    }
-    if is_null(parsed.owner) {
-        return Some(vec![NameLink::unnamed(noun, 1)]);
-    }
-    let ordinal = engine_type_ordinal(engine, parsed.owner, refno, parsed.noun_hash)?;
-    let mut chain = vec![NameLink::unnamed(noun, ordinal)];
-
-    let mut visited = vec![refno];
-    let mut current = parsed.owner;
-    loop {
-        if visited.len() >= MAX_DEPTH || visited.contains(&current) {
-            return None;
-        }
-        visited.push(current);
-        let parsed = read(engine, current)?;
-        if is_null(parsed.owner) {
-            chain.push(NameLink::root());
-            break;
-        }
-        let noun = noun_word(parsed.noun_hash, catalog);
-        if let Some(name) = naming_stored_name(&parsed) {
-            chain.push(NameLink::named(noun, name));
-            break;
-        }
-        let ordinal = engine_type_ordinal(engine, parsed.owner, current, parsed.noun_hash)?;
-        chain.push(NameLink::unnamed(noun, ordinal));
-        current = parsed.owner;
-    }
-    Some(chain)
-}
-
-fn engine_type_ordinal(
-    engine: &mut ReadOnlyEngine,
-    owner: RefNo,
-    child: RefNo,
-    noun_hash: u32,
-) -> Option<usize> {
-    let members = read(engine, owner)?.members;
-    let mut ordinal = 1;
-    for member in members {
-        if member == child {
-            break;
-        }
-        if !is_null(member) && read(engine, member)?.noun_hash == noun_hash {
-            ordinal += 1;
-        }
-    }
-    Some(ordinal)
+    let mut source = EngineNameSource {
+        engine,
+        catalog: Some(catalog),
+    };
+    let chain = walk_element_chain(&mut source, refno, Some(MAX_DEPTH)).ok()?;
+    Some(ElementName::from_chain(&chain).full)
 }
 
 /// 短名词：反哈希得到就是它；反不出（UDET）从目录取短名；都没有印十六进制，不编一个。

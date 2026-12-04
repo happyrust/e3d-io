@@ -141,6 +141,49 @@ impl ElementDelta {
         changed: &ChangedElement,
         text_format: crate::record::text::TextFormat,
     ) -> Result<Self, DeltaError> {
+        let (before, after) = Self::parse_sides(changed, text_format)?;
+        Ok(Self::from_parsed(changed, before, after))
+    }
+
+    /// Compare the two sides of a change, resolving hunk-backed explicit
+    /// attributes against `view` before diffing.
+    pub fn of_with_view(
+        changed: &ChangedElement,
+        view: &mut crate::session::DbView,
+    ) -> Result<Self, DeltaError> {
+        let (mut before, mut after) = Self::parse_sides(changed, view.text_format())?;
+        let ext = view.index_root().ext;
+        let resolve = |side: &'static str,
+                       parsed: Option<&mut ParsedElement>,
+                       pages: &mut crate::page::cache::PageCache|
+         -> Result<(), DeltaError> {
+            if let Some(p) = parsed {
+                crate::record::hunk::resolve_hunks(pages, ext, p).map_err(|e| DeltaError {
+                    refno: changed.refno,
+                    side,
+                    detail: format!("resolve hunks: {e}"),
+                })?;
+            }
+            Ok(())
+        };
+        resolve("from", before.as_mut(), view.pages_mut())?;
+        resolve("to", after.as_mut(), view.pages_mut())?;
+        Ok(Self::from_parsed(changed, before, after))
+    }
+
+    /// Compare the two sides of a change using `engine` to decode text and
+    /// resolve hunk-backed explicit attributes.
+    pub fn of_with_engine(
+        changed: &ChangedElement,
+        engine: &mut crate::ReadOnlyEngine,
+    ) -> Result<Self, DeltaError> {
+        Self::of_with_view(changed, engine.view_mut())
+    }
+
+    fn parse_sides(
+        changed: &ChangedElement,
+        text_format: crate::record::text::TextFormat,
+    ) -> Result<(Option<ParsedElement>, Option<ParsedElement>), DeltaError> {
         let parse = |side: &'static str, view: &crate::record::ElementRecordView| {
             ParsedElement::parse_as(&view.raw_bytes, text_format).map_err(|detail| DeltaError {
                 refno: changed.refno,
@@ -154,7 +197,14 @@ impl ElementDelta {
             .map(|v| parse("from", v))
             .transpose()?;
         let after = changed.after.as_ref().map(|v| parse("to", v)).transpose()?;
+        Ok((before, after))
+    }
 
+    fn from_parsed(
+        changed: &ChangedElement,
+        before: Option<ParsedElement>,
+        after: Option<ParsedElement>,
+    ) -> Self {
         let present = after
             .as_ref()
             .or(before.as_ref())
@@ -188,7 +238,7 @@ impl ElementDelta {
         let explicit_changed = explicit_changes(before.as_ref(), after.as_ref());
         let implicit_words_changed = implicit_word_changes(before.as_ref(), after.as_ref());
 
-        Ok(Self {
+        Self {
             refno: changed.refno,
             kind: changed.kind,
             noun_hash,
@@ -203,7 +253,7 @@ impl ElementDelta {
             attribute_rows_unavailable: None,
             before,
             after,
-        })
+        }
     }
 
     /// Add the descriptor-decoded comparison.
@@ -599,6 +649,32 @@ mod tests {
                 before: None,
                 after: Some(5),
             }]
+        );
+    }
+
+    #[test]
+    fn from_parsed_resolves_explicit_after_hunk_hook() {
+        let refno = RefNo::new(1, 10);
+        let owner = RefNo::new(1, 1);
+        let bytes = record(refno, owner, &[5], &[], Some((0xABCD, 42)));
+        let changed = ChangedElement {
+            refno,
+            kind: ChangeKind::Modified {
+                relocated_only: false,
+            },
+            before: Some(view(refno, bytes)),
+            after: Some(view(refno, record(refno, owner, &[5], &[], Some((0xABCD, 42))))),
+        };
+        let (mut before, mut after) =
+            ElementDelta::parse_sides(&changed, crate::record::text::TextFormat::Detect).unwrap();
+        if let Some(a) = after.as_mut() {
+            a.explicit_attributes[0].value = ExplicitValue::IntArray(vec![1, 2, 3]);
+        }
+        let delta = ElementDelta::from_parsed(&changed, before.take(), after.take());
+        assert_eq!(delta.explicit_changed.len(), 1);
+        assert_eq!(
+            delta.explicit_changed[0].after,
+            Some(ExplicitValue::IntArray(vec![1, 2, 3]))
         );
     }
 }

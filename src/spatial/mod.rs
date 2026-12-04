@@ -12,6 +12,7 @@ pub mod aabb;
 pub mod branch;
 #[doc(hidden)]
 pub mod candidates;
+pub mod census;
 pub mod check;
 pub mod codec;
 pub mod noun_fields;
