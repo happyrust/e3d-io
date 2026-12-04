@@ -13,7 +13,7 @@ use e3d_io::record::template::{NounTemplate, StorageLayout, TemplateProvider};
 use e3d_io::record::template_file::TemplateFile;
 use e3d_io::refno::RefNo;
 use e3d_io::schema::SchemaPack;
-use e3d_io::session::content_diff::{self, ContentDiff, Side, Treatment};
+use e3d_io::session::content_diff::{self, ContentDiff, Side, TableRootWord, Treatment};
 use e3d_io::session::{
     ChangeKind, ChangedElement, DbView, ElementDelta, SessionDiff, SessionSelector,
 };
@@ -1783,7 +1783,18 @@ fn session_diff_command(mut args: impl Iterator<Item = String>) -> Result<(), St
 
     let (ses_a, page_a, words_a) = session_page_words(Path::new(&input_a), session_a)?;
     let (ses_b, page_b, words_b) = session_page_words(Path::new(&input_b), session_b)?;
-    let session_report = diff_report(&words_a, &words_b, exempt.words("session"))?;
+    let content = if with_content {
+        Some(
+            content_diff::compare(&Side::at(&input_a, ses_a), &Side::at(&input_b, ses_b), base)
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
+    let mut session_report = diff_report(&words_a, &words_b, exempt.words("session"))?;
+    if let Some(diff) = &content {
+        set_aside_table_roots(&mut session_report, &diff.table_roots);
+    }
     let mut scopes = serde_json::Map::new();
     scopes.insert("session".into(), scope_counts(&session_report));
     let mut unexempted = !session_report["unexempted"].as_array().unwrap().is_empty();
@@ -1806,15 +1817,16 @@ fn session_diff_command(mut args: impl Iterator<Item = String>) -> Result<(), St
         scopes.insert("page0".into(), scope_counts(&page0_report));
         summary["page0"] = page0_report;
     }
-    if with_content {
-        let diff = content_diff::compare(&Side::at(&input_a, ses_a), &Side::at(&input_b, ses_b), base)
-            .map_err(|e| e.to_string())?;
-        let report = content_report(&diff, &exempt);
+    if let Some(diff) = &content {
+        let report = content_report(diff, &exempt);
         for scope in CONTENT_SCOPES {
-            let counts = json!({
+            let mut counts = json!({
                 "diffs": report[scope]["diff_count"],
                 "unexempted": report[scope]["unexempted_count"],
             });
+            if let Some(claims) = report[scope].get("base_writer_claim") {
+                counts["base_writer_claim"] = claims.clone();
+            }
             unexempted |= counts["unexempted"].as_u64() != Some(0);
             scopes.insert(scope.into(), counts);
         }
@@ -1844,10 +1856,31 @@ fn session_page_words(path: &Path, session: Option<u32>) -> Result<(u32, u32, Ve
 
 /// The differences of one word-by-word report ([`diff_report`]), counted.
 fn scope_counts(report: &Value) -> Value {
-    json!({
+    let mut counts = json!({
         "diffs": report["diffs"].as_array().map_or(0, Vec::len),
         "unexempted": report["unexempted"].as_array().map_or(0, Vec::len),
-    })
+    });
+    if let Some(rooted) = report["table_root_page"].as_array() {
+        counts["table_root_page"] = json!(rooted.len());
+    }
+    counts
+}
+
+/// Move the unexempted words of a session-page report that root a table both
+/// sessions hold alike ([`TableRootWord`]) out of `unexempted` and into
+/// `table_root_page`. A word the exemption table accepts stays where it is.
+fn set_aside_table_roots(report: &mut Value, roots: &[TableRootWord]) {
+    let root_of = |word: u64| roots.iter().find(|root| root.word as u64 == word);
+    let words: Vec<u64> = report["unexempted"]
+        .as_array()
+        .map_or_else(Vec::new, |words| words.iter().filter_map(Value::as_u64).collect());
+    let (rooted, unexempted): (Vec<u64>, Vec<u64>) =
+        words.into_iter().partition(|&word| root_of(word).is_some());
+    report["table_root_page"] = rooted
+        .into_iter()
+        .map(|word| json!({ "word": word, "table": root_of(word).map(|root| root.table.as_str()) }))
+        .collect();
+    report["unexempted"] = json!(unexempted);
 }
 
 /// What a parity run accepts as differing ([`read_exempt_file`]).
@@ -1940,7 +1973,9 @@ fn read_exempt_file(path: &Path) -> Result<Exemptions, String> {
 
 /// The scopes of a `--content` report, in the order the summary lists them.
 /// `record`, `table` and `page1` are exemption scopes too; nothing of `base`
-/// or `elements` can be exempted.
+/// or `elements` can be exempted. A page of `base` that is E3D claiming the
+/// primaries its session changed is counted apart as `base_writer_claim`
+/// (`content_diff::WriterClaimPage`), not as unexempted.
 const CONTENT_SCOPES: [&str; 5] = ["base", "elements", "record", "table", "page1"];
 
 /// How many differences of one scope a `--content` report lists in full. The
@@ -2057,14 +2092,29 @@ fn content_report(diff: &ContentDiff, exempt: &Exemptions) -> Value {
         .iter()
         .map(|difference| json!({ "word": difference.word, "a": difference.a, "b": difference.b }))
         .collect();
+    let writer_claims: Vec<Value> = diff
+        .base
+        .writer_claims
+        .iter()
+        .take(CONTENT_LISTED)
+        .map(|claim| {
+            json!({
+                "page": claim.page,
+                "kind": claim.kind.name(),
+                "words": claim.words.iter().map(|word| json!({ "word": word.word, "a": word.a, "b": word.b })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
 
     json!({
         "base_session": diff.base_session,
         "base": {
             "pages_compared": diff.base.pages_compared,
             "diff_count": diff.base.differing,
-            "unexempted_count": diff.base.differing,
-            "first_differing_pages": diff.base.first_differing,
+            "unexempted_count": diff.base.unexplained,
+            "first_unexempted_pages": diff.base.first_unexplained,
+            "base_writer_claim": diff.base.writer_claims.len(),
+            "writer_claims": writer_claims,
         },
         "elements": {
             "changed_a": diff.changed_a,
