@@ -250,6 +250,7 @@ pub fn check(
 }
 
 /// [`check`] with `Branch_Element`s answered by [`BranchCodec`].
+#[allow(clippy::too_many_arguments)]
 pub fn check_all_with_branches(
     elements: &[RefNo],
     table: &[SpamapEntry],
@@ -319,12 +320,16 @@ pub fn check_all_with_branches(
     (checked, coverage)
 }
 
+/// Predicate called for each checked database path and element `RefNo` to
+/// mark caller-excluded elements before comparison.
+pub type ExcludePred<'a> = &'a dyn Fn(&Path, RefNo) -> bool;
+
 /// Options controlling a [`DatabaseChecker::check_database`] run.
 #[derive(Default)]
 pub struct DatabaseCheckOptions<'a> {
     pub session: Option<u32>,
     pub only: Option<RefNo>,
-    pub excluded: Option<&'a dyn Fn(&Path, RefNo) -> bool>,
+    pub excluded: Option<ExcludePred<'a>>,
 }
 
 /// Structured outcome of checking one database's SPAMAP table.
@@ -336,7 +341,7 @@ pub enum DatabaseCheckReport {
     Checked {
         sesno: u32,
         entries: usize,
-        checked: Checked,
+        checked: Box<Checked>,
         coverage: Item,
         unreadable_records: Vec<(RefNo, String)>,
     },
@@ -429,9 +434,9 @@ impl<'a> DatabaseChecker<'a> {
         let codec = SpamapCodec::new(self.rules);
         let composer = ChainComposer::new(self.rules);
         let built_in = BuiltInAabb::new(self.rules, &composer);
-        let branch_codec = self
-            .catalogue
-            .map(|catalogue| BranchCodec::new(self.rules, catalogue, &composer));
+        let branch_codec = self.catalogue.map(|catalogue| {
+            BranchCodec::new(self.rules, catalogue, &composer).with_templates(state.templates())
+        });
 
         let (checked, coverage) = match &branch_codec {
             Some(branch) => check_all_with_branches(
@@ -464,7 +469,7 @@ impl<'a> DatabaseChecker<'a> {
         Ok(DatabaseCheckReport::Checked {
             sesno,
             entries: entries.len(),
-            checked,
+            checked: Box::new(checked),
             coverage,
             unreadable_records: state.failures(),
         })

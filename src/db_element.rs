@@ -37,7 +37,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use crate::attr_formula;
 use crate::element_name::{self, ElementName};
@@ -397,7 +397,7 @@ struct TlsDbCacheEntry {
     set_id: u64,
     epoch: u64,
     dbno: u32,
-    cache: Arc<ShardedElementCache>,
+    cache: Weak<ShardedElementCache>,
 }
 
 struct TlsDbCacheRing {
@@ -793,7 +793,9 @@ impl DbSet {
             let ring = cell.borrow();
             for slot in ring.slots.iter().flatten() {
                 if slot.set_id == set_id && slot.epoch == epoch && slot.dbno == dbno {
-                    return f.take().map(|cb| cb(&slot.cache));
+                    if let Some(cache) = slot.cache.upgrade() {
+                        return f.take().map(|cb| cb(&cache));
+                    }
                 }
             }
             None
@@ -804,14 +806,23 @@ impl DbSet {
         let cache = self.cache_of_slow(dbno)?;
         TLS_DB_CACHE.with(|cell| {
             let mut ring = cell.borrow_mut();
-            let idx = ring.next_evict;
-            ring.next_evict = (idx + 1) & 7;
-            ring.slots[idx] = Some(TlsDbCacheEntry {
+            let entry = TlsDbCacheEntry {
                 set_id,
                 epoch,
                 dbno,
-                cache: cache.clone(),
-            });
+                cache: Arc::downgrade(&cache),
+            };
+            if let Some(existing) = ring
+                .slots
+                .iter_mut()
+                .find_map(|s| s.as_mut().filter(|e| e.set_id == set_id && e.dbno == dbno))
+            {
+                *existing = entry;
+            } else {
+                let idx = ring.next_evict;
+                ring.next_evict = (idx + 1) & 7;
+                ring.slots[idx] = Some(entry);
+            }
         });
         f.take().map(|cb| cb(&cache))
     }
@@ -1581,9 +1592,10 @@ impl DbElement {
         Ok(self.try_get_ref(name)?.map(|refno| self.set.element(refno)))
     }
 
-    /// 零克隆读取 `RealArray` / `IntArray` 指定槽位的数值；仅当属性为有效数组（或按参数约定未设）时区分返回：
-    /// - `Ok(Some(Some(val)))`：有效数组且（若允许 `IntArray`）有值；越界或空返回 `Ok(Some(None))` 或由调用方决断。
-    /// 为避免歧义，直接返回 `(present_valid_array, slot_value)`。
+    /// 零克隆读取 `RealArray` / `IntArray` 指定槽位的数值。
+    ///
+    /// 属性不存在时返回 `Err(UnknownAttribute)`；未设值时返回 `Ok(None)`；
+    /// 有效数组越界时按 E3D 习惯回落 `Ok(Some(0.0))`。
     pub fn try_get_param_array_at(
         &self,
         name: &str,
@@ -2157,5 +2169,34 @@ mod tests {
             matches!(error, DbElementError::DbNotRegistered { dbno: 7999 }),
             "{error}"
         );
+    }
+
+    #[test]
+    fn tls_cache_drops_stale_weak_entries_and_overwrites_same_db_epoch() {
+        let set = Arc::new(
+            DbSet::new(Arc::new(e3d_attlib::AttlibData::default())).with_element_cache_limit(2),
+        );
+        let first_weak = {
+            let first = set.cache_of_slow(7999).expect("cache enabled");
+            set.with_db_cache(7999, |c| assert!(std::ptr::eq(c, &*first)));
+            Arc::downgrade(&first)
+        };
+        assert_eq!(first_weak.strong_count(), 1);
+
+        set.clear_element_cache();
+        let second_weak = {
+            let second = set.cache_of_slow(7999).expect("rebuilt cache");
+            set.with_db_cache(7999, |c| assert!(std::ptr::eq(c, &*second)));
+            Arc::downgrade(&second)
+        };
+        assert_eq!(
+            first_weak.strong_count(),
+            0,
+            "TLS 槽位改弱引用并覆写后不应滞留旧 epoch 缓存"
+        );
+        assert_eq!(second_weak.strong_count(), 1);
+
+        drop(set);
+        assert_eq!(second_weak.strong_count(), 0);
     }
 }

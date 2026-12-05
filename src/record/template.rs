@@ -226,10 +226,18 @@ impl MemberListKind {
     }
 }
 
-#[derive(Clone, Default)]
+type CachedAttlibAttrIndex = ((usize, usize, usize), Arc<TemplateAttrIndex>);
+
+#[derive(Default)]
 pub(crate) struct CachedTemplateIndex {
-    with_attlib: Arc<OnceLock<(usize, Arc<TemplateAttrIndex>)>>,
+    with_attlib: Arc<OnceLock<CachedAttlibAttrIndex>>,
     without_attlib: Arc<OnceLock<Arc<TemplateAttrIndex>>>,
+}
+
+impl Clone for CachedTemplateIndex {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
 impl std::fmt::Debug for CachedTemplateIndex {
@@ -279,10 +287,14 @@ impl NounTemplate {
     pub(crate) fn attr_index(&self, attlib: Option<&AttlibData>) -> Arc<TemplateAttrIndex> {
         match attlib {
             Some(dict) => {
-                let ptr = dict as *const AttlibData as usize;
-                let (cached_ptr, cached) = self.cached_index.with_attlib.get_or_init(|| {
+                let key = (
+                    dict as *const AttlibData as usize,
+                    dict.attributes.len(),
+                    dict.noun_attr_map.len(),
+                );
+                let (cached_key, cached) = self.cached_index.with_attlib.get_or_init(|| {
                     (
-                        ptr,
+                        key,
                         Arc::new(TemplateAttrIndex::build(
                             self.noun_hash,
                             &self.attrs,
@@ -290,7 +302,7 @@ impl NounTemplate {
                         )),
                     )
                 });
-                if *cached_ptr == ptr {
+                if *cached_key == key {
                     cached.clone()
                 } else {
                     Arc::new(TemplateAttrIndex::build(

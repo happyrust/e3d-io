@@ -3174,11 +3174,11 @@ mod tests {
         for len in [0usize, 1, 2, 3, 7, 16] {
             let slice: Vec<i32> = (0..len as i32).map(|i| i * 31 - 7).collect();
             let key = WordsKey(slice.clone().into_boxed_slice());
-            let mut h1 = build.build_hasher();
-            slice.as_slice().hash(&mut h1);
-            let mut h2 = build.build_hasher();
-            key.hash(&mut h2);
-            assert_eq!(h1.finish(), h2.finish(), "len={len}");
+            assert_eq!(
+                build.hash_one(slice.as_slice()),
+                build.hash_one(&key),
+                "len={len}"
+            );
         }
 
         let rpro = i32::from_ne_bytes(e3d_attlib::db1_hash("RPRO").to_ne_bytes());

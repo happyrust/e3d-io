@@ -1495,11 +1495,11 @@ fn spamap_check_command(mut args: impl Iterator<Item = String>) -> Result<(), St
 
     let mut reports = Vec::new();
     for path in &databases {
-        let excluded = |db_path: &Path, refno: RefNo| {
-            let database = db_path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
+        let database = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let excluded = |_: &Path, refno: RefNo| {
             exclusions
                 .iter()
                 .any(|(db, excluded, _)| *db == database && *excluded == refno)

@@ -380,6 +380,28 @@ impl<'a> Transaction<'a> {
         )
     }
 
+    fn resolve_pending_name(
+        names: &[NamedEdit],
+        text_format: TextFormat,
+        name: &str,
+    ) -> Option<Option<RefNo>> {
+        let key = crate::index::named::encode_name_as(name, text_format).ok()?;
+        if let Some(last_insert) = names
+            .iter()
+            .rev()
+            .find(|edit| edit.key == key && edit.kind == NamedEditKind::Insert)
+        {
+            return Some(Some(last_insert.refno));
+        }
+        if names
+            .iter()
+            .any(|edit| edit.key == key && edit.kind == NamedEditKind::Delete)
+        {
+            return Some(None);
+        }
+        None
+    }
+
     fn resolve_name_in(
         engine: &mut ReadOnlyEngine,
         text_format: TextFormat,
@@ -387,15 +409,8 @@ impl<'a> Transaction<'a> {
         writes: &HashMap<RefNo, ElementWrite>,
         name: &str,
     ) -> Result<Option<RefNo>, TransactionError> {
-        if let Ok(key) = crate::index::named::encode_name_as(name, text_format) {
-            for edit in names.iter().rev() {
-                if edit.key == key {
-                    return Ok(match edit.kind {
-                        NamedEditKind::Insert => Some(edit.refno),
-                        NamedEditKind::Delete => None,
-                    });
-                }
-            }
+        if let Some(resolved) = Self::resolve_pending_name(names, text_format, name) {
+            return Ok(resolved);
         }
         let Some(refno) = engine.find_by_name(name)? else {
             return Ok(None);
@@ -1859,5 +1874,36 @@ impl<'a> Transaction<'a> {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_pending_name_handles_release_reuse_then_original_delete() {
+        let e1 = RefNo::new(24384, 10);
+        let e2 = RefNo::new(24384, 20);
+        let fmt = TextFormat::Utf8;
+        let mut names = Vec::new();
+
+        // E1 originally named /A is renamed to /TEMP, freeing /A.
+        Transaction::file_name_edits(&mut names, e1, fmt, Some("/A"), Some("/TEMP")).unwrap();
+        assert_eq!(Transaction::resolve_pending_name(&names, fmt, "/A"), Some(None));
+        assert_eq!(Transaction::resolve_pending_name(&names, fmt, "/TEMP"), Some(Some(e1)));
+
+        // E2 claims /A.
+        Transaction::file_name_edits(&mut names, e2, fmt, None, Some("/A")).unwrap();
+        assert_eq!(Transaction::resolve_pending_name(&names, fmt, "/A"), Some(Some(e2)));
+
+        // E1 is later deleted: re-filing E1's base Delete(/A) must not shadow active E2.
+        names.retain(|edit| edit.refno != e1);
+        Transaction::file_name_edits(&mut names, e1, fmt, Some("/A"), None).unwrap();
+        assert_eq!(Transaction::resolve_pending_name(&names, fmt, "/A"), Some(Some(e2)));
+
+        // Once E2 is also deleted, /A resolves to absent.
+        names.retain(|edit| edit.refno != e2);
+        assert_eq!(Transaction::resolve_pending_name(&names, fmt, "/A"), Some(None));
     }
 }
