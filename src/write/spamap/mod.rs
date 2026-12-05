@@ -4,7 +4,7 @@ mod end_state;
 mod plan;
 
 pub(crate) use end_state::EndState;
-pub(crate) use end_state::Snapshot;
+use end_state::Snapshot;
 pub(crate) use plan::SpamapPlan;
 
 use std::collections::HashMap;
@@ -62,34 +62,21 @@ impl SpatialStage {
             None
         };
         let end = EndState::new(&previous, base.as_ref(), &elements);
-        let mut recompute_set = plan::recompute_set(&end);
-        let branch_recompute = plan::branch_recompute(&end, &mut recompute_set);
-        let old = if recompute_set.is_empty() && branch_recompute.is_empty() {
-            None
-        } else {
+        let (plan, patches) = plan::plan_stage(self, &end, &self.reminted, || {
             let mut view = previous.view_mut();
             match crate::index::read_spamap(&mut view)
                 .map_err(crate::spatial::SpatialError::MalformedTable)?
             {
-                crate::index::SpamapRead::NoTable { .. } => None,
-                crate::index::SpamapRead::Table { table, .. } => Some(table.entries().to_vec()),
+                crate::index::SpamapRead::NoTable { .. } => Ok(None),
+                crate::index::SpamapRead::Table { table, .. } => Ok(Some(table.entries().to_vec())),
             }
-        };
-        let plan = plan::plan(
-            self,
-            &end,
-            &self.reminted,
-            old.as_deref(),
-            recompute_set,
-            branch_recompute,
-        )?;
+        })?;
         let text = previous.text_format();
-        let patches = plan.record_items.as_slice();
         let mut positions: HashMap<_, _> = elements.iter().enumerate().rev().filter_map(|(i, e)| match e {
             super::ElementWrite::Insert(d) | super::ElementWrite::Update(d) => Some((d.refno, i)),
             super::ElementWrite::Delete(_) => None,
         }).collect();
-        for patch in patches {
+        for patch in &patches {
             let hash = crate::index::SPAMAP_NAME_HASH;
             let position = positions.get(&patch.refno).copied();
             let position = match position {
@@ -134,7 +121,10 @@ impl SpatialStage {
                 continue;
             };
             let mut slots = draft.read_word_array(attr);
-            slots.resize(slots.len().max(patch.k as usize + 1), 0x8000_0001);
+            slots.resize(
+                slots.len().max(patch.k as usize + 1),
+                super::attr::UNSET_WORD,
+            );
             slots[patch.k as usize] = patch.key0;
             super::attr::set_attribute(
                 draft,

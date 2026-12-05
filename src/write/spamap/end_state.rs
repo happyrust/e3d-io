@@ -16,7 +16,7 @@ type Values = RefCell<HashMap<(RefNo, u32), Result<Option<DescriptorValue>, Unde
 type ParsedCache = RefCell<HashMap<RefNo, Result<Rc<ParsedElement>, ()>>>;
 type ExtractionCache = RefCell<HashMap<RefNo, Result<Rc<ElementExtraction>, ()>>>;
 
-pub(crate) enum EngineHandle<'a> {
+enum EngineHandle<'a> {
     Owned(Box<ReadOnlyEngine>),
     Borrowed(&'a mut ReadOnlyEngine),
 }
@@ -194,10 +194,6 @@ impl<'a> Snapshot<'a> {
         crate::engine::extract_parsed_with_optional_dictionary(draft.refno, parsed, None, template)
             .map_err(|_| error())
     }
-    fn extract(&self, draft: &RecordDraft) -> Result<ElementExtraction, ()> {
-        let parsed = self.parsed(draft)?;
-        self.extract_with_parsed(draft, &parsed)
-    }
     fn committed_extract(&self, draft: &RecordDraft) -> Result<Rc<ElementExtraction>, ()> {
         if let Some(cached) = self.extractions.borrow().get(&draft.refno) {
             return cached.clone();
@@ -209,7 +205,13 @@ impl<'a> Snapshot<'a> {
         self.extractions.borrow_mut().insert(draft.refno, result.clone());
         result
     }
-    pub(crate) fn changed_attrs(&self, old: &RecordDraft, new: &RecordDraft) -> Vec<u32> {
+    fn changed_attrs_extracted(
+        &self,
+        old: &RecordDraft,
+        old_values: Result<Rc<ElementExtraction>, ()>,
+        new: &RecordDraft,
+        new_values: Result<Rc<ElementExtraction>, ()>,
+    ) -> Vec<u32> {
         let hashes: Vec<u32> = self
             .templates
             .borrow_mut()
@@ -218,10 +220,6 @@ impl<'a> Snapshot<'a> {
             .flatten()
             .map(|t| t.attrs.iter().map(|a| a.hash).collect())
             .unwrap_or_default();
-        // These are two immutable versions. Extract each once; comparing each
-        // descriptor used to re-encode and re-extract the entire record.
-        let old_values = self.extract(old);
-        let new_values = self.extract(new);
         hashes
             .into_iter()
             .filter(|h| match (
@@ -387,6 +385,17 @@ impl<'a, 't> EndState<'a, 't> {
         self.draft_extractions.borrow_mut().insert(r, result.clone());
         result
     }
+    pub(crate) fn changed_attrs_for(
+        &self,
+        r: RefNo,
+        old: &RecordDraft,
+        new: &RecordDraft,
+    ) -> Vec<u32> {
+        let old_values = self.previous.committed_extract(old);
+        let new_values = self.cached_draft_extract(r, new);
+        self.previous
+            .changed_attrs_extracted(old, old_values, new, new_values)
+    }
     pub(crate) fn record(&self, r: RefNo) -> Result<Option<RecordDraft>, String> {
         self.drafts
             .get(&r)
@@ -436,10 +445,19 @@ impl<'a, 't> EndState<'a, 't> {
             match (base.record(r), self.previous.record(r)) {
                 (Ok(Some(old)), Ok(Some(new))) => {
                     if old.owner != new.owner
-                        || self.previous.changed_attrs(&old, &new).iter().any(|h| {
-                            crate::core_rules::recompute_row(new.noun_hash, *h)
-                                != crate::core_rules::Trigger::DoesNotTrigger
-                        })
+                        || self
+                            .previous
+                            .changed_attrs_extracted(
+                                &old,
+                                base.committed_extract(&old),
+                                &new,
+                                self.previous.committed_extract(&new),
+                            )
+                            .iter()
+                            .any(|h| {
+                                crate::core_rules::recompute_row(new.noun_hash, *h)
+                                    != crate::core_rules::Trigger::DoesNotTrigger
+                            })
                     {
                         return true;
                     }
@@ -456,9 +474,18 @@ impl<'a, 't> EndState<'a, 't> {
             match (base.record(owner), self.previous.record(owner)) {
                 (Ok(Some(old)), Ok(Some(new))) => {
                     if old.owner != new.owner
-                        || self.previous.changed_attrs(&old, &new).iter().any(|h| {
-                            *h == e3d_attlib::db1_hash("POS") || *h == e3d_attlib::db1_hash("ORI")
-                        })
+                        || self
+                            .previous
+                            .changed_attrs_extracted(
+                                &old,
+                                base.committed_extract(&old),
+                                &new,
+                                self.previous.committed_extract(&new),
+                            )
+                            .iter()
+                            .any(|h| {
+                                *h == e3d_attlib::db1_hash("POS") || *h == e3d_attlib::db1_hash("ORI")
+                            })
                     {
                         return true;
                     }
