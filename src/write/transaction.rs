@@ -345,6 +345,67 @@ impl<'a> Transaction<'a> {
         })
     }
 
+    /// The `WORL` element of the opened base session, if indexed.
+    pub fn world(&mut self) -> Result<Option<RefNo>, TransactionError> {
+        Ok(self.engine.world()?.map(|view| view.header().refno))
+    }
+
+    /// Whether `refno` exists in this transaction's live state (pending insert/update
+    /// or untouched base element not deleted in this transaction).
+    pub fn contains(&mut self, refno: RefNo) -> Result<bool, TransactionError> {
+        match self.writes.get(&refno) {
+            Some(ElementWrite::Insert(_) | ElementWrite::Update(_)) => Ok(true),
+            Some(ElementWrite::Delete(_)) => Ok(false),
+            None => Ok(self.engine.find_element(refno)?.is_some()),
+        }
+    }
+
+    pub(crate) fn is_known_refno(&mut self, refno: RefNo) -> Result<bool, TransactionError> {
+        match self.writes.get(&refno) {
+            Some(_) => Ok(true),
+            None => Ok(self.engine.find_element(refno)?.is_some()),
+        }
+    }
+
+    /// Resolve an element `NAME` against the transaction's live state: pending
+    /// inserts, renames, `set("NAME", ...)` and deletes take precedence over the
+    /// base `NAME` table.
+    pub fn find_by_name(&mut self, name: &str) -> Result<Option<RefNo>, TransactionError> {
+        Self::resolve_name_in(
+            &mut self.engine,
+            self.text_format,
+            &self.names,
+            &self.writes,
+            name,
+        )
+    }
+
+    fn resolve_name_in(
+        engine: &mut ReadOnlyEngine,
+        text_format: TextFormat,
+        names: &[NamedEdit],
+        writes: &HashMap<RefNo, ElementWrite>,
+        name: &str,
+    ) -> Result<Option<RefNo>, TransactionError> {
+        if let Ok(key) = crate::index::named::encode_name_as(name, text_format) {
+            for edit in names.iter().rev() {
+                if edit.key == key {
+                    return Ok(match edit.kind {
+                        NamedEditKind::Insert => Some(edit.refno),
+                        NamedEditKind::Delete => None,
+                    });
+                }
+            }
+        }
+        let Some(refno) = engine.find_by_name(name)? else {
+            return Ok(None);
+        };
+        if matches!(writes.get(&refno), Some(ElementWrite::Delete(_))) {
+            return Ok(None);
+        }
+        Ok(Some(refno))
+    }
+
     /// The session this transaction was opened at — what its edits are
     /// relative to, and the `BASESN` a merged commit records.
     pub fn base_sesno(&self) -> u32 {
@@ -541,8 +602,12 @@ impl<'a> Transaction<'a> {
         let (template, attr) = self.resolve_attr_for_set(refno, name)?;
         let parsed = {
             let engine = &mut self.engine;
+            let text_format = self.text_format;
+            let names = &self.names;
+            let writes = &self.writes;
             parse_value(&attr, value, &mut |named: &str| {
-                engine.find_by_name(named).map_err(|e| e.to_string())
+                Self::resolve_name_in(engine, text_format, names, writes, named)
+                    .map_err(|e| e.to_string())
             })
         }
         .map_err(|source| TransactionError::Value {

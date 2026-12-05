@@ -41,6 +41,7 @@
 
 pub mod attr;
 pub(crate) mod alloc;
+pub mod batch;
 pub(crate) mod bucket;
 pub use alloc::{AllocationBasis, CounterUse, ExtentAllocationBasis};
 // The copy-on-write mechanics of the tree tables and the claim plan are the
@@ -108,6 +109,11 @@ pub use reverse::{
     typex_table_hash,
 };
 pub use session_page::{build_session_page, NewSession, SessionClock, E3DIO_VERSION_TAG};
+pub use batch::{
+    apply_batch, apply_batch_into, attribute_source_ops, AppliedBatch, AppliedOp,
+    AppliedOpDetail, AttrInput, BatchApplyError, BatchOp, BatchParseError, BatchPosition,
+    BatchSpec, ElementRef,
+};
 pub use transaction::{MemberPosition, Transaction, TransactionCommit, TransactionError};
 pub use value::{parse_value, ValueParseError};
 
