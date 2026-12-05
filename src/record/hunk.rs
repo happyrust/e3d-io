@@ -392,6 +392,13 @@ pub fn decode_hunk_value(hunk: &HunkRef, payload: &[u32], text: TextFormat) -> E
 /// `DbElement` facade call this before decoding by descriptor; a caller that
 /// parses records itself calls it when it wants the values rather than the
 /// addresses (a writer re-emitting a record wants the addresses).
+pub(crate) fn has_hunks(parsed: &crate::record::element::ParsedElement) -> bool {
+    parsed
+        .explicit_attributes
+        .iter()
+        .any(|attribute| HunkRef::from_explicit(attribute).is_some())
+}
+
 pub fn resolve_hunks(
     pages: &mut PageCache,
     ext: u16,

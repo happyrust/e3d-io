@@ -73,6 +73,61 @@ pub struct ElementScan<'a> {
     entries: std::vec::IntoIter<IndexEntry>,
 }
 
+fn read_scanned_entry(
+    cache: &mut PageCache,
+    ext: u16,
+    tier: ScanTier,
+    text_format: TextFormat,
+    entry: &IndexEntry,
+) -> Result<ScannedElement, E3dReaderError> {
+    let confirm = |stated: RefNo| {
+        if stated == entry.refno {
+            Ok(())
+        } else {
+            Err(E3dReaderError::IndexRecordMismatch {
+                refno: entry.refno,
+                page_no: entry.page_no,
+                byte_offset: entry.offset_words * 2,
+                found: stated,
+            })
+        }
+    };
+
+    if tier == ScanTier::Header {
+        let header = record::read_record_header(
+            cache,
+            PageId::new(ext, entry.page_no),
+            entry.offset_words,
+        )?;
+        confirm(header.refno)?;
+        return Ok(ScannedElement {
+            refno: entry.refno,
+            page_no: entry.page_no,
+            offset_words: entry.offset_words,
+            noun_hash: header.noun_hash,
+            owner: header.owner,
+            name: None,
+            parsed: None,
+        });
+    }
+
+    let view = record::read_element_record(cache, ext, entry)?;
+    let parsed =
+        ParsedElement::parse_as(&view.raw_bytes, text_format).map_err(|error| {
+            E3dReaderError::Other(format!("{}: gathered record parses: {error}", entry.refno))
+        })?;
+    confirm(parsed.refno)?;
+    Ok(ScannedElement {
+        refno: entry.refno,
+        page_no: entry.page_no,
+        offset_words: entry.offset_words,
+        noun_hash: parsed.noun_hash,
+        owner: parsed.owner,
+        name: element_name::stored_name(&parsed),
+        parsed: (tier == ScanTier::Full).then_some(parsed),
+    })
+}
+
 impl ElementScan<'_> {
     /// How many elements remain, the one about to be yielded included.
     pub fn remaining(&self) -> usize {
@@ -80,52 +135,7 @@ impl ElementScan<'_> {
     }
 
     fn read(&mut self, entry: &IndexEntry) -> Result<ScannedElement, E3dReaderError> {
-        let confirm = |stated: RefNo| {
-            if stated == entry.refno {
-                Ok(())
-            } else {
-                Err(E3dReaderError::IndexRecordMismatch {
-                    refno: entry.refno,
-                    page_no: entry.page_no,
-                    byte_offset: entry.offset_words * 2,
-                    found: stated,
-                })
-            }
-        };
-
-        if self.tier == ScanTier::Header {
-            let header = record::read_record_header(
-                self.cache,
-                PageId::new(self.ext, entry.page_no),
-                entry.offset_words,
-            )?;
-            confirm(header.refno)?;
-            return Ok(ScannedElement {
-                refno: entry.refno,
-                page_no: entry.page_no,
-                offset_words: entry.offset_words,
-                noun_hash: header.noun_hash,
-                owner: header.owner,
-                name: None,
-                parsed: None,
-            });
-        }
-
-        let view = record::read_element_record(self.cache, self.ext, entry)?;
-        let parsed =
-            ParsedElement::parse_as(&view.raw_bytes, self.text_format).map_err(|error| {
-                E3dReaderError::Other(format!("{}: gathered record parses: {error}", entry.refno))
-            })?;
-        confirm(parsed.refno)?;
-        Ok(ScannedElement {
-            refno: entry.refno,
-            page_no: entry.page_no,
-            offset_words: entry.offset_words,
-            noun_hash: parsed.noun_hash,
-            owner: parsed.owner,
-            name: element_name::stored_name(&parsed),
-            parsed: (self.tier == ScanTier::Full).then_some(parsed),
-        })
+        read_scanned_entry(self.cache, self.ext, self.tier, self.text_format, entry)
     }
 }
 
@@ -526,6 +536,86 @@ impl ReadOnlyEngine {
             tier,
             entries: entries.into_iter(),
         })
+    }
+
+    /// Parallel counterpart of [`Self::scan_elements`]: preserves key order and element fields
+    /// identically while distributing page reads and record parsing across contiguous index chunks.
+    pub fn scan_elements_parallel(
+        &mut self,
+        tier: ScanTier,
+        threads: usize,
+    ) -> Result<Vec<Result<ScannedElement, E3dReaderError>>, E3dReaderError> {
+        if threads <= 1 {
+            return Ok(self.scan_elements(tier)?.collect());
+        }
+        crate::read_stats::note_scan_call();
+        let root = self.view.index_root();
+        let text_format = self.text_format();
+        let mut entries = Vec::new();
+        for found in IndexCursor::at_root(self.view.pages_mut(), root).walk() {
+            let found = found.map_err(|source| E3dReaderError::IndexError {
+                page_no: root.page,
+                detail: source.to_string(),
+            })?;
+            entries.push(found.entry());
+        }
+        if entries.len() < 256 {
+            let ext = root.ext;
+            let cache = self.view.pages_mut();
+            return Ok(entries
+                .iter()
+                .map(|entry| {
+                    crate::read_stats::note_scanned_element();
+                    read_scanned_entry(cache, ext, tier, text_format, entry)
+                })
+                .collect());
+        }
+
+        let n_workers = threads.min(entries.len() / 128).max(1);
+        if n_workers <= 1 {
+            let ext = root.ext;
+            let cache = self.view.pages_mut();
+            return Ok(entries
+                .iter()
+                .map(|entry| {
+                    crate::read_stats::note_scanned_element();
+                    read_scanned_entry(cache, ext, tier, text_format, entry)
+                })
+                .collect());
+        }
+
+        let ext = root.ext;
+        let base_reader = self.view.pages().reader();
+        let chunk_size = entries.len().div_ceil(n_workers);
+        let chunk_results: Vec<Vec<Result<ScannedElement, E3dReaderError>>> =
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(n_workers);
+                for chunk in entries.chunks(chunk_size) {
+                    let reader = base_reader.clone_for_parallel_read();
+                    handles.push(scope.spawn(move || {
+                        let mut local_cache = PageCache::new(reader, 256);
+                        chunk
+                            .iter()
+                            .map(|entry| {
+                                read_scanned_entry(&mut local_cache, ext, tier, text_format, entry)
+                            })
+                            .collect::<Vec<_>>()
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("scan_elements_parallel worker panicked"))
+                    .collect()
+            });
+
+        let mut out = Vec::with_capacity(entries.len());
+        for chunk in chunk_results {
+            for item in chunk {
+                crate::read_stats::note_scanned_element();
+                out.push(item);
+            }
+        }
+        Ok(out)
     }
 
     /// Find an element by RefNo: one descent, then the record it addresses.

@@ -414,8 +414,47 @@ impl Default for TlsDbCacheRing {
     }
 }
 
+const TLS_ELEM_SLOTS: usize = 512;
+
+#[derive(Clone)]
+struct TlsParsedSlot {
+    set_id: u64,
+    epoch: u64,
+    refno: RefNo,
+    val: Weak<ParsedElement>,
+}
+
+#[derive(Clone)]
+struct TlsExtractSlot {
+    set_id: u64,
+    epoch: u64,
+    refno: RefNo,
+    val: Weak<ElementExtraction>,
+}
+
+struct TlsElemCache {
+    parsed: Box<[Option<TlsParsedSlot>; TLS_ELEM_SLOTS]>,
+    extraction: Box<[Option<TlsExtractSlot>; TLS_ELEM_SLOTS]>,
+}
+
+impl Default for TlsElemCache {
+    fn default() -> Self {
+        Self {
+            parsed: Box::new(std::array::from_fn(|_| None)),
+            extraction: Box::new(std::array::from_fn(|_| None)),
+        }
+    }
+}
+
+#[inline]
+fn tls_elem_slot_idx(refno: RefNo) -> usize {
+    ((((refno.word1.wrapping_mul(2_654_435_761)) >> 16) ^ refno.word0) as usize)
+        & (TLS_ELEM_SLOTS - 1)
+}
+
 thread_local! {
     static TLS_DB_CACHE: RefCell<TlsDbCacheRing> = RefCell::new(TlsDbCacheRing::default());
+    static TLS_ELEM_CACHE: RefCell<TlsElemCache> = RefCell::new(TlsElemCache::default());
 }
 
 /// 池级元素缓存（默认关，见 [`DbSet::with_element_cache`]）。
@@ -833,7 +872,24 @@ impl DbSet {
     }
 
     fn cached_parsed(&self, refno: RefNo) -> Option<Arc<ParsedElement>> {
-        self.with_db_cache(refno.dbno(), |cache| {
+        self.element_cache.as_ref()?;
+        let epoch = self.cache_epoch.load(Ordering::Acquire);
+        let set_id = self.set_id;
+        let idx = tls_elem_slot_idx(refno);
+        let l1_hit = TLS_ELEM_CACHE.with(|cell| {
+            let cache = cell.borrow();
+            cache.parsed[idx].as_ref().and_then(|slot| {
+                if slot.set_id == set_id && slot.epoch == epoch && slot.refno == refno {
+                    slot.val.upgrade()
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(hit) = l1_hit {
+            return Some(hit);
+        }
+        let shared = self.with_db_cache(refno.dbno(), |cache| {
             cache
                 .shard(refno)
                 .read()
@@ -841,7 +897,16 @@ impl DbSet {
                 .parsed
                 .get(&refno)
                 .cloned()
-        })?
+        })??;
+        TLS_ELEM_CACHE.with(|cell| {
+            cell.borrow_mut().parsed[idx] = Some(TlsParsedSlot {
+                set_id,
+                epoch,
+                refno,
+                val: Arc::downgrade(&shared),
+            });
+        });
+        Some(shared)
     }
 
     fn store_parsed(&self, refno: RefNo, parsed: Arc<ParsedElement>) {
@@ -852,6 +917,10 @@ impl DbSet {
         {
             self.clear_element_cache();
         }
+        let epoch = self.cache_epoch.load(Ordering::Acquire);
+        let set_id = self.set_id;
+        let idx = tls_elem_slot_idx(refno);
+        let weak = Arc::downgrade(&parsed);
         self.with_db_cache(refno.dbno(), |cache| {
             if let Ok(mut guard) = cache.shard(refno).write() {
                 if guard.parsed.insert(refno, parsed).is_none() {
@@ -859,10 +928,35 @@ impl DbSet {
                 }
             }
         });
+        TLS_ELEM_CACHE.with(|cell| {
+            cell.borrow_mut().parsed[idx] = Some(TlsParsedSlot {
+                set_id,
+                epoch,
+                refno,
+                val: weak,
+            });
+        });
     }
 
     fn cached_extraction(&self, refno: RefNo) -> Option<Arc<ElementExtraction>> {
-        self.with_db_cache(refno.dbno(), |cache| {
+        self.element_cache.as_ref()?;
+        let epoch = self.cache_epoch.load(Ordering::Acquire);
+        let set_id = self.set_id;
+        let idx = tls_elem_slot_idx(refno);
+        let l1_hit = TLS_ELEM_CACHE.with(|cell| {
+            let cache = cell.borrow();
+            cache.extraction[idx].as_ref().and_then(|slot| {
+                if slot.set_id == set_id && slot.epoch == epoch && slot.refno == refno {
+                    slot.val.upgrade()
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(hit) = l1_hit {
+            return Some(hit);
+        }
+        let shared = self.with_db_cache(refno.dbno(), |cache| {
             cache
                 .shard(refno)
                 .read()
@@ -870,14 +964,35 @@ impl DbSet {
                 .extraction
                 .get(&refno)
                 .cloned()
-        })?
+        })??;
+        TLS_ELEM_CACHE.with(|cell| {
+            cell.borrow_mut().extraction[idx] = Some(TlsExtractSlot {
+                set_id,
+                epoch,
+                refno,
+                val: Arc::downgrade(&shared),
+            });
+        });
+        Some(shared)
     }
 
     fn store_extraction(&self, refno: RefNo, extraction: Arc<ElementExtraction>) {
+        let epoch = self.cache_epoch.load(Ordering::Acquire);
+        let set_id = self.set_id;
+        let idx = tls_elem_slot_idx(refno);
+        let weak = Arc::downgrade(&extraction);
         self.with_db_cache(refno.dbno(), |cache| {
             if let Ok(mut guard) = cache.shard(refno).write() {
                 guard.extraction.insert(refno, extraction);
             }
+        });
+        TLS_ELEM_CACHE.with(|cell| {
+            cell.borrow_mut().extraction[idx] = Some(TlsExtractSlot {
+                set_id,
+                epoch,
+                refno,
+                val: weak,
+            });
         });
     }
 
@@ -1834,14 +1949,14 @@ impl DbElement {
         let refno = self.refno;
         let dbno = self.db_no();
         let started = std::time::Instant::now();
-        enum ParsedResult {
+        enum RawOrCached {
             Cached(Arc<ParsedElement>),
-            Fresh(ParsedElement),
+            Raw(Vec<u8>, crate::record::text::TextFormat),
         }
-        let parsed = self.set.with_db(dbno, |db| {
-            // Double-check：等锁期间若其他线程刚缓存好，直接复用避免重复寻址与解析。
+        let fetched = self.set.with_db(dbno, |db| {
+            // Double-check：等锁期间若其他线程刚缓存好，直接复用避免重复寻址与读页。
             if let Some(shared) = self.set.cached_parsed(refno) {
-                return Ok(ParsedResult::Cached(shared));
+                return Ok(RawOrCached::Cached(shared));
             }
             let sesno = db.pinned_sesno;
             let view = db
@@ -1849,25 +1964,30 @@ impl DbElement {
                 .find_element(refno)
                 .map_err(|source| DbElementError::Io { dbno, source })?
                 .ok_or(DbElementError::NotFound { refno, dbno, sesno })?;
-            let mut parsed = ParsedElement::parse_as(&view.raw_bytes, db.engine.text_format())
-                .map_err(|detail| DbElementError::Parse { refno, detail })?;
-            // 存在记录外 hunk（类型 20–23）里的值，这里就着引擎的页读回来，
-            // 缓存进池子的是值本身，不是五个地址字。
-            db.engine
-                .resolve_hunks(&mut parsed)
-                .map_err(|source| DbElementError::Extract {
-                    refno,
-                    source: ResolveError::Hunk(source),
-                })?;
-            Ok(ParsedResult::Fresh(parsed))
-        });
-        let parsed = match parsed? {
-            ParsedResult::Cached(shared) => {
+            let text_format = db.engine.text_format();
+            Ok(RawOrCached::Raw(view.raw_bytes, text_format))
+        })?;
+        let mut parsed = match fetched {
+            RawOrCached::Cached(shared) => {
                 crate::read_stats::note_parse_shared_hit();
                 return Ok(self.parsed.get_or_init(|| shared).clone());
             }
-            ParsedResult::Fresh(fresh) => fresh,
+            RawOrCached::Raw(raw_bytes, text_format) => {
+                ParsedElement::parse_as(&raw_bytes, text_format)
+                    .map_err(|detail| DbElementError::Parse { refno, detail })?
+            }
         };
+        // 仅当记录显式流实际携带外部 hunk（类型 20–23）时才短暂重入库锁读取外置页。
+        if crate::record::hunk::has_hunks(&parsed) {
+            self.set.with_db(dbno, |db| {
+                db.engine
+                    .resolve_hunks(&mut parsed)
+                    .map_err(|source| DbElementError::Extract {
+                        refno,
+                        source: ResolveError::Hunk(source),
+                    })
+            })?;
+        }
         crate::read_stats::note_parse_miss(started.elapsed());
         let parsed = self.parsed.get_or_init(|| Arc::new(parsed)).clone();
         self.set.store_parsed(self.refno, parsed.clone());
