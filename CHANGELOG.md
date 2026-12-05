@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.9.0 — 2026-12-05
+
+### Added
+
+- **Fast lock-free & zero-clone read infrastructure**:
+  - Built-in `fast_hash` module (`FxHashMap` / `FxHashSet` / `FxBuildHasher`) and `TraceFrame` `last_refno` short-circuit (`read_stats`).
+  - `DbSet` session-isolated `set_id` / `cache_epoch`, 8-slot TLS lock-free DB cache (`Weak<ShardedElementCache>`), and 64-way `ShardedElementCache` with double-checked `parsed_uncounted`.
+  - Shared `TemplateAttrIndex` on `NounTemplate` for O(1) attribute lookup; borrowed / `try_get_*` zero-clone fast paths; 32-shard + TLS bytecode parse cache in `record::catalogue_pml`.
+- **Deepened spatial, write, and CLI pipelines**:
+  - Unified `spatial::branch` SCOM resolution & walk (`cat_box`, `catalogue`, `codec`, `design_host`, `geometry`, `member_box`); deepened `spatial::check` with `DatabaseChecker` & typed `MissKind`.
+  - Consolidated `write::spamap` single-pass planning, declarative `write::batch` orchestration, and `tty` ATTLIST comparison pipeline.
+
+### Fixed
+
+- **P0 correctness fixes (`dba5334`)**:
+  - `TemplateAttrIndex` fallback suffix scan & `apply_storage_aliases` index invalidation so storage aliases and derived `:` attributes stay visible (`find_attribute_resolves_aliases_and_derived_attrs_when_indexed`).
+  - Aligned `WordsKey::hash` with `[i32]::hash` byte-slice specialization for shared `catalogue_pml` cache (`words_key_hash_matches_slice_and_hits_shared_parse_cache`).
+  - Classified stray `"aabb"` on `write::batch` `delete`/`rename` as structured `aabb_err` (`is_aabb: true`).
+- **P1 hardening & clippy zeroing (`a58978a`)**:
+  - Dropped stale `Weak` TLS `DbSet` entries & overwrote matching `(set_id, dbno)` slots; tightened `CachedTemplateIndex::with_attlib` cache key & reset on `Clone`.
+  - Lock-free `read_stats::reset()` with `RESET_BASE` & `RETIRED_TOTALS` thread-exit retirement without racing active workers.
+  - Wired `.with_templates(state.templates())` in `DatabaseChecker::check_database`, `stored_name` fallback in `DesignHost::stored_real_fast`, and `Insert`-wins conflict resolution in `write::transaction`.
+  - Eliminated all `cargo clippy --all-targets -- -D warnings` warnings.
+
+### Performance
+
+Measured interleaved against `v0.8.0` (`af3168e`, `--release`, Apple M1 Pro 10-core / 16 GiB RAM, AMS NVMe cache, exact JSON/SHA-256 parity across all runs; tracked in [happyrust/e3d-io#8](https://github.com/happyrust/e3d-io/issues/8)):
+
+- `io_spamap_check` (`ams8000` + 3 CATAs): Wall `4450.5 ms -> 3934.1 ms` (**-11.60%**, `mw_p = 0.0122`), CPU `4441.5 ms -> 3909.0 ms` (**-11.99%**).
+- `io_mdb_declare` / `io_dbview_diff` / `io_batch_extract_name` / `io_tx_spatial`: Statistical parity (`mw_p = 0.53 .. 1.0`) with identical digests/counts; `io_batch_extract_name` inner extract+name loop `24.99 ms -> 21.68 ms`.
+
 ## 0.8.0 — 2026-12-05
 
 ### Added
