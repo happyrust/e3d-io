@@ -230,15 +230,15 @@ static OBST_ALONE_SET: OnceLock<Vec<u32>> = OnceLock::new();
 const OWNER_CHAIN_DEPTH: usize = 64;
 
 /// The nouns at which `MPBOX` enables flags whatever their `DDEP`.
-pub const ENABLE_FLAGS: &[&str] = &["SITE", "BLOCK", "SSOWLD", "HBLWLD"];
+pub(crate) const ENABLE_FLAGS: &[&str] = &["SITE", "BLOCK", "SSOWLD", "HBLWLD"];
 
 /// The nouns whose `DDEP` of 1 does not enable flags.
-pub const DDEP_DOES_NOT_ENABLE: &[&str] = &["TPWL", "APPLDW", "TRNWLD", "FEMWLD"];
+pub(crate) const DDEP_DOES_NOT_ENABLE: &[&str] = &["TPWL", "APPLDW", "TRNWLD", "FEMWLD"];
 
 /// The nouns of the box types `dbboxlib/BOXELE` computes without touching
 /// the logicals — `DB_Model::getBoxType` 2 to 17 and 20 to 22; types 1, 18,
 /// 19 and 23 hand them on to catalogue geometry or set one.
-pub const FLAGS_BY_OBST_ALONE: &[&str] = &[
+pub(crate) const FLAGS_BY_OBST_ALONE: &[&str] = &[
     "CYLI", "NCYL", "BOX", "PVOL", "RPLA", "XCELL", "NBOX", "DISH", "NDIS", "CONE", "NCON", "SNOU", "NSNO", "PYRA",
     "NPYR", "CTOR", "RTOR", "NCTO", "NRTO", "EXTR", "REVO", "NREV", "NXTR", "LOOP", "PANE", "PLOO", "PALJ", "SLCY",
     "NSLC", "POHE", "GRDM", "POGO", "DRAW", "BOUN", "POLYHE", "NPOLYH", "POIN", "IPOI", "TPOI", "PAVE", "VERT",
@@ -273,7 +273,7 @@ pub fn ori_by_gtori1(ori: &DescriptorValue) -> Option<[[f64; 3]; 3]> {
 
 /// `mathlib/SINCOS`: `(sin, cos)` of an angle in degrees, exact where
 /// `LREQ` (tolerance 0.0001) finds it 0, ±90 or ±180.
-pub fn sincos(degrees: f64) -> (f64, f64) {
+pub(crate) fn sincos(degrees: f64) -> (f64, f64) {
     let near = |a: f64, b: f64| (a - b).abs() < 0.0001f64.max(0.00001 * (a.abs() + b.abs()));
     if near(degrees, 0.0) {
         (0.0, 1.0)
@@ -499,7 +499,7 @@ pub fn coverage_with_branches(
 #[doc(hidden)]
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BranchCoverage {
+pub(crate) enum BranchCoverage {
     /// The head tube holds, or it does not: E3D writes the owner an entry
     /// exactly when it does.
     Gives(bool),
@@ -741,7 +741,7 @@ pub const ANCESTOR_RECOMPUTING: &[u32] = &[
 /// `spamap.branch.walk`): `DAFTER(0)` then `DFIND(PREV, 1)` walks the members
 /// from the last to the first, each producing its `Tube_Entry` segment, and
 /// `DRETUR` returns to the owner to evaluate its `Head_Entry` segment last.
-pub fn walk_tail_first_then_the_head(
+pub(crate) fn walk_tail_first_then_the_head(
     owner: RefNo,
     state: &dyn SpatialState,
 ) -> Result<Option<super::branch::WalkPlan>, UndecodableAttr> {
@@ -759,7 +759,7 @@ pub fn walk_tail_first_then_the_head(
 /// `HSTU`; HANG and SUPC read `LSRO` and `HSRO`. Nothing else branches on the
 /// owner noun (`docs/evidence/2026-11-04-spamap-branch-walk.md`,
 /// `spamap.branch.hngt_variants`).
-pub fn hngt_attributes_by_owner_noun(noun: u32) -> Option<super::branch::BranchAttrs> {
+pub(crate) fn hngt_attributes_by_owner_noun(noun: u32) -> Option<super::branch::BranchAttrs> {
     let branch_like = ["BRAN", "TRUNNI", "LUG"];
     let rod_like = ["HANG", "SUPC"];
     if branch_like.iter().any(|name| db1_hash(name) == noun) {
@@ -774,7 +774,7 @@ pub fn hngt_attributes_by_owner_noun(noun: u32) -> Option<super::branch::BranchA
 /// `dbgenlib/SPKBRK` @ `0x53A0DB8` (`docs/evidence/2026-11-04-spamap-branch-walk.md`,
 /// `spamap.branch.atta_break`): under the default session break mode (`-1` or
 /// `0`), an `ATTA` is a break point iff its own `SPKBRK` (167983192) is truthy.
-pub fn atta_breaks_by_its_spkbrk(
+pub(crate) fn atta_breaks_by_its_spkbrk(
     atta: RefNo,
     state: &dyn SpatialState,
 ) -> Result<Option<bool>, UndecodableAttr> {
@@ -794,7 +794,7 @@ pub fn atta_breaks_by_its_spkbrk(
 /// 0.005 mm (or `HVAC` duct shape/dimension match via `sub_108C7410` +
 /// `sub_108C5EE0`), non-degenerate segment, two direction sines below 0.001,
 /// two perpendicular offsets below 1.0 mm, and facing directions.
-pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> Option<bool> {
+pub(crate) fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> Option<bool> {
     if !(inputs.this_pos_ok
         && inputs.previous_pos_ok
         && inputs.this_ori_ok
@@ -838,7 +838,7 @@ pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> 
 /// returns `None` (caller-supplied) when `MBXCOM` needs cached GML geometry
 /// (`BEND` without `GMRE`); and otherwise falls back to `MBXPOI`'s zero-extent
 /// world-origin point box.
-pub fn member_box_from_catalogue(
+pub(crate) fn member_box_from_catalogue(
     inputs: &super::branch::MemberInputs<'_>,
 ) -> Option<super::branch::MemberGeometry> {
     if let Some(aabb_mm) = inputs.catalogue_box_mm {
@@ -862,26 +862,31 @@ pub fn member_box_from_catalogue(
 /// 3. Fallback `LABEL_53` when `GMRE` is absent or holds no `TUBE` / `BOXI`
 ///    primitive: `type_word = 631901`, `OD2 = IPARAM(1) * 0.5`,
 ///    `OD1 = PARA[2] + OD2 * 2.0`, bit 1 set, bit 2 set when `OD2 != 0`.
-pub fn tube_spec_from_the_catalogue(
+pub(crate) fn tube_spec_from_the_catalogue(
     inputs: &super::branch::SpecInputs<'_>,
 ) -> Option<super::branch::TubeSpec> {
     use crate::db_param_env::DesignHostParamEnv;
     use crate::record::catalogue_eval::{AttributeNumber, ParamEnv};
-    use super::branch::design_host::StateDesignHost;
+    use super::branch::design_host::state_param_env;
 
     let spec = inputs.spec;
     if let Some(catalogue) = inputs.catalogue {
-        let scom = walk_catalogue_component(catalogue, spec)?;
+        let scom_owned;
+        let scom = match inputs.resolved_scom {
+            Some(resolved) => resolved,
+            None => {
+                scom_owned = catalogue.resolve_component_start(spec)?;
+                &scom_owned
+            }
+        };
         let make_env = |insulated: bool| {
-            let host = StateDesignHost::new(
+            let env = state_param_env(
                 inputs.state,
                 inputs.design_element,
-                None,
-                None,
-            )
-            .with_shared_templates(inputs.templates)
-            .with_catalogue(catalogue);
-            let env = DesignHostParamEnv::with_design_host(Some(Box::new(host)), Some(scom.clone()));
+                catalogue,
+                inputs.templates,
+                scom,
+            );
             if insulated { env } else { env.without_insulation() }
         };
         let has_ispe = matches!(
@@ -1009,20 +1014,13 @@ pub fn tube_spec_from_the_catalogue(
     Some(super::branch::TubeSpec { spec, type_word, diameter_mm, flags })
 }
 
-fn walk_catalogue_component(
-    catalogue: &super::branch::catalogue::CatalogueSource,
-    start: RefNo,
-) -> Option<crate::db_element::DbElement> {
-    catalogue.resolve_component_start(start)
-}
-
 /// The two box routines (`docs/evidence/2026-11-04-spamap-branch-tube.md`,
 /// `spamap.branch.tube_box`): a TUBE's box (`MBXCY2` → `MBXCIR`) is the union
 /// of its two end circles' projections, half-extent `radius · √(1 − u_i²)` per
 /// world axis; a non-TUBE segment with duct section data (`MBXDUC` → `MBXBOX`)
 /// is the oriented box about the shifted midpoint with half-lengths
 /// `(diameter, length, section2) / 2`.
-pub fn tube_box_by_the_two_routines(
+pub(crate) fn tube_box_by_the_two_routines(
     segment: &super::branch::SegmentEnds,
     spec: &super::branch::TubeSpec,
 ) -> Option<[f64; 6]> {
@@ -1053,7 +1051,7 @@ pub fn tube_box_by_the_two_routines(
 /// member `Tube` requires tube-component ∧ both ends ∧ distance² ≥ 1 mm² ∧
 /// connected ∧ spec; owner `Head` requires both ends ∧ connected ∧
 /// distance² ≥ 1 mm² ∧ spec.
-pub fn segment_holds_by_the_conjunction(
+pub(crate) fn segment_holds_by_the_conjunction(
     facts: &super::branch::SegmentFacts,
 ) -> Option<Result<(), super::branch::SegmentFailure>> {
     if facts.kind == super::branch::EntryKind::Tube && !facts.tube_component {
@@ -1096,7 +1094,7 @@ pub fn segment_holds_by_the_conjunction(
 /// flags; otherwise 0 for an `MBXPOI` point box, the catalogue `OBST` +
 /// insulation bits for a member box, and `TubeSpec::flags` for a `Tube` /
 /// `Head` segment.
-pub fn flags_by_the_three_bits(inputs: &super::branch::FlagInputs) -> Option<u32> {
+pub(crate) fn flags_by_the_three_bits(inputs: &super::branch::FlagInputs) -> Option<u32> {
     if !inputs.enabled {
         return Some(0);
     }

@@ -27,7 +27,7 @@
 
 use std::collections::BTreeMap;
 
-use super::geometry::{BranchGeometry, MemberWalkCache};
+use super::geometry::{BranchGeometry, MemberK0Snapshot, WalkedElement};
 use super::member_box::{member_box, MemberBox as BoxAnswer};
 use crate::spatial::rules::BranchCoverage;
 use super::{BranchGeometryError, CatalogueUnreachable, EntryKind, PartialSegment};
@@ -321,27 +321,31 @@ impl<'r> BranchCodec<'r> {
         owner: RefNo,
         policy: MemberBoxPolicy<'_>,
     ) -> Result<(BranchEncoded, BranchCoverage), BranchCodecError> {
-        let walked = self.geometry.segments_partial_cached(state, owner)?;
-        let order: Vec<RefNo> = walked.segments.iter().map(|segment| segment.element).collect();
+        let need_k0_fn = |element: RefNo| match &policy {
+            MemberBoxPolicy::ForTargets { needs_k0, .. } => needs_k0(element),
+            _ => true,
+        };
+        let walked = self.geometry.walk_tree_with_k0(state, owner, &need_k0_fn)?;
+        let segments: Vec<&PartialSegment> = walked.iter().map(|item| &item.segment).collect();
+        let order: Vec<RefNo> = segments.iter().map(|segment| segment.element).collect();
         let walk_pending = self.walk_rule_disagrees(state, owner, &order);
-        let coverage = Self::head_coverage_from_partial(&walked.segments, walk_pending);
+        let coverage = Self::head_coverage_from_partial(
+            &segments.iter().copied().cloned().collect::<Vec<_>>(),
+            walk_pending,
+        );
 
-        let mut facts = Vec::with_capacity(walked.segments.len());
-        let mut include_member_k0 = Vec::with_capacity(walked.segments.len());
+        let mut facts = Vec::with_capacity(walked.len());
+        let mut include_member_k0 = Vec::with_capacity(walked.len());
         let flags_enabled = crate::spatial::rules::flags_enabled(owner, state)
             .map_err(CodecError::Undecodable)?
             .unwrap_or(true);
-        for segment in &walked.segments {
-            let need_k0 = match &policy {
-                MemberBoxPolicy::ForTargets { needs_k0, .. } => needs_k0(segment.element),
-                _ => true,
-            };
+        for item in &walked {
+            let need_k0 = need_k0_fn(item.segment.element);
             let mut fact = self.element_facts_with(
                 state,
                 owner,
                 flags_enabled,
-                segment,
-                walked.members.get(&segment.element),
+                item,
                 &policy,
             )?;
             if walk_pending {
@@ -444,10 +448,10 @@ impl<'r> BranchCodec<'r> {
         state: &dyn SpatialState,
         _owner: RefNo,
         flags_enabled: bool,
-        segment: &PartialSegment,
-        walk_cache: Option<&MemberWalkCache>,
+        walked: &WalkedElement,
         policy: &MemberBoxPolicy<'_>,
     ) -> Result<ElementFacts, BranchCodecError> {
+        let segment = &walked.segment;
         let mut walk = Walk::default();
         let mut facts = ElementFacts {
             element: segment.element,
@@ -494,11 +498,10 @@ impl<'r> BranchCodec<'r> {
             }
             Err(BranchGeometryError::NeedsUnconfirmed(ids)) => {
                 if segment.kind != EntryKind::Head {
-                    if let Err(BranchGeometryError::Catalogue(unreachable)) =
-                        self.geometry
-                            .cached_catalogue_reach(state, segment.element, walk_cache)
+                    if let Some(Err(BranchGeometryError::Catalogue(unreachable))) =
+                        walked.k0.as_ref().map(|k0: &MemberK0Snapshot| &k0.catalogue_reach)
                     {
-                        facts.missing = Some(BranchMissing::Catalogue(unreachable));
+                        facts.missing = Some(BranchMissing::Catalogue(unreachable.clone()));
                     }
                 }
                 facts.needs_unconfirmed.extend(ids.iter().copied());
@@ -514,19 +517,16 @@ impl<'r> BranchCodec<'r> {
         // A member's k = 0 box, by the D1 order. The owner never has one.
         let skip_member_k0 = matches!(policy, MemberBoxPolicy::ForTargets { needs_k0, .. } if !needs_k0(segment.element));
         if segment.kind != EntryKind::Head && !skip_member_k0 {
-            let origin_mm = self
-                .geometry
-                .cached_world_origin(state, segment.element, walk_cache)
-                .ok()
-                .flatten();
-            let (has_catalogue_box, catalogue_box_mm, raw_flags) = match self
-                .geometry
-                .inspect_member_box_cached(state, segment.element, walk_cache)
-            {
+            let k0 = walked
+                .k0
+                .as_ref()
+                .expect("walk_tree_with_k0 populates k0 whenever need_k0 holds");
+            let origin_mm = k0.origin_mm.as_ref().ok().copied().flatten();
+            let (has_catalogue_box, catalogue_box_mm, raw_flags) = match &k0.catalogue_box {
                 Ok(cat) => (cat.has_catalogue_box, cat.aabb_mm, Some(cat.flags)),
                 Err(BranchGeometryError::Catalogue(unreachable)) => {
                     if facts.missing.is_none() {
-                        facts.missing = Some(BranchMissing::Catalogue(unreachable));
+                        facts.missing = Some(BranchMissing::Catalogue(unreachable.clone()));
                     }
                     (false, None, None)
                 }

@@ -207,6 +207,27 @@ impl<'s> StateDesignHost<'s> {
         self.catalogue = Some(catalogue);
         self
     }
+}
+
+/// Construct a [`DesignHostParamEnv`] pairing a design-side [`StateDesignHost`]
+/// with its resolved catalogue `component`.
+pub(crate) fn state_param_env<'s>(
+    state: &'s dyn SpatialState,
+    element: RefNo,
+    catalogue: &'s super::catalogue::CatalogueSource,
+    templates: Option<&'s dyn TemplateAccess>,
+    component: &crate::db_element::DbElement,
+) -> crate::db_param_env::DesignHostParamEnv<'s> {
+    let host = StateDesignHost::new(state, element, None, None)
+        .with_shared_templates(templates)
+        .with_catalogue(catalogue);
+    crate::db_param_env::DesignHostParamEnv::with_design_host(
+        Some(Box::new(host)),
+        Some(component.clone()),
+    )
+}
+
+impl<'s> StateDesignHost<'s> {
 
     /// The attribute names this element's noun declares, from the template.
     fn template_names(&self) -> Result<Vec<String>, DbElementError> {

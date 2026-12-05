@@ -21,9 +21,11 @@ use super::BranchGeometryError;
 const RAD_TO_DEG: f64 = f64::from_bits(0x404C_A5DC_1A63_C1F8);
 
 /// Result of running Core3D `dbboxlib/MBXCAT` (`0x1036CC5C`) on one member's
-/// `GMSE` geometry set.
+/// `GMSE` geometry set (and `BEND` fallback).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CatalogueBoxResult {
+    /// Whether `MBXCOM` produced a valid catalogue / cached GML geometry box.
+    pub has_catalogue_box: bool,
     /// World AABB in millimetres when at least one primitive produced a box;
     /// `None` when the geometry set produced no valid box (triggers `MBXPOI`
     /// fallback in `MPBXBR`).
@@ -92,7 +94,11 @@ impl<'r> BranchGeometry<'r> {
 
         let bit2 = ins_used && (bit0 || bit1);
         let flags = u32::from(bit0) | (u32::from(bit1) << 1) | (u32::from(bit2) << 2);
-        Ok(CatalogueBoxResult { aabb_mm: acc, flags })
+        Ok(CatalogueBoxResult {
+            has_catalogue_box: acc.is_some(),
+            aabb_mm: acc,
+            flags,
+        })
     }
 
     /// `dbboxlib/MBXCPR` (`0x10370AF4`): box a single `GMSE` primitive into

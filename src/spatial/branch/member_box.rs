@@ -26,7 +26,7 @@
 //! answer is never a box that looks computed.
 
 use super::{MemberGeometry, MemberInputs};
-use crate::core_rules::{RuleId, RuleSet, SlotState};
+use crate::core_rules::{RuleId, RuleSet};
 use crate::spatial::WorldAabb;
 
 /// The built-in cases: member k = 0 boxes e3d-io works out itself, each with
@@ -35,7 +35,7 @@ use crate::spatial::WorldAabb;
 /// Covers `dbboxlib/MBXCAT` (`0x1036CC5C`, `SCOM -> GMRE -> GMSE` catalogue
 /// geometry sets) and `boxlib/MBXPOI` (`0x55FB7B4`, world-origin point box
 /// when no catalogue / GML box applies).
-pub const BUILT_IN_MEMBER_CASES: &[MemberCase] = &[
+pub(crate) const BUILT_IN_MEMBER_CASES: &[MemberCase] = &[
     MemberCase {
         name: "mbxcat_catalogue_geometry",
         rule: RuleId::SpamapBranchMemberBox,
@@ -50,7 +50,7 @@ pub const BUILT_IN_MEMBER_CASES: &[MemberCase] = &[
 
 /// One member case e3d-io works out itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MemberCase {
+pub(crate) struct MemberCase {
     /// The name a report prints for the case.
     pub name: &'static str,
     /// The rule the case rests on.
@@ -83,7 +83,7 @@ pub enum MemberBox {
 /// an unusable value is the caller's to drop before it gets here, because
 /// requirement 7.11 has it fall through to the same three answers as an
 /// absent one.
-pub fn member_box(
+pub(crate) fn member_box(
     rules: &RuleSet,
     inputs: &MemberInputs<'_>,
     given: Option<&WorldAabb>,
@@ -92,32 +92,24 @@ pub fn member_box(
         return MemberBox::Given(*aabb);
     }
 
-    match rules.state(RuleId::SpamapBranchMemberBox) {
-        SlotState::Pending => MemberBox::NeedsUnconfirmed(vec![RuleId::SpamapBranchMemberBox]),
-        SlotState::Confirmed | SlotState::Candidate => match member_geometry(rules, inputs) {
-            Some(MemberGeometry::Point(origin)) => MemberBox::PointBox(origin),
-            Some(MemberGeometry::Box(aabb_mm)) => {
-                let name = BUILT_IN_MEMBER_CASES
-                    .first()
-                    .map_or("member_box", |case| case.name);
-                MemberBox::BuiltIn(
-                    WorldAabb::from_mm(aabb_mm).expect("a case's box is a box"),
-                    name,
-                )
-            }
-            None => MemberBox::NeedsCaller,
-        },
-    }
-}
-
-/// The member geometry the confirmed rule or its candidate answers.
-fn member_geometry(rules: &RuleSet, inputs: &MemberInputs<'_>) -> Option<MemberGeometry> {
     let mut walk = crate::spatial::Walk::default();
-    let function = walk.take(RuleId::SpamapBranchMemberBox, &rules.branch_member_box)?;
-    if !walk.pending.is_empty() {
-        return None;
+    let Some(function) = walk.take(RuleId::SpamapBranchMemberBox, &rules.branch_member_box)
+    else {
+        return MemberBox::NeedsUnconfirmed(vec![RuleId::SpamapBranchMemberBox]);
+    };
+    match function(inputs) {
+        Some(MemberGeometry::Point(origin)) => MemberBox::PointBox(origin),
+        Some(MemberGeometry::Box(aabb_mm)) => {
+            let name = BUILT_IN_MEMBER_CASES
+                .first()
+                .map_or("member_box", |case| case.name);
+            MemberBox::BuiltIn(
+                WorldAabb::from_mm(aabb_mm).expect("a case's box is a box"),
+                name,
+            )
+        }
+        None => MemberBox::NeedsCaller,
     }
-    function(inputs)
 }
 
 #[cfg(test)]

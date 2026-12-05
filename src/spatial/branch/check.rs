@@ -38,11 +38,11 @@ use crate::spatial::rules::records_its_members;
 use crate::spatial::{SpatialState, WorldAabb};
 
 /// How many catalogue-unreachable elements a report lists in full.
-pub const LISTED_UNREACHABLE: usize = 100;
+pub(crate) const LISTED_UNREACHABLE: usize = 100;
 
 /// The reason every branch item carries when no catalogue is mounted
 /// (requirement 4.9, `design.md`'s `--catalogue` paragraph).
-pub const NO_CATALOGUE: &str = "no catalogue is mounted";
+pub(crate) const NO_CATALOGUE: &str = "no catalogue is mounted";
 
 /// The branch items of one database (requirement 4.9).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

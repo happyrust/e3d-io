@@ -271,7 +271,7 @@ impl From<UndecodableAttr> for BranchGeometryError {
 /// catalogue is unreachable (requirement 3.9). [`geometry::BranchGeometry::segments`]
 /// is this list's "first error wins" wrapper.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PartialSegment {
+pub(crate) struct PartialSegment {
     pub element: RefNo,
     pub kind: EntryKind,
     pub outcome: Result<TubeSegment, BranchGeometryError>,
@@ -338,6 +338,7 @@ pub struct SpecInputs<'s> {
     pub design_element: RefNo,
     pub catalogue: Option<&'s catalogue::CatalogueSource>,
     pub(crate) templates: Option<&'s dyn design_host::TemplateAccess>,
+    pub(crate) resolved_scom: Option<&'s crate::db_element::DbElement>,
 }
 
 impl std::fmt::Debug for SpecInputs<'_> {
