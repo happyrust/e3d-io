@@ -1061,6 +1061,7 @@ mod tests {
                 status: AttributeExtractionStatus::Decoded,
                 value: Some(DescriptorValue::RefNo(RefNo::new(15192, 54179))),
             }],
+            attr_index: Default::default(),
         };
         assert_eq!(catalog.apply_storage_aliases(&mut extraction), 1);
         let row = &extraction.attributes[0];
@@ -1139,6 +1140,7 @@ mod tests {
                     value: None,
                 },
             ],
+            attr_index: Default::default(),
         };
         assert_eq!(catalog.enrich_extraction(&mut extraction), 3);
         assert_eq!(extraction.attributes[0].name, "DETR");

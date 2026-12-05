@@ -240,32 +240,19 @@ impl<'d> DesignHostParamEnv<'d> {
 
     pub(super) fn stored_design_parameter(&self, index: i32) -> Option<f64> {
         let slot = usize::try_from(index).ok()?.checked_sub(1)?;
-        match self
-            .design
+        self.design
             .as_ref()?
-            .attribute(ParamArray::Desp.attribute())
-        {
-            Ok(Some(DescriptorValue::RealArray(items))) => items.get(slot).copied(),
-            Ok(Some(DescriptorValue::IntArray(items))) => {
-                items.get(slot).map(|value| f64::from(*value))
-            }
-            _ => None,
-        }
+            .indexed_number(ParamArray::Desp.attribute(), slot)
     }
 
     pub(super) fn numeric_design_parameter(&self, index: i32) -> Option<f64> {
         let value = self.design_parameter(index)?;
         let slot = usize::try_from(index).ok()?.checked_sub(1)?;
-        let unit = match self.design.as_ref()?.attribute(DESIGN_PARAM_UNITS) {
-            Ok(Some(DescriptorValue::RawWords(words) | DescriptorValue::WordArray(words))) => {
-                words.get(slot).copied().unwrap_or(NONE_TYPE)
-            }
-            Ok(Some(DescriptorValue::IntArray(words))) => words
-                .get(slot)
-                .map(|word| *word as u32)
-                .unwrap_or(NONE_TYPE),
-            _ => NONE_TYPE,
-        };
+        let unit = self
+            .design
+            .as_ref()?
+            .indexed_u32(DESIGN_PARAM_UNITS, slot)
+            .unwrap_or(NONE_TYPE);
         let numeric = unit != WORD_TYPE && (unit == DIST_TYPE || unit == NONE_TYPE);
         Some(if numeric { value } else { 0.0 })
     }
@@ -273,18 +260,8 @@ impl<'d> DesignHostParamEnv<'d> {
     pub(super) fn indexed(&self, name: &str, index: i32) -> Option<f64> {
         let index = usize::try_from(index).ok()?.checked_sub(1)?;
         for host in self.hosts() {
-            match host.attribute(name) {
-                Ok(Some(DescriptorValue::RealArray(items))) => {
-                    if let Some(value) = items.get(index) {
-                        return Some(*value);
-                    }
-                }
-                Ok(Some(DescriptorValue::IntArray(items))) => {
-                    if let Some(value) = items.get(index) {
-                        return Some(f64::from(*value));
-                    }
-                }
-                _ => continue,
+            if let Some(value) = host.indexed_number(name, index) {
+                return Some(value);
             }
         }
         None
@@ -297,16 +274,7 @@ impl<'d> DesignHostParamEnv<'d> {
         let Some(design) = self.design.as_ref() else {
             return false;
         };
-        match design.attribute(DESIGN_PARAM_UNITS) {
-            Ok(Some(DescriptorValue::RawWords(words) | DescriptorValue::WordArray(words))) => {
-                words.get(slot).copied() == Some(DIST_TYPE)
-            }
-            Ok(Some(DescriptorValue::IntArray(words))) => {
-                words.get(slot).map(|word| *word as u32) == Some(DIST_TYPE)
-            }
-            Ok(Some(DescriptorValue::Word { raw, .. })) => slot == 0 && raw == DIST_TYPE,
-            _ => false,
-        }
+        design.indexed_u32(DESIGN_PARAM_UNITS, slot) == Some(DIST_TYPE)
     }
 
     fn through_reference(&self, reference: &str, name: &str) -> Option<f64> {
@@ -334,12 +302,7 @@ impl ParamEnv for DesignHostParamEnv<'_> {
     fn param(&self, n: i32) -> Option<f64> {
         let index = usize::try_from(n).ok()?.checked_sub(1)?;
         let catalogue = self.catalogue.as_ref()?;
-        match catalogue.attribute("PARA") {
-            Ok(Some(DescriptorValue::RealArray(items))) => {
-                Some(items.get(index).copied().unwrap_or(0.0))
-            }
-            _ => None,
-        }
+        catalogue.param_array_at("PARA", index, false).ok().flatten()
     }
 
     fn parameter(&self, array: ParamArray, n: i32) -> Option<f64> {
@@ -385,15 +348,10 @@ impl ParamEnv for DesignHostParamEnv<'_> {
             Err(_) => return None,
         };
         let index = usize::try_from(n).ok()?.checked_sub(1)?;
-        match component.attribute("PARA") {
-            Ok(Some(DescriptorValue::RealArray(items))) => {
-                Some(items.get(index).copied().unwrap_or(0.0))
-            }
-            Ok(Some(DescriptorValue::IntArray(items))) => {
-                Some(items.get(index).map_or(0.0, |value| f64::from(*value)))
-            }
+        match component.param_array_at("PARA", index, true) {
+            Ok(Some(value)) => Some(value),
             Ok(None) => Some(0.0),
-            Ok(Some(_)) | Err(_) => None,
+            Err(_) => None,
         }
     }
 
@@ -547,24 +505,14 @@ pub(super) fn readable_noun(element: &(dyn DesignHost<'_> + '_)) -> Result<Strin
 }
 
 pub(super) fn word_or_text(element: &(dyn DesignHost<'_> + '_), name: &str) -> Option<String> {
-    match element.attribute(name) {
-        Ok(Some(DescriptorValue::Word {
-            text: Some(value), ..
-        })) => Some(value),
-        Ok(Some(DescriptorValue::Text(value))) => Some(value),
-        _ => None,
-    }
+    element.word_or_text_fast(name)
 }
 
 pub(super) fn stored_real(
     element: &(dyn DesignHost<'_> + '_),
     name: &str,
 ) -> Result<Option<f64>, DbElementError> {
-    Ok(match element.attribute(name)? {
-        Some(DescriptorValue::Real(value)) => Some(value),
-        Some(DescriptorValue::Int(value)) => Some(f64::from(value)),
-        _ => None,
-    })
+    element.stored_real_fast(name)
 }
 
 pub(super) fn selection_range_contains(minimum: f64, maximum: f64, answer: f64) -> bool {
@@ -572,11 +520,7 @@ pub(super) fn selection_range_contains(minimum: f64, maximum: f64, answer: f64) 
 }
 
 pub(super) fn whole_number(element: &(dyn DesignHost<'_> + '_), name: &str) -> Option<i32> {
-    match element.attribute(name) {
-        Ok(Some(DescriptorValue::Int(value))) => Some(value),
-        Ok(Some(DescriptorValue::Word { raw, .. })) => i32::try_from(raw).ok(),
-        _ => None,
-    }
+    element.whole_number_fast(name)
 }
 
 pub(super) fn real_array(element: &(dyn DesignHost<'_> + '_), name: &str) -> Option<Vec<f64>> {

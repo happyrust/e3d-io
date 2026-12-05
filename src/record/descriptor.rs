@@ -1,7 +1,10 @@
 //! Direct decoder for noun-specific descriptors loaded from `*vir.dat`.
 
-use e3d_attlib::{db1_dehash, lookup_system_name, AttrDefEntry};
+use std::sync::Arc;
 
+use e3d_attlib::{db1_dehash, lookup_system_name, AttrDefEntry, AttlibData};
+
+use crate::fast_hash::FxHashMap;
 use crate::record::attrs;
 use crate::record::element::ParsedElement;
 use crate::record::explicit::ExplicitValue;
@@ -402,6 +405,110 @@ pub struct ExtractedAttribute {
     pub value: Option<DescriptorValue>,
 }
 
+#[inline]
+fn ascii_upper_hash(name: &str) -> u64 {
+    let mut h: u64 = 0;
+    for &b in name.as_bytes() {
+        h = h
+            .rotate_left(5)
+            .wrapping_add(u64::from(b.to_ascii_uppercase()))
+            .wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    h
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PrecomputedAttrMeta {
+    pub(crate) name: String,
+    pub(crate) def: Option<AttrDefEntry>,
+}
+
+/// 按 `NounTemplate` 共享预计算的 O(1) 属性名下标表与词典元数据。
+#[derive(Debug)]
+pub(crate) struct TemplateAttrIndex {
+    pub(crate) noun_name: Option<String>,
+    pub(crate) metas: Vec<PrecomputedAttrMeta>,
+    by_name: FxHashMap<u64, u32>,
+    template_len: usize,
+}
+
+impl TemplateAttrIndex {
+    pub(crate) fn build(
+        noun_hash: u32,
+        attrs: &[TemplateAttr],
+        attlib: Option<&AttlibData>,
+    ) -> Self {
+        let noun_name = db1_dehash(noun_hash);
+        let mut metas: Vec<PrecomputedAttrMeta> = Vec::with_capacity(attrs.len());
+        let mut by_name: FxHashMap<u64, u32> = FxHashMap::default();
+        by_name.reserve(attrs.len());
+
+        for (idx, descriptor) in attrs.iter().enumerate() {
+            let name = lookup_system_name(descriptor.hash)
+                .map(String::from)
+                .or_else(|| db1_dehash(descriptor.hash))
+                .unwrap_or_else(|| format!("0x{:08X}", descriptor.hash));
+            let def = attlib.and_then(|dictionary| dictionary.attr_def(descriptor.hash).cloned());
+            let key = ascii_upper_hash(&name);
+            by_name
+                .entry(key)
+                .and_modify(|existing| {
+                    // 若模板内存在同名字属性（保持“取第一条”语义）或极罕见哈希冲突：
+                    // 仅当真正碰撞（名字不同）才标 u32::MAX 回退线性扫描。
+                    if *existing != u32::MAX && !metas[*existing as usize].name.eq_ignore_ascii_case(&name) {
+                        *existing = u32::MAX;
+                    }
+                })
+                .or_insert(idx as u32);
+            metas.push(PrecomputedAttrMeta { name, def });
+        }
+
+        Self {
+            noun_name,
+            metas,
+            by_name,
+            template_len: attrs.len(),
+        }
+    }
+
+    #[inline]
+    fn lookup<'a>(
+        &self,
+        attributes: &'a [ExtractedAttribute],
+        name: &str,
+    ) -> Option<Option<&'a ExtractedAttribute>> {
+        let key = ascii_upper_hash(name);
+        match self.by_name.get(&key).copied() {
+            Some(u32::MAX) => None, // 极罕见碰撞回退线性扫描
+            Some(idx) => {
+                if let Some(attr) = attributes.get(idx as usize) {
+                    if attr.name.eq_ignore_ascii_case(name) {
+                        return Some(Some(attr));
+                    }
+                }
+                None
+            }
+            None => Some(None), // 确定不在模板属性中
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct AttrIndexSlot(pub(crate) Option<Arc<TemplateAttrIndex>>);
+
+impl PartialEq for AttrIndexSlot {
+    #[inline]
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for AttrIndexSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("..")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ElementExtraction {
     pub refno: RefNo,
@@ -412,6 +519,7 @@ pub struct ElementExtraction {
     pub format_word_10: u32,
     pub layout: StorageLayout,
     pub attributes: Vec<ExtractedAttribute>,
+    pub(crate) attr_index: AttrIndexSlot,
 }
 
 impl ElementExtraction {
@@ -457,11 +565,23 @@ impl ElementExtraction {
 
     /// 按名字找属性，大小写不敏感，取**第一条**同名的。
     ///
-    /// 就是顺序扫。2026-09-04 试过给它建一张「大小写无关指纹 → 下标」的排序索引，
-    /// 实测**更慢**（ams8000 生成 280ms → 300ms）：名字表短，104 万次查询平均只比
-    /// 9 个名字就命中，而建索引要为每一件抽取件排一次序，建表钱比省下的比较钱还多。
-    /// 再想加索引之前，先把 `attr_lookups` 与平均扫描长度重新量一遍。
+    /// 有模板共享索引（[`TemplateAttrIndex`]）时先 O(1) 查表，若尾部追加了 UDA 或遇
+    /// 未建索引的手工抽取件则仅扫对应切片，保持零碰撞与语义一致。
     pub fn find_attribute(&self, name: &str) -> Option<&ExtractedAttribute> {
+        if let Some(index) = &self.attr_index.0 {
+            if !name.starts_with(':') {
+                if let Some(found) = index.lookup(&self.attributes, name) {
+                    return found;
+                }
+            } else if self.attributes.len() > index.template_len {
+                if let Some(found) = self.attributes[index.template_len..]
+                    .iter()
+                    .find(|attribute| attribute.name.eq_ignore_ascii_case(name))
+                {
+                    return Some(found);
+                }
+            }
+        }
         self.attributes
             .iter()
             .find(|attribute| attribute.name.eq_ignore_ascii_case(name))

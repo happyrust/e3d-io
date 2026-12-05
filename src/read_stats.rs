@@ -22,25 +22,69 @@
 //! 只多一次线程局部计数器的读取。
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use crate::fast_hash::FxHashSet;
 use crate::refno::RefNo;
 
-static PARSE_HITS: AtomicU64 = AtomicU64::new(0);
-static PARSE_SHARED_HITS: AtomicU64 = AtomicU64::new(0);
-static PARSE_MISSES: AtomicU64 = AtomicU64::new(0);
-static PARSE_NANOS: AtomicU64 = AtomicU64::new(0);
-static EXTRACT_HITS: AtomicU64 = AtomicU64::new(0);
-static EXTRACT_SHARED_HITS: AtomicU64 = AtomicU64::new(0);
-static EXTRACT_MISSES: AtomicU64 = AtomicU64::new(0);
-static EXTRACT_NANOS: AtomicU64 = AtomicU64::new(0);
-static ATTR_LOOKUPS: AtomicU64 = AtomicU64::new(0);
-static DATABASE_OPENS: AtomicU64 = AtomicU64::new(0);
-static SCAN_CALLS: AtomicU64 = AtomicU64::new(0);
-static SCANNED_ELEMENTS: AtomicU64 = AtomicU64::new(0);
-static INDEX_POINT_LOOKUPS: AtomicU64 = AtomicU64::new(0);
+const NUM_COUNTERS: usize = 13;
+const IDX_PARSE_HITS: usize = 0;
+const IDX_PARSE_SHARED_HITS: usize = 1;
+const IDX_PARSE_MISSES: usize = 2;
+const IDX_PARSE_NANOS: usize = 3;
+const IDX_EXTRACT_HITS: usize = 4;
+const IDX_EXTRACT_SHARED_HITS: usize = 5;
+const IDX_EXTRACT_MISSES: usize = 6;
+const IDX_EXTRACT_NANOS: usize = 7;
+const IDX_ATTR_LOOKUPS: usize = 8;
+const IDX_DATABASE_OPENS: usize = 9;
+const IDX_SCAN_CALLS: usize = 10;
+const IDX_SCANNED_ELEMENTS: usize = 11;
+const IDX_INDEX_POINT_LOOKUPS: usize = 12;
+
+/// 每个线程独享的 128B 对齐计数槽：本线程单写者做 relaxed load+store（零跨核缓存行乒乓与原子 RMW）。
+#[repr(align(128))]
+struct ThreadSlot {
+    values: [AtomicU64; NUM_COUNTERS],
+}
+
+impl ThreadSlot {
+    fn new() -> Self {
+        Self {
+            values: std::array::from_fn(|_| AtomicU64::new(0)),
+        }
+    }
+
+    #[inline(always)]
+    fn add(&self, idx: usize, delta: u64) {
+        let cur = self.values[idx].load(Ordering::Relaxed);
+        self.values[idx].store(cur.wrapping_add(delta), Ordering::Relaxed);
+    }
+}
+
+fn all_slots() -> &'static Mutex<Vec<Arc<ThreadSlot>>> {
+    static SLOTS: OnceLock<Mutex<Vec<Arc<ThreadSlot>>>> = OnceLock::new();
+    SLOTS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn register_thread_slot() -> Arc<ThreadSlot> {
+    let slot = Arc::new(ThreadSlot::new());
+    if let Ok(mut list) = all_slots().lock() {
+        list.push(slot.clone());
+    }
+    slot
+}
+
+thread_local! {
+    static THREAD_SLOT: Arc<ThreadSlot> = register_thread_slot();
+}
+
+#[inline(always)]
+fn add_counter(idx: usize, delta: u64) {
+    THREAD_SLOT.with(|slot| slot.add(idx, delta));
+}
 
 /// 某一刻的读取计数。差值用 [`ReadStats::delta_from`]，别自己相减——
 /// 少减一项就得到一个看着像真的数。
@@ -138,20 +182,28 @@ impl ReadStats {
 }
 
 pub fn snapshot() -> ReadStats {
+    let mut totals = [0u64; NUM_COUNTERS];
+    if let Ok(slots) = all_slots().lock() {
+        for slot in slots.iter() {
+            for (i, total) in totals.iter_mut().enumerate() {
+                *total = total.wrapping_add(slot.values[i].load(Ordering::Relaxed));
+            }
+        }
+    }
     ReadStats {
-        parse_hits: PARSE_HITS.load(Ordering::Relaxed),
-        parse_shared_hits: PARSE_SHARED_HITS.load(Ordering::Relaxed),
-        parse_misses: PARSE_MISSES.load(Ordering::Relaxed),
-        parse_nanos: PARSE_NANOS.load(Ordering::Relaxed),
-        extract_hits: EXTRACT_HITS.load(Ordering::Relaxed),
-        extract_shared_hits: EXTRACT_SHARED_HITS.load(Ordering::Relaxed),
-        extract_misses: EXTRACT_MISSES.load(Ordering::Relaxed),
-        extract_nanos: EXTRACT_NANOS.load(Ordering::Relaxed),
-        attr_lookups: ATTR_LOOKUPS.load(Ordering::Relaxed),
-        database_opens: DATABASE_OPENS.load(Ordering::Relaxed),
-        scan_calls: SCAN_CALLS.load(Ordering::Relaxed),
-        scanned_elements: SCANNED_ELEMENTS.load(Ordering::Relaxed),
-        index_point_lookups: INDEX_POINT_LOOKUPS.load(Ordering::Relaxed),
+        parse_hits: totals[IDX_PARSE_HITS],
+        parse_shared_hits: totals[IDX_PARSE_SHARED_HITS],
+        parse_misses: totals[IDX_PARSE_MISSES],
+        parse_nanos: totals[IDX_PARSE_NANOS],
+        extract_hits: totals[IDX_EXTRACT_HITS],
+        extract_shared_hits: totals[IDX_EXTRACT_SHARED_HITS],
+        extract_misses: totals[IDX_EXTRACT_MISSES],
+        extract_nanos: totals[IDX_EXTRACT_NANOS],
+        attr_lookups: totals[IDX_ATTR_LOOKUPS],
+        database_opens: totals[IDX_DATABASE_OPENS],
+        scan_calls: totals[IDX_SCAN_CALLS],
+        scanned_elements: totals[IDX_SCANNED_ELEMENTS],
+        index_point_lookups: totals[IDX_INDEX_POINT_LOOKUPS],
     }
 }
 
@@ -182,90 +234,88 @@ impl ScopedReadStats {
 
 /// 清零。基准跑之间用；生产路径不调。
 pub fn reset() {
-    for counter in [
-        &PARSE_HITS,
-        &PARSE_SHARED_HITS,
-        &PARSE_MISSES,
-        &PARSE_NANOS,
-        &EXTRACT_HITS,
-        &EXTRACT_SHARED_HITS,
-        &EXTRACT_MISSES,
-        &EXTRACT_NANOS,
-        &ATTR_LOOKUPS,
-        &DATABASE_OPENS,
-        &SCAN_CALLS,
-        &SCANNED_ELEMENTS,
-        &INDEX_POINT_LOOKUPS,
-    ] {
-        counter.store(0, Ordering::Relaxed);
+    if let Ok(slots) = all_slots().lock() {
+        for slot in slots.iter() {
+            for counter in &slot.values {
+                counter.store(0, Ordering::Relaxed);
+            }
+        }
     }
 }
 
 pub(crate) fn note_parse_hit() {
-    PARSE_HITS.fetch_add(1, Ordering::Relaxed);
+    add_counter(IDX_PARSE_HITS, 1);
 }
 
 pub(crate) fn note_parse_shared_hit() {
-    PARSE_SHARED_HITS.fetch_add(1, Ordering::Relaxed);
+    add_counter(IDX_PARSE_SHARED_HITS, 1);
 }
 
 pub(crate) fn note_extract_shared_hit() {
-    EXTRACT_SHARED_HITS.fetch_add(1, Ordering::Relaxed);
+    add_counter(IDX_EXTRACT_SHARED_HITS, 1);
 }
 
 pub(crate) fn note_parse_miss(elapsed: Duration) {
-    PARSE_MISSES.fetch_add(1, Ordering::Relaxed);
-    PARSE_NANOS.fetch_add(elapsed.as_nanos() as u64, Ordering::Relaxed);
+    let nanos = elapsed.as_nanos() as u64;
+    THREAD_SLOT.with(|slot| {
+        slot.add(IDX_PARSE_MISSES, 1);
+        slot.add(IDX_PARSE_NANOS, nanos);
+    });
 }
 
 pub(crate) fn note_extract_hit() {
-    EXTRACT_HITS.fetch_add(1, Ordering::Relaxed);
+    add_counter(IDX_EXTRACT_HITS, 1);
 }
 
 pub(crate) fn note_extract_miss(elapsed: Duration) {
-    EXTRACT_MISSES.fetch_add(1, Ordering::Relaxed);
-    EXTRACT_NANOS.fetch_add(elapsed.as_nanos() as u64, Ordering::Relaxed);
+    let nanos = elapsed.as_nanos() as u64;
+    THREAD_SLOT.with(|slot| {
+        slot.add(IDX_EXTRACT_MISSES, 1);
+        slot.add(IDX_EXTRACT_NANOS, nanos);
+    });
 }
 
 /// 一次按名字取属性。
 pub(crate) fn note_attr_lookup() {
-    ATTR_LOOKUPS.fetch_add(1, Ordering::Relaxed);
+    add_counter(IDX_ATTR_LOOKUPS, 1);
 }
 
 /// 一个引擎已成功打开，并冻结到了请求的会话。
 pub(crate) fn note_database_open() {
-    DATABASE_OPENS.fetch_add(1, Ordering::Relaxed);
+    add_counter(IDX_DATABASE_OPENS, 1);
 }
 
 /// 一次全树元素扫描已被请求。
 pub(crate) fn note_scan_call() {
-    SCAN_CALLS.fetch_add(1, Ordering::Relaxed);
+    add_counter(IDX_SCAN_CALLS, 1);
 }
 
 /// 扫描器消费了一条索引项；记录读失败也算扫描成本。
 pub(crate) fn note_scanned_element() {
-    SCANNED_ELEMENTS.fetch_add(1, Ordering::Relaxed);
+    add_counter(IDX_SCANNED_ELEMENTS, 1);
 }
 
 /// 一次 B+tree 单元素定位已被请求。
 pub(crate) fn note_index_point_lookup() {
-    INDEX_POINT_LOOKUPS.fetch_add(1, Ordering::Relaxed);
+    add_counter(IDX_INDEX_POINT_LOOKUPS, 1);
 }
 
 // ---- 按需开的「读了哪些元素」记录器（线程局部、可嵌套） ---------------------
 
 /// 一层作用域：去重集 + 首次读到的顺序。
 struct TraceFrame {
-    seen: HashSet<RefNo>,
+    seen: FxHashSet<RefNo>,
     order: Vec<RefNo>,
+    last_refno: Option<RefNo>,
     propagate_to_outer: bool,
 }
 
 impl TraceFrame {
     fn new(propagate_to_outer: bool) -> Self {
         Self {
-            seen: HashSet::new(),
+            seen: FxHashSet::default(),
             order: Vec::new(),
+            last_refno: None,
             propagate_to_outer,
         }
     }
@@ -316,6 +366,12 @@ pub fn trace_element_reads_isolated() -> ReadTrace {
     push_trace_frame(false)
 }
 
+/// 当前线程是否开启了元素读追踪作用域。
+#[inline]
+pub fn is_tracing_element_reads() -> bool {
+    TRACE_DEPTH.with(|d| d.get() > 0)
+}
+
 impl ReadTrace {
     /// 收账：这一层作用域内读到的元素，按首次读到的顺序去重。
     pub fn finish(self) -> Vec<RefNo> {
@@ -356,7 +412,14 @@ pub(crate) fn note_element_read(refno: RefNo) {
         return;
     }
     TRACE_FRAMES.with(|frames| {
-        for frame in frames.borrow_mut().iter_mut().rev() {
+        let mut frames = frames.borrow_mut();
+        if let Some(top) = frames.last() {
+            if top.last_refno == Some(refno) {
+                return;
+            }
+        }
+        for frame in frames.iter_mut().rev() {
+            frame.last_refno = Some(refno);
             if frame.seen.insert(refno) {
                 frame.order.push(refno);
             }

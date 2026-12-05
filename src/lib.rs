@@ -9,6 +9,7 @@ pub mod design_host;
 pub mod element_name;
 pub mod engine;
 pub mod error;
+pub(crate) mod fast_hash;
 pub mod index;
 pub mod mdb;
 pub mod meta;

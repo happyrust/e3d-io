@@ -14,9 +14,11 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use e3d_attlib::AttlibData;
 
+use crate::record::descriptor::TemplateAttrIndex;
 use crate::record::template_file::{TemplateFile, TemplateFileError};
 
 /// A single attribute slot inside a noun template.
@@ -224,6 +226,18 @@ impl MemberListKind {
     }
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct CachedTemplateIndex {
+    with_attlib: Arc<OnceLock<(usize, Arc<TemplateAttrIndex>)>>,
+    without_attlib: Arc<OnceLock<Arc<TemplateAttrIndex>>>,
+}
+
+impl std::fmt::Debug for CachedTemplateIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("..")
+    }
+}
+
 /// Noun-correct ordered attribute schema loaded from a `*vir.dat` payload.
 #[derive(Debug, Clone, Default)]
 pub struct NounTemplate {
@@ -246,6 +260,7 @@ pub struct NounTemplate {
     /// `MNUM` counter — 3 129 of 3 130 primaries partition by it. `false` on a
     /// template not parsed from a payload.
     pub is_primary: bool,
+    pub(crate) cached_index: CachedTemplateIndex,
 }
 
 impl NounTemplate {
@@ -257,6 +272,39 @@ impl NounTemplate {
             defaults: NounDefaults::default(),
             member_list_kind: MemberListKind::Unknown,
             is_primary: false,
+            cached_index: CachedTemplateIndex::default(),
+        }
+    }
+
+    pub(crate) fn attr_index(&self, attlib: Option<&AttlibData>) -> Arc<TemplateAttrIndex> {
+        match attlib {
+            Some(dict) => {
+                let ptr = dict as *const AttlibData as usize;
+                let (cached_ptr, cached) = self.cached_index.with_attlib.get_or_init(|| {
+                    (
+                        ptr,
+                        Arc::new(TemplateAttrIndex::build(
+                            self.noun_hash,
+                            &self.attrs,
+                            Some(dict),
+                        )),
+                    )
+                });
+                if *cached_ptr == ptr {
+                    cached.clone()
+                } else {
+                    Arc::new(TemplateAttrIndex::build(
+                        self.noun_hash,
+                        &self.attrs,
+                        Some(dict),
+                    ))
+                }
+            }
+            None => self
+                .cached_index
+                .without_attlib
+                .get_or_init(|| Arc::new(TemplateAttrIndex::build(self.noun_hash, &self.attrs, None)))
+                .clone(),
         }
     }
 
@@ -288,6 +336,7 @@ impl NounTemplate {
             defaults: NounDefaults::default(),
             member_list_kind: MemberListKind::Unknown,
             is_primary: false,
+            cached_index: CachedTemplateIndex::default(),
         })
     }
 
@@ -382,6 +431,7 @@ impl NounTemplate {
             defaults: NounDefaults::default(),
             member_list_kind: MemberListKind::from_word(payload[3]),
             is_primary: payload[4] != 0,
+            cached_index: CachedTemplateIndex::default(),
         })
     }
 

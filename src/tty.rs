@@ -1008,6 +1008,7 @@ mod tests {
                 status: AttributeExtractionStatus::Decoded,
                 value: Some(DescriptorValue::Real(0.0)),
             }],
+            attr_index: Default::default(),
         };
         let tty = vec![TtyAttributeRow {
             ordinal: 0,
@@ -1056,6 +1057,7 @@ mod tests {
                 ),
                 attribute(1, ":SPREF", DescriptorValue::RefNo(RefNo::new(0, 0))),
             ],
+            attr_index: Default::default(),
         };
         let tty = vec![TtyAttributeRow {
             ordinal: 0,
@@ -1204,6 +1206,7 @@ mod tests {
                 ),
                 attribute(722860, "POSF", DescriptorValue::Bool(true)),
             ],
+            attr_index: Default::default(),
         };
         let tty = ["Position E 7036mm S 21612mm U 3200mm", "Posflag true"]
             .iter()
@@ -1265,6 +1268,7 @@ mod tests {
                 status: AttributeExtractionStatus::Decoded,
                 value: Some(DescriptorValue::Word { raw: 0, text: None }),
             }],
+            attr_index: Default::default(),
         };
         let tty = vec![TtyAttributeRow {
             ordinal: 0,
@@ -1701,6 +1705,7 @@ mod tests {
                 mk_ext(impli, "IMPLI", AttributeExtractionStatus::TemplateDefault, DescriptorValue::Int(7)),
                 mk_ext(desc, "DESC", AttributeExtractionStatus::DecodedExplicit, DescriptorValue::Text("kept".into())),
             ],
+            attr_index: Default::default(),
         };
 
         let count = read_stream_defaults_as_type_zero(&mut extraction, &template);

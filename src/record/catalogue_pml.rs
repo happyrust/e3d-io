@@ -55,11 +55,16 @@
 //! quietly stopped reading, and the only symptom would be a number going
 //! missing on a formula that still prints.
 
+use std::borrow::Borrow;
+use std::cell::RefCell;
 use std::fmt::Write as _;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use e3d_attlib::system_names::SYSTEM_HASH_MAX;
 use e3d_attlib::{db1_dehash, lookup_system_name};
 
+use crate::fast_hash::FxHashMap;
 use crate::record::catalogue_eval::{AttribRef, DirectionAngleSource, ParamEnv, ParameterLookup};
 use crate::uda_catalog::UdaCatalog;
 
@@ -561,10 +566,122 @@ pub fn evaluate_words(words: &[i32], env: &dyn ParamEnv) -> Option<f64> {
     evaluate(words, env, FastPath::AsYparun)
 }
 
+const PML_PARSE_SHARDS: usize = 32;
+const PML_PARSE_SHARD_LIMIT: usize = 512;
+
+#[derive(Eq, PartialEq)]
+struct WordsKey(Box<[i32]>);
+
+impl Borrow<[i32]> for WordsKey {
+    #[inline]
+    fn borrow(&self) -> &[i32] {
+        &self.0
+    }
+}
+
+impl Hash for WordsKey {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.len().hash(state);
+        for &w in &self.0 {
+            state.write_i32(w);
+        }
+    }
+}
+
+#[repr(align(128))]
+struct PmlParseShard(RwLock<FxHashMap<WordsKey, Option<Arc<[Step]>>>>);
+
+impl Default for PmlParseShard {
+    fn default() -> Self {
+        Self(RwLock::new(FxHashMap::default()))
+    }
+}
+
+#[inline]
+fn hash_words(words: &[i32]) -> u64 {
+    let mut h = words.len() as u64;
+    for &w in words {
+        h = h
+            .rotate_left(5)
+            .wrapping_add(w as u32 as u64)
+            .wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    h
+}
+
+fn parse_cache() -> &'static [PmlParseShard; PML_PARSE_SHARDS] {
+    static CACHE: OnceLock<[PmlParseShard; PML_PARSE_SHARDS]> = OnceLock::new();
+    CACHE.get_or_init(|| std::array::from_fn(|_| PmlParseShard::default()))
+}
+
+const TLS_PML_SLOTS: usize = 128;
+
+#[derive(Clone)]
+struct TlsPmlEntry {
+    hash: u64,
+    words: Box<[i32]>,
+    steps: Option<Arc<[Step]>>,
+}
+
+thread_local! {
+    static TLS_PML_CACHE: RefCell<Vec<Option<TlsPmlEntry>>> = RefCell::new(vec![None; TLS_PML_SLOTS]);
+}
+
+fn parse_cached(words: &[i32]) -> Option<Arc<[Step]>> {
+    if words.len() > 256 {
+        return parse(words).map(Arc::<[Step]>::from);
+    }
+    let h = hash_words(words);
+    let tls_idx = (h as usize) & (TLS_PML_SLOTS - 1);
+    if let Some(hit) = TLS_PML_CACHE.with(|cell| {
+        let slots = cell.borrow();
+        if let Some(entry) = &slots[tls_idx] {
+            if entry.hash == h && entry.words.as_ref() == words {
+                return Some(entry.steps.clone());
+            }
+        }
+        None
+    }) {
+        return hit;
+    }
+
+    let idx = ((h >> 16) as usize) & (PML_PARSE_SHARDS - 1);
+    let shard = &parse_cache()[idx].0;
+    let parsed: Option<Arc<[Step]>> = if let Some(hit) = shard
+        .read()
+        .ok()
+        .and_then(|guard| guard.get(words).cloned())
+    {
+        hit
+    } else {
+        let built = parse(words).map(Arc::<[Step]>::from);
+        if let Ok(mut guard) = shard.write() {
+            if guard.len() >= PML_PARSE_SHARD_LIMIT {
+                guard.clear();
+            }
+            guard
+                .entry(WordsKey(words.into()))
+                .or_insert_with(|| built.clone());
+        }
+        built
+    };
+
+    TLS_PML_CACHE.with(|cell| {
+        let mut slots = cell.borrow_mut();
+        slots[tls_idx] = Some(TlsPmlEntry {
+            hash: h,
+            words: words.into(),
+            steps: parsed.clone(),
+        });
+    });
+    parsed
+}
+
 /// Return the 1-based index when a PML program is solely `ATTRIB DESP[n]` (with optional sign).
 pub fn sole_design_param_index(words: &[i32]) -> Option<usize> {
-    let steps = parse(words)?;
-    let (attr, index) = match steps.as_slice() {
+    let steps = parse_cached(words)?;
+    let (attr, index) = match &*steps {
         [Step::Number(v), Step::Attribute(attr)]
         | [Step::Number(v), Step::Attribute(attr), Step::Operator(OP_NEGATE)]
             if attr.subscript_from_stack =>
@@ -595,8 +712,8 @@ pub fn sole_design_param_index(words: &[i32]) -> Option<usize> {
 
 /// Return `<key>` when a PML program is solely `ATTRIB RPRO <key>`.
 pub(crate) fn sole_design_property(words: &[i32]) -> Option<String> {
-    let steps = parse(words)?;
-    let [Step::Attribute(attr)] = steps.as_slice() else {
+    let steps = parse_cached(words)?;
+    let [Step::Attribute(attr)] = &*steps else {
         return None;
     };
     if attr.name != "RPRO"
@@ -662,15 +779,15 @@ enum FastPath {
 }
 
 fn evaluate<E: ParamEnv + ?Sized>(words: &[i32], env: &E, fast_path: FastPath) -> Option<f64> {
-    let mut stack: Vec<Value> = Vec::new();
-    let steps = parse(words)?;
+    let steps = parse_cached(words)?;
+    let mut stack: Vec<Value> = Vec::with_capacity(8);
     let fast_path = fast_path == FastPath::AsYparun && fast_path_eligible(&steps);
 
-    for step in steps {
+    for step in &*steps {
         match step {
-            Step::Number(value) => stack.push(Value::Number(value)),
-            Step::Inches(value) => stack.push(Value::Number(value * MILLIMETRES_PER_INCH)),
-            Step::Text(value) => stack.push(Value::Text(value)),
+            Step::Number(value) => stack.push(Value::Number(*value)),
+            Step::Inches(value) => stack.push(Value::Number(*value * MILLIMETRES_PER_INCH)),
+            Step::Text(value) => stack.push(Value::Text(value.clone())),
             Step::Attribute(attribute) => {
                 let subscript = match attribute.subscript_from_stack {
                     true => Some(stack.pop()?.number()?),
@@ -695,12 +812,17 @@ fn evaluate<E: ParamEnv + ?Sized>(words: &[i32], env: &E, fast_path: FastPath) -
                     stack.push(Value::Number(value));
                     continue;
                 }
-                let owners: Vec<&str> = attribute.owners.iter().map(String::as_str).collect();
+                let owners_vec: Vec<&str> = if attribute.owners.is_empty() {
+                    Vec::new()
+                } else {
+                    attribute.owners.iter().map(String::as_str).collect()
+                };
+                let owners: &[&str] = &owners_vec;
                 let reference = AttribRef {
                     name: &attribute.name,
                     subscript,
                     qualifier: attribute.qualifier.as_deref(),
-                    owner_chain: &owners,
+                    owner_chain: owners,
                 };
                 // The plain shape is `[1, 1]` — inline subscript 1. On a scalar
                 // that is the value itself; on an array (`ATTRIB PARA` written
@@ -749,7 +871,7 @@ fn evaluate<E: ParamEnv + ?Sized>(words: &[i32], env: &E, fast_path: FastPath) -
                 }
                 stack.push(Value::Number(value));
             }
-            Step::Operator(operator) => apply_value(operator, &mut stack)?,
+            Step::Operator(operator) => apply_value(*operator, &mut stack)?,
         }
     }
 

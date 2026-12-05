@@ -95,6 +95,35 @@ impl<'d> DesignHost<'d> for DbElement {
     fn uda_catalog(&self) -> Option<&UdaCatalog> {
         DbElement::uda_catalog(self)
     }
+
+    fn indexed_number(&self, name: &str, slot: usize) -> Option<f64> {
+        self.try_get_indexed_number(name, slot)
+    }
+
+    fn param_array_at(
+        &self,
+        name: &str,
+        slot: usize,
+        allow_int_array: bool,
+    ) -> Result<Option<f64>, DbElementError> {
+        self.try_get_param_array_at(name, slot, allow_int_array)
+    }
+
+    fn indexed_u32(&self, name: &str, slot: usize) -> Option<u32> {
+        self.try_get_indexed_u32(name, slot)
+    }
+
+    fn stored_real_fast(&self, name: &str) -> Result<Option<f64>, DbElementError> {
+        self.try_get_stored_real(name)
+    }
+
+    fn whole_number_fast(&self, name: &str) -> Option<i32> {
+        self.try_get_whole_number(name)
+    }
+
+    fn word_or_text_fast(&self, name: &str) -> Option<String> {
+        self.try_get_word_or_text(name)
+    }
 }
 
 /// One element of a [`SpatialState`] as the design side.

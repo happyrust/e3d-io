@@ -766,20 +766,19 @@ pub(crate) fn extract_parsed_with_optional_dictionary(
             }
             None => return Err(ResolveError::FormatWordMissing(parsed.noun_hash)),
         };
+        let template_index = template.attr_index(attlib);
         let attributes = template
             .attrs
             .iter()
-            .map(|descriptor| {
-                let name = e3d_attlib::lookup_system_name(descriptor.hash)
-                    .map(String::from)
-                    .or_else(|| e3d_attlib::db1_dehash(descriptor.hash))
-                    .unwrap_or_else(|| format!("0x{:08X}", descriptor.hash));
+            .zip(template_index.metas.iter())
+            .map(|(descriptor, meta)| {
+                let def = meta.def.as_ref();
                 let mut extracted = record::descriptor::extract_attribute(
                     parsed,
                     descriptor,
-                    attlib.and_then(|dictionary| dictionary.attr_def(descriptor.hash)),
+                    def,
                     layout,
-                    name,
+                    meta.name.clone(),
                 );
                 if extracted.status == record::descriptor::AttributeExtractionStatus::NonImplicit {
                     if let Some(explicit) = parsed
@@ -790,7 +789,7 @@ pub(crate) fn extract_parsed_with_optional_dictionary(
                     {
                         extracted.value = Some(explicit_value_to_descriptor_value(
                             &explicit.value,
-                            attlib.and_then(|dictionary| dictionary.attr_def(descriptor.hash)),
+                            def,
                             descriptor.storage_type_code,
                             descriptor.hash,
                         ));
@@ -807,9 +806,9 @@ pub(crate) fn extract_parsed_with_optional_dictionary(
                 ) {
                     if let Some(default) = record::descriptor::extract_default(
                         descriptor,
-                        attlib.and_then(|dictionary| dictionary.attr_def(descriptor.hash)),
+                        def,
                         &template.defaults,
-                        extracted.name.clone(),
+                        meta.name.clone(),
                     ) {
                         extracted.value = default.value;
                         extracted.status =
@@ -824,11 +823,12 @@ pub(crate) fn extract_parsed_with_optional_dictionary(
             refno,
             owner: parsed.owner,
             noun_hash: parsed.noun_hash,
-            noun_name: e3d_attlib::db1_dehash(parsed.noun_hash),
+            noun_name: template_index.noun_name.clone(),
             implicit_word_count: parsed.impl_len_words.max(0) as u32,
             format_word_10,
             layout,
             attributes,
+            attr_index: record::descriptor::AttrIndexSlot(Some(template_index)),
         })
     }
 }
