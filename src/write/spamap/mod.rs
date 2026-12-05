@@ -62,7 +62,7 @@ impl SpatialStage {
             None
         };
         let end = EndState::new(&previous, base.as_ref(), &elements);
-        let (plan, patches) = plan::plan_stage(self, &end, &self.reminted, || {
+        let plan = plan::prepare_stage(self, &end, path, &mut elements, &shared, || {
             let mut view = previous.view_mut();
             match crate::index::read_spamap(&mut view)
                 .map_err(crate::spatial::SpatialError::MalformedTable)?
@@ -71,74 +71,6 @@ impl SpatialStage {
                 crate::index::SpamapRead::Table { table, .. } => Ok(Some(table.entries().to_vec())),
             }
         })?;
-        let text = previous.text_format();
-        let mut positions: HashMap<_, _> = elements.iter().enumerate().rev().filter_map(|(i, e)| match e {
-            super::ElementWrite::Insert(d) | super::ElementWrite::Update(d) => Some((d.refno, i)),
-            super::ElementWrite::Delete(_) => None,
-        }).collect();
-        for patch in &patches {
-            let hash = crate::index::SPAMAP_NAME_HASH;
-            let position = positions.get(&patch.refno).copied();
-            let position = match position {
-                Some(position) => position,
-                None => {
-                    let draft = previous
-                        .record(patch.refno)
-                        .map_err(|detail| super::WriteError::Io {
-                            path: path.to_path_buf(),
-                            source: std::io::Error::other(detail),
-                        })?
-                        .ok_or_else(|| super::WriteError::Io {
-                            path: path.to_path_buf(),
-                            source: std::io::Error::other("missing record for SPAMAP patch"),
-                        })?;
-                    let has_spamap = shared
-                        .borrow_mut()
-                        .template_for(draft.noun_hash)?
-                        .is_some_and(|t| t.attrs.iter().any(|a| a.hash == hash));
-                    if !has_spamap {
-                        continue;
-                    }
-                    elements.push(super::ElementWrite::Update(draft));
-                    positions.insert(patch.refno, elements.len() - 1);
-                    elements.len() - 1
-                }
-            };
-            let (super::ElementWrite::Insert(draft) | super::ElementWrite::Update(draft)) =
-                &mut elements[position]
-            else {
-                unreachable!()
-            };
-            let mut provider = shared.borrow_mut();
-            let template =
-                provider
-                    .template_for(draft.noun_hash)?
-                    .ok_or_else(|| super::WriteError::Io {
-                        path: path.to_path_buf(),
-                        source: std::io::Error::other("missing SPAMAP template"),
-                    })?;
-            let Some(attr) = template.attrs.iter().find(|a| a.hash == hash) else {
-                continue;
-            };
-            let mut slots = draft.read_word_array(attr);
-            slots.resize(
-                slots.len().max(patch.k as usize + 1),
-                super::attr::UNSET_WORD,
-            );
-            slots[patch.k as usize] = patch.key0;
-            super::attr::set_attribute(
-                draft,
-                template,
-                hash,
-                &crate::record::descriptor::DescriptorValue::RawWords(slots),
-                text,
-            )
-            .map_err(|error| crate::spatial::SpatialError::UndecodableAttr {
-                refno: patch.refno,
-                name: error.to_string(),
-                hash,
-            })?;
-        }
         Ok((plan, elements))
     }
 

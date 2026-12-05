@@ -26,10 +26,10 @@ pub(crate) struct SpamapPlan {
     pub(crate) report: SpatialReport,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RecordItemPatch {
-    pub(crate) refno: RefNo,
-    pub(crate) key0: u32,
-    pub(crate) k: u32,
+struct RecordItemPatch {
+    refno: RefNo,
+    key0: u32,
+    k: u32,
 }
 
 trait RecomputeView: SpatialState {
@@ -569,7 +569,108 @@ fn is_branch_element_in_transition<S: RecomputeView>(
     )
 }
 
-pub(crate) fn plan_stage(
+pub(crate) fn prepare_stage(
+    stage: &SpatialStage,
+    end: &EndState<'_, '_>,
+    path: &std::path::Path,
+    elements: &mut Vec<super::super::ElementWrite>,
+    templates: &super::end_state::Templates<'_>,
+    read_old_spamap: impl FnOnce() -> Result<Option<Vec<SpamapEntry>>, SpatialError>,
+) -> Result<SpamapPlan, super::super::WriteError> {
+    let (plan, patches) = plan_stage(stage, end, &stage.reminted, read_old_spamap)?;
+    apply_record_item_patches(path, end.previous, elements, templates, &patches)?;
+    Ok(plan)
+}
+
+fn apply_record_item_patches(
+    path: &std::path::Path,
+    previous: &super::Snapshot<'_>,
+    elements: &mut Vec<super::super::ElementWrite>,
+    shared: &super::end_state::Templates<'_>,
+    patches: &[RecordItemPatch],
+) -> Result<(), super::super::WriteError> {
+    if patches.is_empty() {
+        return Ok(());
+    }
+    let text = previous.text_format();
+    let hash = crate::index::SPAMAP_NAME_HASH;
+    let mut positions: HashMap<_, _> = elements
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(i, e)| match e {
+            super::super::ElementWrite::Insert(d) | super::super::ElementWrite::Update(d) => {
+                Some((d.refno, i))
+            }
+            super::super::ElementWrite::Delete(_) => None,
+        })
+        .collect();
+    for patch in patches {
+        let position = match positions.get(&patch.refno).copied() {
+            Some(position) => position,
+            None => {
+                let draft = previous
+                    .record(patch.refno)
+                    .map_err(|detail| super::super::WriteError::Io {
+                        path: path.to_path_buf(),
+                        source: std::io::Error::other(detail),
+                    })?
+                    .ok_or_else(|| super::super::WriteError::Io {
+                        path: path.to_path_buf(),
+                        source: std::io::Error::other("missing record for SPAMAP patch"),
+                    })?;
+                let has_spamap = shared
+                    .borrow_mut()
+                    .template_for(draft.noun_hash)?
+                    .is_some_and(|t| t.attrs.iter().any(|a| a.hash == hash));
+                if !has_spamap {
+                    continue;
+                }
+                elements.push(super::super::ElementWrite::Update(draft));
+                let idx = elements.len() - 1;
+                positions.insert(patch.refno, idx);
+                idx
+            }
+        };
+        let (super::super::ElementWrite::Insert(draft)
+        | super::super::ElementWrite::Update(draft)) = &mut elements[position]
+        else {
+            unreachable!()
+        };
+        let mut provider = shared.borrow_mut();
+        let template =
+            provider
+                .template_for(draft.noun_hash)?
+                .ok_or_else(|| super::super::WriteError::Io {
+                    path: path.to_path_buf(),
+                    source: std::io::Error::other("missing SPAMAP template"),
+                })?;
+        let Some(attr) = template.attrs.iter().find(|a| a.hash == hash) else {
+            continue;
+        };
+        let mut slots = draft.read_word_array(attr);
+        slots.resize(
+            slots.len().max(patch.k as usize + 1),
+            super::super::attr::UNSET_WORD,
+        );
+        slots[patch.k as usize] = patch.key0;
+        super::super::attr::set_attribute(
+            draft,
+            template,
+            hash,
+            &crate::record::descriptor::DescriptorValue::RawWords(slots),
+            text,
+        )
+        .map_err(|error| SpatialError::UndecodableAttr {
+            refno: patch.refno,
+            name: error.to_string(),
+            hash,
+        })?;
+    }
+    Ok(())
+}
+
+fn plan_stage(
     stage: &SpatialStage,
     end: &EndState<'_, '_>,
     remint: &[(RefNo, RefNo)],
