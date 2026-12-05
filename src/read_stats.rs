@@ -458,6 +458,16 @@ pub(crate) fn note_element_read(refno: RefNo) {
     });
 }
 
+/// 按原顺序把子任务捕获的元素读轨迹合并写入当前线程活动的追踪栈。
+pub fn replay_element_reads(reads: &[RefNo]) {
+    if TRACE_DEPTH.with(|d| d.get()) == 0 {
+        return;
+    }
+    for &refno in reads {
+        note_element_read(refno);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -571,6 +581,34 @@ mod tests {
         }
         note_element_read(refno(7000, 4));
         assert_eq!(outer.finish(), vec![refno(7000, 1), refno(7000, 4)]);
+        assert_eq!(TRACE_DEPTH.with(|d| d.get()), 0);
+    }
+
+    #[test]
+    fn replay_merges_reads_in_order_and_respects_outer_propagation() {
+        let outer = trace_element_reads();
+        note_element_read(refno(7000, 1));
+        {
+            let isolated = trace_element_reads_isolated();
+            let worker_a = vec![refno(8000, 1), refno(8000, 2), refno(8000, 1)];
+            let worker_b = vec![refno(8000, 2), refno(8000, 3)];
+            replay_element_reads(&worker_a);
+            replay_element_reads(&worker_b);
+            assert_eq!(
+                isolated.finish(),
+                vec![refno(8000, 1), refno(8000, 2), refno(8000, 3)]
+            );
+        }
+        let inner = trace_element_reads();
+        replay_element_reads(&[refno(7000, 2), refno(7000, 1), refno(7000, 3)]);
+        assert_eq!(
+            inner.finish(),
+            vec![refno(7000, 2), refno(7000, 1), refno(7000, 3)]
+        );
+        assert_eq!(
+            outer.finish(),
+            vec![refno(7000, 1), refno(7000, 2), refno(7000, 3)]
+        );
         assert_eq!(TRACE_DEPTH.with(|d| d.get()), 0);
     }
 
