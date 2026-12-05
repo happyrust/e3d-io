@@ -1629,24 +1629,21 @@ fn render_database_check_report(
 /// Requirement 4.2: a path that does not exist, cannot be read, or is not an
 /// openable E3D 3.1 database ends the run here, before any check, with the
 /// path and the reason and no report.
-fn mount_catalogues(
+fn mount_catalogues_in_pack(
     paths: &[PathBuf],
-    schema: Option<&String>,
-) -> Result<Option<e3d_io::spatial::branch::catalogue::CatalogueSource>, String> {
+    pack: &SchemaPack,
+) -> Result<e3d_io::spatial::branch::catalogue::CatalogueSource, String> {
     use e3d_io::spatial::branch::catalogue::{CatalogueMountError, CatalogueSource};
 
-    if paths.is_empty() {
-        return Ok(None);
-    }
-    let pack = match schema {
-        Some(path) => SchemaPack::open(path),
-        None => SchemaPack::open_version(e3d_io::bundled_schema_root(), "e3d31"),
-    }
-    .map_err(|e| format!("open schema pack: {e}"))?;
-    let mut source = CatalogueSource::new(&pack).map_err(|error| format!("catalogue source: {error}"))?;
+    let mut source =
+        CatalogueSource::new(pack).map_err(|error| format!("catalogue source: {error}"))?;
+    // Mount order is the command line's, and the report lists them that way: a
+    // caller comparing two runs sees the same order.
     for path in paths {
         source.mount(path).map_err(|error| match &error {
-            CatalogueMountError::NotFound { path } => format!("{}: no such file or directory", path.display()),
+            CatalogueMountError::NotFound { path } => {
+                format!("{}: no such file or directory", path.display())
+            }
             CatalogueMountError::NotOpenable { path, detail } => {
                 format!("{}: not an openable E3D 3.1 database ({detail})", path.display())
             }
@@ -1656,7 +1653,58 @@ fn mount_catalogues(
             other => format!("{}: {other}", path.display()),
         })?;
     }
-    Ok(Some(source))
+    Ok(source)
+}
+
+fn mount_catalogues(
+    paths: &[PathBuf],
+    schema: Option<&String>,
+) -> Result<Option<e3d_io::spatial::branch::catalogue::CatalogueSource>, String> {
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let pack = match schema {
+        Some(path) => SchemaPack::open(path),
+        None => SchemaPack::open_version(e3d_io::bundled_schema_root(), "e3d31"),
+    }
+    .map_err(|e| format!("open schema pack: {e}"))?;
+    mount_catalogues_in_pack(paths, &pack).map(Some)
+}
+
+fn open_branch_read_session(
+    db: &str,
+    session: Option<u32>,
+    catalogues: &[PathBuf],
+    options: &HashMap<String, String>,
+) -> Result<
+    (
+        e3d_io::spatial::state::ReadState,
+        e3d_io::spatial::branch::catalogue::CatalogueSource,
+    ),
+    String,
+> {
+    let pack = match options.get("schema") {
+        Some(path) => SchemaPack::open(path),
+        None => SchemaPack::open_version(e3d_io::bundled_schema_root(), "e3d31"),
+    }
+    .map_err(|e| format!("open schema pack: {e}"))?;
+    let desvir = match options.get("desvir") {
+        Some(path) => PathBuf::from(path),
+        None => pack
+            .template("DESI")
+            .map_err(|e| format!("schema pack template: {e}"))?,
+    };
+    let attlib_path = match options.get("attlib") {
+        Some(path) => PathBuf::from(path),
+        None => pack
+            .attlib()
+            .map_err(|e| format!("schema pack attlib: {e}"))?,
+    };
+    let source = mount_catalogues_in_pack(catalogues, &pack)?;
+    let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
+    let state =
+        e3d_io::spatial::state::ReadState::open_from_paths(db, at, &desvir, &attlib_path)?;
+    Ok((state, source))
 }
 
 /// `world-frame --db PATH --refno W0/W1 [--session N] (--schema PACK |
@@ -1753,7 +1801,6 @@ fn world_frame_command(options: &HashMap<String, String>) -> Result<Value, Strin
 /// member unreachable" to a call that simply named no catalogue would look
 /// like a fact about the model.
 fn branch_geometry_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
-    use e3d_io::spatial::branch::catalogue::CatalogueSource;
     use e3d_io::spatial::branch::geometry::BranchGeometry;
     use e3d_io::spatial::branch::BranchGeometryError;
     use e3d_io::spatial::rules::records_its_members;
@@ -1803,40 +1850,8 @@ fn branch_geometry_command(mut args: impl Iterator<Item = String>) -> Result<(),
         ));
     }
 
-    // The pack the templates come from: the named one, else the release this
-    // checkout ships. `--desvir`/`--attlib` still win over it, so a caller
-    // reading another release spells its own files.
-    let pack = match options.get("schema") {
-        Some(path) => SchemaPack::open(path),
-        None => SchemaPack::open_version(e3d_io::bundled_schema_root(), "e3d31"),
-    }
-    .map_err(|e| format!("open schema pack: {e}"))?;
-    let desvir = match options.get("desvir") {
-        Some(path) => PathBuf::from(path),
-        None => pack
-            .template("DESI")
-            .map_err(|e| format!("schema pack template: {e}"))?,
-    };
-    let attlib_path = match options.get("attlib") {
-        Some(path) => PathBuf::from(path),
-        None => pack
-            .attlib()
-            .map_err(|e| format!("schema pack attlib: {e}"))?,
-    };
-
-    let mut source =
-        CatalogueSource::new(&pack).map_err(|error| format!("catalogue source: {error}"))?;
-    // Mount order is the command line's, and the report lists them that way: a
-    // caller comparing two runs sees the same order.
-    for path in &catalogues {
-        source
-            .mount(path)
-            .map_err(|error| format!("mount catalogue: {error}"))?;
-    }
-
     let (rules_name, rules) = parse_rules_flag(&options)?;
-    let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
-    let state = e3d_io::spatial::state::ReadState::open_from_paths(&db, at, &desvir, &attlib_path)?;
+    let (state, source) = open_branch_read_session(&db, session, &catalogues, &options)?;
     let sesno = state.sesno();
     let composer = e3d_io::spatial::aabb::ChainComposer::new(&rules);
     let reader = BranchGeometry::new(&rules, &source, &composer).with_templates(state.templates());
@@ -1922,7 +1937,6 @@ fn branch_geometry_command(mut args: impl Iterator<Item = String>) -> Result<(),
 /// `p_points` (task 4.10 helper).
 fn branch_members_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     use e3d_io::spatial::aabb::ChainComposer;
-    use e3d_io::spatial::branch::catalogue::CatalogueSource;
     use e3d_io::spatial::branch::geometry::BranchGeometry;
     use e3d_io::spatial::check::Authors;
     use e3d_io::spatial::rules::records_its_members;
@@ -1974,44 +1988,15 @@ fn branch_members_command(mut args: impl Iterator<Item = String>) -> Result<(), 
             usage()
         ));
     }
-    let pack = match options.get("schema") {
-        Some(path) => SchemaPack::open(path),
-        None => SchemaPack::open_version(e3d_io::bundled_schema_root(), "e3d31"),
-    }
-    .map_err(|e| format!("open schema pack: {e}"))?;
-    let desvir = match options.get("desvir") {
-        Some(path) => PathBuf::from(path),
-        None => pack
-            .template("DESI")
-            .map_err(|e| format!("schema pack template: {e}"))?,
-    };
-    let attlib_path = match options.get("attlib") {
-        Some(path) => PathBuf::from(path),
-        None => pack
-            .attlib()
-            .map_err(|e| format!("schema pack attlib: {e}"))?,
-    };
-    let mut source =
-        CatalogueSource::new(&pack).map_err(|error| format!("catalogue source: {error}"))?;
-    for path in &catalogues {
-        source
-            .mount(path)
-            .map_err(|error| format!("mount catalogue: {error}"))?;
-    }
-    let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
-    let mut view = DbView::open_at(&db, at).map_err(|e| format!("open db view {db}: {e}"))?;
-    let sesno = view.selected_session();
+    let (state, source) = open_branch_read_session(&db, session, &catalogues, &options)?;
+    let sesno = state.sesno();
+    let mut view = DbView::open_at(&db, SessionSelector::Exact(sesno))
+        .map_err(|e| format!("open db view {db}: {e}"))?;
     let authors = Authors::from_sessions(
         &view
             .walk_sessions()
             .map_err(|e| format!("walk sessions {db}: {e}"))?,
     );
-    let state = e3d_io::spatial::state::ReadState::open_from_paths(
-        &db,
-        SessionSelector::Exact(sesno),
-        &desvir,
-        &attlib_path,
-    )?;
     let rules = e3d_io::core_rules::RuleSet::confirmed();
     let composer = ChainComposer::new(rules);
     let reader = BranchGeometry::new(rules, &source, &composer).with_templates(state.templates());

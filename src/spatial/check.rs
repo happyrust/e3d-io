@@ -251,7 +251,7 @@ pub fn check(
 
 /// [`check`] with `Branch_Element`s answered by [`BranchCodec`].
 #[allow(clippy::too_many_arguments)]
-pub fn check_all_with_branches(
+fn check_all_with_branches(
     elements: &[RefNo],
     table: &[SpamapEntry],
     state: &dyn SpatialState,
