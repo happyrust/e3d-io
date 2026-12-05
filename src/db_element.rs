@@ -477,6 +477,11 @@ impl DbSet {
         self.cache_epoch.load(Ordering::Acquire)
     }
 
+    /// 本池共享的属性字典。
+    pub fn attlib(&self) -> &Arc<e3d_attlib::AttlibData> {
+        &self.attlib
+    }
+
     /// 挂上字典库的 UDA 定义，让 `:NAME` 这种项目属性也能按名字读。
     ///
     /// 默认不挂：系统属性来自 `attlib.dat` 与该库的 `*vir.dat`，项目属性不在那儿

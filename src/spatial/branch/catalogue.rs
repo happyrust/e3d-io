@@ -99,6 +99,14 @@ impl CatalogueSource {
                 detail: format!("parse the attribute library: {error}"),
             }
         })?;
+        Self::new_with_attlib(schema, Arc::new(attlib))
+    }
+
+    /// A source with no database mounted, sharing a pre-parsed `attlib` and bounded element cache.
+    pub fn new_with_attlib(
+        schema: &SchemaPack,
+        attlib: Arc<e3d_attlib::AttlibData>,
+    ) -> Result<Self, CatalogueMountError> {
         let mut template_dirs: Vec<PathBuf> = Vec::new();
         for candidate in schema.binary_candidates("desvir.dat") {
             if let Some(dir) = candidate.parent() {
@@ -108,12 +116,17 @@ impl CatalogueSource {
             }
         }
         Ok(Self {
-            set: Arc::new(DbSet::new(Arc::new(attlib))),
+            set: Arc::new(DbSet::new(attlib).with_element_cache_limit(65_536)),
             mounts: Vec::new(),
             schema: schema.clone(),
             template_dirs,
             desi_templates: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Shared attribute dictionary retained by this catalogue pool.
+    pub fn attlib(&self) -> &Arc<e3d_attlib::AttlibData> {
+        self.set.attlib()
     }
 
     /// Mount one catalogue database, or return the mount already holding it.

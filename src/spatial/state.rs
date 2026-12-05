@@ -1,10 +1,11 @@
 //! [`ReadState`]: element state as one session of a database stores it.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+
+use crate::fast_hash::FxHashMap;
 
 use e3d_attlib::{db1_dehash, AttlibData};
 
@@ -32,14 +33,14 @@ pub struct ReadState {
     engine: RefCell<ReadOnlyEngine>,
     attlib: Arc<AttlibData>,
     templates: RefCell<TemplateProvider>,
-    elements: RefCell<HashMap<RefNo, Rc<Element>>>,
+    elements: RefCell<FxHashMap<RefNo, Rc<Element>>>,
     /// Single header scan providing both the indexed element list and owner-to-members index.
     header_scan: OnceCell<Result<HeaderScan, String>>,
 }
 
 struct HeaderScan {
     all_elements: Vec<RefNo>,
-    members: HashMap<RefNo, Vec<RefNo>>,
+    members: FxHashMap<RefNo, Vec<RefNo>>,
 }
 
 enum Element {
@@ -106,7 +107,7 @@ impl ReadState {
                 .scan_elements(ScanTier::Header)
                 .map_err(|e| format!("walk the refno index: {e}"))?;
             let mut all_elements = Vec::new();
-            let mut members: HashMap<RefNo, Vec<RefNo>> = HashMap::new();
+            let mut members: FxHashMap<RefNo, Vec<RefNo>> = FxHashMap::default();
             for item in scan {
                 let element = item.map_err(|e| format!("read an indexed element: {e}"))?;
                 all_elements.push(element.refno);

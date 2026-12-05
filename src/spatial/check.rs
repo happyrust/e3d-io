@@ -366,7 +366,12 @@ impl<'a> DatabaseChecker<'a> {
         attlib_path: &Path,
         catalogue: Option<&'a CatalogueSource>,
     ) -> Result<Self, String> {
-        let attlib = Arc::new(AttlibData::parse_file(attlib_path).map_err(|e| format!("attlib: {e}"))?);
+        let attlib = match catalogue {
+            Some(source) => Arc::clone(source.attlib()),
+            None => Arc::new(
+                AttlibData::parse_file(attlib_path).map_err(|e| format!("attlib: {e}"))?,
+            ),
+        };
         Ok(Self {
             rules,
             desvir: desvir.into(),
