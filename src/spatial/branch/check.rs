@@ -32,7 +32,7 @@ use super::codec::{BranchCodec, BranchCodecError, BranchElementOutcome, BranchMi
 use super::{BranchGeometryError, EntryKind};
 use crate::index::SpamapEntry;
 use crate::refno::RefNo;
-use crate::spatial::check::{Item, Unmade};
+use crate::spatial::check::{Item, MissKind};
 use crate::spatial::codec::SpamapCodec;
 use crate::spatial::rules::records_its_members;
 use crate::spatial::{SpatialState, WorldAabb};
@@ -207,7 +207,7 @@ pub fn count_element(
             }
         }
         BranchElementOutcome::NeedsUnconfirmed(ids) => {
-            let pending = Err(Unmade::Pending(ids.clone()));
+            let pending = Err(MissKind::WaitingRules(ids.clone()));
             checked.entries_k.count(Some(noun), pending.clone(), || disk.clone());
             let item = if is_owner { &mut checked.head } else { &mut checked.tube };
             item.count(Some(noun), pending.clone(), || disk.clone());
@@ -225,7 +225,7 @@ pub fn count_element(
             checked.unreachable(element, unreachable.attr);
         }
         BranchElementOutcome::MissingInput(missing) => {
-            let why = Err(Unmade::Missing(describe(missing)));
+            let why = Err(MissKind::MissingInput(describe(missing)));
             checked.entries_k.count(Some(noun), why.clone(), || disk.clone());
             let item = if is_owner { &mut checked.head } else { &mut checked.tube };
             item.count(Some(noun), why.clone(), || disk.clone());
@@ -245,8 +245,8 @@ pub(crate) fn record_tree_error(checked: &mut BranchChecked, owner: RefNo, error
         }
         other => {
             let why = other.to_string();
-            checked.entries_k.count(None, Err(Unmade::Other(why.clone())), Vec::new);
-            checked.head.count(None, Err(Unmade::Other(why)), Vec::new);
+            checked.entries_k.count(None, Err(MissKind::Error(why.clone())), Vec::new);
+            checked.head.count(None, Err(MissKind::Error(why)), Vec::new);
         }
     }
 }
@@ -270,7 +270,7 @@ fn count_uncatalogued(
     for (element, kind) in order {
         let noun = noun_name(state, element);
         let disk: Vec<SpamapEntry> = stored.get(&element).cloned().unwrap_or_default();
-        let waiting = || Err(Unmade::Missing(NO_CATALOGUE.to_owned()));
+        let waiting = || Err(MissKind::MissingInput(NO_CATALOGUE.to_owned()));
         checked.entries_k.count(Some(&noun), waiting(), || disk.clone());
         let item = match kind {
             EntryKind::Head => &mut checked.head,

@@ -20,20 +20,13 @@ use e3d_io::index::{read_spamap, SpamapRead};
 use e3d_io::record::template::TemplateProvider;
 use e3d_io::record::template_file::TemplateFile;
 use e3d_io::session::{DbView, SessionSelector};
-use e3d_io::spatial::check::{Authors, Miss};
+use e3d_io::spatial::check::Authors;
 use e3d_io::spatial::noun_fields::NounFields;
 use e3d_io::spatial::rules::{self, imap_of};
 use e3d_io::spatial::SpatialState;
 use e3d_io::{ReadOnlyEngine, RefNo};
 
 const DESIGN_TEMPLATE_TYPE: u32 = 0x000B_0692;
-
-/// Whether a listed miss waits on a pending rule or on an input e3d-io cannot
-/// have (D7's fallback), rather than being a counterexample.
-fn waits(miss: &Miss) -> bool {
-    !miss.reasons.is_empty()
-        && miss.reasons.iter().all(|reason| reason.starts_with("unconfirmed:") || reason.starts_with("missing input:"))
-}
 
 fn name(noun: u32) -> String {
     db1_dehash(noun).unwrap_or_else(|| format!("#{noun}"))
@@ -251,7 +244,7 @@ fn every_element_e3d_wrote_has_entries_exactly_when_the_branch_aware_coverage_sa
             with_branches.total,
             "{path} session {}: branch-aware coverage has misses that wait on no rule, as {:?}",
             session.sesno,
-            with_branches.misses.iter().filter(|miss| !waits(miss)).collect::<Vec<_>>(),
+            with_branches.misses.iter().filter(|miss| !miss.is_waiting()).collect::<Vec<_>>(),
         );
         // Requirement 3.7's first half: every non-Branch_Owner noun keeps its
         // exact (agree, total) from `spamap.coverage`.

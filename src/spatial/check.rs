@@ -17,11 +17,17 @@
 //! same functions.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use e3d_attlib::db1_dehash;
+use e3d_attlib::{db1_dehash, AttlibData};
 
-use super::aabb::{AabbOutcome, BuiltInAabb};
-use super::branch::check::{count_encoded_tree, fallback_k0_box, finalize_unreachable, record_tree_error};
+use super::aabb::{AabbOutcome, BuiltInAabb, ChainComposer};
+use super::branch::catalogue::CatalogueSource;
+use super::branch::check::{
+    check_branches, count_encoded_tree, fallback_k0_box, finalize_unreachable, record_tree_error,
+    BranchChecked,
+};
 use super::branch::codec::{
     BranchCodec, BranchCodecError, BranchElementOutcome, BranchEncoded, BranchMissing, KDisposition,
     MemberBoxPolicy,
@@ -32,9 +38,10 @@ use super::rules::{branch_owner_coverage, records_its_members, BranchCoverage};
 use super::state::ReadState;
 use super::{SpatialState, Walk, WorldAabb};
 use crate::core_rules::{RuleId, RuleSet};
-use crate::index::SpamapEntry;
+use crate::index::{read_spamap, SpamapEntry, SpamapRead};
+use crate::record::template::TemplateProvider;
 use crate::refno::RefNo;
-use crate::session::SessionPage;
+use crate::session::{DbView, SessionPage, SessionSelector};
 
 /// How many misses an item lists in full.
 pub const LISTED: usize = 100;
@@ -51,8 +58,23 @@ pub struct Item {
     pub waiting: u64,
     /// The first [`LISTED`] misses, in key order.
     pub misses: Vec<Miss>,
+    /// The first [`LISTED`] counterexample misses (non-waiting), in key order.
+    pub counterexample_misses: Vec<Miss>,
     /// `(agree, total)` by noun; empty for Key0, which is checked on words.
     pub by_noun: BTreeMap<String, (u64, u64)>,
+}
+
+/// Classification of why a case missed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MissKind {
+    /// The codec produced a value that disagrees with what was stored.
+    Mismatch,
+    /// It waits on these pending rules.
+    WaitingRules(Vec<RuleId>),
+    /// A confirmed rule needs this input, which e3d-io cannot have.
+    MissingInput(String),
+    /// Something no rule would change.
+    Error(String),
 }
 
 /// One disagreement.
@@ -60,6 +82,8 @@ pub struct Item {
 pub struct Miss {
     /// What the table holds: the entry, or every entry of the element.
     pub stored: Vec<SpamapEntry>,
+    /// Why this entry was recorded as a miss.
+    pub kind: MissKind,
     /// What the codec made of it: a Key0, the k of each entry, flags, or the
     /// eleven words of each entry the built-in box encodes to; empty when it
     /// made nothing.
@@ -67,6 +91,14 @@ pub struct Miss {
     /// Why it made nothing: the pending rules by name, or the input it
     /// lacked. Empty when it made something else.
     pub reasons: Vec<String>,
+}
+
+impl Miss {
+    /// Whether this miss waits on a pending rule or on an input e3d-io cannot
+    /// have (D7 fallback, not a counterexample).
+    pub fn is_waiting(&self) -> bool {
+        matches!(self.kind, MissKind::WaitingRules(_) | MissKind::MissingInput(_))
+    }
 }
 
 /// The items of one table.
@@ -82,27 +114,21 @@ pub struct Checked {
     pub excluded_elements: u64,
     /// The branch items (requirement 4.9); all `waiting` when no catalogue is
     /// mounted.
-    pub branch: super::branch::check::BranchChecked,
-}
-
-/// Why the codec made nothing for a case.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Unmade {
-    /// It waits on these pending rules.
-    Pending(Vec<RuleId>),
-    /// A confirmed rule needs this input, which e3d-io cannot have.
-    Missing(String),
-    /// Something no rule would change.
-    Other(String),
+    pub branch: BranchChecked,
 }
 
 impl Item {
+    /// Number of misses that are genuine counterexamples (`total - agree - waiting`).
+    pub fn counterexamples(&self) -> u64 {
+        self.total - self.agree - self.waiting
+    }
+
     /// Count one case: whether what the codec made agrees and what it made,
     /// or why it made nothing.
     pub(crate) fn count(
         &mut self,
         noun: Option<&str>,
-        made: Result<(bool, Vec<u32>), Unmade>,
+        made: Result<(bool, Vec<u32>), MissKind>,
         stored: impl FnOnce() -> Vec<SpamapEntry>,
     ) {
         let agreed = matches!(made, Ok((true, _)));
@@ -110,17 +136,46 @@ impl Item {
         if agreed {
             self.agree += 1;
         } else {
-            if matches!(made, Err(Unmade::Pending(_) | Unmade::Missing(_))) {
+            let waiting = matches!(
+                made,
+                Err(MissKind::WaitingRules(_) | MissKind::MissingInput(_))
+            );
+            if waiting {
                 self.waiting += 1;
             }
-            if self.misses.len() < LISTED {
-                let (codec, reasons) = match made {
-                    Ok((_, made)) => (made, Vec::new()),
-                    Err(Unmade::Pending(pending)) => (Vec::new(), names(&pending)),
-                    Err(Unmade::Missing(input)) => (Vec::new(), vec![format!("missing input: {input}")]),
-                    Err(Unmade::Other(why)) => (Vec::new(), vec![why]),
+            let need_all = self.misses.len() < LISTED;
+            let need_counterexample = !waiting && self.counterexample_misses.len() < LISTED;
+            if need_all || need_counterexample {
+                let (kind, codec, reasons) = match made {
+                    Ok((_, made)) => (MissKind::Mismatch, made, Vec::new()),
+                    Err(MissKind::Mismatch) => (MissKind::Mismatch, Vec::new(), Vec::new()),
+                    Err(MissKind::WaitingRules(pending)) => {
+                        let reasons = names(&pending);
+                        (MissKind::WaitingRules(pending), Vec::new(), reasons)
+                    }
+                    Err(MissKind::MissingInput(input)) => {
+                        let reasons = vec![format!("missing input: {input}")];
+                        (MissKind::MissingInput(input), Vec::new(), reasons)
+                    }
+                    Err(MissKind::Error(why)) => {
+                        let reasons = vec![why.clone()];
+                        (MissKind::Error(why), Vec::new(), reasons)
+                    }
                 };
-                self.misses.push(Miss { stored: stored(), codec, reasons });
+                let miss = Miss {
+                    stored: stored(),
+                    kind,
+                    codec,
+                    reasons,
+                };
+                if need_all && need_counterexample {
+                    self.misses.push(miss.clone());
+                    self.counterexample_misses.push(miss);
+                } else if need_all {
+                    self.misses.push(miss);
+                } else {
+                    self.counterexample_misses.push(miss);
+                }
             }
         }
         if let Some(noun) = noun {
@@ -194,36 +249,7 @@ pub fn check(
     checked
 }
 
-/// [`check`] with `Branch_Element`s answered by [`BranchCodec`] (requirements
-/// 4.3, 4.4 and 4.9): catalogue-unreachable elements are excluded from
-/// `entries_k` and `flags`, and reachable branch elements are held against
-/// `MPBXBR`'s `k` set and `Spatial_Flags`.
-pub fn check_with_branches(
-    table: &[SpamapEntry],
-    state: &dyn SpatialState,
-    codec: &SpamapCodec<'_>,
-    built_in: &BuiltInAabb<'_>,
-    branch: &BranchCodec<'_>,
-    authored: &dyn Fn(RefNo) -> bool,
-    excluded: &dyn Fn(RefNo) -> bool,
-) -> Checked {
-    let mut tree_cache = BranchTreeCache::new();
-    let (checked, _) = check_inner(
-        table,
-        state,
-        codec,
-        built_in,
-        Some(branch),
-        &mut tree_cache,
-        authored,
-        excluded,
-    );
-    checked
-}
-
-/// Combined single-pass check computing `Checked` (including `checked.branch`)
-/// and element `coverage` while evaluating each `Branch_Owner` tree at most once.
-#[allow(clippy::too_many_arguments)]
+/// [`check`] with `Branch_Element`s answered by [`BranchCodec`].
 pub fn check_all_with_branches(
     elements: &[RefNo],
     table: &[SpamapEntry],
@@ -293,6 +319,158 @@ pub fn check_all_with_branches(
     (checked, coverage)
 }
 
+/// Options controlling a [`DatabaseChecker::check_database`] run.
+#[derive(Default)]
+pub struct DatabaseCheckOptions<'a> {
+    pub session: Option<u32>,
+    pub only: Option<RefNo>,
+    pub excluded: Option<&'a dyn Fn(&Path, RefNo) -> bool>,
+}
+
+/// Structured outcome of checking one database's SPAMAP table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DatabaseCheckReport {
+    NoTable {
+        sesno: u32,
+    },
+    Checked {
+        sesno: u32,
+        entries: usize,
+        checked: Checked,
+        coverage: Item,
+        unreadable_records: Vec<(RefNo, String)>,
+    },
+}
+
+/// Shared schema/attlib/catalogue handle for checking one or more databases
+/// against the SPAMAP rules without re-parsing attlib per database.
+pub struct DatabaseChecker<'a> {
+    rules: &'a RuleSet,
+    desvir: PathBuf,
+    attlib: Arc<AttlibData>,
+    catalogue: Option<&'a CatalogueSource>,
+}
+
+impl<'a> DatabaseChecker<'a> {
+    const DESIGN_TEMPLATE_TYPE: u32 = 0x000B_0692;
+
+    /// Load `attlib` once and retain `desvir` and mounted `catalogue` for checks.
+    pub fn open_files(
+        rules: &'a RuleSet,
+        desvir: impl Into<PathBuf>,
+        attlib_path: &Path,
+        catalogue: Option<&'a CatalogueSource>,
+    ) -> Result<Self, String> {
+        let attlib = Arc::new(AttlibData::parse_file(attlib_path).map_err(|e| format!("attlib: {e}"))?);
+        Ok(Self {
+            rules,
+            desvir: desvir.into(),
+            attlib,
+            catalogue,
+        })
+    }
+
+    /// Check one database file at `options.session` (or latest) using shared `attlib`
+    /// and single header scan for both `members` and `indexed_elements`.
+    pub fn check_database(
+        &self,
+        path: &Path,
+        options: &DatabaseCheckOptions<'_>,
+    ) -> Result<DatabaseCheckReport, String> {
+        let at = options
+            .session
+            .map_or(SessionSelector::Latest, SessionSelector::Exact);
+        let mut view = DbView::open_at(path, at).map_err(|e| format!("open: {e}"))?;
+        let sesno = view.selected_session();
+        let authors = Authors::from_sessions(
+            &view
+                .walk_sessions()
+                .map_err(|e| format!("walk the sessions: {e}"))?,
+        );
+        let table = match read_spamap(&mut view).map_err(|e| format!("read the SPAMAP: {e}"))? {
+            SpamapRead::NoTable { .. } => return Ok(DatabaseCheckReport::NoTable { sesno }),
+            SpamapRead::Table { table, .. } => table,
+        };
+        let templates = TemplateProvider::open(&self.desvir, Some(Self::DESIGN_TEMPLATE_TYPE))
+            .map_err(|e| format!("templates: {e}"))?;
+        let state = ReadState::open_shared(path, sesno, Arc::clone(&self.attlib), templates)
+            .map_err(|e| format!("open the element state: {e}"))?;
+
+        let target_refs: Option<Vec<RefNo>> = options.only.map(|refno| {
+            let mut refs = vec![refno];
+            if state.noun(refno).is_some_and(records_its_members) {
+                if let Some(members) = state.members(refno) {
+                    refs.extend(members);
+                }
+            }
+            refs
+        });
+        let entries: Vec<SpamapEntry> = match &target_refs {
+            Some(refs) => {
+                let mut collected = Vec::new();
+                for &r in refs {
+                    collected.extend(table.for_refno(r).copied());
+                }
+                collected.sort_unstable();
+                collected
+            }
+            None => table.entries().to_vec(),
+        };
+        let authored = |refno: RefNo| {
+            authors.e3d_wrote(&state, refno)
+                || target_refs.as_ref().is_some_and(|refs| refs.contains(&refno))
+        };
+        let excluded = |refno: RefNo| options.excluded.is_some_and(|f| f(path, refno));
+        let elements: Vec<RefNo> = match &target_refs {
+            Some(refs) => refs.clone(),
+            None => state.indexed_elements()?,
+        };
+
+        let codec = SpamapCodec::new(self.rules);
+        let composer = ChainComposer::new(self.rules);
+        let built_in = BuiltInAabb::new(self.rules, &composer);
+        let branch_codec = self
+            .catalogue
+            .map(|catalogue| BranchCodec::new(self.rules, catalogue, &composer));
+
+        let (checked, coverage) = match &branch_codec {
+            Some(branch) => check_all_with_branches(
+                &elements,
+                &entries,
+                &state,
+                self.rules,
+                &codec,
+                &built_in,
+                branch,
+                &authored,
+                &excluded,
+            ),
+            None => {
+                let mut checked = check(&entries, &state, &codec, &built_in, &authored, &excluded);
+                let coverage = check_coverage(&elements, &entries, &state, self.rules, &authored);
+                checked.branch = check_branches(
+                    &elements,
+                    &entries,
+                    &state,
+                    &codec,
+                    None,
+                    &authored,
+                    &excluded,
+                );
+                (checked, coverage)
+            }
+        };
+
+        Ok(DatabaseCheckReport::Checked {
+            sesno,
+            entries: entries.len(),
+            checked,
+            coverage,
+            unreadable_records: state.failures(),
+        })
+    }
+}
+
 fn branch_owner_of(refno: RefNo, state: &dyn SpatialState) -> Option<RefNo> {
     if state.noun(refno).is_some_and(records_its_members) {
         return Some(refno);
@@ -345,8 +523,8 @@ fn check_inner(
     for entry in table {
         let made = match codec.key0_of(&entry.aabb_words()) {
             Ok(Some(key0)) => Ok((key0 == entry.key0(), vec![key0])),
-            Ok(None) => Err(Unmade::Other("Key0 cannot be represented".to_owned())),
-            Err(pending) => Err(Unmade::Pending(pending)),
+            Ok(None) => Err(MissKind::Error("Key0 cannot be represented".to_owned())),
+            Err(pending) => Err(MissKind::WaitingRules(pending)),
         };
         checked.key0.count(None, made, || vec![*entry]);
     }
@@ -397,19 +575,19 @@ fn check_inner(
                         Ok((ks == stored_k, ks))
                     }
                     Some(BranchElementOutcome::NeedsUnconfirmed(pending)) => {
-                        Err(Unmade::Pending(pending.clone()))
+                        Err(MissKind::WaitingRules(pending.clone()))
                     }
                     Some(BranchElementOutcome::MissingInput(BranchMissing::Catalogue(_))) => continue,
                     Some(BranchElementOutcome::MissingInput(other)) => {
-                        Err(Unmade::Missing(format!("{other:?}")))
+                        Err(MissKind::MissingInput(format!("{other:?}")))
                     }
-                    None => Err(Unmade::Other("element absent from its branch tree".to_owned())),
+                    None => Err(MissKind::Error("element absent from its branch tree".to_owned())),
                 },
                 Err(BranchCodecError::Geometry(BranchGeometryError::Catalogue(_))) => continue,
                 Err(BranchCodecError::Geometry(BranchGeometryError::NeedsUnconfirmed(pending))) => {
-                    Err(Unmade::Pending(pending.clone()))
+                    Err(MissKind::WaitingRules(pending.clone()))
                 }
-                Err(error) => Err(Unmade::Other(error.to_string())),
+                Err(error) => Err(MissKind::Error(error.to_string())),
             };
             checked.entries_k.count(Some(&noun), made, || stored.clone());
             counted.insert(*refno, noun);
@@ -441,26 +619,26 @@ fn check_inner(
                         _ => Ok((false, Vec::new())),
                     },
                     Some(BranchElementOutcome::NeedsUnconfirmed(pending)) => {
-                        Err(Unmade::Pending(pending.clone()))
+                        Err(MissKind::WaitingRules(pending.clone()))
                     }
                     Some(BranchElementOutcome::MissingInput(other)) => {
-                        Err(Unmade::Missing(format!("{other:?}")))
+                        Err(MissKind::MissingInput(format!("{other:?}")))
                     }
-                    None => Err(Unmade::Other("element absent from its branch tree".to_owned())),
+                    None => Err(MissKind::Error("element absent from its branch tree".to_owned())),
                 },
                 Some(Err(BranchCodecError::Geometry(BranchGeometryError::NeedsUnconfirmed(pending)))) => {
-                    Err(Unmade::Pending(pending.clone()))
+                    Err(MissKind::WaitingRules(pending.clone()))
                 }
-                Some(Err(error)) => Err(Unmade::Other(error.to_string())),
-                None => Err(Unmade::Other("branch tree was not evaluated".to_owned())),
+                Some(Err(error)) => Err(MissKind::Error(error.to_string())),
+                None => Err(MissKind::Error("branch tree was not evaluated".to_owned())),
             };
             checked.flags.count(Some(noun), made, || vec![*entry]);
             continue;
         }
         let made = match codec.flags_of(entry.refno(), state, entry.k()) {
             Ok(Ok(flags)) => Ok((flags == entry.flags(), vec![flags])),
-            Ok(Err(pending)) => Err(Unmade::Pending(pending)),
-            Err(undecodable) => Err(Unmade::Other(undecodable.to_string())),
+            Ok(Err(pending)) => Err(MissKind::WaitingRules(pending)),
+            Err(undecodable) => Err(MissKind::Error(undecodable.to_string())),
         };
         checked.flags.count(Some(noun), made, || vec![*entry]);
     }
@@ -532,28 +710,28 @@ fn reconcile_coverage_with_cache(
                         BranchCoverage::Gives(gives) => {
                             Ok((*gives == entries.is_some(), vec![u32::from(*gives)]))
                         }
-                        BranchCoverage::Waiting(ids) => Err(Unmade::Pending(ids.clone())),
+                        BranchCoverage::Waiting(ids) => Err(MissKind::WaitingRules(ids.clone())),
                         BranchCoverage::Unreachable(_) => continue,
-                        BranchCoverage::Missing(why) => Err(Unmade::Missing((*why).to_owned())),
+                        BranchCoverage::Missing(why) => Err(MissKind::MissingInput((*why).to_owned())),
                     },
-                    Err(BranchCodecError::Codec(error)) => Err(Unmade::Other(error.to_string())),
+                    Err(BranchCodecError::Codec(error)) => Err(MissKind::Error(error.to_string())),
                     Err(BranchCodecError::Geometry(BranchGeometryError::Undecodable(error))) => {
-                        Err(Unmade::Other(error.to_string()))
+                        Err(MissKind::Error(error.to_string()))
                     }
                     Err(BranchCodecError::Geometry(BranchGeometryError::Catalogue(_))) => continue,
                     Err(BranchCodecError::Geometry(_)) => {
-                        Err(Unmade::Missing("the tree cannot be walked".to_owned()))
+                        Err(MissKind::MissingInput("the tree cannot be walked".to_owned()))
                     }
                 }
             }
             None => {
                 let mut walk = Walk::default();
                 match walk.take(RuleId::SpamapCoverage, &rules.coverage) {
-                    None => Err(Unmade::Pending(walk.pending)),
+                    None => Err(MissKind::WaitingRules(walk.pending)),
                     Some(coverage) => match coverage(refno, state) {
                         Ok(Some(gives)) => Ok((gives == entries.is_some(), vec![u32::from(gives)])),
-                        Ok(None) => Err(Unmade::Pending(vec![RuleId::SpamapCoverage])),
-                        Err(undecodable) => Err(Unmade::Other(undecodable.to_string())),
+                        Ok(None) => Err(MissKind::WaitingRules(vec![RuleId::SpamapCoverage])),
+                        Err(undecodable) => Err(MissKind::Error(undecodable.to_string())),
                     },
                 }
             }
@@ -589,21 +767,21 @@ fn reconcile_coverage(
         let made = match branch.filter(|_| state.noun(refno).is_some_and(records_its_members)) {
             Some(branch) => match branch_owner_coverage(refno, state, branch) {
                 Ok(BranchCoverage::Gives(gives)) => Ok((gives == entries.is_some(), vec![u32::from(gives)])),
-                Ok(BranchCoverage::Waiting(ids)) => Err(Unmade::Pending(ids)),
+                Ok(BranchCoverage::Waiting(ids)) => Err(MissKind::WaitingRules(ids)),
                 // Requirements 4.5 and 4.9: catalogue-unreachable elements are
                 // excluded from agree, total, waiting and counterexamples.
                 Ok(BranchCoverage::Unreachable(_)) => continue,
-                Ok(BranchCoverage::Missing(why)) => Err(Unmade::Missing(why.to_owned())),
-                Err(error) => Err(Unmade::Other(error.to_string())),
+                Ok(BranchCoverage::Missing(why)) => Err(MissKind::MissingInput(why.to_owned())),
+                Err(error) => Err(MissKind::Error(error.to_string())),
             },
             None => {
                 let mut walk = Walk::default();
                 match walk.take(RuleId::SpamapCoverage, &rules.coverage) {
-                    None => Err(Unmade::Pending(walk.pending)),
+                    None => Err(MissKind::WaitingRules(walk.pending)),
                     Some(coverage) => match coverage(refno, state) {
                         Ok(Some(gives)) => Ok((gives == entries.is_some(), vec![u32::from(gives)])),
-                        Ok(None) => Err(Unmade::Pending(vec![RuleId::SpamapCoverage])),
-                        Err(undecodable) => Err(Unmade::Other(undecodable.to_string())),
+                        Ok(None) => Err(MissKind::WaitingRules(vec![RuleId::SpamapCoverage])),
+                        Err(undecodable) => Err(MissKind::Error(undecodable.to_string())),
                     },
                 }
             }
@@ -619,20 +797,20 @@ fn reconcile_coverage(
 
 /// The k of each entry the codec gives `refno` for the box of `first`, in
 /// order, or why it gives none.
-fn codec_ks(codec: &SpamapCodec<'_>, refno: RefNo, state: &dyn SpatialState, first: &SpamapEntry) -> Result<Vec<u32>, Unmade> {
-    let words = codec.decode_words(&first.aabb_words()).map_err(Unmade::Pending)?;
+fn codec_ks(codec: &SpamapCodec<'_>, refno: RefNo, state: &dyn SpatialState, first: &SpamapEntry) -> Result<Vec<u32>, MissKind> {
+    let words = codec.decode_words(&first.aabb_words()).map_err(MissKind::WaitingRules)?;
     let mm = words.map(|word| word as f64 / 10.0);
     let aabb = WorldAabb::new([mm[0], mm[1], mm[2]], [mm[3], mm[4], mm[5]])
-        .map_err(|invalid| Unmade::Other(format!("the stored box is not one: {invalid}")))?;
+        .map_err(|invalid| MissKind::Error(format!("the stored box is not one: {invalid}")))?;
     match codec.entries_of(refno, state, &aabb) {
         Ok(EntriesOf::Entries(boxes)) => {
             let mut ks: Vec<u32> = boxes.iter().map(|(k, _)| *k).collect();
             ks.sort_unstable();
             Ok(ks)
         }
-        Ok(EntriesOf::NeedsUnconfirmed(pending)) => Err(Unmade::Pending(pending)),
-        Ok(EntriesOf::MissingInput(input)) => Err(Unmade::Missing(input.to_owned())),
-        Err(error) => Err(Unmade::Other(error.to_string())),
+        Ok(EntriesOf::NeedsUnconfirmed(pending)) => Err(MissKind::WaitingRules(pending)),
+        Ok(EntriesOf::MissingInput(input)) => Err(MissKind::MissingInput(input.to_owned())),
+        Err(error) => Err(MissKind::Error(error.to_string())),
     }
 }
 
@@ -644,20 +822,20 @@ fn built_in_entries(
     built_in: &BuiltInAabb<'_>,
     refno: RefNo,
     state: &dyn SpatialState,
-) -> Option<Result<Vec<SpamapEntry>, Unmade>> {
+) -> Option<Result<Vec<SpamapEntry>, MissKind>> {
     let aabb = match built_in.compute(state, refno) {
         Ok(AabbOutcome::Aabb(aabb)) => aabb,
         Ok(AabbOutcome::NotBuiltIn) => return None,
-        Ok(AabbOutcome::NeedsUnconfirmed(pending)) => return Some(Err(Unmade::Pending(pending))),
-        Ok(AabbOutcome::MissingInput(input)) => return Some(Err(Unmade::Missing(input.to_owned()))),
-        Ok(AabbOutcome::NoWorld) => return Some(Err(Unmade::Other("the owner chain does not reach a WORL".to_owned()))),
-        Err(undecodable) => return Some(Err(Unmade::Other(undecodable.to_string()))),
+        Ok(AabbOutcome::NeedsUnconfirmed(pending)) => return Some(Err(MissKind::WaitingRules(pending))),
+        Ok(AabbOutcome::MissingInput(input)) => return Some(Err(MissKind::MissingInput(input.to_owned()))),
+        Ok(AabbOutcome::NoWorld) => return Some(Err(MissKind::Error("the owner chain does not reach a WORL".to_owned()))),
+        Err(undecodable) => return Some(Err(MissKind::Error(undecodable.to_string()))),
     };
     Some(match codec.encode(refno, state, &aabb) {
         Ok(Encoded::Entries { entries, .. }) => Ok(entries),
-        Ok(Encoded::NeedsUnconfirmed(pending)) => Err(Unmade::Pending(pending)),
-        Ok(Encoded::MissingInput(input)) => Err(Unmade::Missing(input.to_owned())),
-        Err(error) => Err(Unmade::Other(error.to_string())),
+        Ok(Encoded::NeedsUnconfirmed(pending)) => Err(MissKind::WaitingRules(pending)),
+        Ok(Encoded::MissingInput(input)) => Err(MissKind::MissingInput(input.to_owned())),
+        Err(error) => Err(MissKind::Error(error.to_string())),
     })
 }
 
@@ -786,8 +964,17 @@ mod tests {
             &authored,
             &excluded,
         );
-        let mut sep_checked =
-            check_with_branches(&entries, &state, &codec, &built_in, &branch, &authored, &excluded);
+        let mut tree_cache = BranchTreeCache::new();
+        let (mut sep_checked, _) = check_inner(
+            &entries,
+            &state,
+            &codec,
+            &built_in,
+            Some(&branch),
+            &mut tree_cache,
+            &authored,
+            &excluded,
+        );
         let sep_coverage =
             check_coverage_with_branches(&elements, &entries, &state, rules, &branch, &authored);
         sep_checked.branch = super::super::branch::check::check_branches(
@@ -805,5 +992,26 @@ mod tests {
         assert_eq!(all_checked.built_in_aabb.agree, 1);
         assert_eq!(all_coverage.total, 3);
         assert_eq!(all_checked.branch.head.total, 1);
+    }
+
+    #[test]
+    fn counterexample_misses_are_retained_even_after_listed_waiting_misses() {
+        let mut item = Item::default();
+        for _ in 0..=LISTED {
+            item.count(None, Err(MissKind::MissingInput("no catalogue".to_owned())), Vec::new);
+        }
+        item.count(None, Ok((false, vec![42])), Vec::new);
+        item.count(None, Err(MissKind::Error("boom".to_owned())), Vec::new);
+
+        assert_eq!(item.misses.len(), LISTED);
+        assert!(item.misses.iter().all(Miss::is_waiting));
+        assert_eq!(item.counterexamples(), 2);
+        assert_eq!(item.counterexample_misses.len(), 2);
+        assert_eq!(item.counterexample_misses[0].kind, MissKind::Mismatch);
+        assert_eq!(item.counterexample_misses[0].codec, vec![42]);
+        assert_eq!(
+            item.counterexample_misses[1].kind,
+            MissKind::Error("boom".to_owned())
+        );
     }
 }

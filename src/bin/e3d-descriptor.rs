@@ -4,8 +4,7 @@ use std::path::{Path, PathBuf};
 
 use e3d_attlib::{db1_dehash, db1_hash, AttlibData};
 use e3d_io::attlib_metadata::AttributeMetadataCatalog;
-use e3d_io::engine::ScanTier;
-use e3d_io::index::{read_spamap, SpamapEntry, SpamapRead};
+use e3d_io::index::{read_spamap, SpamapRead};
 use e3d_io::noun_catalog::{NounCatalog, ReconciledSource};
 use e3d_io::record::descriptor::{AttributeExtractionStatus, DescriptorValue, ElementExtraction};
 use e3d_io::record::element::ParsedElement;
@@ -1467,14 +1466,6 @@ fn spamap_command(options: &HashMap<String, String>) -> Result<Value, String> {
     }
 }
 
-/// An entry as stored: four key words, then seven value words, unsigned.
-/// Whether a listed miss waits on a pending rule or on an input e3d-io cannot
-/// have: D7's fallback, not a counterexample.
-fn waits(miss: &e3d_io::spatial::check::Miss) -> bool {
-    !miss.reasons.is_empty()
-        && miss.reasons.iter().all(|reason| reason.starts_with("unconfirmed:") || reason.starts_with("missing input:"))
-}
-
 fn spamap_census_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut inputs: Vec<PathBuf> = Vec::new();
     let mut sessions: BTreeMap<PathBuf, u32> = BTreeMap::new();
@@ -1574,21 +1565,33 @@ fn spamap_check_command(mut args: impl Iterator<Item = String>) -> Result<(), St
     // runs, and a path that will not mount ends the run before a report is
     // printed.
     let catalogue = mount_catalogues(&catalogues, options.get("schema"))?;
+    let checker = e3d_io::spatial::check::DatabaseChecker::open_files(
+        &rules,
+        &desvir,
+        &attlib,
+        catalogue.as_ref(),
+    )?;
 
     let (databases, _, mut errors) = collect_database_inputs(&inputs, false, true);
 
     let mut reports = Vec::new();
     for path in &databases {
-        let check = SpamapCheck {
-            rules: &rules,
-            desvir: &desvir,
-            attlib: &attlib,
-            exclusions: &exclusions,
-            only,
-            catalogue: catalogue.as_ref(),
+        let excluded = |db_path: &Path, refno: RefNo| {
+            let database = db_path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            exclusions
+                .iter()
+                .any(|(db, excluded, _)| *db == database && *excluded == refno)
         };
-        match check.database(path, sessions.get(path).copied()) {
-            Ok(report) => reports.push(report),
+        let options = e3d_io::spatial::check::DatabaseCheckOptions {
+            session: sessions.get(path).copied(),
+            only,
+            excluded: Some(&excluded),
+        };
+        match checker.check_database(path, &options) {
+            Ok(report) => reports.push(render_database_check_report(path, only, report)),
             Err(error) => errors.push((display_path(path), error)),
         }
     }
@@ -1625,15 +1628,81 @@ fn read_exclusions(file: &Path) -> Result<Vec<(String, RefNo, String)>, String> 
     Ok(exclusions)
 }
 
-/// What one `spamap-check` run holds every database to.
-struct SpamapCheck<'a> {
-    rules: &'a e3d_io::core_rules::RuleSet,
-    desvir: &'a Path,
-    attlib: &'a Path,
-    exclusions: &'a [(String, RefNo, String)],
+fn render_database_check_report(
+    path: &Path,
     only: Option<RefNo>,
-    /// The mounted catalogue databases, or `None` when none was named.
-    catalogue: Option<&'a e3d_io::spatial::branch::catalogue::CatalogueSource>,
+    report: e3d_io::spatial::check::DatabaseCheckReport,
+) -> Value {
+    use e3d_io::spatial::check::DatabaseCheckReport;
+    match report {
+        DatabaseCheckReport::NoTable { sesno } => {
+            json!({ "path": display_path(path), "sesno": sesno, "spamap": "no_table" })
+        }
+        DatabaseCheckReport::Checked {
+            sesno,
+            entries,
+            checked,
+            coverage,
+            unreadable_records,
+        } => {
+            let item = |item: &e3d_io::spatial::check::Item| {
+                json!({
+                    "agree": item.agree,
+                    "total": item.total,
+                    "waiting": item.waiting,
+                    "by_noun": item.by_noun.iter().map(|(noun, (agree, total))| (noun.clone(), json!([agree, total]))).collect::<BTreeMap<_, _>>(),
+                    "first": item.misses.iter().map(|miss| json!({
+                        "stored": miss.stored.iter().map(entry_words).collect::<Vec<_>>(),
+                        "codec": miss.codec,
+                        "reasons": miss.reasons,
+                    })).collect::<Vec<_>>(),
+                })
+            };
+            let branch_item = |item: &e3d_io::spatial::check::Item| {
+                json!({
+                    "agree": item.agree,
+                    "total": item.total,
+                    "waiting": item.waiting,
+                    "counterexamples": item.counterexamples(),
+                    "by_noun": item.by_noun.iter().map(|(noun, (agree, total))| (noun.clone(), json!([agree, total]))).collect::<BTreeMap<_, _>>(),
+                    "misses": item.counterexample_misses.iter().map(|miss| json!({
+                        "stored": miss.stored.iter().map(entry_words).collect::<Vec<_>>(),
+                        "codec": miss.codec,
+                        "reasons": miss.reasons,
+                    })).collect::<Vec<_>>(),
+                })
+            };
+            let unreachable = json!({
+                "count": checked.branch.catalogue_unreachable,
+                "first": checked.branch.unreachable_listed.iter().map(|(refno, attrs)| json!({
+                    "refno": refno.to_string(),
+                    "attrs": attrs,
+                })).collect::<Vec<_>>(),
+            });
+            json!({
+                "path": display_path(path),
+                "sesno": sesno,
+                "refno": only.map(|refno| refno.to_string()),
+                "entries": entries,
+                "authored_elements": checked.authored_elements,
+                "excluded_elements": checked.excluded_elements,
+                "unreadable_records": unreadable_records.iter().map(|(refno, why)| json!([refno.to_string(), why])).collect::<Vec<_>>(),
+                "key0": item(&checked.key0),
+                "entries_k": item(&checked.entries_k),
+                "flags": item(&checked.flags),
+                "built_in_aabb": item(&checked.built_in_aabb),
+                "coverage": item(&coverage),
+                "branch": {
+                    "entries_k": branch_item(&checked.branch.entries_k),
+                    "tube": branch_item(&checked.branch.tube),
+                    "head": branch_item(&checked.branch.head),
+                    "member_built_in": branch_item(&checked.branch.member_built_in),
+                    "member_given": branch_item(&checked.branch.member_given),
+                    "catalogue_unreachable": unreachable,
+                },
+            })
+        }
+    }
 }
 
 /// Mount every `--catalogue PATH`, in the order the command line gave them.
@@ -1671,164 +1740,6 @@ fn mount_catalogues(
     Ok(Some(source))
 }
 
-impl SpamapCheck<'_> {
-    fn database(&self, path: &Path, session: Option<u32>) -> Result<Value, String> {
-        use e3d_io::spatial::check::{
-            check, check_coverage, Authors,
-        };
-        use e3d_io::spatial::SpatialState;
-        let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
-        let mut view = DbView::open_at(path, at).map_err(|e| format!("open: {e}"))?;
-        let sesno = view.selected_session();
-        let authors = Authors::from_sessions(&view.walk_sessions().map_err(|e| format!("walk the sessions: {e}"))?);
-        let table = match read_spamap(&mut view).map_err(|e| format!("read the SPAMAP: {e}"))? {
-            SpamapRead::NoTable { .. } => return Ok(json!({ "path": display_path(path), "sesno": sesno, "spamap": "no_table" })),
-            SpamapRead::Table { table, .. } => table,
-        };
-        let attlib = AttlibData::parse_file(self.attlib).map_err(|e| format!("attlib: {e}"))?;
-        let templates =
-            TemplateProvider::open(self.desvir, Some(DESIGN_TEMPLATE_TYPE)).map_err(|e| format!("templates: {e}"))?;
-        let state = e3d_io::spatial::state::ReadState::open(path, sesno, attlib, templates)
-            .map_err(|e| format!("open the element state: {e}"))?;
-        let target_refs: Option<Vec<RefNo>> = self.only.map(|refno| {
-            let mut refs = vec![refno];
-            if state
-                .noun(refno)
-                .is_some_and(e3d_io::spatial::rules::records_its_members)
-            {
-                if let Some(members) = state.members(refno) {
-                    refs.extend(members);
-                }
-            }
-            refs
-        });
-        let entries: Vec<SpamapEntry> = match &target_refs {
-            Some(refs) => {
-                let mut collected = Vec::new();
-                for &r in refs {
-                    collected.extend(table.for_refno(r).copied());
-                }
-                collected.sort_unstable();
-                collected
-            }
-            None => table.entries().to_vec(),
-        };
-        let database = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let authored = |refno: RefNo| {
-            authors.e3d_wrote(&state, refno)
-                || target_refs
-                    .as_ref()
-                    .is_some_and(|refs| refs.contains(&refno))
-        };
-        let excluded = |refno: RefNo| self.exclusions.iter().any(|(db, excluded, _)| *db == database && *excluded == refno);
-        let codec = e3d_io::spatial::codec::SpamapCodec::new(self.rules);
-        let composer = e3d_io::spatial::aabb::ChainComposer::new(self.rules);
-        let built_in = e3d_io::spatial::aabb::BuiltInAabb::new(self.rules, &composer);
-        let branch_codec = self
-            .catalogue
-            .map(|catalogue| e3d_io::spatial::branch::codec::BranchCodec::new(self.rules, catalogue, &composer));
-        let elements: Vec<RefNo> = match &target_refs {
-            Some(refs) => refs.clone(),
-            None => {
-                let mut engine = ReadOnlyEngine::open_at(path, sesno).map_err(|e| format!("open the engine: {e}"))?;
-                let scan = engine.scan_elements(ScanTier::Header).map_err(|e| format!("walk the refno index: {e}"))?;
-                scan.map(|element| element.map(|element| element.refno))
-                    .collect::<Result<_, _>>()
-                    .map_err(|e| format!("read an indexed element: {e}"))?
-            }
-        };
-        let (checked, coverage) = match &branch_codec {
-            Some(branch) => e3d_io::spatial::check::check_all_with_branches(
-                &elements,
-                &entries,
-                &state,
-                self.rules,
-                &codec,
-                &built_in,
-                branch,
-                &authored,
-                &excluded,
-            ),
-            None => {
-                let mut checked = check(&entries, &state, &codec, &built_in, &authored, &excluded);
-                let coverage = check_coverage(&elements, &entries, &state, self.rules, &authored);
-                checked.branch = e3d_io::spatial::branch::check::check_branches(
-                    &elements,
-                    &entries,
-                    &state,
-                    &codec,
-                    None,
-                    &authored,
-                    &excluded,
-                );
-                (checked, coverage)
-            }
-        };
-        let item = |item: &e3d_io::spatial::check::Item| {
-            json!({
-                "agree": item.agree,
-                "total": item.total,
-                "waiting": item.waiting,
-                "by_noun": item.by_noun.iter().map(|(noun, (agree, total))| (noun.clone(), json!([agree, total]))).collect::<BTreeMap<_, _>>(),
-                "first": item.misses.iter().map(|miss| json!({
-                    "stored": miss.stored.iter().map(entry_words).collect::<Vec<_>>(),
-                    "codec": miss.codec,
-                    "reasons": miss.reasons,
-                })).collect::<Vec<_>>(),
-            })
-        };
-        // Requirement 4.9's branch shape: `agree`, `total`, `waiting`, the
-        // first hundred *counterexamples* — a miss that waits on a pending
-        // rule is D7's fallback, not a counterexample — and their count, so
-        // `agree + waiting + counterexamples = total` reads straight off the
-        // report (Property 12's first clause).
-        let branch_item = |item: &e3d_io::spatial::check::Item| {
-            let counterexamples = item.total - item.agree - item.waiting;
-            json!({
-                "agree": item.agree,
-                "total": item.total,
-                "waiting": item.waiting,
-                "counterexamples": counterexamples,
-                "by_noun": item.by_noun.iter().map(|(noun, (agree, total))| (noun.clone(), json!([agree, total]))).collect::<BTreeMap<_, _>>(),
-                "misses": item.misses.iter().filter(|miss| !waits(miss)).map(|miss| json!({
-                    "stored": miss.stored.iter().map(entry_words).collect::<Vec<_>>(),
-                    "codec": miss.codec,
-                    "reasons": miss.reasons,
-                })).collect::<Vec<_>>(),
-            })
-        };
-        let unreachable = json!({
-            "count": checked.branch.catalogue_unreachable,
-            "first": checked.branch.unreachable_listed.iter().map(|(refno, attrs)| json!({
-                "refno": refno.to_string(),
-                "attrs": attrs,
-            })).collect::<Vec<_>>(),
-        });
-        Ok(json!({
-            "path": display_path(path),
-            "sesno": sesno,
-            "refno": self.only.map(|refno| refno.to_string()),
-            "entries": entries.len(),
-            "authored_elements": checked.authored_elements,
-            "excluded_elements": checked.excluded_elements,
-            "unreadable_records": state.failures().iter().map(|(refno, why)| json!([refno.to_string(), why])).collect::<Vec<_>>(),
-            "key0": item(&checked.key0),
-            "entries_k": item(&checked.entries_k),
-            "flags": item(&checked.flags),
-            "built_in_aabb": item(&checked.built_in_aabb),
-            "coverage": item(&coverage),
-            "branch": {
-                "entries_k": branch_item(&checked.branch.entries_k),
-                "tube": branch_item(&checked.branch.tube),
-                "head": branch_item(&checked.branch.head),
-                "member_built_in": branch_item(&checked.branch.member_built_in),
-                "member_given": branch_item(&checked.branch.member_given),
-                "catalogue_unreachable": unreachable,
-            },
-        }))
-    }
-}
-
 /// `world-frame --db PATH --refno W0/W1 [--session N] (--schema PACK |
 /// --desvir PATH --attlib PATH) [--rules confirmed|candidates]` (gate
 /// question Q13h, Probe_Element): what the built-in AABB makes of one
@@ -1850,10 +1761,12 @@ fn world_frame_command(options: &HashMap<String, String>) -> Result<Value, Strin
         return Err("world-frame needs --schema PACK_DIR, or --desvir and --attlib".into());
     };
     let (rules_name, rules) = parse_rules_flag(options)?;
-    let attlib = AttlibData::parse_file(attlib).map_err(|e| format!("attlib: {e}"))?;
-    let templates = TemplateProvider::open(desvir, Some(DESIGN_TEMPLATE_TYPE)).map_err(|e| format!("templates: {e}"))?;
-    let state = e3d_io::spatial::state::ReadState::open(db, at, attlib, templates)
-        .map_err(|e| format!("open database {db}: {e}"))?;
+    let state = e3d_io::spatial::state::ReadState::open_from_paths(
+        db,
+        at,
+        Path::new(desvir),
+        Path::new(attlib),
+    )?;
     let pending = |ids: &[e3d_io::core_rules::RuleId]| {
         json!({ "needs_unconfirmed": ids.iter().map(|id| id.name()).collect::<Vec<_>>() })
     };
@@ -2003,12 +1916,8 @@ fn branch_geometry_command(mut args: impl Iterator<Item = String>) -> Result<(),
     }
 
     let (rules_name, rules) = parse_rules_flag(&options)?;
-    let attlib = AttlibData::parse_file(&attlib_path).map_err(|e| format!("attlib: {e}"))?;
-    let templates = TemplateProvider::open(&desvir, Some(DESIGN_TEMPLATE_TYPE))
-        .map_err(|e| format!("templates: {e}"))?;
     let at = session.map_or(SessionSelector::Latest, SessionSelector::Exact);
-    let state = e3d_io::spatial::state::ReadState::open(&db, at, attlib, templates)
-        .map_err(|e| format!("open database {db}: {e}"))?;
+    let state = e3d_io::spatial::state::ReadState::open_from_paths(&db, at, &desvir, &attlib_path)?;
     let sesno = state.sesno();
     let composer = e3d_io::spatial::aabb::ChainComposer::new(&rules);
     let reader = BranchGeometry::new(&rules, &source, &composer).with_templates(state.templates());
@@ -2178,11 +2087,12 @@ fn branch_members_command(mut args: impl Iterator<Item = String>) -> Result<(), 
             .walk_sessions()
             .map_err(|e| format!("walk sessions {db}: {e}"))?,
     );
-    let attlib = AttlibData::parse_file(&attlib_path).map_err(|e| format!("attlib: {e}"))?;
-    let templates = TemplateProvider::open(&desvir, Some(DESIGN_TEMPLATE_TYPE))
-        .map_err(|e| format!("templates: {e}"))?;
-    let state = e3d_io::spatial::state::ReadState::open(&db, SessionSelector::Exact(sesno), attlib, templates)
-        .map_err(|e| format!("open database {db}: {e}"))?;
+    let state = e3d_io::spatial::state::ReadState::open_from_paths(
+        &db,
+        SessionSelector::Exact(sesno),
+        &desvir,
+        &attlib_path,
+    )?;
     let rules = e3d_io::core_rules::RuleSet::confirmed();
     let composer = ChainComposer::new(rules);
     let reader = BranchGeometry::new(rules, &source, &composer).with_templates(state.templates());
@@ -2198,14 +2108,9 @@ fn branch_members_command(mut args: impl Iterator<Item = String>) -> Result<(), 
     }
 
     let mut by_noun: BTreeMap<String, Bucket> = BTreeMap::new();
-    let mut engine =
-        ReadOnlyEngine::open_at(&db, sesno).map_err(|e| format!("open engine {db}: {e}"))?;
-    let all_refs: Vec<RefNo> = engine
-        .scan_elements(ScanTier::Header)
-        .map_err(|e| format!("scan {db}: {e}"))?
-        .filter_map(Result::ok)
-        .map(|el| el.refno)
-        .collect();
+    let all_refs = state
+        .indexed_elements()
+        .map_err(|e| format!("scan {db}: {e}"))?;
 
     for r in all_refs {
         let Some(owner) = state.owner(r) else {

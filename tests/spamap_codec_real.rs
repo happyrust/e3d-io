@@ -24,7 +24,7 @@ use e3d_io::core_rules::RuleSet;
 use e3d_io::index::SpamapEntry;
 use e3d_io::session::SessionSelector;
 use e3d_io::spatial::aabb::{AabbOutcome, BuiltInAabb, ChainComposer};
-use e3d_io::spatial::check::{Checked, Item, Miss};
+use e3d_io::spatial::check::{Checked, Item};
 use e3d_io::spatial::codec::{Encoded, SpamapCodec};
 use e3d_io::spatial::{candidates, rules};
 use e3d_io::RefNo;
@@ -35,13 +35,6 @@ use proptest::test_runner::TestRunner;
 /// The three codec items; Built_In_AABB is Property 8's.
 fn items(checked: &Checked) -> [(&'static str, &Item); 3] {
     [("Key0", &checked.key0), ("count and k", &checked.entries_k), ("flags", &checked.flags)]
-}
-
-/// Whether a listed miss waits on pending rules, or on an input e3d-io cannot
-/// have, alone.
-fn waits(miss: &Miss) -> bool {
-    !miss.reasons.is_empty()
-        && miss.reasons.iter().all(|reason| reason.starts_with("unconfirmed:") || reason.starts_with("missing input:"))
 }
 
 /// An item's agree, total, waiting and `(agree, total)` by noun.
@@ -77,7 +70,7 @@ fn every_corpus_table_is_checked_in_three_items_counted_apart() {
         );
         for ((name, under_confirmed), (_, under_candidates)) in items(&confirmed).into_iter().zip(items(&candidate)) {
             assert_eq!(under_confirmed.total, under_candidates.total, "{path}: {name} counts the same cases whatever the rules");
-            let decided: Vec<_> = under_confirmed.misses.iter().filter(|miss| !waits(miss)).collect();
+            let decided: Vec<_> = under_confirmed.misses.iter().filter(|miss| !miss.is_waiting()).collect();
             assert_eq!(
                 under_confirmed.agree + under_confirmed.waiting,
                 under_confirmed.total,
@@ -211,7 +204,7 @@ fn every_element_e3d_wrote_has_entries_exactly_when_coverage_says_so() {
         };
         let coverage = session.coverage(RuleSet::confirmed());
         assert!(session.state.failures().is_empty(), "{path}: {:?}", session.state.failures());
-        let decided: Vec<_> = coverage.misses.iter().filter(|miss| !waits(miss)).collect();
+        let decided: Vec<_> = coverage.misses.iter().filter(|miss| !miss.is_waiting()).collect();
         assert_eq!(
             coverage.agree + coverage.waiting,
             coverage.total,
