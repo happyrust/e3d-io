@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.1 — 2026-12-05
+
+### Changed
+
+- **SPAMAP & branch surface tightening (R1–R3)**:
+  - Internalized `RecordItemPatch` in `write::spamap::plan` (`prepare_stage` + `apply_record_item_patches`), keeping `SpatialStage::prepare` focused on session snapshot assembly (`df86d4a`).
+  - Removed redundant `CatalogueSource::resolve_component_start` wrapper and wired `spatial::rules` directly to `resolve_component` (`807c306`).
+  - Extracted shared `mount_catalogues_in_pack` and `open_branch_read_session` helpers in `e3d-descriptor`, and narrowed `spatial::check::check_all_with_branches` to crate-private `fn` (`2d4d2e0`).
+
+### Verification & Performance
+
+- `cargo clippy --all-targets --no-deps -- -D warnings` zero warnings; `cargo test --lib` **610 passed / 0 failed / 2 ignored**; 8 integration suites (`write_stage6_cli`, `write_stage6_merge`, `write_stage11_branch_cli`, `core_rules_registry`, `send_sync`, `param_env_source_compat`, `spamap_branch_geometry_props`, `spamap_branch_check_props`) **47 passed / 0 failed**.
+- Three-stage Latin-square interleaved `--release` comparison (`v0.8.0@af3168e` / `v0.9.0@86a4a8f` / `v0.9.1`, `warmup=1`, `rounds=5`, `n=5`, canonical SHA-256 100% exact parity across all 5 cases; concurrent host build load 21.5–42.7 during measurement, tracked in [happyrust/e3d-io#8](https://github.com/happyrust/e3d-io/issues/8)):
+  - `io_spamap_check`: CPU `4647.2 ms -> 4057.1 ms -> 4248.7 ms` (**-8.58% vs v0.8.0**), Wall `5023.1 -> 4294.0 -> 4986.7 ms` (RSS `84.6 -> 85.1 -> 84.8 MB`).
+  - `io_mdb_declare`: Wall `17.48 ms -> 17.82 ms -> 14.35 ms` (**-17.89% vs v0.8.0**, **-19.48% vs v0.9.0**).
+  - `io_batch_extract_name`: CPU `237.37 ms -> 235.72 ms -> 227.97 ms` (**-3.96% vs v0.8.0**), Wall `255.1 -> 253.4 -> 255.3 ms` (statistical parity `mw_p = 1.0`, identical `read_stats`: `parse_misses=2000`, `parse_hits=7218`).
+  - `io_dbview_diff` / `io_tx_spatial`: statistical parity (`mw_p = 0.68..0.83`), exact JSON digests and `committed_sesno = 207`.
+
 ## 0.9.0 — 2026-12-05
 
 ### Added
