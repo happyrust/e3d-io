@@ -22,11 +22,7 @@ use e3d_io::session::{
 use e3d_io::spatial::census::{
     census_database, collect_database_inputs, display_path, entry_words, CENSUS_KEY0_READING,
 };
-use e3d_io::tty::{
-    apply_display_name, apply_reference_names, parse_attlist_capture,
-    read_stream_defaults_as_type_zero, reconcile_attlist, resolve_reference_names,
-    CompleteAttributeRow, CompleteAttributeSource, ValueComparison,
-};
+use e3d_io::tty::{compare_element_attlist, AttlistCompareOptions, AttlistComparisonReport};
 use e3d_io::uda_catalog::{UdaCatalog, UdaDefaultResolution};
 use e3d_io::ReadOnlyEngine;
 use serde_json::{json, Value};
@@ -270,17 +266,6 @@ fn run() -> Result<(), String> {
             let (mut extraction, parsed) = engine
                 .extract_element_with_parsed(refno, &attlib, &mut provider)
                 .map_err(|e| format!("extract element: {e}"))?;
-            if command == "extract-complete" {
-                let template = provider
-                    .template_for(extraction.noun_hash)
-                    .map_err(|e| format!("load noun descriptor: {e}"))?;
-                if let Some(template) = template.as_ref() {
-                    read_stream_defaults_as_type_zero(&mut extraction, template);
-                }
-            }
-            if let Some(catalog) = catalog.as_ref() {
-                catalog.enrich_extraction(&mut extraction);
-            }
             let dictionary_dbs = dictionary_databases(&options)?;
             if !uda && !dictionary_dbs.is_empty() {
                 return Err(
@@ -290,49 +275,46 @@ fn run() -> Result<(), String> {
                         .into(),
                 );
             }
-            if uda && !dictionary_dbs.is_empty() {
+            let uda_catalog = if uda && !dictionary_dbs.is_empty() {
                 let dicvir = required(&options, "dicvir")?;
-                let mut uda = UdaCatalog::default();
+                let mut uda_catalog = UdaCatalog::default();
                 for dictionary_db in dictionary_dbs {
-                    uda.merge_in_order(UdaCatalog::read(dictionary_db, dicvir, &attlib)?);
+                    uda_catalog.merge_in_order(UdaCatalog::read(dictionary_db, dicvir, &attlib)?);
                 }
-                uda.materialize_for_element(&mut extraction, &parsed.explicit_attributes);
-            }
+                Some(uda_catalog)
+            } else {
+                None
+            };
             if command == "extract-complete" {
+                let template = provider
+                    .template_for(extraction.noun_hash)
+                    .map_err(|e| format!("load noun descriptor: {e}"))?;
                 let tty_path = required(&options, "tty-log")?;
                 let capture = fs::read_to_string(tty_path)
                     .map_err(|e| format!("read TTY capture {tty_path}: {e}"))?;
-                let captured_rows = parse_attlist_capture(&capture)?;
-                // A UDA's value is not in the element; it is in whichever
-                // dictionary databases the MDB puts in front of this one.
-                // Scoring those rows with no dictionary loaded measures the
-                // wiring rather than the decoder, so they are set aside and
-                // counted instead of compared.
-                let (tty_rows, deferred_uda): (Vec<_>, Vec<_>) = if uda {
-                    (captured_rows, Vec::new())
-                } else {
-                    captured_rows
-                        .into_iter()
-                        .partition(|row| !row.name.starts_with(':'))
-                };
-                let mut complete =
-                    reconcile_attlist(&tty_rows, &extraction, &metadata, catalog.as_ref());
                 let reference_dbs = reference_databases(&options, db);
-                let reference_names =
-                    resolve_reference_names(&complete, &reference_dbs, catalog.as_ref())?;
-                apply_reference_names(&mut complete, &reference_names);
-                if let Some(catalog) = catalog.as_ref() {
-                    apply_display_name(&mut complete, &mut engine, catalog, refno);
-                }
-                complete_extraction_json(
-                    &extraction,
-                    &complete,
-                    catalog.as_ref(),
-                    &metadata,
-                    uda,
-                    &deferred_uda,
-                )
+                let report = compare_element_attlist(
+                    Some(&mut engine),
+                    extraction,
+                    &parsed.explicit_attributes,
+                    &capture,
+                    &AttlistCompareOptions {
+                        uda_enabled: uda,
+                        catalog: catalog.as_ref(),
+                        metadata: &metadata,
+                        uda_catalog: uda_catalog.as_ref(),
+                        reference_dbs: &reference_dbs,
+                        template,
+                    },
+                )?;
+                complete_extraction_json(&report)
             } else {
+                if let Some(catalog) = catalog.as_ref() {
+                    catalog.enrich_extraction(&mut extraction);
+                }
+                if let Some(uda_catalog) = uda_catalog.as_ref() {
+                    uda_catalog.materialize_for_element(&mut extraction, &parsed.explicit_attributes);
+                }
                 extraction_json(&extraction, &metadata)
             }
         }
@@ -848,62 +830,23 @@ impl DefaultRule {
     }
 }
 
-fn complete_extraction_json(
-    extraction: &ElementExtraction,
-    rows: &[CompleteAttributeRow],
-    catalog: Option<&NounCatalog>,
-    metadata: &AttributeMetadataCatalog,
-    uda_enabled: bool,
-    deferred_uda: &[e3d_io::tty::TtyAttributeRow],
-) -> Value {
-    let mut source_counts: HashMap<&'static str, usize> = HashMap::new();
-    let mut comparison_counts: HashMap<&'static str, usize> = HashMap::new();
-    for row in rows {
-        *source_counts.entry(source_name(row.source)).or_default() += 1;
-        *comparison_counts
-            .entry(comparison_name(row.comparison))
-            .or_default() += 1;
-    }
-    let unique_count = rows
+fn complete_extraction_json(report: &AttlistComparisonReport) -> Value {
+    let extraction = &report.extraction;
+    let source_counts: HashMap<&'static str, usize> = report
+        .source_counts
         .iter()
-        .map(|row| row.name.to_ascii_lowercase())
-        .collect::<std::collections::HashSet<_>>()
-        .len();
-    let tty_names = rows
+        .map(|(source, count)| (source.as_str(), *count))
+        .collect();
+    let comparison_counts: HashMap<&'static str, usize> = report
+        .comparison_counts
         .iter()
-        .map(|row| row.name.to_ascii_lowercase())
-        .collect::<std::collections::HashSet<_>>();
-    let catalog_noun = catalog.and_then(|catalog| catalog.noun(extraction.noun_hash));
-    let catalog_names = catalog_noun
-        .map(|noun| {
-            noun.attrs
-                .iter()
-                .map(|attr| {
-                    metadata
-                        .report_name(attr.hash)
-                        .unwrap_or(&attr.name)
-                        .to_ascii_lowercase()
-                })
-                .collect::<std::collections::HashSet<_>>()
-        })
-        .unwrap_or_default();
-    let catalog_missing_from_tty = catalog_noun
-        .map(|noun| {
-            noun.attrs
-                .iter()
-                .filter_map(|attr| {
-                    let report_name = metadata.report_name(attr.hash).unwrap_or(&attr.name);
-                    (!tty_names.contains(&report_name.to_ascii_lowercase())).then(|| {
-                        json!({"hash": attr.hash, "name": attr.name, "report_name": report_name})
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let tty_not_in_catalog = rows
+        .map(|(comparison, count)| (comparison.as_str(), *count))
+        .collect();
+    let catalog_missing_from_tty = report
+        .catalog_comparison
+        .catalog_missing_from_tty
         .iter()
-        .filter(|row| !catalog_names.contains(&row.name.to_ascii_lowercase()))
-        .map(|row| row.name.clone())
+        .map(|attr| json!({"hash": attr.hash, "name": attr.name, "report_name": attr.report_name}))
         .collect::<Vec<_>>();
     json!({
         "refno": {
@@ -914,57 +857,36 @@ fn complete_extraction_json(
         "owner": extraction.owner.to_string(),
         "noun_hash": extraction.noun_hash,
         "noun_name": extraction.noun_name,
-        "tty_row_count": rows.len(),
-        "tty_unique_count": unique_count,
+        "tty_row_count": report.rows.len(),
+        "tty_unique_count": report.tty_unique_count,
         "omitted_row_count": 0,
-        "uda_enabled": uda_enabled,
-        "deferred_uda_row_count": deferred_uda.len(),
-        "deferred_uda_rows": deferred_uda.iter().map(|row| json!({
+        "uda_enabled": report.uda_enabled,
+        "deferred_uda_row_count": report.deferred_uda.len(),
+        "deferred_uda_rows": report.deferred_uda.iter().map(|row| json!({
             "name": row.name,
             "rendered_value": row.rendered_value,
         })).collect::<Vec<_>>(),
         "source_counts": source_counts,
         "comparison_counts": comparison_counts,
         "catalog_comparison": {
-            "enabled": catalog.is_some(),
-            "noun_present": catalog_noun.is_some(),
-            "logical_attribute_count": catalog_noun.map(|noun| noun.attrs.len()),
+            "enabled": report.catalog_comparison.enabled,
+            "noun_present": report.catalog_comparison.noun_present,
+            "logical_attribute_count": report.catalog_comparison.logical_attribute_count,
             "catalog_missing_from_tty": catalog_missing_from_tty,
-            "tty_not_in_catalog": tty_not_in_catalog,
+            "tty_not_in_catalog": report.catalog_comparison.tty_not_in_catalog,
         },
-        "attributes": rows.iter().map(|row| json!({
+        "attributes": report.rows.iter().map(|row| json!({
             "ordinal": row.ordinal,
             "name": row.name,
             "rendered_value": row.rendered_value,
-            "source": source_name(row.source),
+            "source": row.source.as_str(),
             "binary_name": row.binary_name,
             "binary_status": row.binary_status.as_ref().map(status_json),
             "binary_value": row.binary_value.as_ref().map(value_json),
             "resolved_reference_name": row.resolved_reference_name,
-            "comparison": comparison_name(row.comparison),
+            "comparison": row.comparison.as_str(),
         })).collect::<Vec<_>>(),
     })
-}
-
-fn comparison_name(comparison: ValueComparison) -> &'static str {
-    match comparison {
-        ValueComparison::Equivalent => "equivalent",
-        ValueComparison::NeedsReferenceResolution => "needs_reference_resolution",
-        ValueComparison::Mismatch => "mismatch",
-        ValueComparison::MissingBinaryValue => "missing_binary_value",
-    }
-}
-
-fn source_name(source: CompleteAttributeSource) -> &'static str {
-    match source {
-        CompleteAttributeSource::BinaryImplicit => "binary_implicit",
-        CompleteAttributeSource::BinaryExplicit => "binary_explicit",
-        CompleteAttributeSource::CatalogDefault => "catalog_default",
-        CompleteAttributeSource::RuntimeDerived => "runtime_derived",
-        CompleteAttributeSource::BinaryUnresolved => "binary_unresolved",
-        CompleteAttributeSource::Structural => "structural",
-        CompleteAttributeSource::TtyAuthority => "tty_authority",
-    }
 }
 
 fn project_dabacon_tags_json(report: e3d_io::ProjectDabaconTagReport) -> Value {
