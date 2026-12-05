@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.9.2 — 2026-12-05
+
+### Changed
+
+- **SPAMAP shared element cache & `FxHashMap` acceleration (`6acca81`, closes #8 item 1)**:
+  - Exposed `DbSet::attlib()`, wired `CatalogueSource` (`new_with_attlib`) with a 65,536-slot shared element cache, and updated `DatabaseChecker::open_files` to reuse `catalogue.attlib()` instead of reparsing `attlib.dat`.
+  - Replaced `HashMap` with `FxHashMap` in `spatial::state::ReadState` (`elements` and `HeaderScan::members`), eliminating ~852k redundant element parses and ~817k attribute extractions per full SPAMAP database check.
+- **`NounCatalog::read` owned DOM consumption & Peak RSS reduction (`67a3978`, closes #8 item 2)**:
+  - Streamed `noun_layout.json` and `noun_attr_fields.json` via `File::open` + `BufReader` + `serde_json::from_reader`, sequentially dropping `layout` before parsing `fields` and moving `"f"` attribute maps directly into `AttributeFieldRecord` without `values.clone()`.
+  - Migrated internal lookup maps (`noun_indices`, `fields`, `storage_aliases`, `alias_headings`) and temporary builders in `noun_catalog` to `FxHashMap` while preserving the public `NounCatalog` / `AttributeFieldRecord` API unchanged.
+
+### Verification & Performance
+
+- `cargo clippy --all-targets --no-deps -- -D warnings` zero warnings; `cargo test --lib` **610 passed / 0 failed / 2 ignored**; 10 integration suites (`core_rules_registry`, `e3d-descriptor`, `noun_catalog_current`, `param_env_source_compat`, `send_sync`, `spamap_branch_check_props`, `spamap_branch_geometry_props`, `write_stage11_branch_cli`, `write_stage6_cli`, `write_stage6_merge`) **54 passed / 0 failed**.
+- Interleaved A/B `--release` comparison (`v0.9.1@b75e635` vs `v0.9.2`, `warmup=1`, `rounds=5`, `n=5`, canonical SHA-256 100% parity with `v0.8.0`/`v0.9.1` across all 5 cases; Apple M1 Pro 10-core / 16 GiB; concurrent host `cargo check` load 35.18–40.39, tracked in [happyrust/e3d-io#8](https://github.com/happyrust/e3d-io/issues/8)):
+  - `io_spamap_check`: Wall `4711.51 ms -> 290.80 ms` (**-93.83%**, `mw_p=0.0122`, IQR `45.21 ms`), CPU `4069.07 ms -> 257.38 ms` (**-93.67%**), Peak RSS `84.95 -> 94.77 MB` (+9.82 MB for shared element cache).
+  - `io_batch_extract_name`: Peak RSS `397.12 MB -> 190.19 MB` (**-52.11%**, `mw_p=0.0122`, IQR `0.07 MB`), Wall `270.39 ms -> 191.53 ms` (**-29.17%**, `mw_p=0.0122`), CPU `245.03 -> 177.80 ms` (**-27.44%**), identical `read_stats` (`parse_misses=2000`, `parse_hits=7218`).
+  - `io_mdb_declare` / `io_dbview_diff` / `io_tx_spatial`: statistical parity (`mw_p = 0.21..1.0`), `io_dbview_diff` Peak RSS `3.86 -> 3.72 MB` (-3.63%), exact JSON digests.
+
 ## 0.9.1 — 2026-12-05
 
 ### Changed
