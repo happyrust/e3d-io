@@ -422,7 +422,12 @@ fn parse_op(item: Value) -> Result<BatchOp, (bool, String)> {
         }
     };
     if let Some(stray) = object.keys().next() {
-        return Err(field_err(format!("unknown field {stray:?} on a {kind}")));
+        let msg = format!("unknown field {stray:?} on a {kind}");
+        return Err(if stray == "aabb" {
+            aabb_err(msg)
+        } else {
+            field_err(msg)
+        });
     }
     Ok(op)
 }
@@ -993,9 +998,22 @@ mod tests {
             op["aabb"] = json!([0, 0, 0, 1, 1, 1]);
             assert!(matches!(
                 BatchSpec::from_json_str(&Value::Array(vec![op]).to_string()),
-                Err(BatchParseError::OpField { is_aabb: false, .. })
+                Err(BatchParseError::OpField {
+                    op: 0,
+                    is_aabb: true,
+                    ..
+                })
             ));
         }
+        let stray_other = json!({"op":"delete","refno":"1/1","extra":1});
+        assert!(matches!(
+            BatchSpec::from_json_str(&Value::Array(vec![stray_other]).to_string()),
+            Err(BatchParseError::OpField {
+                op: 0,
+                is_aabb: false,
+                ..
+            })
+        ));
     }
 
     #[test]

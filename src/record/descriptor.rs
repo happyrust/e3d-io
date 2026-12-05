@@ -523,6 +523,10 @@ pub struct ElementExtraction {
 }
 
 impl ElementExtraction {
+    pub(crate) fn invalidate_attr_index(&mut self) {
+        self.attr_index.0 = None;
+    }
+
     /// Approximate heap footprint in bytes: the noun name plus every extracted
     /// attribute with its name and the payload behind its value (text, arrays).
     /// Lengths, not capacities — an estimate for cache accounting
@@ -570,17 +574,21 @@ impl ElementExtraction {
     pub fn find_attribute(&self, name: &str) -> Option<&ExtractedAttribute> {
         if let Some(index) = &self.attr_index.0 {
             if !name.starts_with(':') {
-                if let Some(found) = index.lookup(&self.attributes, name) {
-                    return found;
-                }
-            } else if self.attributes.len() > index.template_len {
-                if let Some(found) = self.attributes[index.template_len..]
-                    .iter()
-                    .find(|attribute| attribute.name.eq_ignore_ascii_case(name))
-                {
-                    return Some(found);
+                match index.lookup(&self.attributes, name) {
+                    Some(Some(found)) => return Some(found),
+                    Some(None) => {}
+                    None => {
+                        return self
+                            .attributes
+                            .iter()
+                            .find(|attribute| attribute.name.eq_ignore_ascii_case(name));
+                    }
                 }
             }
+            return self.attributes.get(index.template_len..).and_then(|tail| {
+                tail.iter()
+                    .find(|attribute| attribute.name.eq_ignore_ascii_case(name))
+            });
         }
         self.attributes
             .iter()

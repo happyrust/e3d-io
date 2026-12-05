@@ -258,6 +258,9 @@ impl NounCatalog {
                 renamed += 1;
             }
         }
+        if renamed > 0 {
+            extraction.invalidate_attr_index();
+        }
         renamed
     }
 
@@ -1152,5 +1155,120 @@ mod tests {
             extraction.attributes[1].status,
             AttributeExtractionStatus::CatalogDefault
         );
+    }
+
+    #[test]
+    fn find_attribute_resolves_aliases_and_derived_attrs_when_indexed() {
+        let deta = db1_hash("DETA");
+        let name_hash = db1_hash("NAME");
+        let atta_hash = db1_hash("ATTA");
+        let layout = format!(
+            r#"[{{"noun":"ATTA","short":"ATTA","hash":{atta_hash},"base":"BASE","hard":"HARD","isUdet":false,"isPseudo":false,"isWorld":false,"isPrimary":true,"visible":true,"dbTypes":[1],"attrs":[{{"name":"DETA","hash":{deta},"type":4,"typeName":"REF","isArray":false,"maxSize":1,"trueSize":0,"isUda":false,"isPseudo":false,"hidden":false,"noClaim":false,"def":""}},{{"name":"NAME","hash":{name_hash},"type":3,"typeName":"TEXT","isArray":false,"maxSize":12,"trueSize":0,"isUda":false,"isPseudo":false,"hidden":false,"noClaim":false,"def":""}}]}}]"#
+        );
+        let fields = format!(
+            r#"{{"{deta}":{{"name":"DETA","f":{{}}}},"{name_hash}":{{"name":"NAME","f":{{}}}}}}"#
+        );
+        let mut catalog = NounCatalog::parse(&layout, &fields).unwrap();
+        catalog.storage_aliases.insert(
+            (atta_hash, deta),
+            StorageAlias {
+                name: "DETR".into(),
+                attribute_hash: db1_hash("DETR"),
+                heading: "Detref".into(),
+            },
+        );
+        let deta_desc = TemplateAttr::single_word(deta);
+        let name_desc = TemplateAttr::single_word(name_hash);
+        let template_attrs = vec![deta_desc.clone(), name_desc.clone()];
+        let index = std::sync::Arc::new(
+            crate::record::descriptor::TemplateAttrIndex::build(
+                atta_hash,
+                &template_attrs,
+                None,
+            ),
+        );
+
+        let mut extraction = ElementExtraction {
+            refno: RefNo::new(24_384, 2),
+            owner: RefNo::new(24_384, 1),
+            noun_hash: atta_hash,
+            noun_name: Some("ATTA".into()),
+            implicit_word_count: 0,
+            format_word_10: 0,
+            layout: crate::record::template::StorageLayout::Compact,
+            attributes: vec![
+                ExtractedAttribute {
+                    hash: deta,
+                    name: "DETA".into(),
+                    storage_type_code: 4,
+                    semantic_type_code: Some(4),
+                    semantic_size: Some(1),
+                    layout: crate::record::template::StorageLayout::Compact,
+                    storage: deta_desc.storage(crate::record::template::StorageLayout::Compact),
+                    status: AttributeExtractionStatus::NonImplicit,
+                    value: None,
+                },
+                ExtractedAttribute {
+                    hash: name_hash,
+                    name: "NAME".into(),
+                    storage_type_code: 3,
+                    semantic_type_code: Some(3),
+                    semantic_size: Some(12),
+                    layout: crate::record::template::StorageLayout::Compact,
+                    storage: name_desc.storage(crate::record::template::StorageLayout::Compact),
+                    status: AttributeExtractionStatus::Decoded,
+                    value: Some(DescriptorValue::Text("/*".into())),
+                },
+            ],
+            attr_index: crate::record::descriptor::AttrIndexSlot(Some(index.clone())),
+        };
+
+        assert_eq!(catalog.enrich_extraction(&mut extraction), 2);
+        assert_eq!(extraction.find_attribute("DETR").map(|a| a.name.as_str()), Some("DETR"));
+        assert!(extraction.find_attribute("DETA").is_none());
+
+        let uda_hash = db1_hash("UDA");
+        let udna_hash = db1_hash("UDNA");
+        let mut uda_ext = ElementExtraction {
+            refno: RefNo::new(24_384, 3),
+            owner: RefNo::new(24_384, 1),
+            noun_hash: uda_hash,
+            noun_name: Some("UDA".into()),
+            implicit_word_count: 0,
+            format_word_10: 0,
+            layout: crate::record::template::StorageLayout::Compact,
+            attributes: vec![
+                ExtractedAttribute {
+                    hash: deta,
+                    name: "DETA".into(),
+                    storage_type_code: 4,
+                    semantic_type_code: Some(4),
+                    semantic_size: Some(1),
+                    layout: crate::record::template::StorageLayout::Compact,
+                    storage: deta_desc.storage(crate::record::template::StorageLayout::Compact),
+                    status: AttributeExtractionStatus::NonImplicit,
+                    value: None,
+                },
+                ExtractedAttribute {
+                    hash: name_hash,
+                    name: "NAME".into(),
+                    storage_type_code: 3,
+                    semantic_type_code: Some(3),
+                    semantic_size: Some(12),
+                    layout: crate::record::template::StorageLayout::Compact,
+                    storage: name_desc.storage(crate::record::template::StorageLayout::Compact),
+                    status: AttributeExtractionStatus::Decoded,
+                    value: Some(DescriptorValue::Text("MYUDA".into())),
+                },
+            ],
+            attr_index: crate::record::descriptor::AttrIndexSlot(Some(index)),
+        };
+        let derived_layout = format!(
+            r#"[{{"noun":"UDA","short":"UDA","hash":{uda_hash},"base":"BASE","hard":"HARD","isUdet":false,"isPseudo":false,"isWorld":false,"isPrimary":true,"visible":true,"dbTypes":[7],"attrs":[{{"name":"UDNA","hash":{udna_hash},"type":3,"typeName":"TEXT","isArray":false,"maxSize":12,"trueSize":0,"isUda":false,"isPseudo":true,"hidden":false,"noClaim":false,"def":""}}]}}]"#
+        );
+        let derived_fields = format!(r#"{{"{udna_hash}":{{"name":"UDNA","f":{{}}}}}}"#);
+        let derived_catalog = NounCatalog::parse(&derived_layout, &derived_fields).unwrap();
+        assert_eq!(derived_catalog.enrich_extraction(&mut uda_ext), 1);
+        assert_eq!(uda_ext.find_attribute("UDNA").map(|a| a.name.as_str()), Some("UDNA"));
     }
 }

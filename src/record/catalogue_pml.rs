@@ -582,10 +582,7 @@ impl Borrow<[i32]> for WordsKey {
 impl Hash for WordsKey {
     #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.len().hash(state);
-        for &w in &self.0 {
-            state.write_i32(w);
-        }
+        (*self.0).hash(state);
     }
 }
 
@@ -3167,5 +3164,30 @@ mod tests {
         let tlen = i32::from_ne_bytes(e3d_attlib::db1_hash("TLEN").to_ne_bytes());
         let rpro_prog = [10, 1, 106, 2, rpro, 1, 1, tlen, 1601, 1701];
         assert_eq!(sole_design_property(&rpro_prog).as_deref(), Some("TLEN"));
+    }
+
+    #[test]
+    fn words_key_hash_matches_slice_and_hits_shared_parse_cache() {
+        use std::hash::BuildHasher;
+
+        let build = crate::fast_hash::FxBuildHasher::default();
+        for len in [0usize, 1, 2, 3, 7, 16] {
+            let slice: Vec<i32> = (0..len as i32).map(|i| i * 31 - 7).collect();
+            let key = WordsKey(slice.clone().into_boxed_slice());
+            let mut h1 = build.build_hasher();
+            slice.as_slice().hash(&mut h1);
+            let mut h2 = build.build_hasher();
+            key.hash(&mut h2);
+            assert_eq!(h1.finish(), h2.finish(), "len={len}");
+        }
+
+        let rpro = i32::from_ne_bytes(e3d_attlib::db1_hash("RPRO").to_ne_bytes());
+        let hwid = i32::from_ne_bytes(e3d_attlib::db1_hash("HWID").to_ne_bytes());
+        let prog = [10, 1, 106, 2, rpro, 1, 1, hwid, 1601, 1701];
+        let first = parse_cached(&prog).expect("parsed");
+        let second = std::thread::spawn(move || parse_cached(&prog).expect("shared cache hit"))
+            .join()
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
     }
 }
