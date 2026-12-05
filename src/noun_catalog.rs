@@ -6,11 +6,14 @@
 //! exported `DbAttributeField` values. Physical offsets, sizes and storage
 //! layouts continue to come exclusively from [`NounTemplate`].
 
-use std::collections::{HashMap, VecDeque};
-use std::fs;
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::BufReader;
 use std::path::Path;
 
 use serde_json::{Map, Value};
+
+use crate::fast_hash::FxHashMap;
 
 use crate::record::descriptor::{
     AttributeExtractionStatus, DescriptorValue, ElementExtraction, ExtractedAttribute, StorageShape,
@@ -82,12 +85,12 @@ const SHARED_STORAGE_IDS: [(&str, &str); 1] = [("DETA", "DETR")];
 #[derive(Debug, Clone, Default)]
 pub struct NounCatalog {
     nouns: Vec<CatalogNoun>,
-    noun_indices: HashMap<u32, usize>,
-    fields: HashMap<u32, AttributeFieldRecord>,
+    noun_indices: FxHashMap<u32, usize>,
+    fields: FxHashMap<u32, AttributeFieldRecord>,
     /// `(noun hash, 存储号)` → 这一格在这个 noun 上的真名。
-    storage_aliases: HashMap<(u32, u32), StorageAlias>,
+    storage_aliases: FxHashMap<(u32, u32), StorageAlias>,
     /// 别名属性自己的名字 hash → 抬头，补 [`Self::query_heading`] 在导出里查不到的那几个。
-    alias_headings: HashMap<u32, String>,
+    alias_headings: FxHashMap<u32, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,51 +119,17 @@ pub struct ReconciledNoun<'a> {
 impl NounCatalog {
     pub fn parse(layout_json: &str, fields_json: &str) -> Result<Self, CatalogError> {
         let layout: Value = serde_json::from_str(layout_json)?;
+        let (nouns, noun_indices) = parse_layout_owned(layout)?;
         let fields: Value = serde_json::from_str(fields_json)?;
-        let layout = layout
-            .as_array()
-            .ok_or(CatalogError::ExpectedArray("noun layout"))?;
-        let fields = fields
-            .as_object()
-            .ok_or(CatalogError::ExpectedObject("attribute fields"))?;
+        let parsed_fields = parse_fields_owned(fields)?;
+        Self::finish_build(nouns, noun_indices, parsed_fields)
+    }
 
-        let mut parsed_fields = HashMap::with_capacity(fields.len());
-        for (hash_text, value) in fields {
-            let hash = hash_text
-                .parse::<u32>()
-                .map_err(|_| CatalogError::InvalidFieldHash(hash_text.clone()))?;
-            let object = object(value, "attribute field record")?;
-            let name = string(object, "name", "attribute field record")?.to_owned();
-            let values = object
-                .get("f")
-                .and_then(Value::as_object)
-                .ok_or(CatalogError::MissingField("attribute field record.f"))?
-                .clone();
-            if parsed_fields
-                .insert(
-                    hash,
-                    AttributeFieldRecord {
-                        name,
-                        fields: values,
-                    },
-                )
-                .is_some()
-            {
-                return Err(CatalogError::DuplicateFieldHash(hash));
-            }
-        }
-
-        let mut nouns = Vec::with_capacity(layout.len());
-        let mut noun_indices = HashMap::with_capacity(layout.len());
-        for value in layout {
-            let noun = parse_noun(value)?;
-            let noun_hash = noun.noun_hash;
-            if noun_indices.insert(noun_hash, nouns.len()).is_some() {
-                return Err(CatalogError::DuplicateNounHash(noun_hash));
-            }
-            nouns.push(noun);
-        }
-
+    fn finish_build(
+        nouns: Vec<CatalogNoun>,
+        noun_indices: FxHashMap<u32, usize>,
+        parsed_fields: FxHashMap<u32, AttributeFieldRecord>,
+    ) -> Result<Self, CatalogError> {
         for noun in &nouns {
             for attr in &noun.attrs {
                 if !parsed_fields.contains_key(&attr.hash) {
@@ -177,8 +146,8 @@ impl NounCatalog {
             nouns,
             noun_indices,
             fields: parsed_fields,
-            storage_aliases: HashMap::new(),
-            alias_headings: HashMap::new(),
+            storage_aliases: FxHashMap::default(),
+            alias_headings: FxHashMap::default(),
         })
     }
 
@@ -270,15 +239,21 @@ impl NounCatalog {
     ) -> Result<Self, CatalogError> {
         let layout_path = layout_path.as_ref();
         let fields_path = fields_path.as_ref();
-        let layout = fs::read_to_string(layout_path).map_err(|source| CatalogError::Read {
+        let layout_file = File::open(layout_path).map_err(|source| CatalogError::Read {
             path: layout_path.display().to_string(),
             source,
         })?;
-        let fields = fs::read_to_string(fields_path).map_err(|source| CatalogError::Read {
+        let layout: Value = serde_json::from_reader(BufReader::new(layout_file))?;
+        let (nouns, noun_indices) = parse_layout_owned(layout)?;
+
+        let fields_file = File::open(fields_path).map_err(|source| CatalogError::Read {
             path: fields_path.display().to_string(),
             source,
         })?;
-        Self::parse(&layout, &fields)
+        let fields: Value = serde_json::from_reader(BufReader::new(fields_file))?;
+        let parsed_fields = parse_fields_owned(fields)?;
+
+        Self::finish_build(nouns, noun_indices, parsed_fields)
     }
 
     pub fn noun_count(&self) -> usize {
@@ -371,7 +346,7 @@ impl NounCatalog {
         let Some(noun) = self.noun(extraction.noun_hash) else {
             return 0;
         };
-        let mut catalog_by_hash: HashMap<u32, VecDeque<&CatalogAttribute>> = HashMap::new();
+        let mut catalog_by_hash: FxHashMap<u32, VecDeque<&CatalogAttribute>> = FxHashMap::default();
         for attribute in &noun.attrs {
             catalog_by_hash
                 .entry(attribute.hash)
@@ -523,7 +498,7 @@ impl NounCatalog {
     /// occurrence order rather than collapsed.
     pub fn reconcile<'a>(&'a self, template: &'a NounTemplate) -> ReconciledNoun<'a> {
         let noun = self.noun(template.noun_hash);
-        let mut by_hash: HashMap<u32, VecDeque<(usize, &TemplateAttr)>> = HashMap::new();
+        let mut by_hash: FxHashMap<u32, VecDeque<(usize, &TemplateAttr)>> = FxHashMap::default();
         for (ordinal, descriptor) in template.attrs.iter().enumerate() {
             by_hash
                 .entry(descriptor.hash)
@@ -648,109 +623,157 @@ fn static_default_value(attribute: &CatalogAttribute) -> Option<DescriptorValue>
     }
 }
 
-fn parse_noun(value: &Value) -> Result<CatalogNoun, CatalogError> {
-    let object = object(value, "noun")?;
-    let noun = string(object, "noun", "noun")?.to_owned();
-    let attrs = object
-        .get("attrs")
-        .and_then(Value::as_array)
-        .ok_or(CatalogError::MissingField("noun.attrs"))?
-        .iter()
-        .map(parse_attribute)
-        .collect::<Result<Vec<_>, _>>()?;
-    let db_types = object
-        .get("dbTypes")
-        .and_then(Value::as_array)
-        .ok_or(CatalogError::MissingField("noun.dbTypes"))?
-        .iter()
-        .map(|value| number_value(value, "noun.dbTypes"))
-        .collect::<Result<Vec<_>, _>>()?;
+fn parse_fields_owned(fields: Value) -> Result<FxHashMap<u32, AttributeFieldRecord>, CatalogError> {
+    let Value::Object(fields_obj) = fields else {
+        return Err(CatalogError::ExpectedObject("attribute fields"));
+    };
+    let mut parsed_fields =
+        FxHashMap::with_capacity_and_hasher(fields_obj.len(), Default::default());
+    for (hash_text, value) in fields_obj {
+        let hash = hash_text
+            .parse::<u32>()
+            .map_err(|_| CatalogError::InvalidFieldHash(hash_text))?;
+        let Value::Object(mut obj) = value else {
+            return Err(CatalogError::ExpectedObject("attribute field record"));
+        };
+        let name = take_string(&mut obj, "name", "attribute field record")?;
+        let values = match obj.remove("f") {
+            Some(Value::Object(map)) => map,
+            _ => return Err(CatalogError::MissingField("attribute field record.f")),
+        };
+        if parsed_fields
+            .insert(
+                hash,
+                AttributeFieldRecord {
+                    name,
+                    fields: values,
+                },
+            )
+            .is_some()
+        {
+            return Err(CatalogError::DuplicateFieldHash(hash));
+        }
+    }
+    Ok(parsed_fields)
+}
+
+fn parse_layout_owned(
+    layout: Value,
+) -> Result<(Vec<CatalogNoun>, FxHashMap<u32, usize>), CatalogError> {
+    let Value::Array(items) = layout else {
+        return Err(CatalogError::ExpectedArray("noun layout"));
+    };
+    let mut nouns = Vec::with_capacity(items.len());
+    let mut noun_indices = FxHashMap::with_capacity_and_hasher(items.len(), Default::default());
+    for value in items {
+        let noun = parse_noun_owned(value)?;
+        let noun_hash = noun.noun_hash;
+        if noun_indices.insert(noun_hash, nouns.len()).is_some() {
+            return Err(CatalogError::DuplicateNounHash(noun_hash));
+        }
+        nouns.push(noun);
+    }
+    Ok((nouns, noun_indices))
+}
+
+fn parse_noun_owned(value: Value) -> Result<CatalogNoun, CatalogError> {
+    let Value::Object(mut obj) = value else {
+        return Err(CatalogError::ExpectedObject("noun"));
+    };
+    let noun = take_string(&mut obj, "noun", "noun")?;
+    let attrs_arr = match obj.remove("attrs") {
+        Some(Value::Array(arr)) => arr,
+        _ => return Err(CatalogError::MissingField("noun.attrs")),
+    };
+    let mut attrs = Vec::with_capacity(attrs_arr.len());
+    for attr in attrs_arr {
+        attrs.push(parse_attribute_owned(attr)?);
+    }
+    let db_types_arr = match obj.remove("dbTypes") {
+        Some(Value::Array(arr)) => arr,
+        _ => return Err(CatalogError::MissingField("noun.dbTypes")),
+    };
+    let mut db_types = Vec::with_capacity(db_types_arr.len());
+    for value in db_types_arr {
+        db_types.push(number_value(&value, "noun.dbTypes")?);
+    }
     Ok(CatalogNoun {
-        noun_hash: number(object, "hash", "noun")?,
+        noun_hash: take_number(&mut obj, "hash", "noun")?,
         noun,
-        short_name: string(object, "short", "noun")?.to_owned(),
-        base: string(object, "base", "noun")?.to_owned(),
-        hard: string(object, "hard", "noun")?.to_owned(),
-        is_udet: boolean(object, "isUdet", "noun")?,
-        is_pseudo: boolean(object, "isPseudo", "noun")?,
-        is_world: boolean(object, "isWorld", "noun")?,
-        is_primary: boolean(object, "isPrimary", "noun")?,
-        visible: boolean(object, "visible", "noun")?,
+        short_name: take_string(&mut obj, "short", "noun")?,
+        base: take_string(&mut obj, "base", "noun")?,
+        hard: take_string(&mut obj, "hard", "noun")?,
+        is_udet: take_boolean(&mut obj, "isUdet", "noun")?,
+        is_pseudo: take_boolean(&mut obj, "isPseudo", "noun")?,
+        is_world: take_boolean(&mut obj, "isWorld", "noun")?,
+        is_primary: take_boolean(&mut obj, "isPrimary", "noun")?,
+        visible: take_boolean(&mut obj, "visible", "noun")?,
         db_types,
         attrs,
     })
 }
 
-fn parse_attribute(value: &Value) -> Result<CatalogAttribute, CatalogError> {
-    let object = object(value, "attribute")?;
+fn parse_attribute_owned(value: Value) -> Result<CatalogAttribute, CatalogError> {
+    let Value::Object(mut obj) = value else {
+        return Err(CatalogError::ExpectedObject("attribute"));
+    };
     Ok(CatalogAttribute {
-        name: string(object, "name", "attribute")?.to_owned(),
-        hash: number(object, "hash", "attribute")?,
-        type_code: number(object, "type", "attribute")?,
-        type_name: string(object, "typeName", "attribute")?.to_owned(),
-        is_array: boolean(object, "isArray", "attribute")?,
-        max_size: number(object, "maxSize", "attribute")?,
-        true_size: number(object, "trueSize", "attribute")?,
-        is_uda: boolean(object, "isUda", "attribute")?,
-        is_pseudo: boolean(object, "isPseudo", "attribute")?,
-        hidden: boolean(object, "hidden", "attribute")?,
-        no_claim: boolean(object, "noClaim", "attribute")?,
-        default_probe: string(object, "def", "attribute")?.to_owned(),
+        name: take_string(&mut obj, "name", "attribute")?,
+        hash: take_number(&mut obj, "hash", "attribute")?,
+        type_code: take_number(&mut obj, "type", "attribute")?,
+        type_name: take_string(&mut obj, "typeName", "attribute")?,
+        is_array: take_boolean(&mut obj, "isArray", "attribute")?,
+        max_size: take_number(&mut obj, "maxSize", "attribute")?,
+        true_size: take_number(&mut obj, "trueSize", "attribute")?,
+        is_uda: take_boolean(&mut obj, "isUda", "attribute")?,
+        is_pseudo: take_boolean(&mut obj, "isPseudo", "attribute")?,
+        hidden: take_boolean(&mut obj, "hidden", "attribute")?,
+        no_claim: take_boolean(&mut obj, "noClaim", "attribute")?,
+        default_probe: take_string(&mut obj, "def", "attribute")?,
     })
 }
 
-fn object<'a>(
-    value: &'a Value,
-    context: &'static str,
-) -> Result<&'a Map<String, Value>, CatalogError> {
-    value
-        .as_object()
-        .ok_or(CatalogError::ExpectedObject(context))
-}
-
-fn string<'a>(
-    object: &'a Map<String, Value>,
+fn take_string(
+    obj: &mut Map<String, Value>,
     key: &'static str,
     context: &'static str,
-) -> Result<&'a str, CatalogError> {
-    object
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or(CatalogError::WrongFieldType {
+) -> Result<String, CatalogError> {
+    match obj.remove(key) {
+        Some(Value::String(s)) => Ok(s),
+        _ => Err(CatalogError::WrongFieldType {
             context,
             key,
             expected: "string",
-        })
+        }),
+    }
 }
 
-fn boolean(
-    object: &Map<String, Value>,
+fn take_boolean(
+    obj: &mut Map<String, Value>,
     key: &'static str,
     context: &'static str,
 ) -> Result<bool, CatalogError> {
-    object
-        .get(key)
-        .and_then(Value::as_bool)
-        .ok_or(CatalogError::WrongFieldType {
+    match obj.get(key).and_then(Value::as_bool) {
+        Some(flag) => Ok(flag),
+        None => Err(CatalogError::WrongFieldType {
             context,
             key,
             expected: "boolean",
-        })
+        }),
+    }
 }
 
-fn number(
-    object: &Map<String, Value>,
+fn take_number(
+    obj: &mut Map<String, Value>,
     key: &'static str,
     context: &'static str,
 ) -> Result<u32, CatalogError> {
-    object
-        .get(key)
-        .ok_or(CatalogError::WrongFieldType {
-            context,
-            key,
-            expected: "u32",
-        })
-        .and_then(|value| number_value(value, context))
+    let val = obj.get(key).ok_or(CatalogError::WrongFieldType {
+        context,
+        key,
+        expected: "u32",
+    })?;
+    number_value(val, context)
 }
 
 fn number_value(value: &Value, context: &'static str) -> Result<u32, CatalogError> {
