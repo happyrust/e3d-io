@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.3 — 2026-12-06
+
+### Changed
+
+- **Thread-local L1 cache, off-mutex concurrent record parsing & `scan_elements_parallel` (`0516e58`)**:
+  - Added a 512-slot direct-mapped thread-local L1 cache (`TLS_ELEM_CACHE` keyed by `(set_id, epoch, refno)` storing `Weak<...>` with zero shared `RwLock` contention and zero extra memory retention) for `cached_parsed` / `store_parsed` / `cached_extraction` / `store_extraction` in [src/db_element.rs](src/db_element.rs).
+  - Moved pure CPU `ParsedElement::parse_as` decoding out of `Mutex<OpenDb>` in `DbElement::parsed_uncounted` so concurrent threads decode record bytes in parallel, re-entering `with_db` only when `record::hunk::has_hunks(&parsed)` is true.
+  - Wrapped `PageReader.extents` in `Arc<ExtentSet>` with `clone_for_parallel_read` in [src/page/io.rs](src/page/io.rs) and added `ReadOnlyEngine::scan_elements_parallel(&mut self, tier, threads)` using contiguous chunking over `std::thread::scope` in [src/engine.rs](src/engine.rs), preserving page locality and exact entry order across all `ScanTier` levels.
+- **Parallel read-trace replay helper (`ef5119d`)**:
+  - Added `read_stats::replay_element_reads(&[RefNo])` in [src/read_stats.rs](src/read_stats.rs) so outer worker threads can merge ordered `RefNo` traces captured by nested parallel subtasks via `trace_element_reads_isolated`.
+
+### Verification & Performance
+
+- `cargo clippy --all-targets --no-deps -- -D warnings` zero warnings; `cargo test --lib` **611 passed / 0 failed / 2 ignored**; 6 integration suites (`db_element_facade`, `dbset_element_cache_limit`, `dbset_generations`, `page_cache`, `page_l0_contract`, `parallel_scan_and_cache`) **18 passed / 0 failed / 1 ignored**.
+- Real-corpus `--release` alternating scan parity (`ScanTier::Full`, `warmup=1`, `n=5`, `threads=10`, strict element-by-element equality on `(refno, noun_hash, owner, name, members.len(), explicit_attributes.len(), implicit_data.len())`):
+  - `aps250110_0001` (`26,187` elements): `17.42 ms -> 9.36 ms` (**1.86x**), 100% parity.
+  - `ams8000_0001` (`6,542` elements): `5.07 ms -> 3.66 ms` (**1.38x**), 100% parity.
+
 ## 0.9.2 — 2026-12-05
 
 ### Changed
