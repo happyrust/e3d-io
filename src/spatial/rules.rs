@@ -877,10 +877,11 @@ pub(crate) fn tube_spec_from_the_catalogue(
         let scom_owned;
         let scom = match inputs.resolved_scom {
             Some(resolved) => resolved,
-            None => {
-                scom_owned = catalogue.resolve_component_start(spec)?;
+            None if spec.is_valid() => {
+                scom_owned = catalogue.resolve_component(spec, "SPRE", spec).ok()?;
                 &scom_owned
             }
+            None => return None,
         };
         let make_env = |insulated: bool| {
             let env = state_param_env(

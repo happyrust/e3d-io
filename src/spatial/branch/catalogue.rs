@@ -314,13 +314,6 @@ impl CatalogueSource {
         ))
     }
 
-    pub(crate) fn resolve_component_start(&self, start: RefNo) -> Option<DbElement> {
-        if !start.is_valid() {
-            return None;
-        }
-        self.resolve_component(start, "SPRE", start).ok()
-    }
-
     /// Look up `target` when its database is mounted and holds the element.
     pub(crate) fn get(&self, target: RefNo) -> Option<DbElement> {
         if !target.is_valid() || !self.mounted(target.dbno()) {
