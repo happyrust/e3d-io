@@ -321,11 +321,7 @@ pub fn every_pose_from_the_element_up(chain: &[Link]) -> Option<WorldFrame> {
 
 // --- aabb.box ----------------------------------------------------------------------
 
-/// Core's `boxlib/MBXBOX`, `BOXELE`'s box type 3 (BOX and NBOX): centred on
-/// the frame's origin, per world axis the sum of each half-length times how
-/// far its own axis leans into that world axis.
-pub fn box_by_mbxbox(frame: &WorldFrame, size_mm: [f64; 3]) -> [f64; 6] {
-    let half_mm = size_mm.map(|size| size.abs() / 2.0);
+pub(crate) fn box_from_half_extents(frame: &WorldFrame, half_mm: [f64; 3]) -> [f64; 6] {
     let mut aabb = [0.0; 6];
     for axis in 0..3 {
         let reach: f64 = (0..3).map(|own| frame.rotation[axis][own].abs() * half_mm[own]).sum();
@@ -333,6 +329,13 @@ pub fn box_by_mbxbox(frame: &WorldFrame, size_mm: [f64; 3]) -> [f64; 6] {
         aabb[axis + 3] = frame.origin_mm[axis] + reach;
     }
     aabb
+}
+
+/// Core's `boxlib/MBXBOX`, `BOXELE`'s box type 3 (BOX and NBOX): centred on
+/// the frame's origin, per world axis the sum of each half-length times how
+/// far its own axis leans into that world axis.
+pub fn box_by_mbxbox(frame: &WorldFrame, size_mm: [f64; 3]) -> [f64; 6] {
+    box_from_half_extents(frame, size_mm.map(|size| size.abs() / 2.0))
 }
 
 // --- aabb.cyli, aabb.cone ----------------------------------------------------------

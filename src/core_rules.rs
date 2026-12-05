@@ -840,18 +840,18 @@ pub enum DescendantKind {
 
 /// Whether descendants `depth` levels below such an element (1 = its members)
 /// have their entries recomputed (`spamap.descendants.{move,pos,ori}`).
-pub fn descendants_included(kind: DescendantKind, depth: u32) -> bool {
-    let _ = depth;
-    let slot = match kind {
-        DescendantKind::Move => CONFIRMED.descendants_move,
-        DescendantKind::Pos => CONFIRMED.descendants_pos,
-        DescendantKind::Ori => CONFIRMED.descendants_ori,
-    };
-    match slot {
-        Slot::Pending => false,
-        Slot::Confirmed(DescendantRecompute::WholeSubtree) => true,
-        Slot::Candidate(none) => match none {},
+pub fn descendants_included(_kind: DescendantKind, _depth: u32) -> bool {
+    const {
+        assert!(matches!(
+            (CONFIRMED.descendants_move, CONFIRMED.descendants_pos, CONFIRMED.descendants_ori),
+            (
+                Slot::Confirmed(DescendantRecompute::WholeSubtree),
+                Slot::Confirmed(DescendantRecompute::WholeSubtree),
+                Slot::Confirmed(DescendantRecompute::WholeSubtree),
+            )
+        ));
     }
+    true
 }
 
 #[cfg(test)]

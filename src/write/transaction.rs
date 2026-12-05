@@ -1270,12 +1270,7 @@ impl<'a> Transaction<'a> {
             None => &mut prepared.base_engine,
         };
         let page1 = match page1 {
-            Some(page) => super::bucket::raised_page1(
-                crate::core_rules::RuleSet::confirmed(),
-                pinned_engine,
-                &page,
-                &inserted,
-            )?,
+            Some(page) => super::bucket::raised_page1(pinned_engine, &page, &inserted)?,
             None => None,
         };
         let spatial_stage = super::spamap::SpatialStage {

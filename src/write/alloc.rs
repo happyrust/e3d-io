@@ -1,8 +1,7 @@
 //! Allocation uses a pinned index and the bucket page read when it opens.
 use std::collections::{BTreeMap, HashMap};
 
-use crate::core_rules::{CounterSemantics, RuleSet};
-use crate::engine::{ReadOnlyEngine, ScanTier};
+use crate::engine::ReadOnlyEngine;
 use crate::meta::bucket::BucketTable;
 use crate::page::PageId;
 use crate::refno::RefNo;
@@ -49,10 +48,37 @@ pub(crate) struct Allocator {
 
 impl Allocator {
     pub(crate) fn open(engine: &mut ReadOnlyEngine) -> Result<Self, TransactionError> {
-        Self::open_with_rules(engine, RuleSet::confirmed())
+        let mut allocator = Self {
+            floors: BTreeMap::new(),
+            next: HashMap::new(),
+            basis: AllocationBasis {
+                index_session: engine.session().sesno,
+                index_root: engine.index_root(),
+                open_fast_path: true,
+                counter: CounterUse::Unavailable,
+                bucket_error: None,
+                extents: BTreeMap::new(),
+            },
+        };
+        match engine.read_page(1).map_err(|e| e.to_string()).and_then(BucketTable::parse) {
+            Err(error) => allocator.basis.bucket_error = Some(error),
+            Ok(table) => {
+                allocator.basis.counter = CounterUse::NextAvailable;
+                for entry in table.entries {
+                    if allocator.floors.insert(entry.extent_word0, entry.next_word1).is_some() {
+                        allocator.basis.counter = CounterUse::Unavailable;
+                        allocator.basis.bucket_error = Some(format!("duplicate bucket extent {}", entry.extent_word0));
+                        allocator.floors.clear();
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(allocator)
     }
 
-    fn open_with_rules(engine: &mut ReadOnlyEngine, rules: &RuleSet) -> Result<Self, TransactionError> {
+    #[cfg(test)]
+    fn open_with_rules(engine: &mut ReadOnlyEngine, rules: &crate::core_rules::RuleSet) -> Result<Self, TransactionError> {
         let bucket = engine.read_page(1).map_err(|e| e.to_string()).and_then(BucketTable::parse);
         let mut allocator = Self::open_with_order(engine, rules.index_order().is_some())?;
         match bucket {
@@ -61,7 +87,7 @@ impl Allocator {
                 allocator.basis.bucket_error = Some(error);
             }
             Ok(table) => match rules.counter_semantics() {
-                Some(CounterSemantics::NextAvailable) => {
+                Some(crate::core_rules::CounterSemantics::NextAvailable) => {
                     allocator.basis.counter = CounterUse::NextAvailable;
                     for entry in table.entries {
                         if allocator.floors.insert(entry.extent_word0, entry.next_word1).is_some() {
@@ -75,12 +101,12 @@ impl Allocator {
                 None => allocator.basis.counter = CounterUse::Unconfirmed,
             },
         }
-        // Eager fallback rows were seeded before counters were interpreted.
         let eager: Vec<_> = allocator.basis.extents.iter().map(|(&word0, b)| (word0, b.index_max_word1)).collect();
         for (word0, max) in eager { allocator.seed(word0, max)?; }
         Ok(allocator)
     }
 
+    #[cfg(test)]
     fn open_with_order(engine: &mut ReadOnlyEngine, lazy: bool) -> Result<Self, TransactionError> {
         let mut allocator = Self {
             floors: BTreeMap::new(),
@@ -96,8 +122,7 @@ impl Allocator {
         };
         if !lazy {
             let mut max: BTreeMap<u32, u32> = BTreeMap::new();
-            // Preserve the eager fallback's record validation as well as numbers.
-            for element in engine.scan_elements(ScanTier::Header)? {
+            for element in engine.scan_elements(crate::engine::ScanTier::Header)? {
                 let r = element?.refno;
                 max.entry(r.word0).and_modify(|m| *m = (*m).max(r.word1)).or_insert(r.word1);
             }
@@ -142,7 +167,7 @@ mod tests {
 
     #[test]
     fn pending_rules_choose_only_the_confirmed_sources() {
-        use crate::core_rules::Slot;
+        use crate::core_rules::{RuleSet, Slot};
         let path = crate::sample_roots::ams000("ams8000_0001");
         if !path.exists() {
             eprintln!("skipped: fixture not installed: {}", path.display());

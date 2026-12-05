@@ -22,7 +22,7 @@
 
 use e3d_attlib::db1_hash;
 
-use super::rules::{double_precision, every_pose_from_the_element_up, ori_by_gtori1, soft_imap};
+use super::rules::{every_pose_from_the_element_up, ori_by_gtori1, soft_imap};
 use super::{SpatialState, UndecodableAttr, Walk, WorldAabb};
 use crate::core_rules::{candidate, Arithmetic, Compose, OriForm, RuleId, RuleSet, Slot};
 use crate::record::descriptor::DescriptorValue;
@@ -272,22 +272,19 @@ pub(crate) fn compose_world_frame(
                 let Some(rotation) = ori_by_gtori1(&ori) else {
                     return Ok(FrameOutcome::NeedsUnconfirmed(vec![RuleId::AabbOriForm]));
                 };
-                Some(rotation.map(|row| row.map(double_precision)))
+                Some(rotation)
             }
             None => None,
         };
         chain.push(Link {
             refno,
             noun,
-            pos_mm: pos_mm.map(|pos| pos.map(double_precision)),
+            pos_mm,
             rotation,
         });
     }
     Ok(match every_pose_from_the_element_up(&chain) {
-        Some(frame) => FrameOutcome::Frame(WorldFrame {
-            rotation: frame.rotation.map(|row| row.map(double_precision)),
-            origin_mm: frame.origin_mm.map(double_precision),
-        }),
+        Some(frame) => FrameOutcome::Frame(frame),
         None => FrameOutcome::NeedsUnconfirmed(vec![RuleId::AabbCompose]),
     })
 }

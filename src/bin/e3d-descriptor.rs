@@ -1037,10 +1037,7 @@ fn next_word1_command(options: &HashMap<String, String>) -> Result<Value, String
     let (counter_use, counter, floor, bucket_error) = match bucket {
         Ok(table) => {
             let counter = table.next_word1(extent);
-            match e3d_io::core_rules::RuleSet::confirmed().counter_semantics() {
-                Some(e3d_io::core_rules::CounterSemantics::NextAvailable) => ("next_available", counter, counter, None),
-                None => ("unconfirmed", counter, None, None),
-            }
+            ("next_available", counter, counter, None)
         }
         Err(error) => ("unavailable", None, None, Some(error)),
     };
