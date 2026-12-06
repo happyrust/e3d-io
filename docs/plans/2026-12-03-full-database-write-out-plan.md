@@ -291,11 +291,15 @@ A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transac
 | AF-7 | 修改既有载体 `EQUI.NUMB` 时 E3D 将自身 `CACHID` 加 1，而 `PURP` / `BUIL` 不动（仅 `NUMB` 的字典 `DCHC=4`，`PURP`/`BUIL` 为 `0`） | `D:\e3dio-af3\a4-live-red` `int-numb` on `24384/24776` | 已修（2026-12-06）：载体自身属性改动按字典 `DCHC`=4 触发（`NUMB`、`DESP`、`CREF` 实测触发，`NAME`、`DESC`、`PURP`、`BUIL` 为 0 实测不触发；`POS`/`ORI` 为 3，未触发是推断）；新场景 `attrs/int-numb-carrier` 真机 PASS；smoke + attrs 22/22 PASS |
 | AF-8 | `DELETE` 删除整棵子树，e3d-io 只删顶层元素 | `structure/delete-with-members` | 已修（2026-12-06）：`Transaction::delete` 删整棵子树（不进入 `GROU` 等引用型成员表）；真机 PASS（`docs/evidence/2026-12-06-a5-structure.md`） |
 | AF-9 | 载体被移动或重排时，E3D 给它自己的 `CACHID` 加 1 | `structure/move-primary`、`structure/reorder` | 已修（2026-12-06）：`cachid` 对移动或重排的载体自身加 1；真机 PASS |
-| AF-10 | WORL 下新建的元素，E3D 放进页 1 的第一个会增长的 extent，e3d-io 原来放在主 extent | `create/site` | 已修（2026-12-06）：`Transaction::allocate` 把主 extent 改成页 1 的第一个 extent；推翻 phase-3 Property 27 里"主 extent 插入不提高计数器"的说法（`docs/evidence/2026-12-06-a3-create.md`） |
+| AF-10 | WORL 下新建的元素，E3D 放进页 1 的第一个会增长的 extent，e3d-io 原来放在主 extent | `create/site` | 已修（2026-12-06）：`Transaction::allocate` 把主 extent 改成页 1 的第一个 extent；推翻 phase-3 Property 27 里"主 extent 插入不提高计数器"的说法（`docs/evidence/2026-12-06-a3-create.md`）。**已被 AF-61 取代（2026-12-07）**：E3D 不看属主的 extent，取号看会话领到的桶；`create/site` 的 24384 恰好是页 1 第一个空闲条目 |
 | AF-11 | 新建的 SCTN，E3D 写 `CACHID` 1，e3d-io 不写 | `create/sctn` | 已修（2026-12-06）：`cachid::BORN_RAISED`；新 EQUI、SUBE 不带（`docs/evidence/2026-12-06-a7-structure-create.md`） |
 | AF-12 | 移动或重排 STRU 时，E3D 给 STRU 自身和子树里每个载体（SCTN、PNOD）`CACHID` 加 1，子树载体的 `CLAIM` 不动 | `structure/move-stru`、`structure/reorder-stru` | 已修（2026-12-06）：`cachid::relocated_subtree_carriers` 与暂存的 `claim_kept`；真机 PASS |
 | AF-13 | 块跨页、续块只剩 1 个数据字时，E3D 补一个 0 字（块不短于 7 字），e3d-io 不补 | `structure/reorder-stru` | 已修（2026-12-06）：`BlockCursor::place_block`；Corpus 1 285 050 个尾块最短 7 字 |
 | AF-14 | 重排的成员不是载体时，E3D 给它所在的最近载体 `CACHID` 加 1（FTUB 之于 BRAN、BOX 之于 EQUI），e3d-io 原来不加 | `branch/mid-reorder`、`structure/reorder-box` | 已修（2026-12-06）：`cachid::carriers_to_raise` 对重排的非载体从属主起找最近载体（`docs/evidence/2026-12-06-a7-branch.md`） |
+| AF-60 | 页 1 没有可领的桶时，E3D 开新桶（桶号取页 0 字 12 `NXTBKT`，页 1 追加条目，`NXTBKT` 加一）；e3d-io 原来在空库上沿用主 extent | `tests/write_stage12_new_extent.rs`（离线，按真机 V1/V2 的号） | 已修（2026-12-07，B4）：`Allocator::session_bucket`、`bucket::raised_page1` 追加条目、提交时写 `NXTBKT`（`docs/evidence/2026-12-07-b3-new-extent.md`） |
+| AF-61 | E3D 取号看会话领到的桶（页 1 按页内顺序第一个未被占用的条目），不看属主的 extent；e3d-io 原来按属主 extent 取号 | `create/atta-under-bran-other-extent` | 已修（2026-12-07，B4）：Multiwrite 库的 `Transaction::allocate` 一律用会话桶；取代 AF-10 |
+| AF-62 | E3D 的 SAVEWORK 给 MNUM 写 `MAPEXS` / `MAPCSV` | B3 门禁、TASK-11 探针 | 豁免（`tools/e3d/parity_exempt.tsv`），不写 |
+| AF-63 | E3D 的退出会话建 / 改 `DBMETA` / `DBMDAT` | 同上 | 豁免：门禁只比 SAVEWORK 会话 |
 
 A5（`structure/`，8 个场景）真机 8/8 PASS：A7 补上无目录 SCTN、PNOD、SNOD 的包围盒后新增 `move-stru`、`reorder-stru`、`reorder-box`，修 AF-12、AF-13 后转绿。
 A7（`branch/`，6 个场景）真机 6/6 PASS：分支中间删、改 `POS`、重排、插入成员，成员在两根 BRAN 间移动，以及由 SSLC 原语组成的斜接 BEND（补上 `MBXCPR` 的 SSLC / NSSL）；修 AF-14。无 `GMRE` 的光滑 BEND 需要 `MBXGML`，e3d-io 尚未实现，按 D7 拒写，场景在 `tools/e3d/parity_cases_blocked/branch/gmre-less-bend/`（`docs/evidence/2026-12-06-a7-branch.md`）。

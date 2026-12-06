@@ -178,7 +178,13 @@ fn a_new_database_opens_with_its_two_sessions_and_takes_a_transaction() {
     drop(engine);
     let mut tx = Transaction::open(&path, &mut provider).unwrap();
     assert_eq!(tx.find_by_name("/B3-SITE").unwrap(), Some(site));
-    assert_eq!(site.word0, created.world.word0, "the SITE is numbered in the primary extent");
+    // AF-60: page 1 has no bucket to claim, so the session opens bucket 2
+    // (`NXTBKT`), extent `1 | 2 << 13`, as E3D 3.1 does on this database.
+    assert_eq!(site, RefNo::new(1 | (2 << 13), 1), "the SITE opens extent 2");
+    let bytes = std::fs::read(&path).unwrap();
+    let word = |page: usize, i: usize| u32::from_be_bytes(bytes[page * 2048 + i * 4..page * 2048 + i * 4 + 4].try_into().unwrap());
+    assert_eq!(word(0, 12), 3, "NXTBKT: bucket 2 is taken");
+    assert_eq!((0..6).map(|i| word(1, i)).collect::<Vec<_>>(), [1, 0xFFFF_FFFF, 5, 1 | (2 << 13), 2, 0]);
 }
 
 #[test]

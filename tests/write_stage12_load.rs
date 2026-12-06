@@ -411,6 +411,26 @@ fn a_real_database_dumps_loads_and_dumps_the_same_stream() {
     assert!(loaded.status.success(), "{}", String::from_utf8_lossy(&loaded.stderr));
     eprintln!("{}", String::from_utf8_lossy(&loaded.stdout).trim());
 
+    // Every extent the given refnos fill has its page-1 entry past its highest
+    // word1, and NXTBKT is past every bucket in use: E3D's next session
+    // claims a listed bucket instead of opening one over these elements (AF-60).
+    let bytes = std::fs::read(&copy).unwrap();
+    let page1 = e3d_io::meta::bucket::BucketTable::parse(&bytes[2048..4096]).unwrap();
+    let primary = ReadOnlyEngine::open(&copy).unwrap().descriptor().primary_extent_ref;
+    let mut maxima: BTreeMap<u32, u32> = BTreeMap::new();
+    for (r, _, _) in ReadOnlyEngine::open(&copy).unwrap().indexed_refnos().unwrap() {
+        if r.word0 != primary {
+            let max = maxima.entry(r.word0).or_default();
+            *max = (*max).max(r.word1);
+        }
+    }
+    assert!(!maxima.is_empty());
+    for (word0, max) in &maxima {
+        let counter = page1.next_word1(*word0).unwrap_or_else(|| panic!("extent {word0} has no page-1 entry"));
+        assert!(counter > *max, "extent {word0}: counter {counter} is not past {max}");
+    }
+    let nxtbkt = u32::from_be_bytes(bytes[48..52].try_into().unwrap());
+    assert!(maxima.keys().all(|w| (w >> 13) & 0x1FFF < nxtbkt), "NXTBKT {nxtbkt} is past every bucket in use");
     let second = dir.path().join("again.jsonl");
     let again = Command::new(DESCRIPTOR_EXE).args(["dump", "--db"]).arg(&copy).arg("--out").arg(&second).output().unwrap();
     assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));

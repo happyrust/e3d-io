@@ -13,9 +13,8 @@
 //! a session later, S3 are `24382/1` to `/4`; on `ams8000_0001` an ATTA under
 //! BRAN `32576/2` is `24384/26731`.
 //!
-//! These tests state that rule and fail on e3d-io as it stands (it keeps an
-//! empty page 1's database in the primary extent and follows the owner's
-//! extent otherwise); they are ignored until the allocator follows it.
+//! `Allocator::session_bucket` follows that rule; these tests hold it to the
+//! numbers E3D gave.
 
 mod common;
 
@@ -60,7 +59,6 @@ fn commit(tx: Transaction<'_>, comment: &str) {
 /// AF-60: an empty page 1 gets a new bucket, extent 2, at the first insert;
 /// the next session claims that bucket again rather than opening extent 3.
 #[test]
-#[ignore = "AF-60: Transaction keeps an empty page 1's database in the primary extent (B4)"]
 fn the_first_insert_in_an_empty_database_opens_extent_2() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ams1112_0001");
@@ -101,7 +99,6 @@ fn the_first_insert_in_an_empty_database_opens_extent_2() {
 
 /// AF-61: the session's bucket, not the owner's extent, numbers the element.
 #[test]
-#[ignore = "AF-61: Transaction numbers a new element in its owner's extent (B4)"]
 fn an_element_under_an_owner_in_extent_3_is_numbered_in_the_claimed_bucket() {
     if common::missing(&[AMS8000]) {
         return;

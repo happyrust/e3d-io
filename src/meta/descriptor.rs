@@ -17,6 +17,9 @@ pub(crate) mod at {
     pub const LATEST_SES_PGNO: usize = 0x28;
     pub const EXT_NO: usize = 0x2C;
     pub const FIRST_SES_PGNO: usize = 0x30;
+    /// The same word under `core.dll`'s name: `NXTBKT`, the next bucket number
+    /// `2GNE` gives a new extent (`docs/evidence/2026-12-07-b3-new-extent.md`).
+    pub const NXTBKT: usize = FIRST_SES_PGNO;
     pub const PAGE_SIZE_WORDS: usize = 0x34;
     pub const PRIMARY_EXTENT_REF: usize = 0x38;
     pub const CREATION_INFO_WORDS: usize = 0x40;

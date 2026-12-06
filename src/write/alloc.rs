@@ -47,14 +47,50 @@ pub(crate) struct Allocator {
     /// minted.
     reserved: HashSet<RefNo>,
     pub(crate) basis: AllocationBasis,
+    buckets: Buckets,
 }
+
+/// What `2GNE` (`0x5AF7480`) looks at to give a session its bucket (AF-60,
+/// AF-61, `docs/evidence/2026-12-07-b3-new-extent.md`): page 1's entries in
+/// page order with their claim words, and page 0's `NXTBKT` (word 12),
+/// `OWNEXT` (word 6) and DBNO.
+#[derive(Default)]
+struct Buckets {
+    /// `(extent word0, claim word)` in page order; `None` when page 1 does not
+    /// read as a bucket table.
+    entries: Option<Vec<(u32, u32)>>,
+    /// Page 1 word 2, `2 + 3n`.
+    table_end_word: u32,
+    page_words: u32,
+    nxtbkt: u32,
+    ownext: u32,
+    dbno: u32,
+    /// The session's bucket, chosen at its first allocation.
+    session: Option<u32>,
+}
+
+/// `OWNEXT` of a master file: no owning extract.
+const NO_OWNING_EXTRACT: u32 = u32::MAX;
+/// The largest bucket number an extent word holds.
+const MAX_BUCKET: u32 = 0x1FFF;
 
 impl Allocator {
     pub(crate) fn open(engine: &mut ReadOnlyEngine) -> Result<Self, TransactionError> {
+        let descriptor = engine.descriptor();
+        let carried = descriptor.unparsed.bytes();
+        let ownext = carried.get(24..28).map_or(NO_OWNING_EXTRACT, |w| u32::from_be_bytes(w.try_into().unwrap()));
+        let mut buckets = Buckets {
+            page_words: descriptor.page_size_words,
+            nxtbkt: descriptor.session_page_no,
+            ownext,
+            dbno: descriptor.db_mark,
+            ..Buckets::default()
+        };
         let mut allocator = Self {
             floors: BTreeMap::new(),
             next: HashMap::new(),
             reserved: HashSet::new(),
+            buckets: Buckets::default(),
             basis: AllocationBasis {
                 index_session: engine.session().sesno,
                 index_root: engine.index_root(),
@@ -68,17 +104,54 @@ impl Allocator {
             Err(error) => allocator.basis.bucket_error = Some(error),
             Ok(table) => {
                 allocator.basis.counter = CounterUse::NextAvailable;
+                buckets.table_end_word = (2 + 3 * table.entries.len()) as u32;
+                buckets.entries = Some(table.entries.iter().map(|e| (e.extent_word0, e.extra)).collect());
                 for entry in table.entries {
                     if allocator.floors.insert(entry.extent_word0, entry.next_word1).is_some() {
                         allocator.basis.counter = CounterUse::Unavailable;
                         allocator.basis.bucket_error = Some(format!("duplicate bucket extent {}", entry.extent_word0));
                         allocator.floors.clear();
+                        buckets.entries = None;
                         break;
                     }
                 }
             }
         }
+        allocator.buckets = buckets;
         Ok(allocator)
+    }
+
+    /// The extent word0 this session numbers new elements in, as `2GNE` picks
+    /// it at the session's first NEW: the first page-1 entry in page order no
+    /// one claims (third word 0), else a new bucket numbered `NXTBKT`. `None`
+    /// when page 1 does not read as a bucket table, which leaves the caller to
+    /// its own choice. A new bucket is refused where E3D refuses one: an
+    /// extract (`OWNEXT` set, 601), no bucket number left (504), no room on
+    /// page 1 (514).
+    pub(crate) fn session_bucket(&mut self) -> Result<Option<u32>, TransactionError> {
+        let b = &mut self.buckets;
+        if let Some(word0) = b.session {
+            return Ok(Some(word0));
+        }
+        let Some(entries) = &b.entries else { return Ok(None) };
+        if let Some(&(word0, _)) = entries.iter().find(|(_, claim)| *claim == 0) {
+            b.session = Some(word0);
+            return Ok(Some(word0));
+        }
+        let refuse = |detail: String| TransactionError::NoBucket { detail };
+        if b.ownext != NO_OWNING_EXTRACT {
+            return Err(refuse(format!("the database is an extract (OWNEXT {}), whose buckets its master gives", b.ownext as i32)));
+        }
+        if b.nxtbkt == 0 || b.nxtbkt > MAX_BUCKET {
+            return Err(refuse(format!("NXTBKT {} is past the last bucket number {MAX_BUCKET}", b.nxtbkt)));
+        }
+        if b.table_end_word + 3 > b.page_words.saturating_sub(1) {
+            return Err(refuse(format!("page 1 holds no more bucket entries ({} words used)", b.table_end_word)));
+        }
+        let word0 = (b.dbno & 0x1FFF) | ((b.nxtbkt | (b.dbno & 0x3E000)) << 13);
+        // The entry and NXTBKT follow at the commit (`bucket::new_buckets`).
+        b.session = Some(word0);
+        Ok(Some(word0))
     }
 
     #[cfg(test)]
@@ -116,6 +189,7 @@ impl Allocator {
             floors: BTreeMap::new(),
             next: HashMap::new(),
             reserved: HashSet::new(),
+            buckets: Buckets::default(),
             basis: AllocationBasis {
                 index_session: engine.session().sesno,
                 index_root: engine.index_root(),

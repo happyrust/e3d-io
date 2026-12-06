@@ -144,6 +144,10 @@ pub enum TransactionError {
     /// A given refno whose extent belongs to another database.
     #[error("{refno} belongs to database {dbno}, not to this one ({this})")]
     ForeignRefno { refno: RefNo, dbno: u32, this: u32 },
+    /// Page 1 has no bucket to claim and a new one cannot be opened (E3D's
+    /// 504, 514, 601).
+    #[error("no bucket to number new elements in: {detail}")]
+    NoBucket { detail: String },
     #[error("{owner} is a reference-list noun: it has no children to move under it (use add_reference_member)")]
     OwnerIsReferenceList { owner: RefNo },
     #[error("{owner} is not a reference-list noun: its members are its children (use move_to)")]
@@ -283,6 +287,9 @@ pub struct Transaction<'a> {
     reordered: Vec<RefNo>,
     /// Per-extent (`word0`) next `word1` to hand out; seeded from the base.
     allocator: super::alloc::Allocator,
+    /// Page 0's `ACCMOD` is 1 (`ACCESS Multiwrite`): new elements are numbered
+    /// in the session's bucket.
+    multiwrite: bool,
     /// E3D's dictionary limits, applied by [`Transaction::set`] when given.
     dictionary: Option<&'a Dictionary>,
     /// The session the batch is relative to: the one `engine` reads.
@@ -307,6 +314,8 @@ struct PreparedBatch<'a> {
     base_engine: ReadOnlyEngine,
     dictionary: Option<&'a Dictionary>,
     reordered: Vec<RefNo>,
+    /// Page 0's `ACCMOD` is 1: new extents get their page-1 entries (AF-60).
+    multiwrite: bool,
 }
 
 impl<'a> Transaction<'a> {
@@ -337,6 +346,7 @@ impl<'a> Transaction<'a> {
         let base_sesno = engine.session().sesno;
         let text_format = engine.text_format();
         let allocator = super::alloc::Allocator::open(&mut engine)?;
+        let multiwrite = engine.descriptor().unparsed.bytes().get(16..20) == Some(&1u32.to_be_bytes()[..]);
         Ok(Self {
             path,
             engine,
@@ -348,6 +358,7 @@ impl<'a> Transaction<'a> {
             member_ops: Vec::new(),
             reordered: Vec::new(),
             allocator,
+            multiwrite,
             dictionary: None,
             base_sesno,
             on_clash: OnClash::Refuse,
@@ -826,9 +837,17 @@ impl<'a> Transaction<'a> {
     /// A fresh `word1` in `word0`'s extent, past every one seen at open and
     /// every one handed out since.
     fn allocate(&mut self, word0: u32) -> Result<RefNo, TransactionError> {
-        // The primary extent holds only the bootstrap WORLD and MNUM and never
-        // grows; E3D puts an element made under the WORLD in a growing extent
-        // (parity case create/site: 24384, the first in page 1's table).
+        // A Multiwrite database numbers a new element in the bucket the
+        // session claims at its first NEW, whatever extent the owner is in
+        // (AF-60, AF-61, `docs/evidence/2026-12-07-b3-new-extent.md`).
+        if self.multiwrite {
+            if let Some(bucket) = self.allocator.session_bucket()? {
+                return self.allocator.allocate(&mut self.engine, bucket);
+            }
+        }
+        // Not Multiwrite, or no bucket table to read: the owner's extent, and
+        // for the primary extent the first growing one (AF-10's reading, kept
+        // where the bucket rule is not measured).
         let word0 = if word0 == self.engine.descriptor().primary_extent_ref {
             self.allocator.first_growing_extent().unwrap_or(word0)
         } else {
@@ -1391,6 +1410,7 @@ impl<'a> Transaction<'a> {
             catalogue,
             dictionary,
             reordered,
+            multiwrite,
             ..
         } = self;
         let elements = order
@@ -1414,6 +1434,7 @@ impl<'a> Transaction<'a> {
             base_engine: engine,
             dictionary,
             reordered,
+            multiwrite,
         })
     }
 
@@ -1492,9 +1513,26 @@ impl<'a> Transaction<'a> {
             None => &mut prepared.base_engine,
         };
         Self::raise_cachid(pinned_engine, &mut rebased, &raised)?;
-        let page1 = match page1 {
-            Some(page) => super::bucket::raised_page1(pinned_engine, &page, &inserted)?,
-            None => None,
+        // A bucket the session opened, and the extents of given refnos page 1
+        // does not list, get their entries; NXTBKT moves past the highest
+        // (AF-60, docs/evidence/2026-12-07-b3-new-extent.md).
+        let (page1, next_bucket) = match page1 {
+            Some(page) => {
+                let descriptor = pinned_engine.descriptor().clone();
+                let added = if prepared.multiwrite {
+                    super::bucket::new_buckets(&page, descriptor.primary_extent_ref, &inserted).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let next_bucket = added
+                    .iter()
+                    .map(|&w| super::bucket::bucket_number(w) + 1)
+                    .max()
+                    .map(|next| next.max(descriptor.session_page_no))
+                    .filter(|&next| next != descriptor.session_page_no);
+                (super::bucket::raised_page1(pinned_engine, &page, &inserted, &added)?, next_bucket)
+            }
+            None => (None, None),
         };
         let spatial_stage = super::spamap::SpatialStage {
             policy: prepared.spatial_policy,
@@ -1519,6 +1557,7 @@ impl<'a> Transaction<'a> {
             file,
             expected: Some(pinned.page.page),
             page1,
+            next_bucket,
             claim_kept: &claim_kept,
         })?)
     }

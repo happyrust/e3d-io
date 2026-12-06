@@ -1,6 +1,7 @@
 //! New elements as E3D 3.1 numbers them (parity cases
-//! `tools/e3d/parity_cases/create`): one made under the WORLD goes into a
-//! growing extent, never the primary one that holds only WORLD and MNUM.
+//! `tools/e3d/parity_cases/create`): one made under the WORLD goes into the
+//! session's bucket, page 1's first unclaimed entry (AF-61; it replaces AF-10's
+//! "first growing extent"), never the primary one that holds only WORLD and MNUM.
 
 mod common;
 

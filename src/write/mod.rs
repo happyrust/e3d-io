@@ -1016,6 +1016,7 @@ pub(crate) fn stage_session_with_base(
         file,
         expected: None,
         page1: None,
+        next_bucket: None,
         claim_kept: &[],
     })
 }
@@ -1032,6 +1033,9 @@ pub(crate) struct StageContext<'a> {
     pub file: PageFile,
     pub expected: Option<u32>,
     pub page1: Option<Vec<u8>>,
+    /// Page 0's `NXTBKT` (word 12) once the session commits, when it opened a
+    /// bucket (AF-60); `None` leaves the word as it is.
+    pub next_bucket: Option<u32>,
     /// Elements rewritten only to raise their `CACHID` under a relocated
     /// ancestor (AF-12): E3D 3.1 keeps their claim session.
     pub claim_kept: &'a [RefNo],
@@ -1088,6 +1092,7 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
         mut file,
         expected,
         page1,
+        next_bucket,
         claim_kept,
     } = ctx;
     let path = file.path().to_path_buf();
@@ -1362,6 +1367,11 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
     // left alone — it is the expunge counter, not a per-commit one.
     pages::put_be_word(&mut page0, page0::CLCCNT, element_ops);
     pages::put_be_word(&mut page0, page0::HCCNT, 0);
+    // A bucket opened this session takes its number: `2GNE` raises NXTBKT
+    // and writes page 0 with it, and nothing else on the page (AF-60).
+    if let Some(next_bucket) = next_bucket {
+        pages::put_be_word(&mut page0, page0::NXTBKT, next_bucket);
+    }
 
     let mut appended_pages: Vec<u32> = appended.iter().map(|(page_no, _)| *page_no).collect();
     appended_pages.sort_unstable();
