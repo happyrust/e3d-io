@@ -1,0 +1,17 @@
+{
+  "comment": "AF-66 (TASK-12, docs/evidence/2026-12-07-b4-af66-claim.md): which owner's CLAIM session E3D 3.1 bumps when the owner sits outside the extent of the session's bucket. Each scenario runs on its own fresh copy of the frozen ams8000_0001, whose session bucket is page 1's first entry 24384. o-*: BRAN 32576/2 (/CODEX_DB8000_BR_COPY, extent 32576, CLAIM [0,242]) with FTUB 32576/3 and BEND 32576/4 among its members; s-*: BRAN 24384/2517 (/LV-CO-1RX-3070A, extent 24384) with FTUB 24384/2518 and BEND 24384/2519.",
+  "scenarios": [
+    {"name": "o1-atta", "why": "one ATTA under the BRAN outside the bucket's extent", "body": ["=32576/2", "NEW ATTA"]},
+    {"name": "o2-two-atta", "why": "two ATTAs under the BRAN outside the bucket's extent", "body": ["=32576/2", "NEW ATTA", "=32576/2", "NEW ATTA"]},
+    {"name": "o3-delete-bend", "why": "a member of the BRAN outside the bucket's extent is deleted", "body": ["=32576/4", "DELETE BEND"]},
+    {"name": "o4-bend-angl", "why": "an attribute of a non-primary member outside the bucket's extent changes", "body": ["=32576/4", "ANGL 45"]},
+    {"name": "o5-bran-desc", "why": "the BRAN outside the bucket's extent changes its own attribute", "body": ["=32576/2", "DESC 'AF66 o5'"]},
+    {"name": "o6-ftub", "why": "a non-primary FTUB under the BRAN outside the bucket's extent", "body": ["=32576/2", "NEW FTUB"]},
+    {"name": "s1-atta", "why": "one ATTA under a BRAN in the bucket's extent", "body": ["=24384/2517", "NEW ATTA"]},
+    {"name": "s2-two-atta", "why": "two ATTAs under a BRAN in the bucket's extent", "body": ["=24384/2517", "NEW ATTA", "=24384/2517", "NEW ATTA"]},
+    {"name": "s3-delete-bend", "why": "a member of a BRAN in the bucket's extent is deleted", "body": ["=24384/2519", "DELETE BEND"]},
+    {"name": "s4-bend-angl", "why": "an attribute of a non-primary member in the bucket's extent changes", "body": ["=24384/2519", "ANGL 45"]},
+    {"name": "s5-bran-desc", "why": "a BRAN in the bucket's extent changes its own attribute", "body": ["=24384/2517", "DESC 'AF66 s5'"]},
+    {"name": "s6-ftub", "why": "a non-primary FTUB under a BRAN in the bucket's extent", "body": ["=24384/2517", "NEW FTUB"]}
+  ]
+}
