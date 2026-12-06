@@ -1,0 +1,247 @@
+{
+  "schema": "e3dio-parity-matrix/v1",
+  "mode": "live",
+  "cases_dir": "D:/work/plant-code/old/vendor/e3d-io-int/tools/e3d/parity_cases/text/format0",
+  "source": "D:\\work\\plant-code\\e3d-io-samples\\TEST\\TES000\\TES023",
+  "source_sha256_before": "CDB87F444680019E4054BC03A0AB514D5BCDA2805B719EB42D00A98B51CE3D6B",
+  "source_sha256_after": "CDB87F444680019E4054BC03A0AB514D5BCDA2805B719EB42D00A98B51CE3D6B",
+  "finished_at": "2026-12-06T21:47:43.8946265+08:00",
+  "cases": [
+    {
+      "case": "desc-120-cjk",
+      "result": "PASS",
+      "seconds": 3.7,
+      "e3d_session": 110,
+      "e3dio_session": 110,
+      "e3d_shutdown": {
+        "exit_session": null,
+        "exit_runum": null,
+        "writes_exit_session": false,
+        "forced": false,
+        "tail_markers": null,
+        "launcher_exit": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 9,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\text-format0\\desc-120-cjk\\diff.json",
+      "error": null
+    },
+    {
+      "case": "desc-cjk",
+      "result": "PASS",
+      "seconds": 3.7,
+      "e3d_session": 110,
+      "e3dio_session": 110,
+      "e3d_shutdown": {
+        "exit_session": null,
+        "exit_runum": null,
+        "writes_exit_session": false,
+        "forced": false,
+        "tail_markers": null,
+        "launcher_exit": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 9,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\text-format0\\desc-cjk\\diff.json",
+      "error": null
+    },
+    {
+      "case": "desc-unmappable",
+      "result": "REFUSED",
+      "seconds": 3.0,
+      "e3d_session": null,
+      "e3dio_session": null,
+      "e3d_shutdown": {
+        "exit_session": null,
+        "exit_runum": null,
+        "writes_exit_session": false,
+        "forced": false,
+        "tail_markers": null,
+        "launcher_exit": 0,
+        "problem": null
+      },
+      "scopes": null,
+      "unexempted": [],
+      "classified": [],
+      "refused": {
+        "e3d": "PARITY-MATRIX-ERROR line 3 (2,89) Cannot set DESC for element ZONE /10HDE: The string given contains characters which  are not valid in a legacy Chinese database. Check project settings, and consider reconfiguring to a Unicode database",
+        "e3dio": "e3d-write apply ops.json --dry-run failed (1):\r\ne3d-write apply: 1 instruction(s) from D:\\e3dio-int\\text-format0\\desc-unmappable\\ops.json onto D:\\e3dio-int\\text-format0\\desc-unmappable\\e3dio_db\r\n  base session     : 109\r\n  dictionary       : 4271 attributes from D:\\work\\plant-code\\old\\vendor\\e3d-io-int/schema/e3d31\\catalog\\noun_attr_fields.json\r\n  report           : D:\\e3dio-int\\text-format0\\desc-unmappable\\dry-run.report.json\r\ne3d-write: op #0 (set 17419/107 DESC): DESC = \"a–b\": attribute 0x93940: '–' (U+2013) in \"a–b\" has no escaped form in the project code page (core.dll refuses it as error 638)"
+      },
+      "diff": null,
+      "error": null
+    },
+    {
+      "case": "name-cjk",
+      "result": "PASS",
+      "seconds": 4.0,
+      "e3d_session": 110,
+      "e3dio_session": 110,
+      "e3d_shutdown": {
+        "exit_session": null,
+        "exit_runum": null,
+        "writes_exit_session": false,
+        "forced": false,
+        "tail_markers": null,
+        "launcher_exit": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 10,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX",
+        "table_root_page: session word 201 roots NAME"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\text-format0\\name-cjk\\diff.json",
+      "error": null
+    },
+    {
+      "case": "new-equi-cjk",
+      "result": "PASS",
+      "seconds": 3.6,
+      "e3d_session": 110,
+      "e3dio_session": 110,
+      "e3d_shutdown": {
+        "exit_session": null,
+        "exit_runum": null,
+        "writes_exit_session": false,
+        "forced": false,
+        "tail_markers": null,
+        "launcher_exit": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 8,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 1,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\text-format0\\new-equi-cjk\\diff.json",
+      "error": null
+    }
+  ]
+}
