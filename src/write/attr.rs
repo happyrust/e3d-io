@@ -54,6 +54,7 @@ use crate::record::text::{self, TextEncodeError, TextFormat};
 use crate::refno::RefNo;
 
 use super::record::{RecordDraft, RecordEncodeError};
+use super::reverse::REFERENCE_ARRAY_STORAGE_TYPE;
 
 /// The word written where an implicit value is unset. `core.dll` treats both
 /// [`crate::record::descriptor::UNSET_SENTINELS`] alike on read;
@@ -259,6 +260,16 @@ pub fn set_attribute(
             if (attr.compact.flags & 2) == 0 && is_explicit_zero(attr, value) {
                 draft.remove_explicit(hash);
             } else {
+                let mut data = data;
+                // E3D 3.1 stores an explicit type-17 array at the descriptor's
+                // full width, its unused pairs zero (`MDSYSF` 21 words for 1 or
+                // 2 entries, parity cases `references/ref17-*`).
+                if attr.storage_type_code == REFERENCE_ARRAY_STORAGE_TYPE {
+                    let width = attr.wide.storage_words as usize;
+                    if data.len() < width {
+                        data.resize(width, 0);
+                    }
+                }
                 draft.set_explicit_words_checked(hash, type_code, data)?;
             }
         }
@@ -707,10 +718,11 @@ mod tests {
         set(&mut draft, "SPRE", DescriptorValue::RefNo(target)).unwrap();
         assert_eq!(draft.explicit_words(db1_hash("SPRE")), Some((16 << 10, vec![13_244, 108_564])));
         set(&mut draft, "HCREF", DescriptorValue::RefNoArray(vec![target, RefNo::new(9, 9)])).unwrap();
-        assert_eq!(
-            draft.explicit_words(db1_hash("HCREF")),
-            Some((17 << 10, vec![2, 13_244, 108_564, 9, 9]))
-        );
+        let (type_code, words) = draft.explicit_words(db1_hash("HCREF")).expect("HCREF");
+        assert_eq!(type_code, 17 << 10);
+        assert_eq!(words.len(), 201, "a type-17 field is stored at the descriptor's full width");
+        assert_eq!(words[..5], [2, 13_244, 108_564, 9, 9]);
+        assert!(words[5..].iter().all(|word| *word == 0), "the unused pairs are zero");
         set(&mut draft, "TYPEX", DescriptorValue::RawWords(vec![1, NOUN])).unwrap();
         assert_eq!(
             draft.explicit_words(db1_hash("TYPEX")),
