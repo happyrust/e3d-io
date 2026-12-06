@@ -1,0 +1,81 @@
+-- B1 create probe, run A (tools/e3d/create_probe.ps1): four databases in one AVEVA
+-- Administration session on a project copy, each added to a fresh MDB.
+--   V1 DESI  B1PROBE/DESIA  DBNO 6901  ACCESS Multiwrite CLAIM IMPLICIT
+--   V2 DESI  B1PROBE/DESIB  DBNO 6902  same as V1 but the DBNO (and the name)
+--   V3 CATA  B1PROBE/CATAA  DBNO 6903  same as V1 but the type
+--   V4 DESI  B1PROBE/DESIC  DBNO 6904  ACCESS Update, no CLAIM: the access mode
+-- Every command logs its own error, so one refusal does not hide the others.
+ALPHA LOG "{{LOG}}" OVER
+$P B1-ALIVE run-a
+CREATE TEAM B1PROBE
+handle any
+  $P B1-INFO team $!!error.text
+endhandle
+CREATE DB B1PROBE/DESIA DESI ACCESS Multiwrite CLAIM IMPLICIT DBNO 6901
+handle any
+  $P B1-ERROR create DESIA $!!error.text
+elsehandle none
+  $P B1-CREATED DESIA 6901
+endhandle
+CREATE DB B1PROBE/DESIB DESI ACCESS Multiwrite CLAIM IMPLICIT DBNO 6902
+handle any
+  $P B1-ERROR create DESIB $!!error.text
+elsehandle none
+  $P B1-CREATED DESIB 6902
+endhandle
+CREATE DB B1PROBE/CATAA CATA ACCESS Multiwrite CLAIM IMPLICIT DBNO 6903
+handle any
+  $P B1-ERROR create CATAA $!!error.text
+elsehandle none
+  $P B1-CREATED CATAA 6903
+endhandle
+CREATE DB B1PROBE/DESIC DESI ACCESS Update DBNO 6904
+handle any
+  $P B1-ERROR create DESIC $!!error.text
+elsehandle none
+  $P B1-CREATED DESIC 6904
+endhandle
+CREATE MDB /B1PROBE DESCRIPTION |e3d-io B1 create probe|
+handle any
+  $P B1-ERROR create MDB $!!error.text
+endhandle
+SET MDB /B1PROBE
+handle any
+  $P B1-ERROR set MDB $!!error.text
+endhandle
+ADD B1PROBE/DESIA
+handle any
+  $P B1-ERROR add DESIA $!!error.text
+endhandle
+ADD B1PROBE/DESIB
+handle any
+  $P B1-ERROR add DESIB $!!error.text
+endhandle
+ADD B1PROBE/CATAA
+handle any
+  $P B1-ERROR add CATAA $!!error.text
+endhandle
+ADD B1PROBE/DESIC
+handle any
+  $P B1-ERROR add DESIC $!!error.text
+endhandle
+-- ADD only puts a database on the MDB's deferred list; Design's /B1PROBE sees it
+-- once CURRENT has made it current (gen-model, 2026-12-04).
+CURRENT B1PROBE/DESIA 1
+handle any
+  $P B1-ERROR current DESIA $!!error.text
+endhandle
+CURRENT B1PROBE/DESIB 2
+handle any
+  $P B1-ERROR current DESIB $!!error.text
+endhandle
+CURRENT B1PROBE/CATAA 3
+handle any
+  $P B1-ERROR current CATAA $!!error.text
+endhandle
+CURRENT B1PROBE/DESIC 4
+handle any
+  $P B1-ERROR current DESIC $!!error.text
+endhandle
+$P B1-DONE run-a
+ALPHA LOG END
