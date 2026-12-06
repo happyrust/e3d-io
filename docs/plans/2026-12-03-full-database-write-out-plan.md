@@ -234,14 +234,15 @@ A1 的结果（2026-12-03，分支 `wp/a1-content-diff`，等用户评审）：
 
 ### AM 写侧实现状态矩阵
 
-- [ ] 依赖：A2。
-- [ ] 文件：`docs/write-status-matrix.md`（新）、`tools/mission/status-matrix.ps1`（新）、`README.md`。
-- [ ] 改动：一张表。行是操作、存储类型 1 至 23、派生表、文件布局、建库。列是读、写、E3D 读回、E3D 对拍、证据。格子只有五种值：支持、有差异、拒写、不写、无样本。「E3D 对拍」一列由 `parity_matrix.ps1` 的 `results.json` 生成。
-- [ ] 看到的结果：`README.md` 的 Not yet 与 Not written 两段改为指向这张表。「完整」变成可以数的格子。
-- [ ] unit：`status-matrix.ps1` 校验每个格子引用的测试名、场景目录与文档路径都存在，退出码 0。
-- [ ] live：n/a，文档。它引用的 live 结果来自各场景族。
-- [ ] perf：n/a。
+- [x] 依赖：A2。
+- [x] 文件：`docs/write-status-matrix.md`（新）、`tools/mission/status-matrix.ps1`（新）、`README.md`。
+- [x] 改动：一张表。行是操作、存储类型 1 至 23、派生表、文件布局、建库。列是读、写、E3D 读回、E3D 对拍、证据。格子只有五种值：支持、有差异、拒写、不写、无样本。「E3D 对拍」一列由 `parity_matrix.ps1` 的 `results.json` 生成。
+- [x] 看到的结果：`README.md` 的 Not yet 与 Not written 两段改为指向这张表。「完整」变成可以数的格子。
+- [x] unit：`status-matrix.ps1` 校验每个格子引用的测试名、场景目录与文档路径都存在，退出码 0。
+- [x] live：n/a，文档。它引用的 live 结果来自各场景族。
+- [x] perf：n/a。
 
+AM（2026-12-06，`wp/stage-a-integration`）：68 行。「写」一列 支持 48、有差异 1（`reverse::set_reference_array` 的紧凑形式）、拒写 8、不写 8、无样本 3；「E3D 对拍」一列 支持 42、拒写 8、不写 8、无样本 10，来自阶段 A 集成运行（五个分支合在一起，八族 91 个场景真机 PASS 88、REFUSED 3，没有差异，AF-50 到 AF-59 未用；`docs/evidence/2026-12-06-stage-a-integration.md`）。`status-matrix.ps1` 还要求 `parity_cases/` 下每个场景都有结果、都被某一行引用；植入一个不存在的测试名、文档路径或第六种格值，各报一条、退出码 1。
 ### A3 至 A8 场景族
 
 六个 PR 形状相同，各加一个目录的场景。每个场景是一个操作，只改一件事。
