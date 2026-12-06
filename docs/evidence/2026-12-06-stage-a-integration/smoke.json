@@ -5,12 +5,12 @@
   "source": "D:\\work\\plant-code\\e3d-io-samples\\AvevaMarineSample\\ams000\\ams8000_0001",
   "source_sha256_before": "B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56",
   "source_sha256_after": "B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56",
-  "finished_at": "2026-12-06T21:32:29.8053715+08:00",
+  "finished_at": "2026-12-06T23:02:56.7783666+08:00",
   "cases": [
     {
       "case": "delete-leaf",
       "result": "PASS",
-      "seconds": 12.2,
+      "seconds": 11.5,
       "e3d_session": 1215,
       "e3dio_session": 1215,
       "e3d_shutdown": {
@@ -62,7 +62,7 @@
     {
       "case": "desc",
       "result": "PASS",
-      "seconds": 12.1,
+      "seconds": 10.3,
       "e3d_session": 1215,
       "e3dio_session": 1215,
       "e3d_shutdown": {
@@ -113,7 +113,7 @@
     {
       "case": "new-box",
       "result": "PASS",
-      "seconds": 10.9,
+      "seconds": 10.3,
       "e3d_session": 1215,
       "e3dio_session": 1215,
       "e3d_shutdown": {
@@ -165,7 +165,7 @@
     {
       "case": "new-equi",
       "result": "PASS",
-      "seconds": 10.6,
+      "seconds": 10.8,
       "e3d_session": 1215,
       "e3dio_session": 1215,
       "e3d_shutdown": {
@@ -214,7 +214,7 @@
     {
       "case": "rename",
       "result": "PASS",
-      "seconds": 10.7,
+      "seconds": 12.3,
       "e3d_session": 1215,
       "e3dio_session": 1215,
       "e3d_shutdown": {

@@ -5,12 +5,12 @@
   "source": "D:\\work\\plant-code\\e3d-io-samples\\AvevaMarineSample\\ams000\\ams8000_0001",
   "source_sha256_before": "B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56",
   "source_sha256_after": "B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56",
-  "finished_at": "2026-12-06T21:45:59.6935088+08:00",
+  "finished_at": "2026-12-06T23:01:56.9334300+08:00",
   "cases": [
     {
       "case": "gpitem-gpref",
       "result": "PASS",
-      "seconds": 12.3,
+      "seconds": 14.1,
       "e3d_session": 1216,
       "e3dio_session": 1216,
       "e3d_shutdown": {
@@ -62,7 +62,7 @@
     {
       "case": "gpitem-sitem",
       "result": "PASS",
-      "seconds": 9.8,
+      "seconds": 11.4,
       "e3d_session": 1216,
       "e3dio_session": 1216,
       "e3d_shutdown": {
@@ -114,7 +114,7 @@
     {
       "case": "gpref-change",
       "result": "PASS",
-      "seconds": 9.9,
+      "seconds": 11.2,
       "e3d_session": 1216,
       "e3dio_session": 1216,
       "e3d_shutdown": {
@@ -166,7 +166,7 @@
     {
       "case": "gpref-delete-target",
       "result": "PASS",
-      "seconds": 10.3,
+      "seconds": 12.1,
       "e3d_session": 1216,
       "e3dio_session": 1216,
       "e3d_shutdown": {
@@ -219,7 +219,7 @@
     {
       "case": "gprfty-clear",
       "result": "PASS",
-      "seconds": 10.3,
+      "seconds": 11.1,
       "e3d_session": 1216,
       "e3dio_session": 1216,
       "e3d_shutdown": {
@@ -271,7 +271,7 @@
     {
       "case": "gprfty-tubi",
       "result": "PASS",
-      "seconds": 9.9,
+      "seconds": 11.3,
       "e3d_session": 1216,
       "e3dio_session": 1216,
       "e3d_shutdown": {
@@ -287,7 +287,7 @@
           "unexempted": 0
         },
         "page0": {
-          "diffs": 3,
+          "diffs": 4,
           "unexempted": 0
         },
         "base": {
@@ -323,7 +323,7 @@
     {
       "case": "gpset-new",
       "result": "PASS",
-      "seconds": 10.6,
+      "seconds": 10.9,
       "e3d_session": 1216,
       "e3dio_session": 1216,
       "e3d_shutdown": {
@@ -372,7 +372,7 @@
     {
       "case": "gpwl-new",
       "result": "PASS",
-      "seconds": 9.7,
+      "seconds": 10.6,
       "e3d_session": 1215,
       "e3dio_session": 1215,
       "e3d_shutdown": {
@@ -421,7 +421,7 @@
     {
       "case": "grou-add",
       "result": "PASS",
-      "seconds": 10.5,
+      "seconds": 11.0,
       "e3d_session": 1216,
       "e3dio_session": 1216,
       "e3d_shutdown": {
@@ -472,7 +472,7 @@
     {
       "case": "grou-delete-member",
       "result": "PASS",
-      "seconds": 10.4,
+      "seconds": 11.0,
       "e3d_session": 1216,
       "e3dio_session": 1216,
       "e3d_shutdown": {
@@ -524,7 +524,7 @@
     {
       "case": "grou-new",
       "result": "PASS",
-      "seconds": 10.1,
+      "seconds": 11.8,
       "e3d_session": 1216,
       "e3dio_session": 1216,
       "e3d_shutdown": {
@@ -577,7 +577,7 @@
     {
       "case": "grou-remove",
       "result": "PASS",
-      "seconds": 9.8,
+      "seconds": 12.1,
       "e3d_session": 1216,
       "e3dio_session": 1216,
       "e3d_shutdown": {
@@ -593,7 +593,7 @@
           "unexempted": 0
         },
         "page0": {
-          "diffs": 2,
+          "diffs": 3,
           "unexempted": 0
         },
         "base": {
@@ -628,7 +628,7 @@
     {
       "case": "ispe-populated-zone",
       "result": "PASS",
-      "seconds": 10.6,
+      "seconds": 12.7,
       "e3d_session": 1215,
       "e3dio_session": 1215,
       "e3d_shutdown": {
@@ -682,7 +682,7 @@
     {
       "case": "ref16-change-delete",
       "result": "PASS",
-      "seconds": 10.3,
+      "seconds": 12.0,
       "e3d_session": 1216,
       "e3dio_session": 1216,
       "e3d_shutdown": {
@@ -735,7 +735,7 @@
     {
       "case": "ref16-set",
       "result": "PASS",
-      "seconds": 9.7,
+      "seconds": 12.0,
       "e3d_session": 1216,
       "e3dio_session": 1216,
       "e3d_shutdown": {
@@ -751,7 +751,7 @@
           "unexempted": 0
         },
         "page0": {
-          "diffs": 2,
+          "diffs": 3,
           "unexempted": 0
         },
         "base": {
@@ -839,7 +839,7 @@
     {
       "case": "ref17-add-slot",
       "result": "PASS",
-      "seconds": 10.3,
+      "seconds": 12.2,
       "e3d_session": 1216,
       "e3dio_session": 1216,
       "e3d_shutdown": {
@@ -891,7 +891,7 @@
     {
       "case": "ref17-remove-slot",
       "result": "PASS",
-      "seconds": 10.2,
+      "seconds": 11.1,
       "e3d_session": 1216,
       "e3dio_session": 1216,
       "e3d_shutdown": {
@@ -943,7 +943,7 @@
     {
       "case": "ref17-set",
       "result": "PASS",
-      "seconds": 10.3,
+      "seconds": 10.9,
       "e3d_session": 1216,
       "e3dio_session": 1216,
       "e3d_shutdown": {

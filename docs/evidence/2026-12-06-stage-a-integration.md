@@ -52,3 +52,10 @@
 
 - `write_gate.ps1`、`group_gate.ps1`、`alternate_write_gate.ps1`、`format0_gate.ps1` 这些「E3D 读回」门禁没有在集成分支上重跑，矩阵里那一列引用它们的存档运行。
 - `tools/e3d/parity_cases_blocked/branch/gmre-less-bend` 仍拒写，不在对拍里。
+
+## 第二轮：合并 A6 的整宽 `set_reference_array`（2026-12-06 晚）
+
+- 把 `github/wp/a6-references`（`fda58fc`：`reverse::set_reference_array` 也按类型 17 整宽写，与 AF-23 一致；PR #11 重录 `off_compat_phase4.json` 一条金样）merge 进来，合并提交 `58e065d`，没有冲突，没有 rebase。
+- 持 cargo 锁：全量 `cargo test --all-targets --no-fail-fast -- --test-threads=4` 1237 通过 / 0 失败 / 35 忽略，没有 "never executed"；clippy `-D warnings` 0 警告。
+- 真机（先 cargo 锁再真机锁，22:57–23:03）：A6 只改了离线写出函数，按编排者安排只重跑 `references` 19/19 PASS 与 `smoke` 5/5 PASS；两族的 `results.json` 替换了第一轮的同名文件，其余六族沿用第一轮。冻结样本 3305 个文件的哈希清单前后相同（`CA8420C3…DE63D`），`check-samples.ps1` 前后 0。
+- 状态矩阵 TB-09 改为「反向引用数组按整宽写」，写＝支持，E3D 读回与 E3D 对拍＝无样本（没有直接走 `set_reference_array` 的场景）。它仍单独成行、不并进 ST-17 / TB-04：那两行的对拍来自经 `attr::set_attribute` 的 `references/ref17-*`，并进去会让这条没有场景的离线路径借用它们的「支持」。
