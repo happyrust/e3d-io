@@ -229,14 +229,14 @@ fn open_extent(ext: u16, path: &Path) -> Result<(Extent, u32), PageIoError> {
 #[derive(Debug)]
 pub struct PageReader {
     extents: Arc<ExtentSet>,
-    counters: IoCounters,
+    counters: Arc<IoCounters>,
 }
 
 impl PageReader {
     pub(crate) fn clone_for_parallel_read(&self) -> Self {
         Self {
             extents: Arc::clone(&self.extents),
-            counters: IoCounters::default(),
+            counters: Arc::clone(&self.counters),
         }
     }
 
@@ -254,7 +254,7 @@ impl PageReader {
         let path = path.as_ref();
         Ok(Self {
             extents: Arc::new(ExtentSet::open_primary(path)?),
-            counters: IoCounters::default(),
+            counters: Arc::new(IoCounters::default()),
         })
     }
 

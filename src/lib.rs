@@ -3,6 +3,7 @@ pub mod attlib_metadata;
 pub mod core_rules;
 pub mod dabacon_tags;
 pub mod db_element;
+mod db_element_cache;
 pub mod db_param_env;
 #[doc(hidden)]
 pub mod design_host;

@@ -126,6 +126,10 @@ fn scan_elements_parallel_matches_sequential_across_all_tiers() {
             .collect();
 
         assert_eq!(seq.len(), par.len(), "tier {tier:?} len mismatch");
+        assert!(
+            par_engine.io_stats().pages_read > 0,
+            "tier {tier:?} parallel scan should accumulate page reads on parent engine"
+        );
         for (s, p) in seq.iter().zip(par.iter()) {
             assert_eq!(s.refno, p.refno);
             assert_eq!(s.page_no, p.page_no);
