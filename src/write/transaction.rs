@@ -296,6 +296,7 @@ struct PreparedBatch<'a> {
     elements: Vec<ElementWrite>,
     names: Vec<NamedEdit>,
     base_engine: ReadOnlyEngine,
+    dictionary: Option<&'a Dictionary>,
 }
 
 impl<'a> Transaction<'a> {
@@ -1244,6 +1245,7 @@ impl<'a> Transaction<'a> {
             spatial_policy,
             spatial_given,
             catalogue,
+            dictionary,
             ..
         } = self;
         let elements = order
@@ -1265,6 +1267,7 @@ impl<'a> Transaction<'a> {
             elements,
             names,
             base_engine: engine,
+            dictionary,
         })
     }
 
@@ -1301,6 +1304,7 @@ impl<'a> Transaction<'a> {
         let raised = Self::cachid_carriers(
             &mut prepared.base_engine,
             prepared.templates,
+            prepared.dictionary,
             &prepared.elements,
         )?;
         let mut rebased = if latest != prepared.base_sesno {
@@ -1374,8 +1378,10 @@ impl<'a> Transaction<'a> {
     fn cachid_carriers(
         base: &mut ReadOnlyEngine,
         templates: &mut TemplateProvider,
+        dictionary: Option<&Dictionary>,
         elements: &[ElementWrite],
     ) -> Result<Vec<RefNo>, TransactionError> {
+        let changes_geometry = |hash: u32| dictionary.is_some_and(|d| d.changes_geometry(hash));
         let mut touched = Vec::with_capacity(elements.len());
         for element in elements {
             let (refno, noun_hash, owner, change) = match element {
@@ -1389,7 +1395,7 @@ impl<'a> Transaction<'a> {
                     let Some(view) = base.find_element(draft.refno)? else { continue };
                     let stored = RecordDraft::from_record_bytes(&view.raw_bytes)?;
                     let template = templates.template_for(draft.noun_hash)?;
-                    (draft.refno, draft.noun_hash, draft.owner, cachid::updated(template, &stored, draft))
+                    (draft.refno, draft.noun_hash, draft.owner, cachid::updated(template, changes_geometry, &stored, draft))
                 }
             };
             touched.push(cachid::Touched { refno, noun_hash, owner, change });

@@ -16,6 +16,7 @@
 ### Fixed
 
 - `Transaction::set` of `DESP` with n values also writes `UNIPAR` as n `NONE` unit words, just before `DESP`, as E3D 3.1 does for `DESP 10 20 30` (AF-6; parity case `attrs/desp-real-array` now passes live). In the installed corpus every record holding both has as many units as parameters (`examples/unipar_census.rs`). A `DESP` typed with a unit (`10mm`) is refused, because how E3D maps a unit to the dimension word it stores there is not measured. `tests/write_desp_unipar.rs`.
+- A carrier's own change raises its `CACHID` for every attribute E3D's dictionary gives `DCHC` 4, as E3D 3.1 does for `NUMB` on an EQUI (AF-7); `NAME`, `DESC`, `PURP` and `BUIL` (`DCHC` 0) still leave it. `Dictionary::changes_geometry` reads `DCHC` from the export; without a dictionary only `DESP` and `UNIPAR` count, as before. New parity case `attrs/int-numb-carrier`. `POS` and `ORI` (`DCHC` 3) are not taken as a trigger; that is inferred.
 
 ## 0.9.3 — 2026-12-06
 

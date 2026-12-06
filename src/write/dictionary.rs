@@ -70,6 +70,8 @@ pub struct Dictionary {
     entries: HashMap<u32, DictionaryEntry>,
     set_once: HashSet<u32>,
     pseudo: HashSet<u32>,
+    /// `DCHC` per attribute, where the export gives one.
+    change_class: HashMap<u32, u32>,
 }
 
 impl Dictionary {
@@ -89,6 +91,7 @@ impl Dictionary {
     pub fn parse(json: &str) -> Result<Self, serde_json::Error> {
         let root: serde_json::Map<String, serde_json::Value> = serde_json::from_str(json)?;
         let mut entries = HashMap::with_capacity(root.len());
+        let mut change_class = HashMap::new();
         for (key, record) in &root {
             let Ok(hash) = key.parse::<u32>() else { continue };
             let Some(name) = record.get("name").and_then(|v| v.as_str()) else { continue };
@@ -101,8 +104,11 @@ impl Dictionary {
                     .and_then(|i| u32::try_from(i).ok())
             };
             entries.insert(hash, DictionaryEntry { name: name.to_string(), size: field("SIZE"), e3d_type: field("TYPE") });
+            if let Some(class) = field("DCHC") {
+                change_class.insert(hash, class);
+            }
         }
-        let mut dictionary = Self { entries, set_once: HashSet::new(), pseudo: HashSet::new() };
+        let mut dictionary = Self { entries, set_once: HashSet::new(), pseudo: HashSet::new(), change_class };
         for name in SET_ONCE {
             dictionary.set_once.insert(e3d_attlib::db1_hash(name));
         }
@@ -115,7 +121,12 @@ impl Dictionary {
     /// A dictionary built by hand — for a test, or a project whose export is
     /// not at hand. The exception lists start as [`SET_ONCE`] / [`PSEUDO`].
     pub fn from_entries(entries: impl IntoIterator<Item = (u32, DictionaryEntry)>) -> Self {
-        let mut dictionary = Self { entries: entries.into_iter().collect(), set_once: HashSet::new(), pseudo: HashSet::new() };
+        let mut dictionary = Self {
+            entries: entries.into_iter().collect(),
+            set_once: HashSet::new(),
+            pseudo: HashSet::new(),
+            change_class: HashMap::new(),
+        };
         for name in SET_ONCE {
             dictionary.set_once.insert(e3d_attlib::db1_hash(name));
         }
@@ -123,6 +134,14 @@ impl Dictionary {
             dictionary.pseudo.insert(e3d_attlib::db1_hash(name));
         }
         dictionary
+    }
+
+    /// Whether the export gives the attribute `DCHC` 4. E3D 3.1 raises a
+    /// carrier's `CACHID` when such an attribute of the carrier itself
+    /// changes (`NUMB`, `DESP`, `CREF`, measured) and not for `DCHC` 0
+    /// (`NAME`, `DESC`, `PURP`, `BUIL`, measured); see [`super::cachid`].
+    pub fn changes_geometry(&self, hash: u32) -> bool {
+        self.change_class.get(&hash) == Some(&4)
     }
 
     /// Mark an attribute as set-once (added to [`SET_ONCE`]).

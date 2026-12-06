@@ -15,7 +15,11 @@
 //! - has its implicit region past the header, `DESP`, `CREF` or `UNIPAR`
 //!   changed;
 //!
-//! and when the carrier's own `DESP` or `UNIPAR` changes (measured on `SCTN`).
+//! and when the carrier's own `DESP` or `UNIPAR` changes (measured on `SCTN`),
+//! or, given E3D's dictionary, any attribute of its own with `DCHC` 4 (`NUMB`
+//! on an EQUI, measured live; `NAME`, `DESC`, `PURP` and `BUIL` have `DCHC` 0
+//! and leave it). `POS` and `ORI` have `DCHC` 3 and are not taken as a
+//! trigger; that is inferred, not measured.
 //! Inserting a carrier is no trigger for the carrier above it (scenarios o and
 //! o2); deleting or moving one is taken to be the same, which is inferred. A
 //! new carrier with something inserted under it in the same session is so born
@@ -69,7 +73,9 @@ pub(crate) enum Change {
         /// Its implicit region past the header, `DESP`, `CREF` or `UNIPAR`
         /// changed.
         geometry: bool,
-        /// Its `DESP` or `UNIPAR` changed.
+        /// Its `DESP` or `UNIPAR` changed, or another attribute of its own the
+        /// dictionary gives `DCHC` 4. Raises the element itself when it is a
+        /// carrier.
         design: bool,
     },
 }
@@ -86,12 +92,19 @@ pub(crate) struct Touched {
 
 /// What rewriting `stored` as `now` changed. `template` places `DESP` and
 /// `UNIPAR` in the implicit region when it gives them a slot there.
-pub(crate) fn updated(template: Option<&NounTemplate>, stored: &RecordDraft, now: &RecordDraft) -> Change {
-    let differs = |name: &str| {
-        let hash = db1_hash(name);
-        attr_words(template, stored, hash) != attr_words(template, now, hash)
-    };
-    let design = differs("DESP") || differs("UNIPAR");
+pub(crate) fn updated(
+    template: Option<&NounTemplate>,
+    changes_geometry: impl Fn(u32) -> bool,
+    stored: &RecordDraft,
+    now: &RecordDraft,
+) -> Change {
+    let differs_hash = |hash: u32| attr_words(template, stored, hash) != attr_words(template, now, hash);
+    let differs = |name: &str| differs_hash(db1_hash(name));
+    let design = differs("DESP")
+        || differs("UNIPAR")
+        || template.is_some_and(|template| {
+            template.attrs.iter().any(|attr| attr.hash != CACHID && changes_geometry(attr.hash) && differs_hash(attr.hash))
+        });
     Change::Updated {
         moved_from: (stored.owner != now.owner).then_some(stored.owner),
         geometry: stored.implicit().get(HEADER_WORDS..) != now.implicit().get(HEADER_WORDS..)
@@ -292,25 +305,25 @@ mod tests {
     fn name_and_desc_are_no_change_that_counts() {
         let stored = draft(r(2), &[("NAME", &[1])]);
         let now = draft(r(2), &[("NAME", &[2]), ("DESC", &[3])]);
-        assert_eq!(updated(None, &stored, &now), RENAMED);
+        assert_eq!(updated(None, |_| false, &stored, &now), RENAMED);
     }
 
     #[test]
     fn desp_unipar_cref_and_the_implicit_region_count() {
         let design = Change::Updated { moved_from: None, geometry: true, design: true };
         for name in ["DESP", "UNIPAR"] {
-            assert_eq!(updated(None, &draft(r(2), &[(name, &[1])]), &draft(r(2), &[(name, &[2])])), design, "{name}");
+            assert_eq!(updated(None, |_| false, &draft(r(2), &[(name, &[1])]), &draft(r(2), &[(name, &[2])])), design, "{name}");
         }
-        assert_eq!(updated(None, &draft(r(2), &[("CREF", &[1, 2])]), &draft(r(2), &[("CREF", &[1, 3])])), EDITED);
+        assert_eq!(updated(None, |_| false, &draft(r(2), &[("CREF", &[1, 2])]), &draft(r(2), &[("CREF", &[1, 3])])), EDITED);
         let stored = draft(r(2), &[]);
         let mut now = stored.clone();
         *now.implicit_word_mut(HEADER_WORDS).expect("in range") = 5;
-        assert_eq!(updated(None, &stored, &now), EDITED);
+        assert_eq!(updated(None, |_| false, &stored, &now), EDITED);
     }
 
     #[test]
     fn an_owner_change_is_a_move() {
-        let change = updated(None, &draft(r(2), &[]), &draft(r(8), &[]));
+        let change = updated(None, |_| false, &draft(r(2), &[]), &draft(r(8), &[]));
         assert_eq!(change, Change::Updated { moved_from: Some(r(2)), geometry: false, design: false });
     }
 

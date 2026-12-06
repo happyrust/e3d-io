@@ -224,3 +224,28 @@ fn an_absent_value_becomes_one_at_the_end_of_the_stream() {
     assert_eq!(cachid(&copy.path, equi), Some(1));
     assert_eq!(field_order(&copy.path, equi).last(), Some(&CACHID));
 }
+
+/// AF-7, the red live run of attrs/int-numb on EQUI 24384/24776: E3D raises
+/// the carrier when its own `NUMB` (dictionary `DCHC` 4) changes, and leaves
+/// it for `PURP` (`DCHC` 0). The dictionary is what tells the two apart.
+#[test]
+fn the_carriers_own_dchc_4_attribute_raises_it() {
+    if common::missing(&[AMS8000, DESVIR]) {
+        return;
+    }
+    let dictionary = e3d_io::write::Dictionary::read(concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31/catalog/noun_attr_fields.json"))
+        .expect("dictionary");
+    for (name, value, raised) in [("NUMB", "42", true), ("PURP", "PIPE", false)] {
+        let copy = DbCopy::of(AMS8000);
+        let before = cachid(&copy.path, r(24_776)).expect("EQUI 24776 carries a CACHID");
+        let mut templates = templates();
+        let mut tx = Transaction::open(&copy.path, &mut templates)
+            .expect("open")
+            .with_spatial(SpatialPolicy::Off)
+            .with_dictionary(&dictionary);
+        tx.set(r(24_776), name, value).expect(name);
+        tx.commit(&request()).expect("commit");
+        let expected = if raised { before + 1 } else { before };
+        assert_eq!(cachid(&copy.path, r(24_776)), Some(expected), "{name}");
+    }
+}
