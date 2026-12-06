@@ -27,8 +27,9 @@
      hold the ZONE's name and DESC escaped — the bytes tests/write_stage5_text.rs pins —
      and none of the text as UTF-8.
   4. A real E3D 3.1 TTY session logs into the copy with MDB /COMP and queries the elements
-     by refno (format0_gate.mac.template). A macro cannot carry Chinese — E3D reads it in a
-     single-byte code page — so every Chinese string the verdicts match came out of E3D.
+     by refno (format0_gate.mac.template). The macro carries no Chinese — without a BOM E3D
+     decodes a macro byte by byte (docs/evidence/2026-12-06-a8-text.md) — so every Chinese
+     string the verdicts match came out of E3D.
      The control: E3D also names the SITE, which E3D itself wrote.
 
   The session goes through gen-model's scripts/e3d/run_ams_c_entrymacro.bat — the launcher
