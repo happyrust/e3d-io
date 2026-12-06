@@ -169,6 +169,14 @@ pub fn flags_by_mpbox(refno: RefNo, state: &dyn SpatialState, _k: u32) -> Result
     if state.attr(refno, db1_hash("WBOX"))?.is_some() {
         return Ok(Some(obst_bit(refno, state, 3)?));
     }
+    if UNCATALOGUED_POINT_NOUNS.iter().any(|name| db1_hash(name) == noun) {
+        // Box type 24: BOXELE sets the OBST bit before the switch, and with no
+        // catalogue MBXCMP fails before MBXCAT could touch the logicals.
+        return Ok(match mbxcmp_finds_no_catalogue(refno, state)? {
+            Some(true) => Some(obst_bit(refno, state, 2)?),
+            _ => None,
+        });
+    }
     if !noun_in(&OBST_ALONE_SET, FLAGS_BY_OBST_ALONE, noun) {
         return Ok(None);
     }
@@ -352,6 +360,59 @@ pub fn cone_by_end_circles(frame: &WorldFrame, heig_mm: f64, dtop_mm: f64, dbot_
     let at_least_0 = |diam_mm: f64| if diam_mm < 0.0 { 0.0 } else { diam_mm };
     super::aabb::snout_aabb(frame, heig_mm, [0.0, 0.0], at_least_0(dtop_mm), at_least_0(dbot_mm))
 }
+
+// --- aabb.dish, aabb.snout, aabb.torus ------------------------------------------------
+
+/// `BOXELE`'s box type 4 (DISH and NDIS): core's `boxlib/MBXDSH` with HEIG,
+/// DIAM and RADI as `BOXELE` reads them; HEIG and DIAM reach it through
+/// `aabb.degenerate`, RADI as stored.
+pub fn dish_by_mbxdsh(frame: &WorldFrame, heig_mm: f64, diam_mm: f64, radi_mm: f64) -> [f64; 6] {
+    super::branch::cat_box::mbxdsh(frame, heig_mm, diam_mm, radi_mm)
+}
+
+/// `BOXELE`'s box type 6 (SNOU and NSNO): a DTOP or DBOT below 0 as 0, then
+/// `MBXSNO` with XOFF and YOFF, DTOP at the top end and DBOT at the bottom.
+pub fn snout_by_end_circles(frame: &WorldFrame, heig_mm: f64, offset_mm: [f64; 2], dtop_mm: f64, dbot_mm: f64) -> [f64; 6] {
+    let at_least_0 = |diam_mm: f64| if diam_mm < 0.0 { 0.0 } else { diam_mm };
+    super::aabb::snout_aabb(frame, heig_mm, offset_mm, at_least_0(dtop_mm), at_least_0(dbot_mm))
+}
+
+/// `BOXELE`'s box type 8 (CTOR, RTOR, NCTO and NRTO): core's
+/// `boxlib/MBXTOR` with RINS, ROUT and ANGL as stored and the height
+/// `BOXELE` measures — HEIG, or ROUT − RINS for a noun without one.
+pub fn torus_by_mbxtor(frame: &WorldFrame, rins_mm: f64, rout_mm: f64, angl_deg: f64, heig_mm: f64) -> [f64; 6] {
+    super::branch::cat_box::mbxtor(frame, rins_mm, rout_mm, angl_deg, heig_mm)
+}
+
+// --- aabb.uncatalogued ------------------------------------------------------------
+
+/// `BOXELE`'s box type 24 (`DB_Model::getBoxType` for an element that
+/// `desgetattlib/ISCATA` finds a CATR or SPRE on, NOZZ among them) when
+/// `dbboxlib/MBXCMP` finds no catalogue: `MBXPOI` at the element's own
+/// origin, a box of one point.
+pub fn point_at_the_origin(frame: &WorldFrame) -> [f64; 6] {
+    let [x, y, z] = frame.point([0.0; 3]);
+    [x, y, z, x, y, z]
+}
+
+/// Whether `dbboxlib/MBXCMP` finds no catalogue for the element: `Some(true)`
+/// when neither SPRE nor CATR holds a reference, so `CGOCAT` has nothing to
+/// go to; `None` when one does, since only the catalogue can say whether its
+/// `GMRE` resolves.
+pub(crate) fn mbxcmp_finds_no_catalogue(refno: RefNo, state: &dyn SpatialState) -> Result<Option<bool>, UndecodableAttr> {
+    for name in ["SPRE", "CATR"] {
+        match state.attr(refno, db1_hash(name))? {
+            None => {}
+            Some(DescriptorValue::RefNo(at)) if at.word0 == 0 && at.word1 == 0 => {}
+            Some(_) => return Ok(None),
+        }
+    }
+    Ok(Some(true))
+}
+
+/// The box type 24 nouns the built-in AABB boxes, for an element
+/// [`mbxcmp_finds_no_catalogue`] answers for.
+pub const UNCATALOGUED_POINT_NOUNS: &[&str] = &["NOZZ"];
 
 // --- aabb.pyramid ------------------------------------------------------------------
 

@@ -158,6 +158,22 @@ fn the_member_nouns_have_a_frmc_of_0() {
     }
 }
 
+/// `DB_Model::getBoxType` reaches box type 24 for a NOZZ: it is in none of
+/// the noun lists, and neither `nounlib/IPCOMP` (field PIPC, box type 18) nor
+/// `nounlib/IHCOMP` (field HNGC, box type 19) reads as set for it, so the
+/// next test is `desgetattlib/ISCATA` on its SPRE.
+#[test]
+fn the_nozzle_is_neither_a_piping_nor_a_hanger_component() {
+    if common::missing(&[ATTLIB]) {
+        return;
+    }
+    let fields = NounFields::parse_file(ATTLIB).expect("attlib.dat");
+    for field in ["PIPC", "HNGC"] {
+        let value = fields.field(db1_hash("NOZZ"), db1_hash(field)).map(|value| value.word());
+        assert_eq!(value, Some(0), "NOZZ {field}");
+    }
+}
+
 // Feature: write-path-phase-3, Property 8: Built_In_AABB 与盘上逐字相同
 #[test]
 fn every_built_in_element_is_held_against_its_stored_entries() {

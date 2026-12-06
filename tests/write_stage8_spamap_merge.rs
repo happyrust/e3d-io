@@ -154,7 +154,7 @@ fn invalidated_non_builtin_boxes_refuse_or_skip_with_the_reason() {
         let mut pb = provider();
         let mut setup = Transaction::open(&copy.path, &mut pa).unwrap();
         let r = setup
-            .insert(zone, e3d_attlib::db1_hash("PYRA"), None, |_, _| Ok(()))
+            .insert(zone, e3d_attlib::db1_hash("EXTR"), None, |_, _| Ok(()))
             .unwrap();
         setup.set_aabb(r, [0., 0., 0., 10., 20., 30.]).unwrap();
         setup.commit(&request()).unwrap();

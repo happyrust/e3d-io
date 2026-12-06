@@ -294,7 +294,7 @@ A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transac
 | AF-10 | WORL 下新建的元素，E3D 放进页 1 的第一个会增长的 extent，e3d-io 原来放在主 extent | `create/site` | 已修（2026-12-06）：`Transaction::allocate` 把主 extent 改成页 1 的第一个 extent；推翻 phase-3 Property 27 里"主 extent 插入不提高计数器"的说法（`docs/evidence/2026-12-06-a3-create.md`） |
 
 A5（`structure/`，5 个场景）真机 5/5 PASS。
-A3（`create/`）：9 个场景真机 PASS；另有 10 个名词因 `SPAMAP` 包围盒还不能算而被拒写，放在 `tools/e3d/parity_cases_blocked/create/`，留给 A7。STRU 的移动和重排因 SCTN 的 `SPAMAP` 包围盒尚未实现而被拒写，留给 A7。
+A3（`create/`）：16 个场景真机 PASS。原先因 `SPAMAP` 包围盒算不出而被拒写的 10 个名词里，CONE、DISH、SNOU、PYRA、CTOR、RTOR、NOZZ 由 A7 补上内建包围盒后真机 7/7 PASS，未查出新差异（`docs/evidence/2026-12-06-a7-primitive-aabb.md`、`docs/evidence/2026-12-06-a7-primitive-create.md`）；SCTN、PANE、BRAN 仍在 `tools/e3d/parity_cases_blocked/create/`。STRU 的移动和重排因 SCTN 的 `SPAMAP` 包围盒尚未实现而被拒写，留给 A7。
 
 ---
 
