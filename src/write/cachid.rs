@@ -23,7 +23,9 @@
 //! A carrier that changes its place in a member list, moved to another owner
 //! or reordered within its own, is raised itself (parity cases
 //! `structure/move-primary` and `structure/reorder`); a reordered element that
-//! is not a carrier raises nothing, which is inferred.
+//! is not a carrier raises its nearest carrier, as a reordered FTUB raised its
+//! BRAN and a reordered BOX its EQUI (parity cases `branch/mid-reorder` and
+//! `structure/reorder-box`, AF-14).
 
 //! Inserting a carrier is no trigger for the carrier above it (scenarios o and
 //! o2); deleting or moving one is taken to be the same, which is inferred. A
@@ -167,7 +169,9 @@ pub(crate) fn carriers_to_raise(
             Change::Updated { moved_from, geometry, .. } if !carrier => {
                 [(moved_from.is_some() || geometry).then_some(t.owner), moved_from]
             }
-            Change::Reordered if !carrier => [None, None],
+            // A reordered member raises the carrier whose member list it moved in
+            // (parity cases branch/mid-reorder and structure/reorder-box, AF-14).
+            Change::Reordered if !carrier => [Some(t.owner), None],
 
             Change::Updated { design: true, .. } | Change::Updated { moved_from: Some(_), .. } | Change::Reordered => {
                 raised.insert(key(t.refno), t.refno);
@@ -352,8 +356,9 @@ mod tests {
     }
 
     #[test]
-    fn a_reordered_non_carrier_raises_nothing() {
-        assert_eq!(raised(&[touch(r(7), Change::Reordered)]), []);
+    fn a_reordered_non_carrier_raises_its_nearest_carrier() {
+        assert_eq!(raised(&[touch(r(7), Change::Reordered)]), [r(2)]);
+        assert_eq!(raised(&[touch(r(9), Change::Reordered)]), []);
     }
 
 
