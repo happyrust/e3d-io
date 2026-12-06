@@ -1854,7 +1854,7 @@ fn branch_geometry_command(mut args: impl Iterator<Item = String>) -> Result<(),
     let (state, source) = open_branch_read_session(&db, session, &catalogues, &options)?;
     let sesno = state.sesno();
     let composer = e3d_io::spatial::aabb::ChainComposer::new(&rules);
-    let reader = BranchGeometry::new(&rules, &source, &composer).with_templates(state.templates());
+    let reader = BranchGeometry::new(&rules, &source, &composer);
     let mounts = source
         .mounts()
         .iter()
@@ -1999,7 +1999,7 @@ fn branch_members_command(mut args: impl Iterator<Item = String>) -> Result<(), 
     );
     let rules = e3d_io::core_rules::RuleSet::confirmed();
     let composer = ChainComposer::new(rules);
-    let reader = BranchGeometry::new(rules, &source, &composer).with_templates(state.templates());
+    let reader = BranchGeometry::new(rules, &source, &composer);
 
     #[derive(Default)]
     struct Bucket {
