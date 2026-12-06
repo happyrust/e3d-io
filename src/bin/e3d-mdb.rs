@@ -326,7 +326,12 @@ fn bind(args: Args) -> ExitCode {
         .databases
         .iter()
         .map(|bound| {
-            let header = bound.path.as_deref().map(database_mark);
+            let header = bound.path.as_deref().map(|path| {
+                binding
+                    .cached_database_mark(path)
+                    .map(Ok)
+                    .unwrap_or_else(|| database_mark(path))
+            });
             let matches = match &header {
                 Some(Ok(dbno)) => Some(*dbno == bound.declared.dbno),
                 _ => None,

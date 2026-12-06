@@ -16,8 +16,9 @@
 //! 磁盘只在两处碰：每个库目录限时枚举一次；每条声明读它候选文件的头 64 字节。gen-model 曾经逐条声明重扫目录、
 //! 逐文件 stat，一个 480 库的 MDB 在共享盘根上启动静默了几十分钟；掉线的 SMB 上单次 `read_dir` 也能挂住。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -94,6 +95,7 @@ pub struct MdbBinding {
     pub entries: usize,
     /// 声明是不是读全了（[`MdbDeclaration::complete`]）。不全时不能断言某个库号不在 MDB 里。
     pub declaration_complete: bool,
+    pub(crate) descriptors: HashMap<PathBuf, DbDescriptor>,
 }
 
 /// 绑好的 MDB 当 [`DbFileResolver`] 用：库号 → 绑上的文件与它类型的模板，会话钉最新。
@@ -235,9 +237,33 @@ impl MdbBinding {
             );
         }
 
+        let candidates: Vec<PathBuf> = {
+            let file_numbers: HashSet<u32> = databases
+                .iter()
+                .map(|declared| declared.file_number)
+                .collect();
+            let mut seen = HashSet::new();
+            let mut paths = Vec::new();
+            for (_, inventory) in &inventories {
+                for number in &file_numbers {
+                    if let Some(entries) = inventory.by_number.get(number) {
+                        for (_, path) in entries {
+                            if seen.insert(path.clone()) {
+                                paths.push(path.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            paths
+        };
+        let descriptors = probe_descriptors_concurrent(&candidates);
+        let header_lookup =
+            |path: &Path| -> Option<u32> { descriptors.get(path).map(|desc| desc.db_mark) };
+
         let mut bound = Vec::with_capacity(databases.len());
         for declared in databases {
-            let found = locate_declared(&inventories, declaring, declared, &header_dbno)?;
+            let found = locate_declared(&inventories, declaring, declared, &header_lookup)?;
             let (path, project) = match found.located {
                 Some((project, path)) => (Some(path), Some(project)),
                 None => {
@@ -273,7 +299,22 @@ impl MdbBinding {
             dirs_scanned,
             entries,
             declaration_complete,
+            descriptors,
         })
+    }
+
+    /// 返回绑定阶段已缓存的文件页 0 自报库号；仅在绑定未缓存时才回退读取文件头时，由调用方按需兜底。
+    pub fn cached_database_mark(&self, path: &Path) -> Option<u32> {
+        self.descriptors
+            .get(path)
+            .map(|descriptor| descriptor.db_mark)
+    }
+
+    pub(crate) fn descriptor_for(&self, path: &Path) -> Option<DbDescriptor> {
+        self.descriptors
+            .get(path)
+            .cloned()
+            .or_else(|| descriptor(path))
     }
 
     /// 拿去开库的 resolver。模板按每个文件头自报的库类型选：schema 包登记了的用它登记的，没登记的在包的
@@ -302,7 +343,8 @@ impl MdbBinding {
             let Some(path) = &database.path else {
                 continue;
             };
-            let Some(db_type) = descriptor(path)
+            let Some(db_type) = self
+                .descriptor_for(path)
                 .and_then(|descriptor| descriptor.db_type_name().map(|name| name.to_string()))
             else {
                 problems.push(format!(
@@ -358,14 +400,54 @@ impl MdbBinding {
     }
 }
 
+/// 并发预读候选项文件的页 0 描述符；读不出来的留空，保持原有顺序不干扰调用方语义。
+fn probe_descriptors_concurrent(paths: &[PathBuf]) -> HashMap<PathBuf, DbDescriptor> {
+    if paths.len() <= 1 {
+        let mut out = HashMap::with_capacity(paths.len());
+        for path in paths {
+            if let Some(desc) = descriptor(path) {
+                out.insert(path.clone(), desc);
+            }
+        }
+        return out;
+    }
+    let next = AtomicUsize::new(0);
+    let workers = paths.len().min(16);
+    let batches: Vec<Vec<(PathBuf, DbDescriptor)>> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    if idx >= paths.len() {
+                        break;
+                    }
+                    let path = &paths[idx];
+                    if let Some(desc) = descriptor(path) {
+                        local.push((path.clone(), desc));
+                    }
+                }
+                local
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap_or_default())
+            .collect()
+    });
+    let mut out = HashMap::with_capacity(paths.len());
+    for batch in batches {
+        for (path, desc) in batch {
+            out.insert(path, desc);
+        }
+    }
+    out
+}
+
 /// 文件页 0 的描述符；读不出或解不出是 `None`。
 pub(super) fn descriptor(path: &Path) -> Option<DbDescriptor> {
     DbDescriptor::read_file(path).ok()
-}
-
-/// 文件页 0 自报的库号。
-fn header_dbno(path: &Path) -> Option<u32> {
-    descriptor(path).map(|descriptor| descriptor.db_mark)
 }
 
 /// 库文件名 `<代号><文件号>` 或 `<代号><文件号>_<NNNN>`。
