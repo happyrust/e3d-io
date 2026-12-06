@@ -153,6 +153,11 @@ pub enum TransactionError {
         expected: &'static str,
         found: String,
     },
+    /// A `GPITEM`'s `SITEM` was given as `ILEA TUBE OF <component>` and no
+    /// implied tube can be shown to leave the component; E3D refuses a tube
+    /// shorter than 1 mm ([`Transaction::set`] on `SITEM`).
+    #[error("no implied tube leaves {component}: {reason}")]
+    NoImpliedTube { component: RefNo, reason: &'static str },
     #[error("moving {refno} under {owner} would make it its own ancestor")]
     WouldOwnItself { refno: RefNo, owner: RefNo },
     #[error("{anchor} is not a member of {owner}, so nothing can be placed next to it")]
@@ -619,13 +624,41 @@ impl<'a> Transaction<'a> {
         value: &str,
         hunk: bool,
     ) -> Result<(), TransactionError> {
+        if !hunk
+            && name.eq_ignore_ascii_case("SITEM")
+            && self.draft_noun(refno, "set")? == e3d_attlib::db1_hash("GPITEM")
+        {
+            return self.set_sitem(refno, value);
+        }
         let (template, attr) = self.resolve_attr_for_set(refno, name)?;
-        let parsed = {
+        let parsed = self.parse_for(&attr, name, value)?;
+        self.apply_resolved_value(refno, name, &template, &attr, &parsed, hunk, Some(value))
+    }
+
+    /// The value `value` reads as for attribute `name` of `refno`, as
+    /// [`Transaction::set`] reads it, without setting anything.
+    pub(crate) fn parse_attr_value(
+        &mut self,
+        refno: RefNo,
+        name: &str,
+        value: &str,
+    ) -> Result<DescriptorValue, TransactionError> {
+        let (_, attr) = self.resolve_attr_for_set(refno, name)?;
+        self.parse_for(&attr, name, value)
+    }
+
+    fn parse_for(
+        &mut self,
+        attr: &TemplateAttr,
+        name: &str,
+        value: &str,
+    ) -> Result<DescriptorValue, TransactionError> {
+        {
             let engine = &mut self.engine;
             let text_format = self.text_format;
             let names = &self.names;
             let writes = &self.writes;
-            parse_value(&attr, value, &mut |named: &str| {
+            parse_value(attr, value, &mut |named: &str| {
                 Self::resolve_name_in(engine, text_format, names, writes, named)
                     .map_err(|e| e.to_string())
             })
@@ -634,8 +667,7 @@ impl<'a> Transaction<'a> {
             name: name.to_string(),
             input: value.to_string(),
             source,
-        })?;
-        self.apply_resolved_value(refno, name, &template, &attr, &parsed, hunk, Some(value))
+        })
     }
 
     fn resolve_attr_for_set(
@@ -1899,7 +1931,7 @@ impl<'a> Transaction<'a> {
 
     /// The owner an element has right now: the pending draft's, else the base
     /// record's. `None` when the element is nowhere.
-    fn owner_of(&mut self, refno: RefNo) -> Result<Option<RefNo>, TransactionError> {
+    pub(crate) fn owner_of(&mut self, refno: RefNo) -> Result<Option<RefNo>, TransactionError> {
         match self.writes.get(&refno) {
             Some(ElementWrite::Insert(draft) | ElementWrite::Update(draft)) => {
                 Ok(Some(draft.owner))
@@ -1932,6 +1964,21 @@ impl<'a> Transaction<'a> {
                 Ok(parsed.members)
             }
         }
+    }
+
+    /// Whether this transaction writes, inserts or deletes `refno`.
+    pub(crate) fn has_pending_write(&self, refno: RefNo) -> bool {
+        self.writes.contains_key(&refno)
+    }
+
+    /// The database file the transaction writes.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The session the transaction is relative to.
+    pub(crate) fn base_session(&self) -> u32 {
+        self.base_sesno
     }
 
     /// The noun hash an element has right now, pending or stored — what a

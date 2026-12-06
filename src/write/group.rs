@@ -30,8 +30,10 @@
 use e3d_attlib::db1_hash;
 
 use super::transaction::{MemberPosition, Transaction, TransactionError};
+use crate::index::{read_spamap, SpamapRead};
 use crate::record::descriptor::DescriptorValue;
 use crate::refno::RefNo;
+use crate::session::{DbView, SessionSelector};
 
 /// `GPREF` 的属性名。`GPITEM` 模板声明了它（desvir.dat 2.10 实锤），是隐式属性，
 /// 值通过 [`RecordDraft::set_attribute`](super::record::RecordDraft::set_attribute) 落盘。
@@ -40,6 +42,8 @@ const GPREF: &str = "GPREF";
 const SCOSEL: &str = "SCOSEL";
 /// `GPRFTY` 的属性名。`putAtt` 用它标出目标是隐含管身 `TUBI`；普通元素不写。
 const GPRFTY: &str = "GPRFTY";
+/// 隐含管身的 noun。E3D 实测写进 `GPRFTY` 的是 `db1_hash("TUBI")` = 710633。
+const TUBI: &str = "TUBI";
 
 /// [`Transaction::insert_gpset_member`] 的结果：新造的 GPITEM，或本组已有的那个。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +165,72 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
+    /// `SITEM` of a `GPITEM`, written the way `DB_PseudoGroupSITEM::putAtt`
+    /// (`Core3D.dll` `0x108BAB50`) writes it: `GPREF` takes the element, then
+    /// `GPRFTY` takes the `TUBI` noun hash when the element is an implied tube
+    /// and 0 otherwise, and a 0 leaves no explicit field (parity cases
+    /// `references/gpitem-sitem`, `gprfty-tubi`, `gprfty-clear`).
+    ///
+    /// `value` is what `SITEM` takes in PML: a reference or name, or
+    /// `ILEA TUBE OF <component>` for the tube leaving a branch component. An
+    /// implied tube has no record; E3D stores the component's refno in `GPREF`.
+    /// E3D refuses a tube shorter than 1 mm ("Implied tube does not exist"), so
+    /// a tube is written only when the base session's `SPAMAP` holds the
+    /// component's tube entry (`k` 1), which it does exactly for the components
+    /// E3D found a tube leaving (5 of 5 measured); a component outside this file,
+    /// not in a `BRAN`, or changed in this transaction is refused.
+    pub(crate) fn set_sitem(&mut self, item: RefNo, value: &str) -> Result<(), TransactionError> {
+        let (tube, target) = match implied_tube_of(value) {
+            Some(component) => (true, component),
+            None => (false, value),
+        };
+        let gpref = self.parse_attr_value(item, GPREF, target)?;
+        let gprfty = match (tube, &gpref) {
+            (true, DescriptorValue::RefNo(component)) if component.is_valid() => {
+                self.require_leave_tube(*component)?;
+                DescriptorValue::Word { raw: db1_hash(TUBI), text: None }
+            }
+            (true, _) => {
+                return Err(TransactionError::NoImpliedTube {
+                    component: RefNo::new(0, 0),
+                    reason: "the component is not a reference to an element",
+                })
+            }
+            (false, _) => DescriptorValue::Unset,
+        };
+        self.set_value(item, GPREF, &gpref)?;
+        let format = self.text_format();
+        self.update(item, move |draft, template| {
+            draft.set_attribute(template, db1_hash(GPRFTY), &gprfty, format)?;
+            Ok(())
+        })
+    }
+
+    fn require_leave_tube(&mut self, component: RefNo) -> Result<(), TransactionError> {
+        let refuse = |reason| TransactionError::NoImpliedTube { component, reason };
+        let owner = self
+            .owner_of(component)?
+            .ok_or_else(|| refuse("the component is not in this database"))?;
+        if self.noun_of(owner)? != db1_hash("BRAN") {
+            return Err(refuse("the component is not a member of a BRAN"));
+        }
+        if self.has_pending_write(component) || self.has_pending_write(owner) {
+            return Err(refuse(
+                "the component or its branch changes in this transaction, so the stored SPAMAP does not say whether a tube leaves it",
+            ));
+        }
+        let mut view = DbView::open_at(self.path(), SessionSelector::Exact(self.base_session()))
+            .map_err(TransactionError::Read)?;
+        let leaves = match read_spamap(&mut view) {
+            Ok(SpamapRead::Table { table, .. }) => table.for_refno(component).any(|entry| entry.k() == 1),
+            Ok(SpamapRead::NoTable { .. }) => false,
+            Err(_) => return Err(refuse("the stored SPAMAP could not be read")),
+        };
+        if !leaves {
+            return Err(refuse("the stored SPAMAP has no tube entry for it (E3D: \"Implied tube does not exist\")"));
+        }
+        Ok(())
+    }
     /// `gpset` 现有的成员里，哪个 GPITEM 的 `GPREF` 指向 `target`。
     ///
     /// 用 [`Transaction::members_after_batch`] 而不是 `members_of`：同一个事务里刚插进去的
@@ -186,6 +256,19 @@ impl<'a> Transaction<'a> {
     }
 }
 
+/// The component of `ILEA TUBE OF <component>` (also spelt `ILEAVE` / `IL`
+/// and `TUB`, as E3D prints it back), or `None` for any other `SITEM` value.
+fn implied_tube_of(value: &str) -> Option<&str> {
+    let mut rest = value.trim_start();
+    for accepted in [&["IL", "ILEA", "ILEAVE"][..], &["TUB", "TUBE"][..], &["OF"][..]] {
+        let (word, tail) = rest.split_once(char::is_whitespace)?;
+        if !accepted.iter().any(|a| word.eq_ignore_ascii_case(a)) {
+            return None;
+        }
+        rest = tail.trim_start();
+    }
+    Some(rest)
+}
 /// `GPWL` / `GPSET` / `GPITEM` 的属性名，给调用方按名字取 hash 用，免得自己抄字符串。
 pub mod attrs {
     /// `GPITEM` 指向真身的隐式属性。
