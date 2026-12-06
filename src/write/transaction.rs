@@ -700,10 +700,59 @@ impl<'a> Transaction<'a> {
                 },
             };
         }
+        let units = self.design_parameter_units(name, template, attr, value, raw_input)?;
         let format = self.text_format;
         let draft = self.draft_mut(refno, "set")?;
+        if let Some((unipar, units)) = units {
+            super::attr::set_attribute(draft, template, unipar, &units, format)?;
+        }
         super::attr::set_attribute(draft, template, attr.hash, value, format)?;
         Ok(())
+    }
+
+    /// The `UNIPAR` E3D 3.1 writes along with a `DESP` of n values: one unit
+    /// word per value, `NONE` for a number given without a unit, set just
+    /// before `DESP` so that a record gaining both carries `UNIPAR DESP`
+    /// (AF-6, parity case `attrs/desp-real-array`). Across the installed
+    /// corpus every record holding both has as many units as parameters. A
+    /// value typed with a unit is refused: the corpus stores dimension words
+    /// (`DIST`, `ANGL`, ...) there, and how E3D maps a unit to one is not
+    /// measured.
+    fn design_parameter_units(
+        &self,
+        name: &str,
+        template: &NounTemplate,
+        attr: &TemplateAttr,
+        value: &DescriptorValue,
+        raw_input: Option<&str>,
+    ) -> Result<Option<(u32, DescriptorValue)>, TransactionError> {
+        let DescriptorValue::RealArray(values) = value else {
+            return Ok(None);
+        };
+        let unipar = e3d_attlib::db1_hash("UNIPAR");
+        if attr.hash != e3d_attlib::db1_hash("DESP")
+            || values.is_empty()
+            || !template.attrs.iter().any(|a| a.hash == unipar)
+        {
+            return Ok(None);
+        }
+        if let Some(input) = raw_input {
+            let with_unit = input
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .find(|item| item.ends_with("mm") || item.ends_with("deg"));
+            if let Some(token) = with_unit {
+                return Err(TransactionError::Value {
+                    name: name.to_string(),
+                    input: input.to_string(),
+                    source: ValueParseError::Token {
+                        token: token.to_string(),
+                        expected: "a design parameter without a unit",
+                    },
+                });
+            }
+        }
+        let none = e3d_attlib::db1_hash("NONE");
+        Ok(Some((unipar, DescriptorValue::WordArray(vec![none; values.len()]))))
     }
 
     /// Place a parsed value as a hunk ([`Transaction::set_hunk`]): the shape
