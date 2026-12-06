@@ -333,7 +333,8 @@ A3（`create/`）：19 个场景真机 19/19 PASS。原先因 `SPAMAP` 包围盒
 - [ ] 改动：`create_database(path, &CreateRequest)` 与 `e3d-write create`。请求里是库类型、`dbno`、页大小、`FORMAT`、用户、时钟。写出会话 1 和 `Create Initial elements` 会话（`WORL` 与 `MNUM`）。目标路径已存在就拒绝。
 - [ ] 看到的结果：一个 20 480 B 的 DESI 库。`e3d-descriptor sessions` 报 2 个会话。`Transaction::open` 能在它上面开事务并提交。
 - [ ] unit：用 `ams0001_0001` 的 `dbno`、用户、时钟做参数建库，与标本逐字比较，不同的字数为 0。B1 判定为两次不同、无法复现的字除外，并在测试里逐个列名。
-- [ ] live：`create_gate.ps1`。ADMIN 在项目副本建一个同号空库，换成我们建的文件，真 E3D Design 进 MDB。三步都要过：`Q MEM` 看到 WORLD；E3D 在其下 `NEW SITE` 并 `SAVEWORK` 成功；e3d-io 读回 E3D 追加的会话。E3D 日志里没有 error。
+- [x] live：`create_gate.ps1`。~~ADMIN 在项目副本建一个同号空库~~（QB3 改法，用户 2026-12-06：本机 ADMIN 的修改命令报 `(47,15)`，改为顶替副本里一本已在 MDB 里的 DESI 库，不经 ADMIN），换成我们建的文件，真 E3D Design 进 MDB。三步都要过：`Q MEM` 看到 WORLD；E3D 在其下 `NEW SITE` 并 `SAVEWORK` 成功；e3d-io 读回 E3D 追加的会话。E3D 日志里没有 error。
+  - 结果（2026-12-06）：PASS。顶替 `/ALL` 的 `*ACCOM/DESI`（DBNO 1112），Design 看到 WORLD `9304/0`，建 SITE `17496/1` 并存为会话 3，E3D 自己退出并写了 reason 15 的会话 4，e3d-io 读回 3 处改动，E3D 错误码 0 行，冻结样本不变。E3D 把这个 SITE 放进了新开的 extent 2（页 1 多一条桶条目，MNUM 写 `MAPEXS`/`MAPCSV`），e3d-io 的事务对页 1 为空的库沿用主 extent，B4 要先定这一条。`docs/evidence/2026-12-06-b3-create-gate.md`。
 - [ ] perf：n/a，10 页。
 - 等用户评审：新公开 API 与新 CLI 子命令。
 
