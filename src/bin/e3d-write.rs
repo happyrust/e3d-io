@@ -764,7 +764,7 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
     Ok(())
 }
 
-const CREATE_USAGE: &str = "usage: e3d-write create --db <file> --dbno <1..7000> [--type DESI] [--sub-type 0|1] [--user <name>] \
+const CREATE_USAGE: &str = "usage: e3d-write create --db <file> --dbno <1..262143> [--type DESI] [--sub-type 0|1] [--user <name>] \
 [--creation-info <text>] [--utc-offset <+hh:mm>] [--created-local <date>] [--created-utc <date>] [--initial-local <date>] [--initial-utc <date>]
   <date> is yyyy-mm-ddThh:mm:ss[.mmm]. A clock not given is now, its local side --utc-offset (default +00:00) east of UTC;
   the initial-elements clock defaults to the created one. --user defaults to the operating-system user, --creation-info

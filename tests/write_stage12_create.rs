@@ -208,7 +208,7 @@ fn what_the_samples_do_not_cover_is_refused() {
     };
     unsupported(CreateRequest { db_type: "CATA", ..base.clone() }, "db_type");
     unsupported(CreateRequest { dbno: 0, ..base.clone() }, "dbno");
-    unsupported(CreateRequest { dbno: 7001, ..base.clone() }, "dbno");
+    unsupported(CreateRequest { dbno: 0x4_0000, ..base.clone() }, "dbno");
     unsupported(CreateRequest { page_size: PageSize::from_header_words(1024).unwrap(), ..base.clone() }, "page_size");
     unsupported(CreateRequest { format: 0, ..base.clone() }, "format");
     unsupported(CreateRequest { sub_type: 2, ..base.clone() }, "sub_type");
@@ -221,7 +221,9 @@ fn what_the_samples_do_not_cover_is_refused() {
     let fits = "x".repeat(212);
     assert!(database_image(&CreateRequest { creation_info: &fits, ..base.clone() }).is_ok(), "53 words fit");
     assert!(database_image(&CreateRequest { user: "a-user-name-longer-than-36-bytes-xxxxx", ..base.clone() }).is_err());
-    assert_eq!(database_image(&CreateRequest { dbno: 7000, ..base }).unwrap().len(), 20_480);
+    assert_eq!(database_image(&CreateRequest { dbno: 7000, ..base.clone() }).unwrap().len(), 20_480);
+    assert_eq!(database_image(&CreateRequest { dbno: 8000, ..base.clone() }).unwrap().len(), 20_480);
+    assert_eq!(database_image(&CreateRequest { dbno: 251_142, ..base }).unwrap().len(), 20_480);
 }
 
 /// `e3d-write create` writes the same file for the same parameters, and

@@ -672,7 +672,7 @@ fn directory_name(hash: u32) -> String {
 }
 
 /// A hash as the name it decodes to, or `#hash`.
-fn name_of(hash: u32) -> String {
+pub(crate) fn name_of(hash: u32) -> String {
     e3d_attlib::db1_dehash(hash).unwrap_or_else(|| format!("#{hash}"))
 }
 
@@ -1259,7 +1259,7 @@ fn compare_logical(a: &Logical, b: &Logical) -> Vec<RecordDifference> {
 
 /// `("only_a" | "only_b" | "order", side A's words, side B's)`, the words
 /// being a member's RefNo and its place in that side's list.
-type MemberDifference = (&'static str, Option<Vec<u32>>, Option<Vec<u32>>);
+pub(crate) type MemberDifference = (&'static str, Option<Vec<u32>>, Option<Vec<u32>>);
 
 /// Two member lists as what sets them apart.
 ///
@@ -1268,7 +1268,7 @@ type MemberDifference = (&'static str, Option<Vec<u32>>, Option<Vec<u32>>);
 /// that both lists keep in the same order are the ones reported. One element
 /// moved from the end of a list to its head is one difference, not one for
 /// every member it passed.
-fn compare_members(a: &[u32], b: &[u32]) -> Vec<MemberDifference> {
+pub(crate) fn compare_members(a: &[u32], b: &[u32]) -> Vec<MemberDifference> {
     if a == b {
         return Vec::new();
     }
@@ -1382,10 +1382,10 @@ fn keyed(items: &[ExplicitItem]) -> Vec<(String, &ExplicitItem)> {
 
 /// The leaf entries of one table.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-struct Table {
-    key_dwords: u32,
-    value_dwords: u32,
-    entries: Vec<(Vec<u32>, Vec<u32>)>,
+pub(crate) struct Table {
+    pub(crate) key_dwords: u32,
+    pub(crate) value_dwords: u32,
+    pub(crate) entries: Vec<(Vec<u32>, Vec<u32>)>,
 }
 
 /// One decoded B+tree page of any table.
@@ -1493,7 +1493,7 @@ fn decode_table_page(data: &[u8]) -> Result<TablePage, String> {
 
 /// Every leaf entry of the tree rooted at `root`, in tree order, and every
 /// page of the tree.
-fn walk_table(pages: &mut PageCache, root: PageId) -> Result<(Table, HashSet<PageId>), String> {
+pub(crate) fn walk_table(pages: &mut PageCache, root: PageId) -> Result<(Table, HashSet<PageId>), String> {
     let limit = pages.physical_page_count().max(1) as usize;
     let mut visited = HashSet::new();
     let mut table: Option<Table> = None;
@@ -1644,7 +1644,7 @@ fn whole_table(kind: TableDifferenceKind) -> TableDifference {
 /// compared as a multiset; one value on each side that differ is a
 /// [`TableDifferenceKind::Value`] difference, anything else is entries only
 /// one side holds.
-fn compare_entries(a: &Table, b: &Table) -> Vec<TableDifference> {
+pub(crate) fn compare_entries(a: &Table, b: &Table) -> Vec<TableDifference> {
     if (a.key_dwords, a.value_dwords) != (b.key_dwords, b.value_dwords)
         && !a.entries.is_empty()
         && !b.entries.is_empty()

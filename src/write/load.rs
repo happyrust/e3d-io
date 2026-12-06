@@ -23,9 +23,10 @@ use crate::refno::RefNo;
 pub const STREAM_VERSION: u64 = 1;
 
 /// Attributes a stream may not set: `NAME` is the `name` field, and the write
-/// path keeps `TYPEX`, `CACHID` and `SPAMAP` itself and derives `UNIPAR`
-/// from `DESP`.
-pub const RESERVED_ATTRIBUTES: [&str; 5] = ["NAME", "TYPEX", "CACHID", "SPAMAP", "UNIPAR"];
+/// path keeps `TYPEX`, `CACHID` and `SPAMAP` itself. `UNIPAR` is derived from
+/// `DESP` by default, or written explicitly after `DESP` when a source element
+/// carries non-`NONE` dimension units.
+pub const RESERVED_ATTRIBUTES: [&str; 4] = ["NAME", "TYPEX", "CACHID", "SPAMAP"];
 
 /// The optional first line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -36,6 +37,22 @@ pub struct StreamHeader {
     pub source: Option<String>,
     pub user: Option<String>,
     pub comment: Option<String>,
+}
+
+/// One inline explicit UDA carried by an element line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamUda {
+    pub hash: u32,
+    pub type_code: u16,
+    pub value: StreamUdaValue,
+}
+
+/// Payload of a [`StreamUda`]: decoded text for text UDAs (`0x3C00` / `0x2800`)
+/// or raw stored data words otherwise.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamUdaValue {
+    Text(String),
+    RawWords(Vec<u32>),
 }
 
 /// One element line.
@@ -50,6 +67,7 @@ pub struct StreamElement {
     pub owner: ElementRef,
     pub name: Option<String>,
     pub attrs: Vec<AttrInput>,
+    pub udas: Vec<StreamUda>,
     pub aabb: Option<[f64; 6]>,
     pub references: Vec<ElementRef>,
 }
@@ -263,6 +281,7 @@ fn parse_element(line: usize, object: &mut Map<String, Value>) -> Result<StreamE
         }
     }
     let aabb = take_aabb(object)?;
+    let udas = take_udas(object)?;
     let references = match object.remove("references") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(items)) => items
@@ -278,7 +297,64 @@ fn parse_element(line: usize, object: &mut Map<String, Value>) -> Result<StreamE
     if let Some(stray) = object.keys().next() {
         return Err(format!("unknown field {stray:?}"));
     }
-    Ok(StreamElement { line, id, refno, noun, owner, name, attrs, aabb, references })
+    Ok(StreamElement { line, id, refno, noun, owner, name, attrs, udas, aabb, references })
+}
+
+fn take_udas(object: &mut Map<String, Value>) -> Result<Vec<StreamUda>, String> {
+    let items = match object.remove("udas") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(items)) => items,
+        Some(other) => return Err(format!("\"udas\" must be an array, not {other}")),
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for (i, item) in items.into_iter().enumerate() {
+        let Value::Object(mut obj) = item else {
+            return Err(format!("udas[{i}] must be an object"));
+        };
+        let hash = obj
+            .remove("hash")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| format!("udas[{i}].hash must be a u32"))?;
+        if hash <= crate::record::explicit::UDA_HASH_THRESHOLD {
+            return Err(format!("udas[{i}].hash {hash:#x} is not a UDA hash"));
+        }
+        let type_code = obj
+            .remove("type")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u16::try_from(v).ok())
+            .ok_or_else(|| format!("udas[{i}].type must be a u16"))?;
+        if crate::record::hunk::is_hunk_type(type_code >> 10) {
+            return Err(format!("udas[{i}].type {type_code:#x} is a hunk type, not inline"));
+        }
+        let value = match (obj.remove("text"), obj.remove("words")) {
+            (Some(Value::String(text)), None) => {
+                if !matches!(type_code, 0x3C00 | 0x2800) {
+                    return Err(format!(
+                        "udas[{i}]: \"text\" requires type 0x3C00 or 0x2800, got {type_code:#x}"
+                    ));
+                }
+                StreamUdaValue::Text(text)
+            }
+            (None, Some(Value::Array(raw))) => {
+                let mut words = Vec::with_capacity(raw.len());
+                for (j, w) in raw.into_iter().enumerate() {
+                    let word = w
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or_else(|| format!("udas[{i}].words[{j}] must be a u32"))?;
+                    words.push(word);
+                }
+                StreamUdaValue::RawWords(words)
+            }
+            _ => return Err(format!("udas[{i}] needs either \"text\" or \"words\"")),
+        };
+        if let Some(stray) = obj.keys().next() {
+            return Err(format!("udas[{i}]: unknown field {stray:?}"));
+        }
+        out.push(StreamUda { hash, type_code, value });
+    }
+    Ok(out)
 }
 
 /// Load `stream` into `tx`: the two passes of the module docs. On `Ok` the
@@ -374,7 +450,19 @@ pub fn load_stream(tx: &mut Transaction<'_>, stream: &ElementStream, options: &L
         }
     };
     for (element, &refno) in stream.elements.iter().zip(&loaded.refnos) {
+        let mut deferred_unipar: Vec<&AttrInput> = Vec::new();
         for attr in &element.attrs {
+            if attr.name.eq_ignore_ascii_case("UNIPAR") {
+                if attr.hunk {
+                    return Err(LoadError::new(
+                        element.line,
+                        LoadErrorKind::Refused,
+                        "attrs.UNIPAR: UNIPAR cannot be written as a hunk".to_string(),
+                    ));
+                }
+                deferred_unipar.push(attr);
+                continue;
+            }
             let shape = tx.attribute_shape(refno, &attr.name).map_err(|e| refused(element.line, format!("attrs.{}", attr.name), e))?;
             let attr = if shape == Some(StorageShape::Reference) {
                 let mut words = Vec::new();
@@ -391,6 +479,44 @@ pub fn load_stream(tx: &mut Transaction<'_>, stream: &ElementStream, options: &L
                 attr.clone()
             };
             set_attr(tx, refno, &attr).map_err(|reason| LoadError::new(element.line, LoadErrorKind::Refused, format!("attrs.{}: {reason}", attr.name)))?;
+        }
+        for unipar in deferred_unipar {
+            tx.set_unipar(refno, &unipar.text)
+                .map_err(|e| refused(element.line, "attrs.UNIPAR".to_string(), e))?;
+        }
+        for uda in &element.udas {
+            match &uda.value {
+                StreamUdaValue::Text(text) => tx
+                    .set_text_uda(refno, uda.hash, uda.type_code, text)
+                    .map_err(|e| refused(element.line, format!("udas.{:#x}", uda.hash), e))?,
+                StreamUdaValue::RawWords(words) => {
+                    let mut words = words.clone();
+                    if options.renumber {
+                        if matches!(uda.type_code, 0x1000 | 0x4000) && words.len() == 2 {
+                            let target = RefNo::new(words[0], words[1]);
+                            if let Some(&mapped) = by_refno.get(&target) {
+                                words[0] = mapped.word0;
+                                words[1] = mapped.word1;
+                            }
+                        } else if matches!(uda.type_code, 0x2000 | 0x4400) && !words.is_empty() {
+                            let count = words[0] as usize;
+                            if let Some(end) = count.checked_mul(2).and_then(|n| n.checked_add(1)) {
+                                if words.len() >= end {
+                                    for pair in words[1..end].as_chunks_mut::<2>().0 {
+                                        let target = RefNo::new(pair[0], pair[1]);
+                                        if let Some(&mapped) = by_refno.get(&target) {
+                                            pair[0] = mapped.word0;
+                                            pair[1] = mapped.word1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    tx.set_raw_uda(refno, uda.hash, uda.type_code, words)
+                        .map_err(|e| refused(element.line, format!("udas.{:#x}", uda.hash), e))?;
+                }
+            }
         }
         if let Some(aabb) = element.aabb {
             tx.set_aabb(refno, aabb).map_err(|e| refused(element.line, "aabb".into(), e))?;

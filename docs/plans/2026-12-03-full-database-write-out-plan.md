@@ -356,13 +356,13 @@ A3（`create/`）：19 个场景真机 19/19 PASS。原先因 `SPAMAP` 包围盒
 
 ### B5 整库重写往返（阶段 B 的完成判据在这里兑现）
 
-- [ ] 依赖：B4，和 A1 的比较器。
-- [ ] 文件：`src/session/compare.rs`（新）、`src/bin/e3d-descriptor.rs`、`tests/rewrite_roundtrip_real.rs`（新）、`tools/e3d/rewrite_gate.ps1`（新）、`docs/evidence/2026-12-xx-rewrite-roundtrip.md`（新）。
-- [ ] 改动：`e3d-descriptor compare-db A B`，比较两本库各自最新会话上的元素集合、属主、成员序、名字、每个描述子行的值、反向引用表的边。再加一条测试，对固定样本逐本做 `dump`、`create`、`load`（照用 refno）、`compare-db`。
-- [ ] 看到的结果：一张表，每本库的元素数、属性行数、不同数。写不了的形态按类计数列出。每一类要么在这个 PR 里修掉，要么进状态矩阵记为拒写。
-- [ ] unit：`compare-db` 对同一本库报 0 处不同。种一处差异（一个属性值、一个成员序、一条名字）各报 1 处。四本固定样本（`ams8000_0001`、`ams7999_0001`、`ams251142_0001`、`TES023`）重写后 0 处不同。
-- [ ] live：`rewrite_gate.ps1`。项目副本里用重写出的 `ams8000_0001` 顶替原库，真 E3D 进 MDB。按 noun 分层抽 200 个元素取 `Q ATT`，与原库同一批的输出逐行比较，0 行不同。E3D 日志里没有 error。
-- [ ] perf：指标是重写 `ams7999_0001`（61 MB）的总耗时与峰值内存。`main` 上没有这条路径，参照取同一本库 `dump` 的耗时，先量。失败线：重写耗时超过 `dump` 的 10 倍，或峰值内存超过 2 GB。
+- [x] 依赖：B4，和 A1 的比较器。
+- [x] 文件：`src/session/compare.rs`（新）、`src/bin/e3d-descriptor.rs`、`tests/rewrite_roundtrip_real.rs`（新）、`tools/e3d/rewrite_gate.ps1`（新）、`docs/evidence/2026-12-07-rewrite-roundtrip.md`（新）。
+- [x] 改动：`e3d-descriptor compare-db A B`，比较两本库各自最新会话上的元素集合、属主、成员序、名字、每个描述子行的值、内联显式 UDA、反向引用表的边。再加一条测试，对固定样本逐本做 `dump`、`create`、`load`（照用 refno）、`compare-db`。
+- [x] 看到的结果：见 `docs/evidence/2026-12-07-rewrite-roundtrip.md`。四本固定样本与 `AvevaMarineSample/ams8000_0001` 暴露的 5 类问题（`DBNO > 7000`、类型 17 引用数组 `RawWords`、非 `NONE` 的 `UNIPAR`、源记录省略的 chunk-2 显式缺省字段、内联显式 UDA）已全部修复并转绿；未见无法写出的公式或 hunk UDA。
+- [x] unit：`compare-db` 对同一本库报 0 处不同。种一处差异（一个属性值、一个成员序、一条名字、缺省显式字段、内联 UDA）各报 1 处。四本固定样本（`ams8000_0001`、`ams7999_0001`、`ams251142_0001`、`TES023`）重写后 0 处不同（`tests/rewrite_roundtrip_real.rs` 11/11 通过）。
+- [x] live：`rewrite_gate.ps1`。项目副本里用重写出的 `ams8000_0001` 顶替原库，真 E3D 进 MDB（`/ALL`）。按 noun 分层抽 200 个元素（覆盖 35 个 noun）取 `Q ATT`，与原库同一批的 8 103 行输出逐行比较，0 行不同。E3D 日志里 0 行错误，冻结样本 575/575 不变。
+- [x] perf：指标是重写 `ams7999_0001`（61.27 MB）的总耗时与峰值内存（`--release` 五轮交替）。`dump` 中位 1 129.8 ms，整库重写中位 2 810.0 ms（2.49× `dump` ≤ 10× 线），峰值内存 195.85 MB（≤ 2 GB 线）。
 
 ### B6 整库的 `SPAMAP`
 
@@ -448,3 +448,4 @@ A3（`create/`）：19 个场景真机 19/19 PASS。原先因 `SPAMAP` 包围盒
 - 2026-12-03：A1 做完，等评审。分支 `wp/a1-content-diff`，未推送，未合入。比较器第一次比到记录和表，现有的 `NEW EQUI` 场景由 PASS 变成 FAIL：5 处不同，1 处是场景文件的错（已改），2 处是 E3D 会话自己的状态（豁免，待评审），2 处是写入路径的真差异，开成 AF-1 与 AF-2。结果写在 §3 的 A1 一节。
 - 2026-12-04：A0、A1 后续（`base_writer_claim` 与 `table_root_page`）、A2 以及 AF-1 至 AF-4 保留在 `wp/af3-cachid-bump` 分支（尚未合入 `github/main`）；已在 `e0cee2f` 将远程 `github/main`（`74a95dd` / `v0.6.0`）合入 `wp/af3-cachid-bump`。随后在 `E:\reverse\e3d\shadow_e3d31_gen_model_test\core.dll` 应用 `swupdate` 退出补丁并恢复 `parity_matrix.ps1` 干净退出判定（`-QuitGraceSeconds 30`，提交 `47202a1`），`smoke`（5 例：`delete-leaf`、`desc`、`new-box`、`new-equi`、`rename`）与 `attrs`（4 例：`desc-grown`、`desc-shrunk`、`name-desc-grown`、`name-same-words`）真机对拍全部 PASS（9/9，单场景 9.5 至 12.9 秒，均产出 reason 15 退出会话，页 1 字 5 归零，0 未豁免差异，日志见 `D:\e3dio-af3\live-9of9-smoke\results.json` 与 `D:\e3dio-af3\live-9of9-attrs\results.json`）。并在 `d9685d8` 将 P0 FH 哨兵锁偏移从 `0x7FFFFFF6FFFFFFFF` 修正为 `0x7FFFFFF2FFFFFFFF`（对齐 `core.dll` `FHSWIT` `QXMO` `@ 0x5B90720`）且补充 `LockFileEx` 并发写拒斥测试，审查通过提交 `edf4fd8` 并快进本地 `write-path`。
 - 2026-12-04（晚）：清理早期已合入 worktree（`e3d-io-af`、`e3d-io-af2`、`e3d-io-af4`）与 4 个空残留目录。在 `parity_matrix.ps1` 的 `setup.json` 前置构建步骤使用 `--spatial skip`（被比对的 `ops.json` 仍严格保持 `--spatial require`），经三轮迭代红灯探针确立 12 个 A4 新增用例并提交红灯基线 `710f109`（`D:\e3dio-af3\a4-live-red` 以 `int-numb` 跑在 `EQUI 24384/24776` 时顺带暴露 AF-7 并定位 `desc-unset`/`text-list-rokeys` PML 语法，`a4-live-red2` 核实无子件 `ZONE` 上的 `int-numb`、`DESC UNSET` 与 `hunk-desc-rewrite`，`a4-live-red-rokeys` 核实 `ROKEYS[1]`/`ROKEYS[2]`）。完成 AF-5（`7d6056b`：在 `src/write/attr.rs` 与 `src/write/record.rs` 实现 `4SCEA` 规则 1 与规则 3），`attrs` 全量 16 例真机绿灯对拍（`D:\e3dio-af3\a4-live-green\results.json`）实测 15/16 PASS、1/16 FAIL（仅 `desp-real-array` 暴露未修 AF-6）、0 ERROR、0 INVALID，16 个场景全部产出 reason 15 退出会话且页 1 归零。随后补齐 `RawWords` 显式零值、`write_stage4_set_attribute` / `value_text_round_trip` 对 `4CEIL` 预置零项的对齐检验及 `write_stage2_hunks` 金样哈希重录（受 AF-5 规则 3 重写 `IPARAM` hunk 后移影响）。
+- 2026-12-07：完成 B5 整库重写往返（分支 `wp/b5-rewrite`，基于 `wp/b4-load` `47a2a77`）。实现 `src/session/compare.rs`（复用 `content_diff` 表遍历与 LCS 成员序对比）及 `e3d-descriptor compare-db`；修复并打通五类真实数据库形态：`create.rs` `DBNO_RANGE` 扩至 `1..=0x3_FFFF`、`dump.rs` 解码类型 17 引用数组 `RawWords`、保留非 `NONE` `UNIPAR`（`Transaction::set_unipar` 与流延迟写入）、显式导出源记录省略的 chunk-2 缺省属性为 `"unset"`（修 `BEND.CLUTCH` / `WELD.WELDTY`）以及流与写入支持内联显式 UDA（`set_text_uda` / `set_raw_uda`）。四本固定样本 `rewrite_roundtrip_real` 全部 0 差异，`ams7999_0001`（61 MB）`--release` 五轮中位重写 2 810 ms（2.49× `dump`）、峰值内存 195.85 MB，`tools/e3d/rewrite_gate.ps1` 在真机 E3D 3.1 下 200 元素 / 35 noun / 8 103 行 `Q ATT` 逐行 0 差异通过；证据文档 `docs/evidence/2026-12-07-rewrite-roundtrip.md`。
