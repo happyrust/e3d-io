@@ -177,7 +177,7 @@ impl<'a> Transaction<'a> {
     /// E3D refuses a tube shorter than 1 mm ("Implied tube does not exist"), so
     /// a tube is written only when the base session's `SPAMAP` holds the
     /// component's tube entry (`k` 1), which it does exactly for the components
-    /// E3D found a tube leaving (5 of 5 measured); a component outside this file,
+    /// E3D found a tube leaving (6 of 6 measured); a component outside this file,
     /// not in a `BRAN`, or changed in this transaction is refused.
     pub(crate) fn set_sitem(&mut self, item: RefNo, value: &str) -> Result<(), TransactionError> {
         let (tube, target) = match implied_tube_of(value) {
