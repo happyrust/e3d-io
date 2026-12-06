@@ -93,9 +93,10 @@ fn a_moved_carrier_raises_itself() {
     assert_eq!(record(&copy.path, r(47)).expect("ZONE").members().first(), Some(&r(24_780)));
 }
 
-/// Reordering a BOX, which is no carrier, raises nothing.
+/// Reordering a BOX, which is no carrier, raises the EQUI it belongs to, as
+/// E3D 3.1 does (parity case `structure/reorder-box`, AF-14).
 #[test]
-fn a_reordered_box_raises_nothing() {
+fn a_reordered_box_raises_its_equi() {
     let Some(copy) = session(|tx| {
         tx.insert(r(24_776), db1_hash("BOX"), None, |_, _| Ok(())).expect("insert");
     }) else {
@@ -107,6 +108,6 @@ fn a_reordered_box_raises_nothing() {
     let mut tx = Transaction::open(&copy.path, &mut templates).expect("open").with_spatial(SpatialPolicy::Off);
     tx.reorder(first, MemberPosition::Last).expect("reorder");
     tx.commit(&request()).expect("commit");
-    assert_eq!(cachid(&copy.path, r(24_776)), mid, "a reordered BOX leaves its EQUI");
+    assert_eq!(cachid(&copy.path, r(24_776)), raised(mid), "a reordered BOX raises its EQUI");
     assert_eq!(cachid(&copy.path, first), None, "and gets no CACHID itself");
 }

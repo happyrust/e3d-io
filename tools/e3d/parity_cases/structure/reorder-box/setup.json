@@ -1,0 +1,5 @@
+{
+  "ops": [
+    {"op": "insert", "owner": "24384/24776", "noun": "CYLI", "attrs": {"DIAM": "100", "HEIG": "200"}}
+  ]
+}

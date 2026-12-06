@@ -295,8 +295,10 @@ A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transac
 | AF-11 | 新建的 SCTN，E3D 写 `CACHID` 1，e3d-io 不写 | `create/sctn` | 已修（2026-12-06）：`cachid::BORN_RAISED`；新 EQUI、SUBE 不带（`docs/evidence/2026-12-06-a7-structure-create.md`） |
 | AF-12 | 移动或重排 STRU 时，E3D 给 STRU 自身和子树里每个载体（SCTN、PNOD）`CACHID` 加 1，子树载体的 `CLAIM` 不动 | `structure/move-stru`、`structure/reorder-stru` | 已修（2026-12-06）：`cachid::relocated_subtree_carriers` 与暂存的 `claim_kept`；真机 PASS |
 | AF-13 | 块跨页、续块只剩 1 个数据字时，E3D 补一个 0 字（块不短于 7 字），e3d-io 不补 | `structure/reorder-stru` | 已修（2026-12-06）：`BlockCursor::place_block`；Corpus 1 285 050 个尾块最短 7 字 |
+| AF-14 | 重排的成员不是载体时，E3D 给它所在的最近载体 `CACHID` 加 1（FTUB 之于 BRAN、BOX 之于 EQUI），e3d-io 原来不加 | `branch/mid-reorder`、`structure/reorder-box` | 已修（2026-12-06）：`cachid::carriers_to_raise` 对重排的非载体从属主起找最近载体（`docs/evidence/2026-12-06-a7-branch.md`） |
 
-A5（`structure/`，7 个场景）真机 7/7 PASS：A7 补上无目录 SCTN、PNOD、SNOD 的包围盒后新增 `move-stru`、`reorder-stru`，修 AF-12、AF-13 后转绿。
+A5（`structure/`，8 个场景）真机 8/8 PASS：A7 补上无目录 SCTN、PNOD、SNOD 的包围盒后新增 `move-stru`、`reorder-stru`、`reorder-box`，修 AF-12、AF-13 后转绿。
+A7（`branch/`，6 个场景）真机 6/6 PASS：分支中间删、改 `POS`、重排、插入成员，成员在两根 BRAN 间移动，以及由 SSLC 原语组成的斜接 BEND（补上 `MBXCPR` 的 SSLC / NSSL）；修 AF-14。无 `GMRE` 的光滑 BEND 需要 `MBXGML`，e3d-io 尚未实现，按 D7 拒写，场景在 `tools/e3d/parity_cases_blocked/branch/gmre-less-bend/`（`docs/evidence/2026-12-06-a7-branch.md`）。
 A8（`text/`）：`FORMAT 1`（`ams8000_0001`）8 个场景真机 6 PASS、2 REFUSED（121 个字符的 `DESC`，E3D 报 `(2,9)`，e3d-io 同样拒写）；`FORMAT 0`（`text/format0/`，`TES023`）5 个场景 4 PASS、1 REFUSED（无转义形式的 U+2013，E3D 报 `(2,89)`）。没有查出写入差异，AF-30 到 AF-39 未用。中文经宏送进 E3D 要求宏带 UTF-8 BOM，运行器为此加了 `-MacroEncoding`；`TES000` 不是 AMS 结构，运行器加了 `family.json` 与 launcher 路径；E3D 拒绝的操作用 `expect.json` 标记（`docs/evidence/2026-12-06-a8-text.md`）。
 A3（`create/`）：19 个场景真机 19/19 PASS。原先因 `SPAMAP` 包围盒算不出而被拒写的 10 个名词全部解开：CONE、DISH、SNOU、PYRA、CTOR、RTOR、NOZZ 首次即 PASS；SCTN 修 AF-11 后 PASS；PANE（无成员不写条目）与 BRAN（挂目录库）PASS（`docs/evidence/2026-12-06-a7-primitive-aabb.md`、`docs/evidence/2026-12-06-a7-primitive-create.md`、`docs/evidence/2026-12-06-a7-section-aabb.md`、`docs/evidence/2026-12-06-a7-structure-create.md`）。`tools/e3d/parity_cases_blocked/` 已空。
 
