@@ -79,7 +79,7 @@ AF-21、AF-22 的修法：`Transaction::delete` 先找出被删元素及其子�
 
 E3D 3.1 写 `MDSYSF` 时，显式字段按描述子的整宽写：`[count][10 对]` 共 21 字，未用的对为 0，一项、两项都是这样。e3d-io 只写有的那几对（3 字、5 字）。语料里 2,822 个类型 17 显式字段全是紧凑形式（3、5、7、9 字），它们不是 PML 赋值写出的（导入或别的版本），不能拿来否定 E3D 3.1 的实测。
 
-修法：`attr::set_attribute` 与 `reverse::set_reference_array` 写显式类型 17 字段时补齐到 `wide.storage_words`。其他存储类型的显式数组不变（`attrs/` 族照旧 PASS）。
+修法：`attr::set_attribute` 把作为值给出的显式类型 17 数组（`RefNoArray`）补齐到 `wide.storage_words`。读回的原字（`RawWords`）原样写回，所以为改别的属性而重写的记录保留它原来的紧凑字段。其他存储类型的显式数组不变（`attrs/` 族照旧 PASS）。`reverse::set_reference_array` 仍按项数写：改它会使 `write_stage2_tables` 的 `off_compat_phase4` 金样变化，按计划要先评审，没有改。
 
 ## 复现
 

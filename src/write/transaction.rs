@@ -1222,7 +1222,7 @@ impl<'a> Transaction<'a> {
         let gpitem = e3d_attlib::db1_hash("GPITEM");
         let gpref = e3d_attlib::db1_hash("GPREF");
         let index = self.secondary_index()?;
-        let mut candidates: Vec<RefNo> = gone
+        let mut holders: Vec<RefNo> = gone
             .iter()
             .flat_map(|target| index.gpref.get(target).into_iter().flatten().copied())
             .collect();
@@ -1230,18 +1230,18 @@ impl<'a> Transaction<'a> {
         for write in self.writes.values() {
             if let ElementWrite::Insert(draft) | ElementWrite::Update(draft) = write {
                 if draft.noun_hash == gpitem {
-                    candidates.push(draft.refno);
+                    holders.push(draft.refno);
                 }
                 lists.push(draft.refno);
             }
         }
-        candidates.sort_unstable();
-        candidates.dedup();
+        holders.sort_unstable();
+        holders.dedup();
         lists.sort_unstable();
         lists.dedup();
 
         let mut items = Vec::new();
-        for item in candidates {
+        for item in holders {
             if gone.contains(&item) || matches!(self.writes.get(&item), Some(ElementWrite::Delete(_))) {
                 continue;
             }

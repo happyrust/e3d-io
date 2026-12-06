@@ -261,10 +261,13 @@ pub fn set_attribute(
                 draft.remove_explicit(hash);
             } else {
                 let mut data = data;
-                // E3D 3.1 stores an explicit type-17 array at the descriptor's
+                // E3D 3.1 stores a type-17 array it is given at the descriptor's
                 // full width, its unused pairs zero (`MDSYSF` 21 words for 1 or
-                // 2 entries, parity cases `references/ref17-*`).
-                if attr.storage_type_code == REFERENCE_ARRAY_STORAGE_TYPE {
+                // 2 entries, parity cases `references/ref17-*`); stored words
+                // handed back go back as they were.
+                if attr.storage_type_code == REFERENCE_ARRAY_STORAGE_TYPE
+                    && matches!(value, DescriptorValue::RefNoArray(_))
+                {
                     let width = attr.wide.storage_words as usize;
                     if data.len() < width {
                         data.resize(width, 0);
