@@ -299,9 +299,10 @@ A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transac
 | AF-21 | `DELETE` 一个元素时，E3D 连带删去本库 `GPREF` 指向它的 `GPITEM` | `references/gpref-delete-target` | 已修（2026-12-06）：`Transaction::delete` 按起点 `GPREF` 表与本事务的 `GPITEM` 找持有者，按当前 `GPREF` 判断；真机 PASS |
 | AF-22 | `DELETE` 一个元素时，E3D 把它从本库每个 `GROU` 的引用成员表里去掉 | `references/grou-delete-member` | 已修（2026-12-06）：`Transaction::delete` 扫一次本库引用型成员表名词（`GROU`）；真机 PASS |
 | AF-23 | E3D 3.1 写显式类型 17 引用数组（`MDSYSF`）按描述子整宽（21 字，未用的对为 0），e3d-io 只写有的几对 | `references/ref17-*` | 已修（2026-12-06）：`attr::set_attribute` 把作为值给出的数组补齐到 `wide.storage_words`，读回的原字原样写回；`reverse::set_reference_array` 未改（改了会动 `off_compat_phase4` 金样，待评审）；语料 2,822 个紧凑字段不是 PML 赋值写出的（`examples/ref_array_census.rs`）；真机 PASS |
+| AF-24 | 给元素改字典 `DCHC` 4 的自身属性时，E3D 给它子树里每个载体 `CACHID` 加 1，载体的 `CLAIM` 不动（ZONE 设 `ISPE`：500 SCTN、248 PNOD） | `references/ispe-populated-zone` | 已修（2026-12-06）：`cachid::relocated_subtree_carriers` 对设计改动也遍历子树，子树载体进 `claim_kept`；载体自身改动连带子树是推断；真机 PASS |
 
 A5（`structure/`，7 个场景）真机 7/7 PASS：A7 补上无目录 SCTN、PNOD、SNOD 的包围盒后新增 `move-stru`、`reorder-stru`，修 AF-12、AF-13 后转绿。
-A6（`references/`，18 个场景）真机 18/18 PASS（修 AF-20 至 AF-23 后）；`ISPE` 设在有子孙的 ZONE 上因子树 `SPAMAP` 算不出被拒写，放在 `tools/e3d/parity_cases_blocked/references/`。冻结样本里没有 `GROU`、没有非零 `GPRFTY`，这两样以 E3D 在场景里写出的为准（`docs/evidence/2026-12-06-a6-references.md`）。
+A6（`references/`，19 个场景）真机 19/19 PASS（修 AF-20 至 AF-24 后）；`ISPE` 设在有子孙的 ZONE 上的场景先因子树 `SPAMAP` 算不出被拒写，合并 A7 的包围盒后移回，查出并修了 AF-24。冻结样本里没有 `GROU`、没有非零 `GPRFTY`，这两样以 E3D 在场景里写出的为准（`docs/evidence/2026-12-06-a6-references.md`）。
 A3（`create/`）：19 个场景真机 19/19 PASS。原先因 `SPAMAP` 包围盒算不出而被拒写的 10 个名词全部解开：CONE、DISH、SNOU、PYRA、CTOR、RTOR、NOZZ 首次即 PASS；SCTN 修 AF-11 后 PASS；PANE（无成员不写条目）与 BRAN（挂目录库）PASS（`docs/evidence/2026-12-06-a7-primitive-aabb.md`、`docs/evidence/2026-12-06-a7-primitive-create.md`、`docs/evidence/2026-12-06-a7-section-aabb.md`、`docs/evidence/2026-12-06-a7-structure-create.md`）。`tools/e3d/parity_cases_blocked/` 已空。
 
 ---

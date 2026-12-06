@@ -1,7 +1,7 @@
 # 取证：引用表与分组的写出与 E3D 3.1 对拍（A6）
 
 日期：2026-12-06
-任务：`docs/plans/2026-12-03-full-database-write-out-plan.md` A6；修复 AF-20、AF-21、AF-22、AF-23
+任务：`docs/plans/2026-12-03-full-database-write-out-plan.md` A6；修复 AF-20 至 AF-24
 场景：`tools/e3d/parity_cases/references/`，起点是冻结样本 `ams8000_0001` 的会话 1214
 
 ## 冻结样本里有什么
@@ -51,8 +51,17 @@
 | `grou-add` | `GADD` | PASS | PASS |
 | `grou-remove` | `GREM` | PASS | PASS |
 | `grou-delete-member` | 删去 `GROU` 列表里的 BOX | FAIL（AF-22） | PASS |
+| `ispe-populated-zone` | 有 1,633 个子孙的 ZONE 24384/47 设 `ISPE` | e3d-io 拒写（子树包围盒）；合并 A7 后 FAIL（AF-24） | PASS |
 
-被拒写、放在 `tools/e3d/parity_cases_blocked/references/` 的一个：`ispe-populated-zone`，在 ZONE 24384/47 上设 `ISPE`。`ISPE` 按字典 `DCHC` 会重算整棵子树的 `SPAMAP`，这个 ZONE 下有很多 e3d-io 还算不出包围盒的名词，`SpatialPolicy::Require` 下拒写（`MissingAabb NoValue`）。所以 `ref16-*` 改用新建的空 ZONE。
+第 19 个场景 `ispe-populated-zone`：在 ZONE 24384/47 上设 `ISPE`。`ISPE` 按字典 `DCHC` 会重算整棵子树的 `SPAMAP`。首轮时这个 ZONE 下有很多 e3d-io 还算不出包围盒的名词，`SpatialPolicy::Require` 下拒写（`MissingAabb NoValue`），场景放在 `parity_cases_blocked/references/`，`ref16-*` 改用新建的空 ZONE。合并 A7 的 `9447b24`（无目录 SCTN、PNOD / SNOD、无成员 PANE 与 box type 1 元素的包围盒）后，e3d-io 能算出整棵子树，不再拒写，场景移回 `parity_cases/references/`，见下文「合并 A7 之后」。
+
+## 合并 A7 之后
+
+合并 `wp/af3-cachid-bump` 的 `9447b24` 后重跑 `ispe-populated-zone`：
+
+- e3d-io 不再拒写。ZONE 24384/47 下是 124 个 STRU、124 个 FRMW、500 个 SCTN、389 个 SNOD、248 个 PNOD、248 个 PJOI（`examples/spatial_subtree.rs`），整棵子树的包围盒都能算出，重算后 `SPAMAP` 两边一致。
+- 首跑 FAIL，查出 AF-24：E3D 设 `ISPE`（字典 `DCHC` 4）时，把子树里所有 500 个 SCTN 和 248 个 PNOD 的 `CACHID` 加 1，别的元素（STRU、FRMW、SNOD、PJOI 和 ZONE 自己）不动，这些载体的 `CLAIM` 也不动。e3d-io 只重写了 ZONE。
+- 修 AF-24 后 PASS。
 
 ## 差异
 
@@ -80,6 +89,12 @@ AF-21、AF-22 的修法：`Transaction::delete` 先找出被删元素及其子�
 E3D 3.1 写 `MDSYSF` 时，显式字段按描述子的整宽写：`[count][10 对]` 共 21 字，未用的对为 0，一项、两项都是这样。e3d-io 只写有的那几对（3 字、5 字）。语料里 2,822 个类型 17 显式字段全是紧凑形式（3、5、7、9 字），它们不是 PML 赋值写出的（导入或别的版本），不能拿来否定 E3D 3.1 的实测。
 
 修法：`attr::set_attribute` 把作为值给出的显式类型 17 数组（`RefNoArray`）补齐到 `wide.storage_words`。读回的原字（`RawWords`）原样写回，所以为改别的属性而重写的记录保留它原来的紧凑字段。其他存储类型的显式数组不变（`attrs/` 族照旧 PASS）。`reverse::set_reference_array` 仍按项数写：改它会使 `write_stage2_tables` 的 `off_compat_phase4` 金样变化，按计划要先评审，没有改。
+
+### AF-24：`DCHC` 4 的属性改动抬高子树里的载体
+
+E3D 3.1 给一个元素改了字典 `DCHC` 为 4 的自身属性时，它下面每一层的载体（`cachid::CARRIER_NOUNS`）`CACHID` 都加 1，而这些载体的 `CLAIM` 不动。这与 A7 查出的 AF-12（移动或重排一个元素时子树载体加 1）是同一种写法，只是 STRU 自己不因此加 1。
+
+修法：`cachid::relocated_subtree_carriers` 对"自身有 `DCHC` 4 的属性改动"的元素也遍历子树；子树载体照 AF-12 进 `claim_kept`。实测的是非载体（ZONE）的情形；载体自己的这种改动（例如 EQUI 的 `NUMB`）也连带抬高它下面的载体，是按同一规则推断，现有场景里这些 EQUI 下面没有载体。
 
 ## 复现
 

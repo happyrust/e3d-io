@@ -184,10 +184,15 @@ pub(crate) fn carriers_to_raise(
     raised.into_values().collect()
 }
 
-/// The elements a move or reorder in `touched` raises beyond the ones
-/// [`carriers_to_raise`] names: each relocated `STRU`, and every carrier at or
-/// beneath a relocated element. `members(refno)` gives an element's noun and
-/// the members to descend into (none for a reference list); `None` skips it.
+/// The elements a move, a reorder or a design change in `touched` raises
+/// beyond the ones [`carriers_to_raise`] names: each relocated `STRU`, and
+/// every carrier at or beneath an element that was relocated or had an
+/// attribute of its own with `DCHC` 4 changed (`ISPE` on a ZONE raised all
+/// 500 SCTN and 248 PNOD beneath it, parity case
+/// `references/ispe-populated-zone`; that a carrier's own such change raises
+/// the carriers beneath it too is inferred). `members(refno)` gives an
+/// element's noun and the members to descend into (none for a reference
+/// list); `None` skips it.
 pub(crate) fn relocated_subtree_carriers(
     touched: &[Touched],
     mut members: impl FnMut(RefNo) -> Option<(u32, Vec<RefNo>)>,
@@ -195,10 +200,11 @@ pub(crate) fn relocated_subtree_carriers(
     let mut raised = BTreeMap::new();
     for t in touched {
         let relocated = matches!(t.change, Change::Updated { moved_from: Some(_), .. } | Change::Reordered);
-        if !relocated {
+        let redesigned = matches!(t.change, Change::Updated { design: true, .. });
+        if !relocated && !redesigned {
             continue;
         }
-        if RAISED_BY_ITS_OWN_PLACE.iter().any(|name| db1_hash(name) == t.noun_hash) {
+        if relocated && RAISED_BY_ITS_OWN_PLACE.iter().any(|name| db1_hash(name) == t.noun_hash) {
             raised.insert(key(t.refno), t.refno);
         }
         let mut stack = vec![t.refno];
@@ -391,6 +397,16 @@ mod tests {
         assert_eq!(relocated_subtree_carriers(&[stru(RENAMED)], structure), []);
         let frmw = Touched { refno: r(10), noun_hash: db1_hash("FRMW"), owner: r(9), change: Change::Reordered };
         assert_eq!(relocated_subtree_carriers(&[frmw], structure), [r(11), r(13)]);
+    }
+
+    #[test]
+    fn a_design_change_raises_every_carrier_beneath_and_no_stru() {
+        let redesigned = Change::Updated { moved_from: None, geometry: true, design: true };
+        let stru = Touched { refno: r(9), noun_hash: db1_hash("STRU"), owner: r(1), change: redesigned };
+        assert_eq!(relocated_subtree_carriers(&[stru], structure), [r(11), r(13)], "the STRU itself is raised only by its place");
+        let geometry_only = Change::Updated { moved_from: None, geometry: true, design: false };
+        let stru = Touched { refno: r(9), noun_hash: db1_hash("STRU"), owner: r(1), change: geometry_only };
+        assert_eq!(relocated_subtree_carriers(&[stru], structure), []);
     }
 
     fn draft(owner: RefNo, fields: &[(&str, &[u32])]) -> RecordDraft {
