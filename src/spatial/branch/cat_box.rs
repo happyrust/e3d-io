@@ -751,7 +751,7 @@ fn mbxsph(frame: &WorldFrame, diam_mm: f64) -> [f64; 6] {
 }
 
 /// `boxlib/MBXDSH` (`0x55FB1F8`).
-fn mbxdsh(frame: &WorldFrame, heig_mm: f64, diam_mm: f64, prad_mm: f64) -> [f64; 6] {
+pub(crate) fn mbxdsh(frame: &WorldFrame, heig_mm: f64, diam_mm: f64, prad_mm: f64) -> [f64; 6] {
     let base_r = diam_mm * 0.5;
     let mut aabb = [0.0; 6];
     for axis in 0..3 {
@@ -797,7 +797,7 @@ fn mbxdsh(frame: &WorldFrame, heig_mm: f64, diam_mm: f64, prad_mm: f64) -> [f64;
 }
 
 /// `boxlib/MBXTOR` (`0x55FD2D8`) + `boxlib/MBXSEC` (`0x55FE03C`).
-fn mbxtor(
+pub(crate) fn mbxtor(
     frame: &WorldFrame,
     r_in: f64,
     r_out: f64,

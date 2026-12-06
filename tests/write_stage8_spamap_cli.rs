@@ -109,7 +109,7 @@ fn default_require_dry_run_and_commit_have_the_same_spatial_plan() {
 fn missing_boxes_refuse_with_sources_and_skip_removes_old_entries() {
     let (copy, zone) = fixture();
     let before = identity(&copy.path);
-    let ops = json!([{"op":"insert","owner":zone.to_string(),"noun":"PYRA"}]);
+    let ops = json!([{"op":"insert","owner":zone.to_string(),"noun":"EXTR"}]);
     for flags in [
         vec!["--spatial", "require"],
         vec!["--spatial", "require", "--dry-run"],
@@ -123,7 +123,7 @@ fn missing_boxes_refuse_with_sources_and_skip_removes_old_entries() {
     }
     let (code, seed, error) = apply(
         &copy.path,
-        json!([{"op":"insert","owner":zone.to_string(),"noun":"PYRA","aabb":[0,0,0,10,20,30]}]),
+        json!([{"op":"insert","owner":zone.to_string(),"noun":"EXTR","aabb":[0,0,0,10,20,30]}]),
         &[],
     );
     assert_eq!(code, 0, "{error}");
@@ -203,7 +203,7 @@ fn off_keeps_the_table_and_no_dictionary_keeps_compatibility() {
     let old = table(&copy.path);
     let (code, report, error) = apply(
         &copy.path,
-        json!([{"op":"insert","owner":zone.to_string(),"noun":"PYRA"}]),
+        json!([{"op":"insert","owner":zone.to_string(),"noun":"EXTR"}]),
         &["--spatial", "off", "--no-dictionary"],
     );
     assert_eq!(code, 0, "{error}");
@@ -330,7 +330,7 @@ fn ancestor_refusal_reports_the_instruction_that_forced_descendant_recompute() {
     let (copy, zone) = fixture();
     let (code, _, error) = apply(
         &copy.path,
-        json!([{"op":"insert","owner":zone.to_string(),"noun":"PYRA","aabb":[0,0,0,10,20,30]}]),
+        json!([{"op":"insert","owner":zone.to_string(),"noun":"EXTR","aabb":[0,0,0,10,20,30]}]),
         &[],
     );
     assert_eq!(code, 0, "{error}");
