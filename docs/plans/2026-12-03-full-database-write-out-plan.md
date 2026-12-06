@@ -295,14 +295,16 @@ A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transac
 | AF-11 | 新建的 SCTN，E3D 写 `CACHID` 1，e3d-io 不写 | `create/sctn` | 已修（2026-12-06）：`cachid::BORN_RAISED`；新 EQUI、SUBE 不带（`docs/evidence/2026-12-06-a7-structure-create.md`） |
 | AF-12 | 移动或重排 STRU 时，E3D 给 STRU 自身和子树里每个载体（SCTN、PNOD）`CACHID` 加 1，子树载体的 `CLAIM` 不动 | `structure/move-stru`、`structure/reorder-stru` | 已修（2026-12-06）：`cachid::relocated_subtree_carriers` 与暂存的 `claim_kept`；真机 PASS |
 | AF-13 | 块跨页、续块只剩 1 个数据字时，E3D 补一个 0 字（块不短于 7 字），e3d-io 不补 | `structure/reorder-stru` | 已修（2026-12-06）：`BlockCursor::place_block`；Corpus 1 285 050 个尾块最短 7 字 |
+| AF-14 | 重排的成员不是载体时，E3D 给它所在的最近载体 `CACHID` 加 1（FTUB 之于 BRAN、BOX 之于 EQUI），e3d-io 原来不加 | `branch/mid-reorder`、`structure/reorder-box` | 已修（2026-12-06）：`cachid::carriers_to_raise` 对重排的非载体从属主起找最近载体（`docs/evidence/2026-12-06-a7-branch.md`） |
 | AF-20 | E3D 接受 `GPITEM` 的 `GPREF =<ref>` 与 `SITEM`（含 `ILEA TUBE OF`，写 `GPRFTY` 710633），e3d-io 因字典导出没有 `GPREF` 而拒写、也没有 `SITEM` | `references/gpitem-*`、`gpref-*`、`gprfty-*`、`ref16-change-delete` | 已修（2026-12-06）：`dictionary::UNLISTED_WRITABLE`；`SITEM` 按 `putAtt` 写 `GPREF` 与 `GPRFTY`；隐含管身以起点 `SPAMAP` 的 `k` 1 条目为证（6/6 与 E3D 一致），否则拒写；真机 PASS（`docs/evidence/2026-12-06-a6-references.md`） |
 | AF-21 | `DELETE` 一个元素时，E3D 连带删去本库 `GPREF` 指向它的 `GPITEM` | `references/gpref-delete-target` | 已修（2026-12-06）：`Transaction::delete` 按起点 `GPREF` 表与本事务的 `GPITEM` 找持有者，按当前 `GPREF` 判断；真机 PASS |
 | AF-22 | `DELETE` 一个元素时，E3D 把它从本库每个 `GROU` 的引用成员表里去掉 | `references/grou-delete-member` | 已修（2026-12-06）：`Transaction::delete` 扫一次本库引用型成员表名词（`GROU`）；真机 PASS |
 | AF-23 | E3D 3.1 写显式类型 17 引用数组（`MDSYSF`）按描述子整宽（21 字，未用的对为 0），e3d-io 只写有的几对 | `references/ref17-*` | 已修（2026-12-06）：`attr::set_attribute` 把作为值给出的数组补齐到 `wide.storage_words`，读回的原字原样写回；`reverse::set_reference_array` 未改（改了会动 `off_compat_phase4` 金样，待评审）；语料 2,822 个紧凑字段不是 PML 赋值写出的（`examples/ref_array_census.rs`）；真机 PASS |
 | AF-24 | 给元素改字典 `DCHC` 4 的自身属性时，E3D 给它子树里每个载体 `CACHID` 加 1，载体的 `CLAIM` 不动（ZONE 设 `ISPE`：500 SCTN、248 PNOD） | `references/ispe-populated-zone` | 已修（2026-12-06）：`cachid::relocated_subtree_carriers` 对设计改动也遍历子树，子树载体进 `claim_kept`；载体自身改动连带子树是推断；真机 PASS |
 
-A5（`structure/`，7 个场景）真机 7/7 PASS：A7 补上无目录 SCTN、PNOD、SNOD 的包围盒后新增 `move-stru`、`reorder-stru`，修 AF-12、AF-13 后转绿。
+A5（`structure/`，8 个场景）真机 8/8 PASS：A7 补上无目录 SCTN、PNOD、SNOD 的包围盒后新增 `move-stru`、`reorder-stru`、`reorder-box`，修 AF-12、AF-13 后转绿。
 A6（`references/`，19 个场景）真机 19/19 PASS（修 AF-20 至 AF-24 后）；`ISPE` 设在有子孙的 ZONE 上的场景先因子树 `SPAMAP` 算不出被拒写，合并 A7 的包围盒后移回，查出并修了 AF-24。冻结样本里没有 `GROU`、没有非零 `GPRFTY`，这两样以 E3D 在场景里写出的为准（`docs/evidence/2026-12-06-a6-references.md`）。
+A7（`branch/`，6 个场景）真机 6/6 PASS：分支中间删、改 `POS`、重排、插入成员，成员在两根 BRAN 间移动，以及由 SSLC 原语组成的斜接 BEND（补上 `MBXCPR` 的 SSLC / NSSL）；修 AF-14。无 `GMRE` 的光滑 BEND 需要 `MBXGML`，e3d-io 尚未实现，按 D7 拒写，场景在 `tools/e3d/parity_cases_blocked/branch/gmre-less-bend/`（`docs/evidence/2026-12-06-a7-branch.md`）。
 A3（`create/`）：19 个场景真机 19/19 PASS。原先因 `SPAMAP` 包围盒算不出而被拒写的 10 个名词全部解开：CONE、DISH、SNOU、PYRA、CTOR、RTOR、NOZZ 首次即 PASS；SCTN 修 AF-11 后 PASS；PANE（无成员不写条目）与 BRAN（挂目录库）PASS（`docs/evidence/2026-12-06-a7-primitive-aabb.md`、`docs/evidence/2026-12-06-a7-primitive-create.md`、`docs/evidence/2026-12-06-a7-section-aabb.md`、`docs/evidence/2026-12-06-a7-structure-create.md`）。`tools/e3d/parity_cases_blocked/` 已空。
 
 ---

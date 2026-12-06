@@ -1,0 +1,3 @@
+# the FTUB spec and tube spec (5052) and the GMRE-less BEND component (5053)
+ams000\ams5052_0001
+ams000\ams5053_0001
