@@ -14,6 +14,9 @@
                 session, before the two copies part. The refnos it mints fill
                 {{SETUP0}}, {{SETUP1}}, ... in e3d.pml and ops.json (the convention of
                 spamap_probe.ps1).
+    catalogues.txt  optional: catalogue databases e3d-io's setup, dry run and apply
+                mount (--catalogue), one per line, relative to -Project; # starts a
+                comment. E3D reaches the same databases through the project's MDB.
     expect.json optional: {"refused": {"e3d": <regex>, "e3dio": <regex>}} marks an
                 operation E3D refuses. The case is REFUSED (a pass) when e3d-io's dry-run
                 fails matching "e3dio", E3D logs a PML error matching "e3d" and writes no
@@ -464,12 +467,25 @@ foreach ($caseDir in $caseDirs) {
                     Copy-Item -LiteralPath (Join-Path $Project $relative) (Join-Path $projectCopy $relative) -Force
                 }
             }
+            $catArgs = @()
+            $catalogueList = Join-Path $caseDir.FullName 'catalogues.txt'
+            if (Test-Path -LiteralPath $catalogueList) {
+                foreach ($line in Get-Content -LiteralPath $catalogueList) {
+                    $entry = ($line -replace '#.*$', '').Trim()
+                    if (-not $entry) { continue }
+                    $catalogue = Join-Path $Project $entry
+                    if (-not (Test-Path -LiteralPath $catalogue)) { throw "$name/catalogues.txt: missing $catalogue" }
+                    $catArgs += @('--catalogue', $catalogue)
+                }
+            }
             $fill = @{}
             $setup = Join-Path $caseDir.FullName 'setup.json'
             if (Test-Path -LiteralPath $setup) {
                 $setupReport = Join-Path $dir 'setup.report.json'
                 # setup.json builds the shared starting database: --spatial skip still writes SPAMAP for confirmed nouns like BOX while allowing unconfirmed-flag fixtures like FIXING; compared ops.json stays on strict --spatial require.
-                Invoke-Apply $e3dWork $setup $setupReport @('--spatial', 'skip', '--user', 'e3dio', '--comment', "parity setup $name")
+                # The catalogues go to the setup too, so a branch tree it builds gets
+                # the tube and head entries E3D would have given it.
+                Invoke-Apply $e3dWork $setup $setupReport (@('--spatial', 'skip', '--user', 'e3dio', '--comment', "parity setup $name") + $catArgs)
                 $minted = @(([IO.File]::ReadAllText($setupReport, $utf8) | ConvertFrom-Json).ops | ForEach-Object { $_.refno })
                 for ($i = 0; $i -lt $minted.Count; $i++) { $fill["SETUP$i"] = [string]$minted[$i] }
             }
@@ -500,7 +516,7 @@ foreach ($caseDir in $caseDirs) {
             if ($refusal) {
                 $accepted = $false
                 try {
-                    Invoke-Apply $caseIo $ops (Join-Path $dir 'dry-run.report.json') @('--dry-run')
+                    Invoke-Apply $caseIo $ops (Join-Path $dir 'dry-run.report.json') (@('--dry-run') + $catArgs)
                     $accepted = $true
                 } catch {
                     if ($_.Exception.Message -notmatch $refusal.e3dio) { throw "e3d-io refused, but not as expect.json says (/$($refusal.e3dio)/): $($_.Exception.Message)" }
@@ -508,7 +524,7 @@ foreach ($caseDir in $caseDirs) {
                 }
                 if ($accepted) { throw 'e3d-io accepts an operation expect.json says E3D refuses' }
             } else {
-                Invoke-Apply $caseIo $ops (Join-Path $dir 'dry-run.report.json') @('--dry-run')
+                Invoke-Apply $caseIo $ops (Join-Path $dir 'dry-run.report.json') (@('--dry-run') + $catArgs)
             }
 
             # 3. E3D's half first: e3d-io writes the USER and comment E3D recorded.
@@ -556,7 +572,7 @@ foreach ($caseDir in $caseDirs) {
 
             # 4. e3d-io's half.
             if ($row.result -notin 'INVALID', 'REFUSED') {
-                Invoke-Apply $caseIo $ops (Join-Path $dir 'apply.report.json') @('--user', [string]$e3dSes.user, '--comment', [string]$e3dSes.comment)
+                Invoke-Apply $caseIo $ops (Join-Path $dir 'apply.report.json') (@('--user', [string]$e3dSes.user, '--comment', [string]$e3dSes.comment) + $catArgs)
                 $row.e3dio_session = [int](Get-NewestSession $caseIo).sesno
             }
 

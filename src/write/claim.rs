@@ -20,9 +20,12 @@
 //! left alone (the claims manager's 534), which is why a non-primary touch
 //! inserts nothing.
 //!
-//! Not modelled: E3D also bumps the member a REORDER moves, and rewrites the
-//! first claim word of a moved primary's primary descendants. This module
-//! only sees the records a batch writes.
+//! Not modelled: E3D also bumps the member a REORDER moves. This module only
+//! sees the records a batch writes. A carrier rewritten only because an
+//! ancestor moved or was reordered (its `CACHID` raised, AF-12) keeps its
+//! claim session in E3D 3.1 (parity cases `structure/move-stru` and
+//! `structure/reorder-stru`); the stage passes those as `claim_kept`, and
+//! they are planned as [`TouchKind::MembersOnly`].
 //!
 //! This module turns the elements a session writes into that set of edits. It
 //! is given each written element's noun, owner and kind of write, and two lookups — whether a
