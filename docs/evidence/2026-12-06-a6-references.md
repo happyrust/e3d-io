@@ -88,7 +88,7 @@ AF-21、AF-22 的修法：`Transaction::delete` 先找出被删元素及其子�
 
 E3D 3.1 写 `MDSYSF` 时，显式字段按描述子的整宽写：`[count][10 对]` 共 21 字，未用的对为 0，一项、两项都是这样。e3d-io 只写有的那几对（3 字、5 字）。语料里 2,822 个类型 17 显式字段全是紧凑形式（3、5、7、9 字），它们不是 PML 赋值写出的（导入或别的版本），不能拿来否定 E3D 3.1 的实测。
 
-修法：`attr::set_attribute` 把作为值给出的显式类型 17 数组（`RefNoArray`）补齐到 `wide.storage_words`。读回的原字（`RawWords`）原样写回，所以为改别的属性而重写的记录保留它原来的紧凑字段。其他存储类型的显式数组不变（`attrs/` 族照旧 PASS）。`reverse::set_reference_array` 仍按项数写：改它会使 `write_stage2_tables` 的 `off_compat_phase4` 金样变化，按计划要先评审，没有改。
+修法：`attr::set_attribute` 把作为值给出的显式类型 17 数组（`RefNoArray`）补齐到 `wide.storage_words`。读回的原字（`RawWords`）原样写回，所以为改别的属性而重写的记录保留它原来的紧凑字段。其他存储类型的显式数组不变（`attrs/` 族照旧 PASS）。`reverse::set_reference_array` 起初仍按项数写，因为改它会使 `write_stage2_tables` 的 `off_compat_phase4` 金样变化，按计划要先评审。用户评审后决定一并改为整宽：它现在同样补齐到 `wide.storage_words`（单元测试 `a_reference_array_is_written_as_e3d_wrote_mdsysf` 钉住 E3D 在 `ref17-set` 里写出的 21 字）。重录的金样只有一条：`off_compat_phase4.json` 的 `write_stage2_tables::a_reference_array_moves_one_edge_per_entry_and_a_deleted_referrer_withdraws_them_all#0`（`ams251142_0001` 上把一个 CWBRAN 的 `HCREF` / `TCREF` 改写后删去引用者），SHA-256 由 `E4B44469…99B9A` 变为 `A4B05E07…F030A`，长度 339,968 字节不变（两条 201 字的字段仍落在原来的页里）；`tools/golden/rerecord_keys.ps1` 两次录制一致。e3d-io 自己的写入路径（`e3d-write apply`、`Transaction::set`）不经过这个函数，所以没有能单独覆盖它的真机场景；它与 `attr::set_attribute` 现在写出同一形式，后者由 `ref17-*` 真机对拍。
 
 ### AF-24：`DCHC` 4 的属性改动抬高子树里的载体
 

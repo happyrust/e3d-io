@@ -191,11 +191,14 @@ pub fn set_reference_array(draft: &mut RecordDraft, template: &NounTemplate, has
     } else if targets.is_empty() {
         draft.remove_explicit(hash);
     } else {
-        let mut data = Vec::with_capacity(1 + 2 * targets.len());
-        data.push(targets.len() as u32);
-        for target in targets {
-            data.push(target.word0);
-            data.push(target.word1);
+        // At the descriptor's full width, the unused pairs zero, as E3D 3.1
+        // stores it (AF-23; `attr::set_attribute` does the same).
+        let width = (attr.wide.storage_words as usize).max(1 + 2 * targets.len());
+        let mut data = vec![0u32; width];
+        data[0] = targets.len() as u32;
+        for (i, target) in targets.iter().enumerate() {
+            data[1 + 2 * i] = target.word0;
+            data[2 + 2 * i] = target.word1;
         }
         draft.set_explicit_words(hash, REFERENCE_ARRAY_TYPE_CODE, data);
     }
