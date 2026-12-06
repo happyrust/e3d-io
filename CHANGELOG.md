@@ -21,6 +21,22 @@
 - A carrier moved to another owner or reordered within its own raises its own `CACHID`, as E3D 3.1 does (AF-9); a reordered non-carrier raises nothing. New parity family `tools/e3d/parity_cases/structure` (delete with members, move a primary, move a BOX, reorder, unname), 5/5 live; `docs/evidence/2026-12-06-a5-structure.md`.
 - An element made under the WORLD is numbered in the first extent page 1 lists, not in the primary extent, which holds only WORLD and MNUM and never grows (AF-10; E3D 3.1 gave a new SITE 24384/26731 where e3d-io gave 16192/2). That extent's page-1 counter rises with it; a database whose page 1 lists no extent keeps using the primary one. New parity family `tools/e3d/parity_cases/create` (9 nouns, 9/9 live); ten more nouns whose SPAMAP box e3d-io cannot compute yet are kept in `tools/e3d/parity_cases_blocked/create`. `docs/evidence/2026-12-06-a3-create.md`.
 
+## 0.9.5 (2026-12-06)
+
+### Changed
+
+- **并发扫库与合并描述符缓存，消除远程 SMB 重复读头 (`30cfda8`)**:
+  - 在 [src/mdb/locate.rs](src/mdb/locate.rs) 将 `find_sys_file` 改为先直达小写与原写 SYS 路径（命中即免目录枚举），回退扫描时先匹配 `entry.file_name()` 再检查 `is_file()` 以消除逐文件无效 `stat`；并将 `scan_root_blocking` 多子目录扫描改为 8 线程有界并发并按原序归并。
+  - 在 [src/mdb/binding.rs](src/mdb/binding.rs) 为 `MdbBinding` 新增内部 `descriptors` 映射与 `cached_database_mark` / `descriptor_for`，在 `bind_located_observed` 中对去重后的候选库路径以 16 线程有界并发一次性预读页 0 描述符，`locate_declared` 与 `resolver_with` 全部复用内存缓存。
+  - 在 [src/mdb/world.rs](src/mdb/world.rs) 抽出 `run_bounded_indexed`，将 `find_named`、`find_named_in_set` 与 `site_roots` 改为 12 线程有界并发并按 CURD 原序归并，`site_roots` 复用缓存描述符消除重复读头。
+  - 在 [src/bin/e3d-mdb.rs](src/bin/e3d-mdb.rs) 使 `bind` 命令中的 `header_check` 优先调用 `binding.cached_database_mark(path)`，彻底消除二次 SMB 读头。
+
+### Verification & Performance
+
+- `cargo clippy --all-targets --no-deps -- -D warnings` zero warnings.
+- `cargo test --lib` **615 passed / 0 failed / 2 ignored**（含新增单测 `find_sys_file_matches_case_insensitively_and_skips_directory_with_same_name`）；`--bins` **8 passed / 0 failed**；21 套非语料集成测试 **96 passed / 0 failed / 3 ignored**。
+- 远程只读 SMB `--release` 对拍（`e3d-mdb bind`）：`AvevaPlantSample /ALL` 从 `59,695 ms` 降至首轮 `8,436 ms`、次轮 `1,493 ms`；`AvevaMarineSample /ALL` 从 `41,681 ms` 降至首轮 `7,869 ms`、次轮 `862 ms`；`header_check` 阶段双项均降至 `0 ms`。
+
 ## 0.9.4 (2026-12-06)
 
 ### Changed
