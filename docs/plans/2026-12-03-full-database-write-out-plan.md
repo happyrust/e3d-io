@@ -292,9 +292,12 @@ A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transac
 | AF-8 | `DELETE` 删除整棵子树，e3d-io 只删顶层元素 | `structure/delete-with-members` | 已修（2026-12-06）：`Transaction::delete` 删整棵子树（不进入 `GROU` 等引用型成员表）；真机 PASS（`docs/evidence/2026-12-06-a5-structure.md`） |
 | AF-9 | 载体被移动或重排时，E3D 给它自己的 `CACHID` 加 1 | `structure/move-primary`、`structure/reorder` | 已修（2026-12-06）：`cachid` 对移动或重排的载体自身加 1；真机 PASS |
 | AF-10 | WORL 下新建的元素，E3D 放进页 1 的第一个会增长的 extent，e3d-io 原来放在主 extent | `create/site` | 已修（2026-12-06）：`Transaction::allocate` 把主 extent 改成页 1 的第一个 extent；推翻 phase-3 Property 27 里"主 extent 插入不提高计数器"的说法（`docs/evidence/2026-12-06-a3-create.md`） |
+| AF-11 | 新建的 SCTN，E3D 写 `CACHID` 1，e3d-io 不写 | `create/sctn` | 已修（2026-12-06）：`cachid::BORN_RAISED`；新 EQUI、SUBE 不带（`docs/evidence/2026-12-06-a7-structure-create.md`） |
+| AF-12 | 移动或重排 STRU 时，E3D 给 STRU 自身和子树里每个载体（SCTN、PNOD）`CACHID` 加 1，子树载体的 `CLAIM` 不动 | `structure/move-stru`、`structure/reorder-stru` | 已修（2026-12-06）：`cachid::relocated_subtree_carriers` 与暂存的 `claim_kept`；真机 PASS |
+| AF-13 | 块跨页、续块只剩 1 个数据字时，E3D 补一个 0 字（块不短于 7 字），e3d-io 不补 | `structure/reorder-stru` | 已修（2026-12-06）：`BlockCursor::place_block`；Corpus 1 285 050 个尾块最短 7 字 |
 
-A5（`structure/`，5 个场景）真机 5/5 PASS。
-A3（`create/`）：16 个场景真机 PASS。原先因 `SPAMAP` 包围盒算不出而被拒写的 10 个名词里，CONE、DISH、SNOU、PYRA、CTOR、RTOR、NOZZ 由 A7 补上内建包围盒后真机 7/7 PASS，未查出新差异（`docs/evidence/2026-12-06-a7-primitive-aabb.md`、`docs/evidence/2026-12-06-a7-primitive-create.md`）；SCTN、PANE、BRAN 仍在 `tools/e3d/parity_cases_blocked/create/`。STRU 的移动和重排因 SCTN 的 `SPAMAP` 包围盒尚未实现而被拒写，留给 A7。
+A5（`structure/`，7 个场景）真机 7/7 PASS：A7 补上无目录 SCTN、PNOD、SNOD 的包围盒后新增 `move-stru`、`reorder-stru`，修 AF-12、AF-13 后转绿。
+A3（`create/`）：19 个场景真机 19/19 PASS。原先因 `SPAMAP` 包围盒算不出而被拒写的 10 个名词全部解开：CONE、DISH、SNOU、PYRA、CTOR、RTOR、NOZZ 首次即 PASS；SCTN 修 AF-11 后 PASS；PANE（无成员不写条目）与 BRAN（挂目录库）PASS（`docs/evidence/2026-12-06-a7-primitive-aabb.md`、`docs/evidence/2026-12-06-a7-primitive-create.md`、`docs/evidence/2026-12-06-a7-section-aabb.md`、`docs/evidence/2026-12-06-a7-structure-create.md`）。`tools/e3d/parity_cases_blocked/` 已空。
 
 ---
 

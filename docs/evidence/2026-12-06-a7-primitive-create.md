@@ -23,7 +23,7 @@
 几点说明：
 
 - 只设 `NAME` 的新基本体，尺寸都是缺省值 0。CONE、CTOR、PYRA、RTOR、SNOU 的框由 `aabb.degenerate` 把高度量成 0.5 mm，其余尺寸为 0，所以五个条目相同：一个 0.5 mm 高的点框。DISH 的 HEIG、DIAM 都量成 0.5 mm，框是 0.5 mm 的底圆。非零尺寸、旋转与偏心的算式由 Corpus 的 227 个元素（CONE 111、PYRA 56、CTOR 23、DISH 15、RTOR 15、SNOU 7）逐字核对（`docs/evidence/2026-12-06-a7-primitive-aabb.md`）。
-- NOZZ 的条目坐实了 `aabb.uncatalogued`：没有 SPRE / CATR 的 NOZZ，E3D 的框是它自身原点一个点，flags 0（新 NOZZ 的 `OBST` 为 0）。Corpus 里没有这样的 NOZZ，这是该规则唯一的真机实例。带 SPRE 的 NOZZ 仍拒写（`MissingInput`，要 `MBXCAT` 的目录几何）。
+- NOZZ 的条目与 `aabb.uncatalogued` 一致：没有 SPRE / CATR 的 NOZZ，E3D 的框是它自身原点一个点，flags 0（新 NOZZ 的 `OBST` 为 0）。Corpus `ams7999_0001` 另有 48 个这样的 NOZZ 逐字相符。带 SPRE 的 NOZZ 仍拒写（`MissingInput`，要 `MBXCAT` 的目录几何）。
 - 七个场景没有查出新的写出差异，没有开 AF 项。
 
 冻结样本 `ams8000_0001` 的 SHA-256 运行前后都是 `B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56`；`tools/mission/check-samples.ps1` 前后都是 575 个文件全部一致。

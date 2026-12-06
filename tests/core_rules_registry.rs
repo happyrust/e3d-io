@@ -69,16 +69,17 @@ const BRANCH_NAMES: [&str; 11] = [
 
 /// The box rules of the primitives beyond BOX, CYLI and the members, appended
 /// after the branch rules.
-const PRIMITIVE_NAMES: [&str; 4] = ["aabb.dish", "aabb.snout", "aabb.torus", "aabb.uncatalogued"];
+const PRIMITIVE_NAMES: [&str; 6] =
+    ["aabb.dish", "aabb.snout", "aabb.torus", "aabb.uncatalogued", "aabb.section", "aabb.node"];
 
-/// `RuleId::ALL` grew from 30 to 41 by appending the branch rules, then to 45
+/// `RuleId::ALL` grew from 30 to 41 by appending the branch rules, then to 47
 /// by appending the primitive box rules: the first 30 are the phase-3 names in
 /// their phase-3 order, the next 11 the branch rules in the design's order,
 /// and each of the 11 starts unconfirmed.
 #[test]
 fn the_registry_appends_the_eleven_branch_rules_and_leaves_the_first_thirty_alone() {
-    assert_eq!(RuleId::ALL.len(), 45, "RuleId::ALL is [RuleId; 45]");
-    assert_eq!(RULES.len(), 45, "one row per rule");
+    assert_eq!(RuleId::ALL.len(), 47, "RuleId::ALL is [RuleId; 47]");
+    assert_eq!(RULES.len(), 47, "one row per rule");
 
     let names: Vec<&str> = RuleId::ALL.iter().map(|id| id.name()).collect();
     assert_eq!(&names[..30], &PHASE_3_NAMES[..], "the first 30 rules keep db448d8's names and order");

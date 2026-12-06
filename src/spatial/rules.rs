@@ -177,7 +177,9 @@ pub fn flags_by_mpbox(refno: RefNo, state: &dyn SpatialState, _k: u32) -> Result
             _ => None,
         });
     }
-    if !noun_in(&OBST_ALONE_SET, FLAGS_BY_OBST_ALONE, noun) {
+    // MBXSTL's two-end box of a SCTN without a catalogue leaves the logicals alone.
+    let uncatalogued_section = noun == db1_hash("SCTN") && spre_is_unset(refno, state)?;
+    if !uncatalogued_section && !noun_in(&OBST_ALONE_SET, FLAGS_BY_OBST_ALONE, noun) {
         return Ok(None);
     }
     let mut flags = obst_bit(refno, state, 2)?;
@@ -414,6 +416,55 @@ pub(crate) fn mbxcmp_finds_no_catalogue(refno: RefNo, state: &dyn SpatialState) 
 /// [`mbxcmp_finds_no_catalogue`] answers for.
 pub const UNCATALOGUED_POINT_NOUNS: &[&str] = &["NOZZ"];
 
+// --- aabb.section, aabb.node ----------------------------------------------------------
+
+/// `dbboxlib/MBXSTL` for a SCTN whose SPRE gives no geometry set (box type
+/// 1): `MBXPOI` of POSS, then of POSE, both through the element's frame.
+pub fn section_by_its_two_ends(frame: &WorldFrame, poss_mm: [f64; 3], pose_mm: [f64; 3]) -> [f64; 6] {
+    let [a, b] = [frame.point(poss_mm), frame.point(pose_mm)];
+    let mut aabb = [a[0], a[1], a[2], a[0], a[1], a[2]];
+    for axis in 0..3 {
+        if b[axis] < aabb[axis] {
+            aabb[axis] = b[axis];
+        }
+        if b[axis] > aabb[axis + 3] {
+            aabb[axis + 3] = b[axis];
+        }
+    }
+    aabb
+}
+
+/// `BOXELE`'s box types 15 (PNOD, its NPOS) and 16 (SNOD, the point
+/// `pllib/GSNPOS` gives): `MBXPOI` of that one point through the frame.
+pub fn node_at_its_point(frame: &WorldFrame, at_mm: [f64; 3]) -> [f64; 6] {
+    let [x, y, z] = frame.point(at_mm);
+    [x, y, z, x, y, z]
+}
+
+/// `pllib/GSNPOS` for an SNOD on a SCTN: `mathlib/PTONLN` from the SCTN's
+/// POSS along `pllib/GTDIRS`' direction, POSE − POSS normalized, by ZDIS.
+/// `None` for a SCTN no longer than 0.001 mm, where `GTDIRS` falls back to
+/// its DRNS.
+pub fn snod_on_its_section(poss_mm: [f64; 3], pose_mm: [f64; 3], zdis_mm: f64) -> Option<[f64; 3]> {
+    let along = [pose_mm[0] - poss_mm[0], pose_mm[1] - poss_mm[1], pose_mm[2] - poss_mm[2]];
+    let length = (along[0] * along[0] + along[1] * along[1] + along[2] * along[2]).sqrt();
+    if length <= 0.001 {
+        return None;
+    }
+    let unit = along.map(|value| value / length);
+    Some([poss_mm[0] + zdis_mm * unit[0], poss_mm[1] + zdis_mm * unit[1], poss_mm[2] + zdis_mm * unit[2]])
+}
+
+/// Whether `dbboxlib/GTSTDT` finds no geometry set for the element: its
+/// SPRE is absent or 0/0. `MBXSTL` then boxes a SCTN by its two ends.
+pub(crate) fn spre_is_unset(refno: RefNo, state: &dyn SpatialState) -> Result<bool, UndecodableAttr> {
+    Ok(match state.attr(refno, db1_hash("SPRE"))? {
+        None => true,
+        Some(DescriptorValue::RefNo(at)) => at.word0 == 0 && at.word1 == 0,
+        Some(_) => false,
+    })
+}
+
 // --- aabb.pyramid ------------------------------------------------------------------
 
 /// Core's `boxlib/MBXPYR`, `BOXELE`'s box type 7 (PYRA and NPYR): the top
@@ -496,6 +547,8 @@ pub fn double_precision(value: f64) -> f64 {
 ///   geometry for an unset `SPRE`, `MBXSTL` fails, and `MBXGO` removes the
 ///   element's entries. Whether any other box E3D computes exists is the
 ///   World_AABB's to say.
+/// - A PANE without members has no box: `dbboxlib/MBXXTR` finds no PLOO or
+///   LOOP to box it by (measured: a new PANE gets no entry).
 pub fn coverage_by_imap(refno: RefNo, state: &dyn SpatialState) -> Result<Option<bool>, UndecodableAttr> {
     let Some(noun) = state.noun(refno) else { return Ok(None) };
     if records_its_members(noun) || noun_in(&NO_SPAMAP_SET, NO_SPAMAP_IN_TEMPLATE, noun) {
@@ -518,6 +571,11 @@ pub fn coverage_by_imap(refno: RefNo, state: &dyn SpatialState) -> Result<Option
         _ => false,
     };
     if recorded && noun_in(&CATALOGUE_BOXED_SET, CATALOGUE_BOXED, noun) && !has_catalogue(refno, state)? {
+        return Ok(Some(false));
+    }
+    if recorded && noun == db1_hash("PANE") && state.members(refno).is_some_and(|members| members.is_empty()) {
+        // `dbboxlib/MBXXTR` (box type 9) boxes a PANE by its PLOO or LOOP; with
+        // no member it finds none, and E3D 3.1 writes the new PANE no entry.
         return Ok(Some(false));
     }
     Ok(Some(recorded))

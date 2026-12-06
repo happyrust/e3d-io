@@ -1373,7 +1373,7 @@ impl<'a> Transaction<'a> {
                 reminted,
             )?;
         }
-        let raised = Self::cachid_carriers(
+        let (raised, claim_kept) = Self::cachid_carriers(
             &mut prepared.base_engine,
             prepared.templates,
             prepared.dictionary,
@@ -1443,18 +1443,21 @@ impl<'a> Transaction<'a> {
             file,
             expected: Some(pinned.page.page),
             page1,
+            claim_kept: &claim_kept,
         })?)
     }
 
     /// The carriers whose `CACHID` this batch raises ([`cachid`]), judged
-    /// against the base the transaction was opened at.
+    /// against the base the transaction was opened at, and those of them the
+    /// batch writes only for that raise beneath a relocated ancestor, whose
+    /// claim E3D 3.1 leaves alone.
     fn cachid_carriers(
         base: &mut ReadOnlyEngine,
         templates: &mut TemplateProvider,
         dictionary: Option<&Dictionary>,
         elements: &[ElementWrite],
         reordered: &[RefNo],
-    ) -> Result<Vec<RefNo>, TransactionError> {
+    ) -> Result<(Vec<RefNo>, Vec<RefNo>), TransactionError> {
         let changes_geometry = |hash: u32| dictionary.is_some_and(|d| d.changes_geometry(hash));
         let mut touched = Vec::with_capacity(elements.len());
         for element in elements {
@@ -1480,17 +1483,44 @@ impl<'a> Transaction<'a> {
             touched.push(cachid::Touched { refno, noun_hash: header.noun_hash, owner: header.owner, change: cachid::Change::Reordered });
         }
         let mut read_error = None;
-        let raised = cachid::carriers_to_raise(&touched, |refno| match base.find_element(refno) {
+        let mut raised = cachid::carriers_to_raise(&touched, |refno| match base.find_element(refno) {
             Ok(found) => found.map(|view| (view.header().noun_hash, view.header().owner)),
             Err(error) => {
                 read_error.get_or_insert(error);
                 None
             }
         });
-        match read_error {
-            Some(error) => Err(error.into()),
-            None => Ok(raised),
+        if let Some(error) = read_error {
+            return Err(error.into());
         }
+        let mut walk_error: Option<TransactionError> = None;
+        let below = cachid::relocated_subtree_carriers(&touched, |refno| {
+            let found = (|| -> Result<Option<(u32, Vec<RefNo>)>, TransactionError> {
+                let Some(view) = base.find_element(refno)? else { return Ok(None) };
+                let stored = RecordDraft::from_record_bytes(&view.raw_bytes)?;
+                let noun = view.header().noun_hash;
+                let referenced = templates
+                    .template_for(noun)?
+                    .is_some_and(|template| template.member_list_kind == MemberListKind::Referenced);
+                Ok(Some((noun, if referenced { Vec::new() } else { stored.members().to_vec() })))
+            })();
+            found.unwrap_or_else(|error| {
+                walk_error.get_or_insert(error);
+                None
+            })
+        });
+        if let Some(error) = walk_error {
+            return Err(error);
+        }
+        let claim_kept: Vec<RefNo> = below
+            .iter()
+            .copied()
+            .filter(|refno| !raised.contains(refno) && !touched.iter().any(|t| t.refno == *refno))
+            .collect();
+        raised.extend(below);
+        raised.sort_unstable_by_key(|refno| (refno.word0, refno.word1));
+        raised.dedup();
+        Ok((raised, claim_kept))
     }
 
     /// Raise each of `carriers` in the staged batch: in its draft when the

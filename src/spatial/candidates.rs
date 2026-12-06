@@ -42,6 +42,8 @@ pub fn pick() -> CandidatePick {
         snout_aabb: Some(super::rules::snout_by_end_circles),
         torus_aabb: Some(super::rules::torus_by_mbxtor),
         uncatalogued_aabb: Some(super::rules::point_at_the_origin),
+        section_aabb: Some(super::rules::section_by_its_two_ends),
+        node_aabb: Some(super::rules::node_at_its_point),
         members: Some(super::rules::imap_3_into_imap_5),
         degenerate: Some(super::rules::degenerate_below_half),
         arithmetic: Some(super::rules::double_precision),

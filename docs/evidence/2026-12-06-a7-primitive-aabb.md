@@ -37,7 +37,7 @@ A3 里 CONE、DISH、SNOU、PYRA、CTOR、RTOR、NOZZ 七个名词在默认的 `
 | `TES023` 会话 109 | 64 / 64 | 137 / 137 | 20 / 20 | 8 / 8 | — | 47 / 47 | 9 / 9 | — |
 | `ams8000_0001` 会话 640 与 1214 | 45 / 45、46 / 46 | 34 / 34 | — | — | — | — | — | — |
 
-唯一未相符的 CONE `24383/79774` 是 waiting：它有一个 `BUILT_IN_MEMBER_NOUNS` 之外的负实体成员，给 `MissingInput`（需求 6 第 15 条），不是反例。flags 一并逐字相符（这几个名词都在 `FLAGS_BY_OBST_ALONE` 里）。Corpus 里没有 NOZZ 是不带目录的，`aabb.uncatalogued` 的 Corpus 核对为 0 / 0；它由 IDA 读出，并由真机对拍场景 `tools/e3d/parity_cases/create/nozz` 核对（见该节）。
+唯一未相符的 CONE `24383/79774` 是 waiting：它有一个 `BUILT_IN_MEMBER_NOUNS` 之外的负实体成员，给 `MissingInput`（需求 6 第 15 条），不是反例。flags 一并逐字相符（这几个名词都在 `FLAGS_BY_OBST_ALONE` 里）。`ams7999_0001` 里 48 个没有目录的 NOZZ 也逐字相符（`aabb.uncatalogued`，见该节），带 SPRE 的 NOZZ 是 waiting。
 
 ### `aabb.dish`
 
@@ -65,7 +65,7 @@ A3 里 CONE、DISH、SNOU、PYRA、CTOR、RTOR、NOZZ 七个名词在默认的 `
 - 状态：坐实
 - 例程：`getBoxType` n = 278–307：NOZZ 不在 n = 85–276 的任何名词表里；`nounlib/IPCOMP` @ `0x53A9A10`（Core_IDB，n = 10：`ATNINT(noun, PIPC)`，字段 hash @ `0x5D6785C` = 602413）与 `nounlib/IHCOMP` @ `0x53A9AAC`（`ATNINT(noun, HNGC)`，@ `0x5D67874` = 595979）对 NOZZ 都读出 0（`attlib.dat`，复现命令第 21 条的测试 `the_nozzle_is_neither_a_piping_nor_a_hanger_component`），所以不是 18、19；n = 300–307 的 `desgetattlib/ISCATA` @ `0x1001897F`（Core3D_IDB，n = 19–72：名词不是 PAVE、PANE、EQUI、SUBE 与五个 DT 名词时，元素能读出 CATR（@ `0x10AF2F3C` = 900345）即为真，否则看 SPRE（@ `0x10AF2F40` = 643429））对 NOZZ 为真，box type 24。`BOXELE` n = 86–88：分派之前先按 OBST 1–2 置 flags 的位；n = 344–359：box type 24（非 TUBI）先调 `dbboxlib/MBXCMP` @ `0x1037095C`（Core3D_IDB）找目录——n = 17–31 读 SPRE（@ `0x10B69434` = 643429），出错再读 CATR（@ `0x10B69438` = 900345），n = 32–42 `CGOCAT` 后读 GMRE（@ `0x10B69440` = 643336）并 `DGOTO`，任一步失败即置失败；失败时不调 `MBXCAT`，转 n = 236–238 的 `MBXPOI(变换, 0, 0, 0, 框)`，标志 −1 使第一点直接赋值。core `boxlib/MBXPOI` @ `0x55FB7B4` n = 22–35：`TRAVEC` 把局部点变到世界系，第一点 min = max = 该点。即没有目录的 NOZZ 的框是它自身原点这一个点，flags 只来自 OBST。
 - 实现：`rules::point_at_the_origin`；`rules::mbxcmp_finds_no_catalogue` 在 SPRE 与 CATR 都没有引用（属性不存在或为 0/0）时答「找不到目录」，只要其中之一有引用就不说，`aabb.rs` 给 `MissingInput`（目录几何要 `MBXCAT`，设计元素这一路未实现，写侧按 D7 拒写或要调用方给框）。`rules::flags_by_mpbox` 对这种 NOZZ 只取 OBST 1–2 的位。只覆盖 NOZZ（`UNCATALOGUED_POINT_NOUNS`），其余 box type 24 名词没有样本，不纳入。
-- Corpus 核对：0 / 0（Corpus 的 NOZZ 都带 SPRE）。真机核对见 `docs/evidence/2026-12-06-a7-primitive-create.md`。
+- Corpus 核对：`ams7999_0001` 没有 SPRE / CATR 的 NOZZ 48 / 48 逐字相符（另 11 个带 SPRE，`TES023` 4 个带 SPRE，都是 waiting）；真机核对见 `docs/evidence/2026-12-06-a7-primitive-create.md`。
 ### `aabb.cone`
 
 - 状态：坐实
