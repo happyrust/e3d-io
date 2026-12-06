@@ -1,0 +1,5 @@
+{
+  "ops": [
+    {"op": "insert", "owner": "24384/49", "noun": "SCTN", "at": "first", "attrs": {"NAME": "/E3DIO-A7-SCTN-CAT", "SPRE": "=21438/3313", "POSS": "0 0 0", "POSE": "2000 0 0", "BANG": "30"}}
+  ]
+}

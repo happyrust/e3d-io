@@ -101,6 +101,13 @@ fn main() -> Result<(), String> {
         if *n < detail {
             *n += 1;
             println!("== SCTN {refno} POSS {} POSE {} DRNS {} DRNE {} BANG {} JUSL {} OBST {} members {members:?}", show(&sctn, "POSS"), show(&sctn, "POSE"), show(&sctn, "DRNS"), show(&sctn, "DRNE"), show(&sctn, "BANG"), show(&sctn, "JUSL"), show(&sctn, "OBST"));
+            let mut chain = Vec::new();
+            let mut at = sctn.owner().ok().flatten();
+            while let Some(owner) = at {
+                chain.push(format!("{} {}", noun(&owner), owner.refno()));
+                at = owner.owner().ok().flatten();
+            }
+            println!("   owners {}", chain.join(" < "));
             println!("   SPRE {spre} {spco_noun} -> {} {} PARA {} PSTR {:?} NARE {nare}", prof.refno(), noun(&prof), show(&prof, "PARA"), pstr.as_ref().map(|p| p.refno()));
             for prim in &prims {
                 println!("   {} {} PX {} PY {} PLAX {} OBST {}", noun(prim), prim.refno(), show(prim, "PX"), show(prim, "PY"), show(prim, "PLAX"), show(prim, "OBST"));
