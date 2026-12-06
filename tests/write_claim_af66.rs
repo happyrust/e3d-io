@@ -11,8 +11,9 @@
 //! leaves the BRAN's claim alone, in the session bucket's extent or not,
 //! while a non-primary member (FTUB, BEND) added, changed or deleted bumps it.
 //!
-//! The `#[ignore]`d tests fail on e3d-io as it stands: it counts the owner's
-//! raised `CACHID` as a change of its own and bumps the BRAN.
+//! The tests verify that a new or deleted primary member (`ATTA`) leaves its
+//! owner `BRAN`'s claim alone regardless of extent, while non-primary members
+//! (`FTUB`, `BEND`) and `REORDER` bump the nearest primary as expected.
 
 mod common;
 
@@ -92,7 +93,6 @@ fn delete(refno: RefNo) -> Option<(ClaimMap, ClaimMap, u32)> {
 
 /// Live o1 (and the parity case `create/atta-under-bran-other-extent`).
 #[test]
-#[ignore = "AF-66: e3d-io bumps the owner whose CACHID it raised (B4)"]
 fn a_new_atta_leaves_a_bran_outside_the_bucket_extent_alone() {
     let Some((before, after, new_sesno, made)) = insert_under(OTHER, &["ATTA"]) else { return };
     assert_eq!(made[0].word0, 24_384);
@@ -105,7 +105,6 @@ fn a_new_atta_leaves_a_bran_outside_the_bucket_extent_alone() {
 /// Live s1 (and the parity case `create/atta-under-bran-same-extent`): the
 /// extent is not what decides.
 #[test]
-#[ignore = "AF-66: e3d-io bumps the owner whose CACHID it raised (B4)"]
 fn a_new_atta_leaves_a_bran_in_the_bucket_extent_alone_too() {
     let Some((before, after, new_sesno, made)) = insert_under(SAME, &["ATTA"]) else { return };
     let prev = before.get(&key(SAME)).copied().expect("owner claimed");
@@ -116,7 +115,6 @@ fn a_new_atta_leaves_a_bran_in_the_bucket_extent_alone_too() {
 
 /// Live o2 and s2: two primary members, the same.
 #[test]
-#[ignore = "AF-66: e3d-io bumps the owner whose CACHID it raised (B4)"]
 fn two_new_attas_leave_either_bran_alone() {
     for owner in [OTHER, SAME] {
         let Some((before, after, new_sesno, made)) = insert_under(owner, &["ATTA", "ATTA"]) else { return };
@@ -131,7 +129,6 @@ fn two_new_attas_leave_either_bran_alone() {
 
 /// Live s7: DELETE ATTA 24384/2508 withdraws its claim and leaves BRAN 24384/2506 alone.
 #[test]
-#[ignore = "AF-66: e3d-io bumps the owner whose CACHID it raised (B4)"]
 fn deleting_an_atta_leaves_its_bran_alone() {
     let atta = RefNo::new(24_384, 2508);
     let bran = RefNo::new(24_384, 2506);
@@ -158,4 +155,64 @@ fn a_new_ftub_bumps_a_bran_outside_the_bucket_extent() {
 fn deleting_a_bend_bumps_its_bran_outside_the_bucket_extent() {
     let Some((_, after, new_sesno)) = delete(RefNo::new(32_576, 4)) else { return };
     assert_eq!(after.get(&key(OTHER)), Some(&(0, new_sesno)));
+}
+
+/// AF-2 g / AF-12 (`structure/reorder` and `structure/reorder-stru`):
+/// reordering a primary bumps its own claim, keeps its owner's claim, and
+/// keeps any subtree carrier whose `CACHID` was raised alone.
+#[test]
+fn reordering_a_primary_bumps_itself_while_owner_and_subtree_carriers_stay_put() {
+    if common::missing(&[AMS8000, DESVIR]) {
+        return;
+    }
+    let copy = DbCopy::of(AMS8000);
+    let mut templates = TemplateProvider::open(DESVIR, Some(0x000B_0692)).expect("desvir");
+    let before = claims(&copy.path);
+    let zone = RefNo::new(24_384, 47);
+    let stru = RefNo::new(24_384, 63);
+    let sctn = RefNo::new(24_384, 65);
+    let anchor = RefNo::new(24_384, 48);
+
+    let mut tx = Transaction::open(&copy.path, &mut templates).expect("open").with_spatial(SpatialPolicy::Off);
+    tx.reorder(stru, e3d_io::write::MemberPosition::Before(anchor)).expect("reorder");
+    tx.commit(&request("AF-66 reorder")).expect("commit");
+
+    let new_sesno = sesno(&copy.path);
+    let after = claims(&copy.path);
+    assert_eq!(after.get(&key(stru)), Some(&(0, new_sesno)));
+    assert_eq!(after.get(&key(zone)), before.get(&key(zone)));
+    assert_eq!(after.get(&key(sctn)), before.get(&key(sctn)));
+}
+
+/// Regression: if a newly inserted and `REORDER`ed member has its refno reminted
+/// during merge, `reordered` must follow the remint rather than bumping the
+/// concurrent element that claimed the original refno.
+#[test]
+fn reminting_a_reordered_insert_does_not_bump_the_concurrent_occupant() {
+    if common::missing(&[AMS8000, DESVIR]) {
+        return;
+    }
+    let copy = DbCopy::of(AMS8000);
+    let mut t1 = TemplateProvider::open(DESVIR, Some(0x000B_0692)).expect("desvir");
+    let mut t2 = TemplateProvider::open(DESVIR, Some(0x000B_0692)).expect("desvir");
+    let zone = RefNo::new(24_384, 47);
+    let other_equi = RefNo::new(24_384, 24_798);
+
+    let mut tx1 = Transaction::open(&copy.path, &mut t1).expect("open1").with_spatial(SpatialPolicy::Off);
+    let mut tx2 = Transaction::open(&copy.path, &mut t2).expect("open2").with_spatial(SpatialPolicy::Off);
+
+    let concurrent = tx1.insert(zone, db1_hash("EQUI"), None, |_, _| Ok(())).expect("insert1");
+    let b_box = tx2.insert(other_equi, db1_hash("BOX"), None, |_, _| Ok(())).expect("insert2");
+    tx2.reorder(b_box, e3d_io::write::MemberPosition::First).expect("reorder");
+
+    tx1.commit(&request("AF-66 remint concurrent")).expect("commit1");
+    let s1 = sesno(&copy.path);
+    let report = tx2.commit_reporting(&request("AF-66 remint reorder")).expect("commit2");
+    assert_eq!(report.reminted.len(), 1);
+    assert_eq!(report.reminted[0].0, concurrent);
+    assert_ne!(report.reminted[0].1, concurrent);
+
+    let after = claims(&copy.path);
+    assert_eq!(after.get(&key(concurrent)), Some(&(0, s1)), "concurrent primary keeps its session");
+    assert_eq!(after.get(&key(other_equi)), Some(&(0, sesno(&copy.path))));
 }

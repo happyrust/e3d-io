@@ -20,12 +20,12 @@
 //! left alone (the claims manager's 534), which is why a non-primary touch
 //! inserts nothing.
 //!
-//! Not modelled: E3D also bumps the member a REORDER moves. This module only
-//! sees the records a batch writes. A carrier rewritten only because an
-//! ancestor moved or was reordered (its `CACHID` raised, AF-12) keeps its
-//! claim session in E3D 3.1 (parity cases `structure/move-stru` and
-//! `structure/reorder-stru`); the stage passes those as `claim_kept`, and
-//! they are planned as [`TouchKind::MembersOnly`].
+//! Raising `CACHID` alone does not refresh a primary's claim session (AF-12
+//! and AF-66, `docs/evidence/2026-12-07-b4-af66-claim.md`), so `plan_side_tables`
+//! ignores `CACHID` when classifying an update as [`TouchKind::MembersOnly`].
+//! `REORDER` explicitly refreshes the moved member's nearest primary via
+//! `StageContext::reordered`, and reparenting a non-primary across primaries
+//! refreshes both its old and new nearest primary via [`Touched::old_owner`].
 //!
 //! This module turns the elements a session writes into that set of edits. It
 //! is given each written element's noun, owner and kind of write, and two lookups — whether a
@@ -59,6 +59,9 @@ pub struct Touched {
     pub refno: RefNo,
     pub noun_hash: u32,
     pub owner: RefNo,
+    /// When an existing element's owner changed in this batch, its previous
+    /// owner so a reparented non-primary refreshes its old nearest primary too.
+    pub old_owner: Option<RefNo>,
     pub kind: TouchKind,
 }
 
@@ -130,9 +133,15 @@ pub fn plan_claim_edits(
             continue;
         }
         // A non-primary element bumps the session of its nearest primary
-        // ancestor, if it has one.
+        // ancestor, and of its previous primary ancestor if reparented.
         if let Some(primary) = climb_to_primary(t.owner, &known, &mut is_primary, &mut ancestor, max_climb) {
             record(primary, Op::Refresh);
+        }
+        if let Some(old_owner) = t.old_owner {
+            let empty = BTreeMap::new();
+            if let Some(primary) = climb_to_primary(old_owner, &empty, &mut is_primary, &mut ancestor, max_climb) {
+                record(primary, Op::Refresh);
+            }
         }
     }
 
@@ -197,8 +206,8 @@ mod tests {
     fn a_new_primary_gets_a_claim_and_a_new_box_bumps_its_zone() {
         // ZONE 10 is inserted (a new primary), BOX 11 under it is inserted too.
         let touched = vec![
-            Touched { refno: r(10), noun_hash: ZONE, owner: r(1), kind: TouchKind::Insert },
-            Touched { refno: r(11), noun_hash: BOX, owner: r(10), kind: TouchKind::Insert },
+            Touched { refno: r(10), noun_hash: ZONE, owner: r(1), old_owner: None, kind: TouchKind::Insert },
+            Touched { refno: r(11), noun_hash: BOX, owner: r(10), old_owner: None, kind: TouchKind::Insert },
         ];
         let edits = plan_claim_edits(&touched, 7, is_primary, |_| None, 16);
         // ZONE 10: created. BOX 11: not a key; its primary is ZONE 10, already
@@ -212,7 +221,7 @@ mod tests {
     fn a_box_under_an_existing_zone_bumps_the_zone_only() {
         // BOX 11 inserted under ZONE 10 which is not itself in the batch; the
         // file says 10 is a ZONE owned by SITE 1.
-        let touched = vec![Touched { refno: r(11), noun_hash: BOX, owner: r(10), kind: TouchKind::Insert }];
+        let touched = vec![Touched { refno: r(11), noun_hash: BOX, owner: r(10), old_owner: None, kind: TouchKind::Insert }];
         let file: HashMap<(u32, u32), (u32, RefNo)> = HashMap::from([((100, 10), (ZONE, r(1)))]);
         let edits = plan_claim_edits(&touched, 9, is_primary, |ref_| file.get(&(ref_.word0, ref_.word1)).copied(), 16);
         assert_eq!(edits, vec![ClaimEdit { refno: r(10), kind: ClaimEditKind::Refresh { session: 9 } }]);
@@ -221,7 +230,7 @@ mod tests {
     #[test]
     fn a_non_primary_climbs_more_than_one_owner() {
         // GROU 12 under GROU 13 under ZONE 10: climbs two owners to the ZONE.
-        let touched = vec![Touched { refno: r(12), noun_hash: GROU, owner: r(13), kind: TouchKind::Insert }];
+        let touched = vec![Touched { refno: r(12), noun_hash: GROU, owner: r(13), old_owner: None, kind: TouchKind::Insert }];
         let file: HashMap<(u32, u32), (u32, RefNo)> =
             HashMap::from([((100, 13), (GROU, r(10))), ((100, 10), (ZONE, r(1)))]);
         let edits = plan_claim_edits(&touched, 5, is_primary, |ref_| file.get(&(ref_.word0, ref_.word1)).copied(), 16);
@@ -233,8 +242,8 @@ mod tests {
         // ZONE 10 deleted, and its BOX 11 deleted with it: the ZONE's Remove
         // wins over the refresh the child would ask for.
         let touched = vec![
-            Touched { refno: r(10), noun_hash: ZONE, owner: r(1), kind: TouchKind::Delete },
-            Touched { refno: r(11), noun_hash: BOX, owner: r(10), kind: TouchKind::Delete },
+            Touched { refno: r(10), noun_hash: ZONE, owner: r(1), old_owner: None, kind: TouchKind::Delete },
+            Touched { refno: r(11), noun_hash: BOX, owner: r(10), old_owner: None, kind: TouchKind::Delete },
         ];
         let edits = plan_claim_edits(&touched, 8, is_primary, |_| None, 16);
         assert_eq!(edits, vec![ClaimEdit { refno: r(10), kind: ClaimEditKind::Remove }]);
@@ -242,7 +251,7 @@ mod tests {
 
     #[test]
     fn updating_a_primary_refreshes_it() {
-        let touched = vec![Touched { refno: r(10), noun_hash: ZONE, owner: r(1), kind: TouchKind::Update }];
+        let touched = vec![Touched { refno: r(10), noun_hash: ZONE, owner: r(1), old_owner: None, kind: TouchKind::Update }];
         let edits = plan_claim_edits(&touched, 4, is_primary, |_| None, 16);
         assert_eq!(edits, vec![ClaimEdit { refno: r(10), kind: ClaimEditKind::Refresh { session: 4 } }]);
     }
@@ -250,7 +259,7 @@ mod tests {
     #[test]
     fn a_non_primary_with_no_primary_ancestor_contributes_nothing() {
         // A GROU whose owner chain never reaches a primary (owner not found).
-        let touched = vec![Touched { refno: r(12), noun_hash: GROU, owner: r(99), kind: TouchKind::Insert }];
+        let touched = vec![Touched { refno: r(12), noun_hash: GROU, owner: r(99), old_owner: None, kind: TouchKind::Insert }];
         let edits = plan_claim_edits(&touched, 1, is_primary, |_| None, 16);
         assert!(edits.is_empty());
     }
@@ -260,8 +269,8 @@ mod tests {
         // ZONE 10 is created under SITE 1, whose record is rewritten only to
         // list it: the SITE keeps its session.
         let touched = vec![
-            Touched { refno: r(10), noun_hash: ZONE, owner: r(1), kind: TouchKind::Insert },
-            Touched { refno: r(1), noun_hash: SITE, owner: r(0), kind: TouchKind::MembersOnly },
+            Touched { refno: r(10), noun_hash: ZONE, owner: r(1), old_owner: None, kind: TouchKind::Insert },
+            Touched { refno: r(1), noun_hash: SITE, owner: r(0), old_owner: None, kind: TouchKind::MembersOnly },
         ];
         let edits = plan_claim_edits(&touched, 7, is_primary, |_| None, 16);
         assert_eq!(edits, vec![ClaimEdit { refno: r(10), kind: ClaimEditKind::Set { owner: 0, session: 7 } }]);
@@ -272,12 +281,33 @@ mod tests {
         // ZONE 10 moves from SITE 1 to SITE 2: its own owner changed, the
         // SITEs' records only in their member lists.
         let touched = vec![
-            Touched { refno: r(1), noun_hash: SITE, owner: r(0), kind: TouchKind::MembersOnly },
-            Touched { refno: r(2), noun_hash: SITE, owner: r(0), kind: TouchKind::MembersOnly },
-            Touched { refno: r(10), noun_hash: ZONE, owner: r(2), kind: TouchKind::Update },
+            Touched { refno: r(1), noun_hash: SITE, owner: r(0), old_owner: None, kind: TouchKind::MembersOnly },
+            Touched { refno: r(2), noun_hash: SITE, owner: r(0), old_owner: None, kind: TouchKind::MembersOnly },
+            Touched { refno: r(10), noun_hash: ZONE, owner: r(2), old_owner: Some(r(1)), kind: TouchKind::Update },
         ];
         let edits = plan_claim_edits(&touched, 6, is_primary, |_| None, 16);
         assert_eq!(edits, vec![ClaimEdit { refno: r(10), kind: ClaimEditKind::Refresh { session: 6 } }]);
+    }
+
+    #[test]
+    fn moving_a_non_primary_between_primaries_refreshes_both_primaries() {
+        let touched = vec![
+            Touched { refno: r(10), noun_hash: ZONE, owner: r(1), old_owner: None, kind: TouchKind::MembersOnly },
+            Touched { refno: r(20), noun_hash: ZONE, owner: r(1), old_owner: None, kind: TouchKind::MembersOnly },
+            Touched { refno: r(11), noun_hash: BOX, owner: r(20), old_owner: Some(r(10)), kind: TouchKind::Update },
+        ];
+        let file: HashMap<(u32, u32), (u32, RefNo)> = HashMap::from([
+            ((100, 10), (ZONE, r(1))),
+            ((100, 20), (ZONE, r(1))),
+        ]);
+        let edits = plan_claim_edits(&touched, 6, is_primary, |ref_| file.get(&(ref_.word0, ref_.word1)).copied(), 16);
+        assert_eq!(
+            edits,
+            vec![
+                ClaimEdit { refno: r(10), kind: ClaimEditKind::Refresh { session: 6 } },
+                ClaimEdit { refno: r(20), kind: ClaimEditKind::Refresh { session: 6 } },
+            ]
+        );
     }
 
     #[test]
@@ -285,8 +315,8 @@ mod tests {
         // BOX 11 is created under ZONE 10, which is rewritten only to list it:
         // the BOX's change still reaches the ZONE.
         let touched = vec![
-            Touched { refno: r(11), noun_hash: BOX, owner: r(10), kind: TouchKind::Insert },
-            Touched { refno: r(10), noun_hash: ZONE, owner: r(1), kind: TouchKind::MembersOnly },
+            Touched { refno: r(11), noun_hash: BOX, owner: r(10), old_owner: None, kind: TouchKind::Insert },
+            Touched { refno: r(10), noun_hash: ZONE, owner: r(1), old_owner: None, kind: TouchKind::MembersOnly },
         ];
         let edits = plan_claim_edits(&touched, 3, is_primary, |_| None, 16);
         assert_eq!(edits, vec![ClaimEdit { refno: r(10), kind: ClaimEditKind::Refresh { session: 3 } }]);

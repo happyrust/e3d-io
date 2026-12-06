@@ -1305,7 +1305,8 @@ impl<'a> Transaction<'a> {
             reference: false,
         });
         let format = self.text_format;
-        // A name this transaction queued for the element (a rename) goes with it.
+        // A name or reorder queued for the element goes with it.
+        self.reordered.retain(|r| *r != refno);
         self.names.retain(|edit| edit.refno != refno);
         Self::file_name_edits(&mut self.names, refno, format, old.as_deref(), None)?;
         Ok(())
@@ -1361,12 +1362,14 @@ impl<'a> Transaction<'a> {
         let mut reminted: Vec<(RefNo, RefNo)> = Vec::new();
         let original_elements = prepared.elements.clone();
         let original_names = prepared.names.clone();
+        let original_reordered = prepared.reordered.clone();
         let mut retried_after_move = false;
         let mut first = true;
         loop {
             if !std::mem::take(&mut first) {
                 prepared.elements.clone_from(&original_elements);
                 prepared.names.clone_from(&original_names);
+                prepared.reordered.clone_from(&original_reordered);
             }
             reminted.clear();
             let staged = Self::stage_batch(&mut prepared, request, &mut reminted)?;
@@ -1465,10 +1468,11 @@ impl<'a> Transaction<'a> {
                 prepared.templates,
                 prepared.elements.as_mut_slice(),
                 prepared.names.as_mut_slice(),
+                prepared.reordered.as_mut_slice(),
                 reminted,
             )?;
         }
-        let (raised, claim_kept) = Self::cachid_carriers(
+        let raised = Self::cachid_carriers(
             &mut prepared.base_engine,
             prepared.templates,
             prepared.dictionary,
@@ -1558,21 +1562,19 @@ impl<'a> Transaction<'a> {
             expected: Some(pinned.page.page),
             page1,
             next_bucket,
-            claim_kept: &claim_kept,
+            reordered: &prepared.reordered,
         })?)
     }
 
     /// The carriers whose `CACHID` this batch raises ([`cachid`]), judged
-    /// against the base the transaction was opened at, and those of them the
-    /// batch writes only for that raise beneath a relocated ancestor, whose
-    /// claim E3D 3.1 leaves alone.
+    /// against the base the transaction was opened at.
     fn cachid_carriers(
         base: &mut ReadOnlyEngine,
         templates: &mut TemplateProvider,
         dictionary: Option<&Dictionary>,
         elements: &[ElementWrite],
         reordered: &[RefNo],
-    ) -> Result<(Vec<RefNo>, Vec<RefNo>), TransactionError> {
+    ) -> Result<Vec<RefNo>, TransactionError> {
         let changes_geometry = |hash: u32| dictionary.is_some_and(|d| d.changes_geometry(hash));
         let mut touched = Vec::with_capacity(elements.len());
         for element in elements {
@@ -1627,15 +1629,10 @@ impl<'a> Transaction<'a> {
         if let Some(error) = walk_error {
             return Err(error);
         }
-        let claim_kept: Vec<RefNo> = below
-            .iter()
-            .copied()
-            .filter(|refno| !raised.contains(refno) && !touched.iter().any(|t| t.refno == *refno))
-            .collect();
         raised.extend(below);
         raised.sort_unstable_by_key(|refno| (refno.word0, refno.word1));
         raised.dedup();
-        Ok((raised, claim_kept))
+        Ok(raised)
     }
 
     /// Raise each of `carriers` in the staged batch: in its draft when the
@@ -1675,6 +1672,7 @@ impl<'a> Transaction<'a> {
         templates: &mut TemplateProvider,
         elements: &mut [ElementWrite],
         names: &mut [NamedEdit],
+        reordered: &mut [RefNo],
         reminted: &mut Vec<(RefNo, RefNo)>,
     ) -> Result<(), TransactionError> {
         let inserted: Vec<RefNo> = elements
@@ -1708,7 +1706,7 @@ impl<'a> Transaction<'a> {
                 }
             };
             used.insert(new);
-            Self::rename_refno(templates, elements, names, old, new)?;
+            Self::rename_refno(templates, elements, names, reordered, old, new)?;
             match reminted.iter_mut().find(|(_, current)| *current == old) {
                 Some(pair) => pair.1 = new,
                 None => reminted.push((old, new)),
@@ -1722,6 +1720,7 @@ impl<'a> Transaction<'a> {
         templates: &mut TemplateProvider,
         elements: &mut [ElementWrite],
         names: &mut [NamedEdit],
+        reordered: &mut [RefNo],
         old: RefNo,
         new: RefNo,
     ) -> Result<(), TransactionError> {
@@ -1782,6 +1781,11 @@ impl<'a> Transaction<'a> {
         for edit in names.iter_mut() {
             if edit.refno == old {
                 edit.refno = new;
+            }
+        }
+        for refno in reordered.iter_mut() {
+            if *refno == old {
+                *refno = new;
             }
         }
         Ok(())

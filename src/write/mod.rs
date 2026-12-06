@@ -581,7 +581,7 @@ fn plan_side_tables(
     elements: &[ElementWrite],
     templates: &mut TemplateProvider,
     latest_engine: Option<&mut crate::ReadOnlyEngine>,
-    claim_kept: &[RefNo],
+    reordered: &[RefNo],
 ) -> Result<SideTableWork, WriteError> {
     // The session this write becomes, for the claim sessions filed below.
     let new_sesno = latest + 1;
@@ -628,6 +628,7 @@ fn plan_side_tables(
                     refno: draft.refno,
                     noun_hash: draft.noun_hash,
                     owner: draft.owner,
+                    old_owner: None,
                     kind: claim::TouchKind::Insert,
                 });
             }
@@ -638,12 +639,17 @@ fn plan_side_tables(
                 };
                 let after = keys_of(templates, draft)?;
                 keyed.transition(&before, &after);
-                let own_unchanged = claim_kept.contains(&draft.refno)
-                    || old.get(&draft.refno).is_some_and(|previous| previous.own_content_eq(draft));
+                let previous = old.get(&draft.refno);
+                let own_unchanged = !reordered.contains(&draft.refno)
+                    && previous.is_some_and(|previous| previous.own_claim_content_eq(draft));
+                let old_owner = previous
+                    .filter(|previous| previous.owner != draft.owner)
+                    .map(|previous| previous.owner);
                 touched.push(claim::Touched {
                     refno: draft.refno,
                     noun_hash: draft.noun_hash,
                     owner: draft.owner,
+                    old_owner,
                     kind: if own_unchanged {
                         claim::TouchKind::MembersOnly
                     } else {
@@ -659,10 +665,35 @@ fn plan_side_tables(
                         refno: *refno,
                         noun_hash: previous.noun_hash,
                         owner: previous.owner,
+                        old_owner: None,
                         kind: claim::TouchKind::Delete,
                     });
                 }
             }
+        }
+    }
+    for &refno in reordered {
+        if elements.iter().any(|element| match element {
+            ElementWrite::Insert(draft) | ElementWrite::Update(draft) => draft.refno == refno,
+            ElementWrite::Delete(deleted) => *deleted == refno,
+        }) {
+            continue;
+        }
+        let info = if let Some(previous) = old.get(&refno) {
+            Some((previous.noun_hash, previous.owner))
+        } else {
+            engine
+                .find_element(refno)?
+                .map(|view| (view.header().noun_hash, view.header().owner))
+        };
+        if let Some((noun_hash, owner)) = info {
+            touched.push(claim::Touched {
+                refno,
+                noun_hash,
+                owner,
+                old_owner: None,
+                kind: claim::TouchKind::Update,
+            });
         }
     }
 
@@ -1017,7 +1048,7 @@ pub(crate) fn stage_session_with_base(
         expected: None,
         page1: None,
         next_bucket: None,
-        claim_kept: &[],
+        reordered: &[],
     })
 }
 
@@ -1036,9 +1067,9 @@ pub(crate) struct StageContext<'a> {
     /// Page 0's `NXTBKT` (word 12) once the session commits, when it opened a
     /// bucket (AF-60); `None` leaves the word as it is.
     pub next_bucket: Option<u32>,
-    /// Elements rewritten only to raise their `CACHID` under a relocated
-    /// ancestor (AF-12): E3D 3.1 keeps their claim session.
-    pub claim_kept: &'a [RefNo],
+    /// Elements whose position in their owner's member list changed via
+    /// `REORDER`; E3D 3.1 refreshes the claim of their nearest primary.
+    pub reordered: &'a [RefNo],
 }
 
 struct CowStage<'a> {
@@ -1093,7 +1124,7 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
         expected,
         page1,
         next_bucket,
-        claim_kept,
+        reordered,
     } = ctx;
     let path = file.path().to_path_buf();
     let (mut page0, descriptor, previous_bytes, previous) = read_base(&mut file)?;
@@ -1122,7 +1153,7 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
             elements,
             templates,
             latest_engine,
-            claim_kept,
+            reordered,
         )?),
         None => None,
     };

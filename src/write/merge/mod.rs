@@ -370,7 +370,7 @@ pub fn stage_merge_session_with(
         expected: Some(latest.page.page),
         page1: None,
         next_bucket: None,
-        claim_kept: &[],
+        reordered: &[],
     })
 }
 

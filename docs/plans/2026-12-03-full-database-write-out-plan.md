@@ -300,7 +300,7 @@ A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transac
 | AF-61 | E3D 取号看会话领到的桶（页 1 按页内顺序第一个未被占用的条目），不看属主的 extent；e3d-io 原来按属主 extent 取号 | `create/atta-under-bran-other-extent` | 已修（2026-12-07，B4）：Multiwrite 库的 `Transaction::allocate` 一律用会话桶；取代 AF-10 |
 | AF-62 | E3D 的 SAVEWORK 给 MNUM 写 `MAPEXS` / `MAPCSV` | B3 门禁、TASK-11 探针 | 豁免（`tools/e3d/parity_exempt.tsv`），不写 |
 | AF-63 | E3D 的退出会话建 / 改 `DBMETA` / `DBMDAT` | 同上 | 豁免：门禁只比 SAVEWORK 会话 |
-| AF-66 | BRAN 下新建或删除主元素（`ATTA`）时，E3D 保持属主 BRAN 的 `CLAIM` 会话不变，e3d-io 因属主 `CACHID` 抬升把属主刷新为本会话 | `create/atta-under-bran-other-extent`、`create/atta-under-bran-same-extent` | 已坐实（2026-12-07，TASK-12）：与 extent 无关。IDA（`4CEUOK` @ `0x5AE8E40`、`4CEIL` @ `0x5AB2D40`）加 14 组真机对照证明 `LIST` 与 `CACHID` 均不刷新 `CLAIM`，仅非主子件改动或主元素实质内容/重排才刷新；见 `docs/evidence/2026-12-07-b4-af66-claim.md` 与 `tests/write_claim_af66.rs` |
+| AF-66 | BRAN 下新建或删除主元素（`ATTA`）时，E3D 保持属主 BRAN 的 `CLAIM` 会话不变，e3d-io 因属主 `CACHID` 抬升把属主刷新为本会话 | `create/atta-under-bran-other-extent`、`create/atta-under-bran-same-extent` | 已修（2026-12-07，B4）：与 extent 无关。`RecordDraft::own_claim_content_eq` 忽略 `CACHID`，`StageContext::reordered` 显式刷新被重排元素最近主元素的 `CLAIM`（取代 `claim_kept`）；`docs/evidence/2026-12-07-b4-af66-claim.md` |
 
 A5（`structure/`，8 个场景）真机 8/8 PASS：A7 补上无目录 SCTN、PNOD、SNOD 的包围盒后新增 `move-stru`、`reorder-stru`、`reorder-box`，修 AF-12、AF-13 后转绿。
 A7（`branch/`，6 个场景）真机 6/6 PASS：分支中间删、改 `POS`、重排、插入成员，成员在两根 BRAN 间移动，以及由 SSLC 原语组成的斜接 BEND（补上 `MBXCPR` 的 SSLC / NSSL）；修 AF-14。无 `GMRE` 的光滑 BEND 需要 `MBXGML`，e3d-io 尚未实现，按 D7 拒写，场景在 `tools/e3d/parity_cases_blocked/branch/gmre-less-bend/`（`docs/evidence/2026-12-06-a7-branch.md`）。
