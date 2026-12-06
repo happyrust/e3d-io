@@ -108,7 +108,9 @@ fn a_given_box_is_invalidated_by_a_committed_ancestor_pose_change() {
 }
 
 #[test]
-fn a_deleted_ancestor_is_reported_and_latest_descendants_are_recomputed() {
+fn a_deleted_ancestor_takes_its_descendants_and_latest_descendants_are_recomputed() {
+    // Deleting the ZONE deletes its BOX too, as E3D's DELETE does, so an edit
+    // of the BOX merged onto that is the 562 "changed here, deleted there".
     let (copy, zone) = fixture();
     let mut pa = provider();
     let mut pb = provider();
@@ -120,9 +122,13 @@ fn a_deleted_ancestor_is_reported_and_latest_descendants_are_recomputed() {
     let mut a = Transaction::open(&copy.path, &mut pa).unwrap();
     a.delete(zone).unwrap();
     a.commit(&request()).unwrap();
-    let report = b.commit_reporting(&request()).unwrap();
+    let refused = b.commit_reporting(&request());
+    assert!(
+        matches!(&refused, Err(e3d_io::write::TransactionError::Conflicts(c)) if c.iter().any(|c| c.code == 562 && c.refno == Some(r))),
+        "{:?}",
+        refused.err()
+    );
     assert!(entries(&copy.path, r).is_empty());
-    assert_eq!(report.spatial.unreachable, vec![(r, zone)]);
 
     let (copy, zone) = fixture();
     let mut pa = provider();

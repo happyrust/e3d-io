@@ -289,6 +289,10 @@ A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transac
 | AF-5 | `4SCEA` 显式零值省略/删除（`4RCEDA`，受描述子字 6 bit 1 约束）与类型 19 / hunk 改写后移 | `attrs/desc-empty-zero`、`attrs/text-list-rokeys`、`attrs/hunk-desc-rewrite` | 已在本轮修复并转绿（15/16 PASS） |
 | AF-6 | 写 `EQUI.DESP` 时，E3D 同步写入 `explicit:UNIPAR`（长度匹配的 `640481` 字数组） | `attrs/desp-real-array` | 已修（2026-12-06）：`Transaction` 写 n 个值的 `DESP` 前先写 `UNIPAR [NONE×n]`；语料里 `DESP` 与 `UNIPAR` 同在时项数一律相等（`examples/unipar_census.rs`）；带单位的输入拒写；真机 PASS |
 | AF-7 | 修改既有载体 `EQUI.NUMB` 时 E3D 将自身 `CACHID` 加 1，而 `PURP` / `BUIL` 不动（仅 `NUMB` 的字典 `DCHC=4`，`PURP`/`BUIL` 为 `0`） | `D:\e3dio-af3\a4-live-red` `int-numb` on `24384/24776` | 已修（2026-12-06）：载体自身属性改动按字典 `DCHC`=4 触发（`NUMB`、`DESP`、`CREF` 实测触发，`NAME`、`DESC`、`PURP`、`BUIL` 为 0 实测不触发；`POS`/`ORI` 为 3，未触发是推断）；新场景 `attrs/int-numb-carrier` 真机 PASS；smoke + attrs 22/22 PASS |
+| AF-8 | `DELETE` 删除整棵子树，e3d-io 只删顶层元素 | `structure/delete-with-members` | 已修（2026-12-06）：`Transaction::delete` 删整棵子树（不进入 `GROU` 等引用型成员表）；真机 PASS（`docs/evidence/2026-12-06-a5-structure.md`） |
+| AF-9 | 载体被移动或重排时，E3D 给它自己的 `CACHID` 加 1 | `structure/move-primary`、`structure/reorder` | 已修（2026-12-06）：`cachid` 对移动或重排的载体自身加 1；真机 PASS |
+
+A5（`structure/`，5 个场景）真机 5/5 PASS。STRU 的移动和重排因 SCTN 的 `SPAMAP` 包围盒尚未实现而被拒写，留给 A7。
 
 ---
 

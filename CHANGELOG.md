@@ -17,6 +17,8 @@
 
 - `Transaction::set` of `DESP` with n values also writes `UNIPAR` as n `NONE` unit words, just before `DESP`, as E3D 3.1 does for `DESP 10 20 30` (AF-6; parity case `attrs/desp-real-array` now passes live). In the installed corpus every record holding both has as many units as parameters (`examples/unipar_census.rs`). A `DESP` typed with a unit (`10mm`) is refused, because how E3D maps a unit to the dimension word it stores there is not measured. `tests/write_desp_unipar.rs`.
 - A carrier's own change raises its `CACHID` for every attribute E3D's dictionary gives `DCHC` 4, as E3D 3.1 does for `NUMB` on an EQUI (AF-7); `NAME`, `DESC`, `PURP` and `BUIL` (`DCHC` 0) still leave it. `Dictionary::changes_geometry` reads `DCHC` from the export; without a dictionary only `DESP` and `UNIPAR` count, as before. New parity case `attrs/int-numb-carrier`. `POS` and `ORI` (`DCHC` 3) are not taken as a trigger; that is inferred.
+- `Transaction::delete` deletes the whole subtree, as E3D 3.1's `DELETE` does (AF-8): every descendant loses its key, its `NAME` entry, its `TYPEX` key and its claim; a reference list's (`GROU`) members are not descendants. An edit below an ancestor the committed session deleted is now the 562 conflict.
+- A carrier moved to another owner or reordered within its own raises its own `CACHID`, as E3D 3.1 does (AF-9); a reordered non-carrier raises nothing. New parity family `tools/e3d/parity_cases/structure` (delete with members, move a primary, move a BOX, reorder, unname), 5/5 live; `docs/evidence/2026-12-06-a5-structure.md`.
 
 ## 0.9.4 (2026-12-06)
 

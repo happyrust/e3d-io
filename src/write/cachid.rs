@@ -20,6 +20,10 @@
 //! on an EQUI, measured live; `NAME`, `DESC`, `PURP` and `BUIL` have `DCHC` 0
 //! and leave it). `POS` and `ORI` have `DCHC` 3 and are not taken as a
 //! trigger; that is inferred, not measured.
+//! A carrier that changes its place in a member list, moved to another owner
+//! or reordered within its own, is raised itself (parity cases
+//! `structure/move-primary` and `structure/reorder`); a reordered element that
+//! is not a carrier raises nothing, which is inferred.
 //! Inserting a carrier is no trigger for the carrier above it (scenarios o and
 //! o2); deleting or moving one is taken to be the same, which is inferred. A
 //! new carrier with something inserted under it in the same session is so born
@@ -78,6 +82,9 @@ pub(crate) enum Change {
         /// carrier.
         design: bool,
     },
+    /// Moved within its owner's member list (`REORDER`); the record itself
+    /// may be untouched.
+    Reordered,
 }
 
 /// One element a session wrote.
@@ -142,7 +149,8 @@ pub(crate) fn carriers_to_raise(
             Change::Updated { moved_from, geometry, .. } if !carrier => {
                 [(moved_from.is_some() || geometry).then_some(t.owner), moved_from]
             }
-            Change::Updated { design: true, .. } => {
+            Change::Reordered if !carrier => [None, None],
+            Change::Updated { design: true, .. } | Change::Updated { moved_from: Some(_), .. } | Change::Reordered => {
                 raised.insert(key(t.refno), t.refno);
                 [None, None]
             }
@@ -280,11 +288,19 @@ mod tests {
     }
 
     #[test]
-    fn a_carrier_raises_itself_on_its_design_parameters_only() {
+    fn a_carrier_raises_itself_on_its_design_parameters_and_its_place() {
         let design = Change::Updated { moved_from: None, geometry: true, design: true };
         assert_eq!(raised(&[touch(r(2), design)]), [r(2)]);
-        let moved = Change::Updated { moved_from: Some(r(1)), geometry: true, design: false };
-        assert_eq!(raised(&[touch(r(2), moved)]), []);
+        let moved = Change::Updated { moved_from: Some(r(1)), geometry: false, design: false };
+        assert_eq!(raised(&[touch(r(2), moved)]), [r(2)]);
+        assert_eq!(raised(&[touch(r(2), Change::Reordered)]), [r(2)]);
+        let renamed = Change::Updated { moved_from: None, geometry: false, design: false };
+        assert_eq!(raised(&[touch(r(2), renamed)]), []);
+    }
+
+    #[test]
+    fn a_reordered_non_carrier_raises_nothing() {
+        assert_eq!(raised(&[touch(r(7), Change::Reordered)]), []);
     }
 
     #[test]
