@@ -36,7 +36,7 @@
 
 ### ADMIN 探针：跑不通，按退路做静态对账
 
-- 状态：未坐实（变体维度）。
+- 状态：**永久未坐实**（变体维度）。用户 2026-12-06 定：不再追 ADMIN，QB3 改为顶替项目里一本已在 MDB 里的现成 DESI 库（B3 的 `tools/e3d/create_gate.ps1`），依赖 ADMIN 的变体不再补。
 - 做了什么：`tools/e3d/create_probe.ps1` 在冻结样本 `AvevaMarineSample` 的项目副本上起 AVEVA Administration 1.8（`adm.exe -batch -tty`，经 gen-model 的 `scripts/e3d/run_admin_entrymacro.bat`，与 gen-model 2026-12-04/05 跑通 `CREATE DB` 的是同一个启动脚本和同一份安装），执行 `tools/e3d/create_probes/run-a.mac`（V1 DESI DBNO 6901、V2 DESI DBNO 6902、V3 CATA DBNO 6903、V4 DESI DBNO 6904 ACCESS Update）与 `run-b.mac`（V1 原样再建一次，在重置过的副本上）。
 - 看到的：会话能登录，`/*` 能导航到 SYST 的 WORLD（`=24575/3`），`DBS` 能取到，但 `CREATE TEAM`、`CREATE DB`、`ADD` 每条都报 `(47,15) CP: Syntax error`，一个库也没建出来。2026-12-06 21:24 至 22:08 共 12 轮 ADMIN 会话（探针 4 轮，诊断 8 轮），结果相同；每轮前后冻结样本哈希不变（`check-samples.ps1` 退出码 0）。
 - 排除过的原因：宏由入口宏直接跑还是 `$M` 调用（两种都错）；宏文本（gen-model 自己的 `init_dedicated_admin.mac` 原样渲染后同样报错）；项目（AMS 冻结副本、补上 `AvevaCatalogue` 与 `custom_evars.bat`、gen-model 的 `PortableBlank` 空白工程，三种都错）；驱动（直接调启动脚本与经 `l3_suite --check-driver` 都错）；进程环境（只留系统变量的净环境也错）；文件只读属性（无）。
@@ -46,6 +46,8 @@
 - 探针脚本本身可用：`-Compare` 模式就是本文的逐字对账；ADMIN 恢复后直接跑 `create_probe.ps1` 即可补上变体，输出的 `words.tsv` 会多出 `repeat` 一类。
 
 ### B3 门禁的前提：ADMIN 建同号空库并加进 MDB
+
+> 已不用（用户 2026-12-06 定 QB3 改法）：B3 的门禁改为顶替现成库，不经 ADMIN。下面保留，供将来 ADMIN 可用时参考。
 
 - 状态：命令序列已由 gen-model 在本机真机跑通过（2026-12-04 至 12-05，`init_dedicated_admin.mac` / `teardown_dedicated_admin.mac`，DBNO 6991、6992，`CHECK SYSTEM` 无结构错误）；2026-12-06 本机被 `(47,15)` 挡住（上一节），本轮没能重现。
 - 能自动化，无人值守，不需要界面。启动用 gen-model 的 `scripts/e3d/run_admin_entrymacro.bat`：`adm.exe -proj=<代码> -user=SYSTEM -pass=XXXXXX -batch -tty`，`AVEVA_PRODUCT=ADMIN`，清空 `AVEVA_LICENSE_SERVER_LIST` 等四个许可变量，宏以 `FINISH` 结束（ADMIN 里 `QUIT` 不返回）；宏要由入口宏 `$M` 调用。`tools/e3d/create_probe.ps1` 就是这样起会话、重置副本、收文件的，B3 的 `create_gate.ps1` 可以照抄。
@@ -320,6 +322,8 @@
 - 只有标本覆盖的参数：DESI、ACCESS Multiwrite（`ACCMOD` 1）、`FORMAT` 1、页大小 512 字。其它类型的模板号与模板版本、其它 ACCESS、`FORMAT` 0 都未坐实，B3 应拒写。
 
 ### 没有证明的事
+
+以下凡依赖 ADMIN 建库的，按用户决定记为永久未坐实。
 
 - 同一组参数建两次，除时钟外是否还有不同的字（计划 §8 的「每库唯一、无法复现的字」）。代码里没看到随机数，`RUNUM` 两份标本不同，但它们不是同参数。
 - 非 DESI 类型（CATA 等）页 0 的 `TMPLNO`、`TMPLVN` 与会话 2 的元素。`createWorld` 对所有类型都只建 WORL 与 MNUM，`sub_542AF28` 对类型 1、7 另有初始化，C++ 路径里没看到对应分支，未核对。
