@@ -1,0 +1,8 @@
+{
+  "ops": [
+    {"op": "insert", "id": "sw", "owner": "16192/0", "noun": "SYGPWL", "attrs": {"NAME": "/E3DIO-A6-SYGPWL"}},
+    {"op": "insert", "id": "sp", "owner": "@sw", "noun": "SYGPAR", "attrs": {"NAME": "/E3DIO-A6-SYGPAR"}},
+    {"op": "insert", "id": "s1", "owner": "@sp", "noun": "SYSGRP", "attrs": {"NAME": "/E3DIO-A6-SYS1"}},
+    {"op": "insert", "id": "s2", "owner": "@sp", "noun": "SYSGRP", "attrs": {"NAME": "/E3DIO-A6-SYS2"}}
+  ]
+}
