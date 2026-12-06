@@ -1,14 +1,15 @@
 //! Built_In_AABB (`.kiro/specs/write-path-phase-3/design.md`, Built_In_AABB;
 //! requirements 6.1, 6.2, 6.8): the World_AABB e3d-io computes for an element
-//! itself — a BOX from XLEN / YLEN / ZLEN, a CYLI from DIAM / HEIG (D1) — from
+//! itself — a BOX from XLEN / YLEN / ZLEN, a CYLI from DIAM / HEIG, and the
+//! other primitives `dbboxlib/BOXELE` boxes from their own sizes (D1) — from
 //! its own attributes and the poses up its owner chain, with the boxes of its
 //! `IMAP` 3 members (the negative solids under it) taken in.
 //!
 //! As in the codec, every step that depends on E3D_Core is a rule of
 //! [`crate::core_rules`]: how ORI is stored (`aabb.ori_form`), how poses
 //! compose and which owners take part (`aabb.compose`), how each noun's box
-//! follows from its sizes (`aabb.box`, `aabb.cyli`, and for members
-//! `aabb.cone`, `aabb.pyramid`), which members' boxes count
+//! follows from its sizes (`aabb.box`, `aabb.cyli`, `aabb.cone`,
+//! `aabb.pyramid`, `aabb.dish`, `aabb.snout`, `aabb.torus`), which members' boxes count
 //! (`aabb.members`, consulted only for an element with members), sizes below
 //! 0.5 mm (`aabb.degenerate`, consulted only when a size is), and the
 //! precision (`aabb.arithmetic`). A pending rule is noted and the walk goes
@@ -22,7 +23,10 @@
 
 use e3d_attlib::db1_hash;
 
-use super::rules::{every_pose_from_the_element_up, ori_by_gtori1, soft_imap};
+use super::rules::{
+    every_pose_from_the_element_up, mbxcmp_finds_no_catalogue, ori_by_gtori1, snod_on_its_section, soft_imap, spre_is_unset,
+    UNCATALOGUED_POINT_NOUNS,
+};
 use super::{SpatialState, UndecodableAttr, Walk, WorldAabb};
 use crate::core_rules::{candidate, Arithmetic, Compose, OriForm, RuleId, RuleSet, Slot};
 use crate::record::descriptor::DescriptorValue;
@@ -31,12 +35,12 @@ use crate::refno::RefNo;
 /// The nouns e3d-io computes a World_AABB for; for every other Geometric_Noun
 /// the caller gives one. The one statement of D1: its alternative A empties
 /// the list, alternative B adds to it.
-pub const BUILT_IN_NOUNS: &[&str] = &["BOX", "CYLI"];
+pub const BUILT_IN_NOUNS: &[&str] = &["BOX", "CYLI", "CONE", "DISH", "SNOU", "PYRA", "CTOR", "RTOR", "NOZZ", "SCTN", "PNOD"];
 
 /// The members whose boxes the built-in AABB can take into their owner's:
 /// `dbboxlib/BOXELE`'s box types 3, 2, 5 and 7. An element with a member
 /// `aabb.members` takes in of any other noun has no built-in box.
-pub const BUILT_IN_MEMBER_NOUNS: &[&str] = &["NBOX", "NCYL", "NCON", "NPYR"];
+pub const BUILT_IN_MEMBER_NOUNS: &[&str] = &["NBOX", "NCYL", "NCON", "NPYR", "SNOD"];
 
 /// No rotation.
 pub const IDENTITY: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -363,7 +367,7 @@ pub enum AabbOutcome {
     NoWorld,
 }
 
-/// The World_AABB of a BOX or CYLI from its sizes, its world frame and the
+/// The World_AABB of an element of a [`BUILT_IN_NOUNS`] noun from its sizes, its world frame and the
 /// members `aabb.members` takes in.
 #[derive(Clone, Copy)]
 pub struct BuiltInAabb<'r> {
@@ -378,6 +382,15 @@ enum Solid {
     Cylinder { diam: f64, heig: f64 },
     Cone { heig: f64, dtop: f64, dbot: f64 },
     Pyramid { top: [f64; 2], bottom: [f64; 2], heig: f64, offset: [f64; 2] },
+    Dish { heig: f64, diam: f64, radi: f64 },
+    Snout { heig: f64, offset: [f64; 2], dtop: f64, dbot: f64 },
+    Torus { rins: f64, rout: f64, angl: f64, heig: f64 },
+    /// A box type 24 element without a catalogue: no sizes at all.
+    Point,
+    /// A SCTN without a catalogue: its two ends.
+    Section { poss: [f64; 3], pose: [f64; 3] },
+    /// A PNOD's NPOS, or the point on its SCTN an SNOD stands for.
+    Node { at: [f64; 3] },
 }
 
 /// A member of the element, as `aabb.members` and its box need it: its
@@ -397,6 +410,12 @@ enum Method {
     Cylinder(candidate::CyliAabb, f64, f64),
     Cone(candidate::ConeAabb, f64, f64, f64),
     Pyramid(candidate::PyramidAabb, [f64; 2], [f64; 2], f64, [f64; 2]),
+    Dish(candidate::DishAabb, f64, f64, f64),
+    Snout(candidate::SnoutAabb, f64, [f64; 2], f64, f64),
+    Torus(candidate::TorusAabb, f64, f64, f64, f64),
+    Point(candidate::UncataloguedAabb),
+    Section(candidate::SectionAabb, [f64; 3], [f64; 3]),
+    Node(candidate::NodeAabb, [f64; 3]),
 }
 
 impl Method {
@@ -408,6 +427,12 @@ impl Method {
             Method::Pyramid(rule, top, bottom, heig, offset) => {
                 rule(frame, top.map(held), bottom.map(held), held(heig), offset.map(held))
             }
+            Method::Dish(rule, heig, diam, radi) => rule(frame, held(heig), held(diam), held(radi)),
+            Method::Snout(rule, heig, offset, dtop, dbot) => rule(frame, held(heig), offset.map(held), held(dtop), held(dbot)),
+            Method::Torus(rule, rins, rout, angl, heig) => rule(frame, held(rins), held(rout), held(angl), held(heig)),
+            Method::Point(rule) => rule(frame),
+            Method::Section(rule, poss, pose) => rule(frame, poss.map(held), pose.map(held)),
+            Method::Node(rule, at) => rule(frame, at.map(held)),
         }
     }
 }
@@ -415,6 +440,8 @@ impl Method {
 const UNLISTED_MEMBERS: &str = "the element's members";
 const UDET_IMAP: &str = "the IMAP a UDET gives the element or one of its members";
 const UNBUILT_MEMBER: &str = "the box of a member of a noun the built-in AABB does not compute";
+const CATALOGUE_GEOMETRY: &str = "the catalogue geometry MBXCAT boxes an element with a SPRE or CATR by";
+const SECTION_PROFILE: &str = "the catalogue profile MBXSTL sweeps along a SCTN with a SPRE";
 
 impl<'r> BuiltInAabb<'r> {
     pub fn new(rules: &'r RuleSet, composer: &'r ChainComposer<'r>) -> Self {
@@ -429,6 +456,20 @@ impl<'r> BuiltInAabb<'r> {
             Solid::Box([length(state, refno, "XLEN")?, length(state, refno, "YLEN")?, length(state, refno, "ZLEN")?])
         } else if built_in("CYLI") {
             Solid::Cylinder { diam: length(state, refno, "DIAM")?, heig: length(state, refno, "HEIG")? }
+        } else if let Some(solid) = primitive_solid(state, refno, noun)? {
+            solid
+        } else if UNCATALOGUED_POINT_NOUNS.iter().any(|name| built_in(name)) {
+            if mbxcmp_finds_no_catalogue(refno, state)?.is_none() {
+                return Ok(AabbOutcome::MissingInput(CATALOGUE_GEOMETRY));
+            }
+            Solid::Point
+        } else if built_in("SCTN") {
+            if !spre_is_unset(refno, state)? {
+                return Ok(AabbOutcome::MissingInput(SECTION_PROFILE));
+            }
+            Solid::Section { poss: point(state, refno, "POSS")?, pose: point(state, refno, "POSE")? }
+        } else if built_in("PNOD") {
+            Solid::Node { at: point(state, refno, "NPOS")? }
         } else {
             return Ok(AabbOutcome::NotBuiltIn);
         };
@@ -516,6 +557,24 @@ impl<'r> BuiltInAabb<'r> {
                 let rule = walk.take(RuleId::AabbPyramid, &rules.pyramid_aabb);
                 Some(Method::Pyramid(rule?, top, bottom, heig?, offset))
             }
+            Solid::Dish { heig, diam, radi } => {
+                let (heig, diam) = (measured(heig, rules, walk), measured(diam, rules, walk));
+                let rule = walk.take(RuleId::AabbDish, &rules.dish_aabb);
+                Some(Method::Dish(rule?, heig?, diam?, radi))
+            }
+            Solid::Snout { heig, offset, dtop, dbot } => {
+                let heig = measured(heig, rules, walk);
+                let rule = walk.take(RuleId::AabbSnout, &rules.snout_aabb);
+                Some(Method::Snout(rule?, heig?, offset, dtop, dbot))
+            }
+            Solid::Torus { rins, rout, angl, heig } => {
+                let heig = measured(heig, rules, walk);
+                let rule = walk.take(RuleId::AabbTorus, &rules.torus_aabb);
+                Some(Method::Torus(rule?, rins, rout, angl, heig?))
+            }
+            Solid::Point => Some(Method::Point(walk.take(RuleId::AabbUncatalogued, &rules.uncatalogued_aabb)?)),
+            Solid::Section { poss, pose } => Some(Method::Section(walk.take(RuleId::AabbSection, &rules.section_aabb)?, poss, pose)),
+            Solid::Node { at } => Some(Method::Node(walk.take(RuleId::AabbNode, &rules.node_aabb)?, at)),
         }
     }
 }
@@ -553,18 +612,57 @@ fn members(state: &dyn SpatialState, refno: RefNo, noun: u32) -> Result<Members,
     for member in listed {
         let Some(member_noun) = state.noun(member) else { continue };
         let Some(member_imap) = soft_imap(member, member_noun, state)? else { return Ok(Err(UDET_IMAP)) };
-        let solid = member_solid(state, member, member_noun)?;
+        let solid = member_solid(state, member, member_noun, refno)?;
+        // MPBOX2 hands BOXELE the element's own frame for a member whose
+        // noun's FRMC is not 0 (an SNOD's), so such a member's pose is not read.
         let (pos_mm, ori) = match solid {
-            Some(_) => (position(state, member)?, orientation(state, member)?),
-            None => (None, None),
+            Some(_) if member_noun != db1_hash("SNOD") => (position(state, member)?, orientation(state, member)?),
+            _ => (None, None),
         };
         members.push(Member { imap: member_imap, solid, pos_mm, ori });
     }
     Ok(Ok((imap, members)))
 }
 
-/// A member's sizes as stored, for a noun in [`BUILT_IN_MEMBER_NOUNS`].
-fn member_solid(state: &dyn SpatialState, member: RefNo, noun: u32) -> Result<Option<Solid>, UndecodableAttr> {
+/// The sizes `BOXELE` reads for a CONE (box type 5), DISH (4), SNOU (6),
+/// PYRA (7), CTOR or RTOR (8); `None` for any other noun. A CTOR has no
+/// HEIG, and `BOXELE` measures ROUT − RINS for it in its place.
+fn primitive_solid(state: &dyn SpatialState, refno: RefNo, noun: u32) -> Result<Option<Solid>, UndecodableAttr> {
+    let is = |name: &str| noun == db1_hash(name) && BUILT_IN_NOUNS.contains(&name);
+    let size = |name: &str| length(state, refno, name);
+    Ok(Some(if is("CONE") {
+        Solid::Cone { heig: size("HEIG")?, dtop: size("DTOP")?, dbot: size("DBOT")? }
+    } else if is("DISH") {
+        Solid::Dish { heig: size("HEIG")?, diam: size("DIAM")?, radi: size("RADI")? }
+    } else if is("SNOU") {
+        Solid::Snout {
+            heig: size("HEIG")?,
+            offset: [size("XOFF")?, size("YOFF")?],
+            dtop: size("DTOP")?,
+            dbot: size("DBOT")?,
+        }
+    } else if is("PYRA") {
+        Solid::Pyramid {
+            top: [size("XTOP")?, size("YTOP")?],
+            bottom: [size("XBOT")?, size("YBOT")?],
+            heig: size("HEIG")?,
+            offset: [size("XOFF")?, size("YOFF")?],
+        }
+    } else if is("CTOR") || is("RTOR") {
+        let (rins, rout, angl) = (size("RINS")?, size("ROUT")?, size("ANGL")?);
+        let heig = match state.attr(refno, db1_hash("HEIG"))? {
+            None => rout - rins,
+            Some(_) => size("HEIG")?,
+        };
+        Solid::Torus { rins, rout, angl, heig }
+    } else {
+        return Ok(None);
+    }))
+}
+
+/// A member's sizes as stored, for a noun in [`BUILT_IN_MEMBER_NOUNS`]; an
+/// SNOD's point is read off its owner, which must be a SCTN.
+fn member_solid(state: &dyn SpatialState, member: RefNo, noun: u32, owner: RefNo) -> Result<Option<Solid>, UndecodableAttr> {
     let is = |name: &str| noun == db1_hash(name) && BUILT_IN_MEMBER_NOUNS.contains(&name);
     let size = |name: &str| length(state, member, name);
     Ok(Some(if is("NBOX") {
@@ -580,9 +678,27 @@ fn member_solid(state: &dyn SpatialState, member: RefNo, noun: u32) -> Result<Op
             heig: size("HEIG")?,
             offset: [size("XOFF")?, size("YOFF")?],
         }
+    } else if is("SNOD") {
+        if state.noun(owner) != Some(db1_hash("SCTN")) {
+            return Ok(None);
+        }
+        let (poss, pose) = (point(state, owner, "POSS")?, point(state, owner, "POSE")?);
+        let Some(at) = snod_on_its_section(poss, pose, size("ZDIS")?) else { return Ok(None) };
+        Solid::Node { at }
     } else {
         return Ok(None);
     }))
+}
+
+/// A position attribute in mm: present, three finite reals.
+fn point(state: &dyn SpatialState, refno: RefNo, name: &str) -> Result<[f64; 3], UndecodableAttr> {
+    let hash = db1_hash(name);
+    match state.attr(refno, hash)? {
+        Some(DescriptorValue::RealArray(mm)) if mm.len() == 3 && mm.iter().all(|value| value.is_finite()) => {
+            Ok([mm[0], mm[1], mm[2]])
+        }
+        _ => Err(UndecodableAttr { refno, name: name.to_owned(), hash }),
+    }
 }
 
 /// A length attribute in mm: present, a real, finite.
@@ -859,6 +975,62 @@ mod tests {
         let sizes = [("XTOP", 2.0), ("YTOP", 2.0), ("XBOT", 4.0), ("YBOT", 6.0), ("HEIG", 4.0), ("XOFF", 8.0), ("YOFF", 0.0)];
         assert_eq!(compute(rules, &with("NPYR", &sizes), bx).unwrap(), boxed([-6.0, -5.0, -5.0], [5.0, 5.0, 12.0]));
         assert_eq!(compute(rules, &with("NSNO", &[("HEIG", 4.0)]), bx).unwrap(), AabbOutcome::MissingInput(UNBUILT_MEMBER));
+    }
+
+    #[test]
+    fn a_ctor_without_heig_is_as_high_as_its_ring_is_wide() {
+        let ctor = RefNo::new(24_384, 60_000);
+        let sizes = [("RINS", 50.0), ("ROUT", 150.0), ("ANGL", 90.0)];
+        let tree = member(owners([0.0; 3], [0.0; 3]), ctor, "CTOR", EQUI, [0.0; 3], &sizes);
+        let AabbOutcome::Aabb(aabb) = compute(RuleSet::confirmed(), &tree, ctor).unwrap() else { panic!("a CTOR") };
+        let expected = [0.0, 0.0, -50.0, 150.0, 150.0, 50.0];
+        let got = [aabb.min_mm(), aabb.max_mm()].concat();
+        assert!(got.iter().zip(expected).all(|(got, want)| (got - want).abs() < 1e-9), "{got:?}");
+        let rtor = RefNo::new(24_384, 60_001);
+        let tree = member(tree, rtor, "RTOR", EQUI, [0.0; 3], &[("RINS", 50.0), ("ROUT", 150.0), ("ANGL", 90.0), ("HEIG", 10.0)]);
+        let AabbOutcome::Aabb(aabb) = compute(RuleSet::confirmed(), &tree, rtor).unwrap() else { panic!("an RTOR") };
+        assert_eq!((aabb.min_mm()[2], aabb.max_mm()[2]), (-5.0, 5.0), "an RTOR's own HEIG");
+    }
+
+    #[test]
+    fn a_nozzle_without_a_catalogue_is_a_point_and_one_with_a_spre_waits_on_it() {
+        let nozz = RefNo::new(24_384, 61_000);
+        let tree = owners([10.0, 20.0, 30.0], [0.0; 3]).with(nozz, "NOZZ", Some(EQUI), &[("POS", reals([100.0, 0.0, 0.0]))]);
+        assert_eq!(
+            compute(RuleSet::confirmed(), &tree, nozz).unwrap(),
+            AabbOutcome::Aabb(WorldAabb::new([110.0, 20.0, 30.0], [110.0, 20.0, 30.0]).unwrap())
+        );
+        let unset = tree.with(nozz, "NOZZ", Some(EQUI), &[("SPRE", DescriptorValue::RefNo(RefNo::new(0, 0)))]);
+        assert!(matches!(compute(RuleSet::confirmed(), &unset, nozz).unwrap(), AabbOutcome::Aabb(_)));
+        let catalogued = unset.with(nozz, "NOZZ", Some(EQUI), &[("SPRE", DescriptorValue::RefNo(RefNo::new(8_000, 5)))]);
+        assert_eq!(compute(RuleSet::confirmed(), &catalogued, nozz).unwrap(), AabbOutcome::MissingInput(CATALOGUE_GEOMETRY));
+    }
+
+    /// SCTN `24384/52` of `ams8000_0001` in small: vertical, POSS z −140 to
+    /// POSE z 788, with SNODs at ZDIS 100 and, here, one past its end.
+    #[test]
+    fn a_section_without_a_catalogue_spans_its_two_ends_and_its_nodes() {
+        let sctn = RefNo::new(24_384, 70_000);
+        let ends = [("POSS", reals([365.0, 0.0, -140.0])), ("POSE", reals([365.0, 0.0, 788.0])), ("SPRE", DescriptorValue::RefNo(RefNo::new(0, 0)))];
+        let tree = owners([0.0; 3], [0.0; 3]).with(sctn, "SCTN", Some(EQUI), &ends);
+        let boxed = |min: [f64; 3], max: [f64; 3]| AabbOutcome::Aabb(WorldAabb::new(min, max).unwrap());
+        assert_eq!(compute(RuleSet::confirmed(), &tree, sctn).unwrap(), boxed([365.0, 0.0, -140.0], [365.0, 0.0, 788.0]));
+        let inside = tree.with(RefNo::new(24_384, 70_001), "SNOD", Some(sctn), &[("ZDIS", DescriptorValue::Real(100.0))]);
+        assert_eq!(compute(RuleSet::confirmed(), &inside, sctn).unwrap(), boxed([365.0, 0.0, -140.0], [365.0, 0.0, 788.0]));
+        let past = inside.with(RefNo::new(24_384, 70_002), "SNOD", Some(sctn), &[("ZDIS", DescriptorValue::Real(1000.0))]);
+        assert_eq!(compute(RuleSet::confirmed(), &past, sctn).unwrap(), boxed([365.0, 0.0, -140.0], [365.0, 0.0, 860.0]));
+        let catalogued = owners([0.0; 3], [0.0; 3]).with(sctn, "SCTN", Some(EQUI), &[("POSS", reals([0.0; 3])), ("POSE", reals([1.0, 0.0, 0.0])), ("SPRE", DescriptorValue::RefNo(RefNo::new(8_000, 9)))]);
+        assert_eq!(compute(RuleSet::confirmed(), &catalogued, sctn).unwrap(), AabbOutcome::MissingInput(SECTION_PROFILE));
+    }
+
+    #[test]
+    fn a_pnod_is_the_point_at_its_npos() {
+        let pnod = RefNo::new(24_384, 71_000);
+        let tree = owners([10.0, 0.0, 0.0], [0.0, 0.0, 90.0]).with(pnod, "PNOD", Some(EQUI), &[("NPOS", reals([5.0, 0.0, 1.0]))]);
+        assert_eq!(
+            compute(RuleSet::confirmed(), &tree, pnod).unwrap(),
+            AabbOutcome::Aabb(WorldAabb::new([10.0, 5.0, 1.0], [10.0, 5.0, 1.0]).unwrap())
+        );
     }
 
     #[test]

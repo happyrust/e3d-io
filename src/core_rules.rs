@@ -187,6 +187,32 @@ pub mod candidate {
         offset_mm: [f64; 2],
     ) -> [f64; 6];
 
+    /// `aabb.dish`: a DISH's world box in mm from its frame, HEIG, DIAM and
+    /// RADI.
+    pub type DishAabb = fn(frame: &WorldFrame, heig_mm: f64, diam_mm: f64, radi_mm: f64) -> [f64; 6];
+
+    /// `aabb.snout`: a SNOU's world box in mm from its frame, HEIG, XOFF and
+    /// YOFF, DTOP and DBOT.
+    pub type SnoutAabb =
+        fn(frame: &WorldFrame, heig_mm: f64, offset_mm: [f64; 2], dtop_mm: f64, dbot_mm: f64) -> [f64; 6];
+
+    /// `aabb.torus`: a CTOR's or an RTOR's world box in mm from its frame,
+    /// RINS, ROUT, ANGL in degrees and the height `BOXELE` measures.
+    pub type TorusAabb =
+        fn(frame: &WorldFrame, rins_mm: f64, rout_mm: f64, angl_deg: f64, heig_mm: f64) -> [f64; 6];
+
+    /// `aabb.uncatalogued`: the world box in mm of a box type 24 element
+    /// whose catalogue `MBXCMP` cannot reach, from its frame.
+    pub type UncataloguedAabb = fn(frame: &WorldFrame) -> [f64; 6];
+
+    /// `aabb.section`: the world box in mm of a SCTN without a catalogue,
+    /// from its frame, POSS and POSE.
+    pub type SectionAabb = fn(frame: &WorldFrame, poss_mm: [f64; 3], pose_mm: [f64; 3]) -> [f64; 6];
+
+    /// `aabb.node`: the world box in mm of a node — a PNOD at its NPOS, an
+    /// SNOD at its place on its SCTN — from its frame and that point.
+    pub type NodeAabb = fn(frame: &WorldFrame, at_mm: [f64; 3]) -> [f64; 6];
+
     /// `aabb.members`: whether an element whose noun has `IMAP` `owner_imap`
     /// takes into its box the box of a member whose noun has `member_imap`.
     pub type Members = fn(owner_imap: u8, member_imap: u8) -> bool;
@@ -288,6 +314,18 @@ define_candidate_enums! {
     ConeAabb { EndCircles } => candidate::ConeAabb = crate::spatial::rules::cone_by_end_circles;
     /// `aabb.pyramid`.
     PyramidAabb { Corners } => candidate::PyramidAabb = crate::spatial::rules::pyramid_by_corners;
+    /// `aabb.dish`.
+    DishAabb { Mbxdsh } => candidate::DishAabb = crate::spatial::rules::dish_by_mbxdsh;
+    /// `aabb.snout`.
+    SnoutAabb { EndCircles } => candidate::SnoutAabb = crate::spatial::rules::snout_by_end_circles;
+    /// `aabb.torus`.
+    TorusAabb { Mbxtor } => candidate::TorusAabb = crate::spatial::rules::torus_by_mbxtor;
+    /// `aabb.uncatalogued`.
+    UncataloguedAabb { PointAtOrigin } => candidate::UncataloguedAabb = crate::spatial::rules::point_at_the_origin;
+    /// `aabb.section`.
+    SectionAabb { TwoEnds } => candidate::SectionAabb = crate::spatial::rules::section_by_its_two_ends;
+    /// `aabb.node`.
+    NodeAabb { PointAt } => candidate::NodeAabb = crate::spatial::rules::node_at_its_point;
     /// `aabb.members`.
     Members { Imap3IntoImap5 } => candidate::Members = crate::spatial::rules::imap_3_into_imap_5;
     /// `aabb.degenerate`.
@@ -471,7 +509,7 @@ macro_rules! define_rule_registry {
         }
 
         impl RuleId {
-            pub const ALL: [RuleId; 41] = [
+            pub const ALL: [RuleId; 47] = [
                 $( RuleId::$Variant, )*
             ];
 
@@ -611,6 +649,18 @@ define_rule_registry! {
         => ("spamap.branch.queue", "which member's which entry a queue-mode pass rewrites", "docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.queue"),
     (SpamapBranchRecompute, branch_recompute, BranchRecompute => ByMlsaddAndVdempr)
         => ("spamap.branch.recompute", "which change recomputes which entry kind, and over what scope", "docs/evidence/2026-11-04-spamap-branch-recompute.md#spamap.branch.recompute"),
+    (AabbDish, dish_aabb, DishAabb => Mbxdsh, cand: candidate::DishAabb)
+        => ("aabb.dish", "how a DISH's bounding box follows from HEIG / DIAM / RADI", "docs/evidence/2026-12-06-a7-primitive-aabb.md#aabb.dish"),
+    (AabbSnout, snout_aabb, SnoutAabb => EndCircles, cand: candidate::SnoutAabb)
+        => ("aabb.snout", "how a SNOU's bounding box follows from HEIG / XOFF / YOFF / DTOP / DBOT", "docs/evidence/2026-12-06-a7-primitive-aabb.md#aabb.snout"),
+    (AabbTorus, torus_aabb, TorusAabb => Mbxtor, cand: candidate::TorusAabb)
+        => ("aabb.torus", "how a CTOR's or an RTOR's bounding box follows from RINS / ROUT / ANGL / HEIG", "docs/evidence/2026-12-06-a7-primitive-aabb.md#aabb.torus"),
+    (AabbUncatalogued, uncatalogued_aabb, UncataloguedAabb => PointAtOrigin, cand: candidate::UncataloguedAabb)
+        => ("aabb.uncatalogued", "the box of a NOZZ whose catalogue MBXCMP cannot reach", "docs/evidence/2026-12-06-a7-primitive-aabb.md#aabb.uncatalogued"),
+    (AabbSection, section_aabb, SectionAabb => TwoEnds, cand: candidate::SectionAabb)
+        => ("aabb.section", "the box of a SCTN without a catalogue, from POSS / POSE", "docs/evidence/2026-12-06-a7-section-aabb.md#aabb.section"),
+    (AabbNode, node_aabb, NodeAabb => PointAt, cand: candidate::NodeAabb)
+        => ("aabb.node", "the box of a PNOD from NPOS, and of an SNOD from ZDIS on its SCTN", "docs/evidence/2026-12-06-a7-section-aabb.md#aabb.node"),
 }
 
 // A slot filled in the confirmed set belongs to a rule RULES calls confirmed,

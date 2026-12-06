@@ -24,12 +24,20 @@
 //! or reordered within its own, is raised itself (parity cases
 //! `structure/move-primary` and `structure/reorder`); a reordered element that
 //! is not a carrier raises nothing, which is inferred.
+
 //! Inserting a carrier is no trigger for the carrier above it (scenarios o and
 //! o2); deleting or moving one is taken to be the same, which is inferred. A
 //! new carrier with something inserted under it in the same session is so born
 //! with 1 (scenario m). `NAME`, `DESC` and every other explicit attribute are
 //! no trigger, nor is a rewrite that changes only a member list, and the raise
 //! itself is none, so nested carriers do not cascade.
+//!
+//! An element that changes its place in a member list also raises every
+//! carrier in the subtree beneath it, and a `STRU` that does so is raised
+//! itself although it is no carrier otherwise (parity cases
+//! `structure/move-stru` and `structure/reorder-stru`: the STRU, its SCTNs
+//! and its PNODs got `CACHID` 1, its FRMW nothing). A new `SCTN` is born with
+//! 1 (parity case `create/sctn`), where a new EQUI or SUBE is not.
 //!
 //! Not modelled: the carrier's own implicit change (scenario n raised the EQUI
 //! it moved, but E3D also rewrote the BOX below it, so the cause is not known),
@@ -57,6 +65,13 @@ pub(crate) const CARRIER_NOUNS: [&str; 19] = [
     "BRAN", "EQUI", "FLOOR", "GENPRI", "GENSEC", "GWALL", "HANDRA", "HANG", "PANE", "PNOD", "SCTN", "STRFLT",
     "SUBE", "SUBS", "TMPL", "TREAD", "TRNCUR", "TRNPRI", "WALL",
 ];
+
+/// The nouns raised when an element of theirs moves or is reordered, though
+/// they are no carrier for a change below them.
+const RAISED_BY_ITS_OWN_PLACE: [&str; 1] = ["STRU"];
+
+/// The carriers a new element of theirs is born raised on.
+const BORN_RAISED: [&str; 1] = ["SCTN"];
 
 /// Bounds the owner climb, so a cyclic owner chain on disk cannot loop it.
 const MAX_CLIMB: usize = 10_000;
@@ -144,12 +159,16 @@ pub(crate) fn carriers_to_raise(
     let mut raised = BTreeMap::new();
     for t in touched {
         let carrier = is_carrier(t.noun_hash);
+        if t.change == Change::Inserted && BORN_RAISED.iter().any(|name| db1_hash(name) == t.noun_hash) {
+            raised.insert(key(t.refno), t.refno);
+        }
         let starts = match t.change {
             Change::Inserted | Change::Deleted if !carrier => [Some(t.owner), None],
             Change::Updated { moved_from, geometry, .. } if !carrier => {
                 [(moved_from.is_some() || geometry).then_some(t.owner), moved_from]
             }
             Change::Reordered if !carrier => [None, None],
+
             Change::Updated { design: true, .. } | Change::Updated { moved_from: Some(_), .. } | Change::Reordered => {
                 raised.insert(key(t.refno), t.refno);
                 [None, None]
@@ -160,6 +179,40 @@ pub(crate) fn carriers_to_raise(
             if let Some(found) = nearest_carrier(start, &known, &mut ancestor) {
                 raised.insert(key(found), found);
             }
+        }
+    }
+    raised.into_values().collect()
+}
+
+/// The elements a move or reorder in `touched` raises beyond the ones
+/// [`carriers_to_raise`] names: each relocated `STRU`, and every carrier at or
+/// beneath a relocated element. `members(refno)` gives an element's noun and
+/// the members to descend into (none for a reference list); `None` skips it.
+pub(crate) fn relocated_subtree_carriers(
+    touched: &[Touched],
+    mut members: impl FnMut(RefNo) -> Option<(u32, Vec<RefNo>)>,
+) -> Vec<RefNo> {
+    let mut raised = BTreeMap::new();
+    for t in touched {
+        let relocated = matches!(t.change, Change::Updated { moved_from: Some(_), .. } | Change::Reordered);
+        if !relocated {
+            continue;
+        }
+        if RAISED_BY_ITS_OWN_PLACE.iter().any(|name| db1_hash(name) == t.noun_hash) {
+            raised.insert(key(t.refno), t.refno);
+        }
+        let mut stack = vec![t.refno];
+        let mut visited = 0usize;
+        while let Some(at) = stack.pop() {
+            visited += 1;
+            if visited > MAX_CLIMB {
+                break;
+            }
+            let Some((noun, below)) = members(at) else { continue };
+            if is_carrier(noun) {
+                raised.insert(key(at), at);
+            }
+            stack.extend(below.into_iter().rev());
         }
     }
     raised.into_values().collect()
@@ -303,9 +356,41 @@ mod tests {
         assert_eq!(raised(&[touch(r(7), Change::Reordered)]), []);
     }
 
+
     #[test]
     fn a_stru_is_no_carrier() {
         assert_eq!(raised(&[new(r(20), "FRMW", r(9))]), []);
+    }
+
+    #[test]
+    fn a_new_sctn_is_born_raised_and_a_new_equi_is_not() {
+        assert_eq!(raised(&[new(r(20), "SCTN", r(5))]), [r(20)]);
+        assert_eq!(raised(&[new(r(20), "EQUI", r(1))]), []);
+    }
+
+    /// STRU 9 holds FRMW 10, which holds SCTN 11 (holding SNOD 12) and PNOD 13.
+    fn structure(refno: RefNo) -> Option<(u32, Vec<RefNo>)> {
+        let (noun, members): (&str, Vec<RefNo>) = match refno.word1 {
+            9 => ("STRU", vec![r(10)]),
+            10 => ("FRMW", vec![r(11), r(13)]),
+            11 => ("SCTN", vec![r(12)]),
+            12 => ("SNOD", vec![]),
+            13 => ("PNOD", vec![]),
+            _ => return None,
+        };
+        Some((db1_hash(noun), members))
+    }
+
+    #[test]
+    fn a_relocated_stru_raises_itself_and_every_carrier_beneath_it() {
+        let stru = |change| Touched { refno: r(9), noun_hash: db1_hash("STRU"), owner: r(1), change };
+        let moved = Change::Updated { moved_from: Some(r(30)), geometry: false, design: false };
+        for change in [moved, Change::Reordered] {
+            assert_eq!(relocated_subtree_carriers(&[stru(change)], structure), [r(9), r(11), r(13)]);
+        }
+        assert_eq!(relocated_subtree_carriers(&[stru(RENAMED)], structure), []);
+        let frmw = Touched { refno: r(10), noun_hash: db1_hash("FRMW"), owner: r(9), change: Change::Reordered };
+        assert_eq!(relocated_subtree_carriers(&[frmw], structure), [r(11), r(13)]);
     }
 
     fn draft(owner: RefNo, fields: &[(&str, &[u32])]) -> RecordDraft {

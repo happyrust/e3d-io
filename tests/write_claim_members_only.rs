@@ -127,13 +127,17 @@ fn reordering_members_leaves_the_owner_claim_alone() {
     tx.commit(&request("e3d-io claim: reorder")).expect("commit");
     let after = claims(&copy.path);
     assert_eq!(after.get(&key(r(47))), before.get(&key(r(47))), "the ZONE's members were only reordered, so its claim stays");
+    // AF-12: the reordered STRU gets its CACHID raised and is claimed anew; the
+    // SCTNs and PNODs beneath it are rewritten for their CACHID only and, as in
+    // E3D 3.1, keep their claim.
+    assert_eq!(session_of(&after, r(63)), Some(sesno(&copy.path)), "the reordered STRU is bumped");
     assert_no_other_session_moved(&before, &after, &[r(63)]);
 }
 
 /// INCLUDE of STRU 24384/48 into ZONE 24384/24775 (scenario f): the STRU, whose
 /// owner changed, is bumped to the new session; neither ZONE, whose records
-/// change only in their member lists, is. E3D also rewrites the first claim
-/// word of the STRU's primary descendants, which this test does not cover.
+/// change only in their member lists, is. The SCTNs and PNODs beneath it are
+/// rewritten with their CACHID raised (AF-12) but keep their claim.
 #[test]
 fn moving_a_primary_bumps_it_and_neither_owner() {
     if common::missing(&[AMS8000, DESVIR]) {
@@ -151,6 +155,8 @@ fn moving_a_primary_bumps_it_and_neither_owner() {
     assert_eq!(session_of(&after, r(48)), Some(s + 1), "the moved STRU is bumped");
     assert_eq!(after.get(&key(r(47))), before.get(&key(r(47))), "the ZONE it left keeps its claim");
     assert_eq!(after.get(&key(r(24_775))), before.get(&key(r(24_775))), "the ZONE it joined keeps its claim");
+    // AF-12: its SCTNs and PNODs are rewritten for their CACHID only and keep
+    // their claim, as in E3D 3.1.
     assert_no_other_session_moved(&before, &after, &[r(48)]);
 }
 

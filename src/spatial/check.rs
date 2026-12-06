@@ -7,7 +7,7 @@
 //! - Entry count and k: every element E3D wrote that has entries, given the
 //!   box of its first entry.
 //! - Spatial_Flags: every entry of an element E3D wrote.
-//! - Built_In_AABB: every BOX or CYLI E3D wrote that has entries, encoded
+//! - Built_In_AABB: every element of a built-in noun E3D wrote that has entries, encoded
 //!   from the box the built-in AABB computes, word for word.
 //!
 //! Apart from them, [`check_coverage`] holds `spamap.coverage` against every
