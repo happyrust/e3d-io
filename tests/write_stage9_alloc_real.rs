@@ -21,10 +21,20 @@ fn check(path: &str, session: u32) {
     let buckets = BucketTable::parse(view.pages_mut().get_page(1).unwrap()).unwrap();
     let mut templates = TemplateProvider::open(common::DESVIR, Some(0x000B_0692)).unwrap();
     let mut tx = Transaction::open_at(path, session, &mut templates).unwrap().with_spatial(SpatialPolicy::Off);
+    let primary = e3d_io::ReadOnlyEngine::open(path).unwrap().descriptor().world_refno().word0;
+    let growing = buckets.entries.first().map(|entry| entry.extent_word0);
     for (extent, (owner, max)) in &maxima {
+        if *extent == primary && growing.is_some() {
+            continue;
+        }
         let expected = (max + 1).max(buckets.next_word1(*extent).unwrap_or(0));
         let actual = tx.insert(*owner, e3d_attlib::db1_hash("EQUI"), None, |_, _| Ok(())).unwrap();
         assert_eq!(actual.word1, expected, "{path} session {session} extent {extent}");
+    }
+    // An element made under the primary extent goes into the first growing one.
+    if let (Some(growing), Some((owner, _))) = (growing, maxima.get(&primary)) {
+        let actual = tx.insert(*owner, e3d_attlib::db1_hash("EQUI"), None, |_, _| Ok(())).unwrap();
+        assert_eq!(actual.word0, growing, "{path} session {session}: primary extent owner");
     }
     // One bucket extent and one extent absent from page 1 cross-check the CLI;
     // all extents above are compared with the independent full walk.

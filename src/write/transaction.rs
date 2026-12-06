@@ -819,6 +819,14 @@ impl<'a> Transaction<'a> {
     /// A fresh `word1` in `word0`'s extent, past every one seen at open and
     /// every one handed out since.
     fn allocate(&mut self, word0: u32) -> Result<RefNo, TransactionError> {
+        // The primary extent holds only the bootstrap WORLD and MNUM and never
+        // grows; E3D puts an element made under the WORLD in a growing extent
+        // (parity case create/site: 24384, the first in page 1's table).
+        let word0 = if word0 == self.engine.descriptor().primary_extent_ref {
+            self.allocator.first_growing_extent().unwrap_or(word0)
+        } else {
+            word0
+        };
         self.allocator.allocate(&mut self.engine, word0)
     }
 

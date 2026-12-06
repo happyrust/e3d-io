@@ -214,7 +214,9 @@ fn off_keeps_the_table_and_no_dictionary_keeps_compatibility() {
 }
 
 #[test]
-fn reminted_reports_use_final_refnos_and_keep_given_identity() {
+fn a_second_writer_on_the_old_base_takes_the_next_page_1_number() {
+    // The fixture's ZONE sits in extent 24384, whose page-1 counter both
+    // writers read, so the second insert needs no re-mint.
     let (copy, zone) = fixture();
     let base = ReadOnlyEngine::open(&copy.path)
         .unwrap()
@@ -233,12 +235,9 @@ fn reminted_reports_use_final_refnos_and_keep_given_identity() {
     let (code, second, error) = apply(&copy.path, ops, &["--base", &base]);
     assert_eq!(code, 0, "{error}");
     let written = refno(&second["ops"][0]["refno"]);
-    assert_ne!(written, occupied);
+    assert_eq!(written, RefNo::new(occupied.word0, occupied.word1 + 1));
     assert_eq!(refno(&second["ops"][1]["refno"]), written);
-    assert_eq!(
-        second["spatial"]["elements"][written.to_string()]["given"],
-        occupied.to_string()
-    );
+    assert_eq!(second["commit"]["reminted"], json!([]));
     assert_eq!(entries(&copy.path, occupied), original);
     assert_diff(&copy.path, &second, &old);
 }

@@ -1,0 +1,3 @@
+-- create: NEW SNOU /E3DIO-A3-SNOU under EQUI 24384/24776, nothing else set.
+=24384/24776
+NEW SNOU /E3DIO-A3-SNOU

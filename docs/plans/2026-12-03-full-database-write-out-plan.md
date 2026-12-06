@@ -291,8 +291,10 @@ A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transac
 | AF-7 | 修改既有载体 `EQUI.NUMB` 时 E3D 将自身 `CACHID` 加 1，而 `PURP` / `BUIL` 不动（仅 `NUMB` 的字典 `DCHC=4`，`PURP`/`BUIL` 为 `0`） | `D:\e3dio-af3\a4-live-red` `int-numb` on `24384/24776` | 已修（2026-12-06）：载体自身属性改动按字典 `DCHC`=4 触发（`NUMB`、`DESP`、`CREF` 实测触发，`NAME`、`DESC`、`PURP`、`BUIL` 为 0 实测不触发；`POS`/`ORI` 为 3，未触发是推断）；新场景 `attrs/int-numb-carrier` 真机 PASS；smoke + attrs 22/22 PASS |
 | AF-8 | `DELETE` 删除整棵子树，e3d-io 只删顶层元素 | `structure/delete-with-members` | 已修（2026-12-06）：`Transaction::delete` 删整棵子树（不进入 `GROU` 等引用型成员表）；真机 PASS（`docs/evidence/2026-12-06-a5-structure.md`） |
 | AF-9 | 载体被移动或重排时，E3D 给它自己的 `CACHID` 加 1 | `structure/move-primary`、`structure/reorder` | 已修（2026-12-06）：`cachid` 对移动或重排的载体自身加 1；真机 PASS |
+| AF-10 | WORL 下新建的元素，E3D 放进页 1 的第一个会增长的 extent，e3d-io 原来放在主 extent | `create/site` | 已修（2026-12-06）：`Transaction::allocate` 把主 extent 改成页 1 的第一个 extent；推翻 phase-3 Property 27 里"主 extent 插入不提高计数器"的说法（`docs/evidence/2026-12-06-a3-create.md`） |
 
-A5（`structure/`，5 个场景）真机 5/5 PASS。STRU 的移动和重排因 SCTN 的 `SPAMAP` 包围盒尚未实现而被拒写，留给 A7。
+A5（`structure/`，5 个场景）真机 5/5 PASS。
+A3（`create/`）：9 个场景真机 PASS；另有 10 个名词因 `SPAMAP` 包围盒还不能算而被拒写，放在 `tools/e3d/parity_cases_blocked/create/`，留给 A7。STRU 的移动和重排因 SCTN 的 `SPAMAP` 包围盒尚未实现而被拒写，留给 A7。
 
 ---
 
