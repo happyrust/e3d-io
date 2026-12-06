@@ -44,6 +44,20 @@
 - 结果：变体维度（第二种 DBNO 之外的建库参数、非 DESI 类型、同参数建两次）没有坐实。下文的分类，「随参数」「随时钟」「随环境」「随运行」靠 `core.dll` 的代码与两份标本，不是靠探针的四个变体。
 - 探针脚本本身可用：`-Compare` 模式就是本文的逐字对账；ADMIN 恢复后直接跑 `create_probe.ps1` 即可补上变体，输出的 `words.tsv` 会多出 `repeat` 一类。
 
+### B3 门禁的前提：ADMIN 建同号空库并加进 MDB
+
+- 状态：命令序列已由 gen-model 在本机真机跑通过（2026-12-04 至 12-05，`init_dedicated_admin.mac` / `teardown_dedicated_admin.mac`，DBNO 6991、6992，`CHECK SYSTEM` 无结构错误）；2026-12-06 本机被 `(47,15)` 挡住（上一节），本轮没能重现。
+- 能自动化，无人值守，不需要界面。启动用 gen-model 的 `scripts/e3d/run_admin_entrymacro.bat`：`adm.exe -proj=<代码> -user=SYSTEM -pass=XXXXXX -batch -tty`，`AVEVA_PRODUCT=ADMIN`，清空 `AVEVA_LICENSE_SERVER_LIST` 等四个许可变量，宏以 `FINISH` 结束（ADMIN 里 `QUIT` 不返回）；宏要由入口宏 `$M` 调用。`tools/e3d/create_probe.ps1` 就是这样起会话、重置副本、收文件的，B3 的 `create_gate.ps1` 可以照抄。
+- 宏（`tools/e3d/create_probes/run-b.mac` 是一份现成的）：
+  1. `CREATE TEAM <team>`（已存在时报 `(1,29)`，可忽略）；
+  2. `CREATE DB <team>/<name> DESI ACCESS Multiwrite CLAIM IMPLICIT DBNO <n>`，`<n>` 必须在 1..7000（否则 `(1,252)`），文件落在 `<代码>000\<代码小写><n 四位>_0001`，例如 `ams6901_0001`；
+  3. `CREATE MDB /<mdb> DESCRIPTION |...|`（或 `SET MDB` 已有的），`SET MDB /<mdb>`；
+  4. `ADD <team>/<name>`，再 `CURRENT <team>/<name> <位置>`（只 `ADD` 时库在 MDB 的延迟列表里，Design 看不到）；
+  5. `FINISH`。
+- 顶替：ADMIN 退出后、Design 打开之前，用 e3d-io 写出的同 DBNO 文件覆盖第 2 步的文件。ADMIN 在系统库里只记库名、DBNO、类型、所属 MDB，不记文件内容的哈希（推断，依据与计划 §8 相同：真 E3D 接受 e3d-io 追加了会话的库；本轮没有验证「整个文件换掉」）。B3 的 live 要验证的正是这一步。
+- 收尾：`REMOVE <team>/<name>`、`DELETE MDB /<mdb>`、`DELETE DB <team>/<name>`（报 `(1,267)` 时先 `EXPUNGE` 再删）、`CHECK SYSTEM`。全部在项目副本上做，副本的系统库（`amssys`、`amscom`）会被改写，跑完整个副本丢掉即可。
+- 副作用：ADMIN 会话会改写副本里每本业务库的页 0（本轮每轮都见到 28 本业务库与 `amscom`、`amssys` 的写时间变了；gen-model 记为页 0 偏移 380..383 的计数，即字 95 `EXPNG`），所以门禁比较业务库时只能比副本之间，不能比冻结样本本身。
+
 ### 建库例程
 
 - 状态：坐实（E3D 3.1 的 `core.dll`；标本是 Administration 1.8 的 `core.dll` 写的，两者都含两处 `Create Initial elements` 串，Administration 1.8 的 `core.dll` 没有 IDB，没有逐函数核对）。

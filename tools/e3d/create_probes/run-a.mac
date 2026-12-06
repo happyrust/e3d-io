@@ -59,5 +59,23 @@ ADD B1PROBE/DESIC
 handle any
   $P B1-ERROR add DESIC $!!error.text
 endhandle
+-- ADD only puts a database on the MDB's deferred list; Design's /B1PROBE sees it
+-- once CURRENT has made it current (gen-model, 2026-12-04).
+CURRENT B1PROBE/DESIA 1
+handle any
+  $P B1-ERROR current DESIA $!!error.text
+endhandle
+CURRENT B1PROBE/DESIB 2
+handle any
+  $P B1-ERROR current DESIB $!!error.text
+endhandle
+CURRENT B1PROBE/CATAA 3
+handle any
+  $P B1-ERROR current CATAA $!!error.text
+endhandle
+CURRENT B1PROBE/DESIC 4
+handle any
+  $P B1-ERROR current DESIC $!!error.text
+endhandle
 $P B1-DONE run-a
 ALPHA LOG END

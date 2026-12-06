@@ -26,5 +26,9 @@ ADD B1PROBE/DESIA
 handle any
   $P B1-ERROR add DESIA $!!error.text
 endhandle
+CURRENT B1PROBE/DESIA 1
+handle any
+  $P B1-ERROR current DESIA $!!error.text
+endhandle
 $P B1-DONE run-b
 ALPHA LOG END
