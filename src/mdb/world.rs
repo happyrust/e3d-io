@@ -6,10 +6,10 @@
 //! 取舍留给调用方。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::binding::MdbBinding;
+use super::io_pool::run_bounded_indexed;
 use crate::db_element::{DbElementError, DbSet};
 use crate::refno::RefNo;
 use crate::schema::{SchemaError, SchemaPack};
@@ -60,7 +60,7 @@ impl MdbBinding {
         self.databases_of_styp(DICT_STYP)
     }
 
-    /// 按 MDB CURD 序读取所有已绑上的 DICT 字典库并依次合并为一份 [`UdaCatalog`]。
+    /// 按 MDB CURD 序并发读取所有已绑上的 DICT 字典库并按原序合并为一份 [`UdaCatalog`]。
     ///
     /// 缺 `DICT` 模板返回 [`SchemaError`]；单个字典库读不出记入第二项诊断继续合并其余字典。
     pub fn load_uda_catalog(
@@ -69,10 +69,14 @@ impl MdbBinding {
         attlib: &e3d_attlib::AttlibData,
     ) -> Result<(UdaCatalog, Vec<String>), SchemaError> {
         let dicvir = schema.template("DICT")?;
+        let dbs = self.dictionary_databases();
+        let outcomes = run_bounded_indexed(&dbs, 8, |&(dbno, path)| {
+            (dbno, path, UdaCatalog::read(path, &dicvir, attlib))
+        });
         let mut catalog = UdaCatalog::default();
         let mut problems = Vec::new();
-        for (dbno, path) in self.dictionary_databases() {
-            match UdaCatalog::read(path, &dicvir, attlib) {
+        for (dbno, path, res) in outcomes {
+            match res {
                 Ok(one) => catalog.merge_in_order(one),
                 Err(error) => problems.push(format!(
                     "字典库 {dbno}（{}）读不出 UDA：{error}",
@@ -164,43 +168,6 @@ impl MdbBinding {
         }
         Ok(roots)
     }
-}
-
-fn run_bounded_indexed<T: Sync, R: Send, F: Fn(&T) -> R + Sync>(
-    items: &[T],
-    max_threads: usize,
-    f: F,
-) -> Vec<R> {
-    if items.len() <= 1 {
-        return items.iter().map(f).collect();
-    }
-    let next = AtomicUsize::new(0);
-    let workers = items.len().min(max_threads.max(1));
-    let batches: Vec<Vec<(usize, R)>> = std::thread::scope(|scope| {
-        let f_ref = &f;
-        let next_ref = &next;
-        let mut handles = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            handles.push(scope.spawn(move || {
-                let mut out = Vec::new();
-                loop {
-                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                    if idx >= items.len() {
-                        break;
-                    }
-                    out.push((idx, f_ref(&items[idx])));
-                }
-                out
-            }));
-        }
-        handles
-            .into_iter()
-            .map(|handle| handle.join().unwrap_or_default())
-            .collect()
-    });
-    let mut ordered: Vec<(usize, R)> = batches.into_iter().flatten().collect();
-    ordered.sort_by_key(|(idx, _)| *idx);
-    ordered.into_iter().map(|(_, item)| item).collect()
 }
 
 #[cfg(test)]
