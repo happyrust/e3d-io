@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.4 (2026-12-06)
+
+### Changed
+
+- **收口 `DbSet` 多层并发缓存状态机并修复并行读页统计 (`5c2f8a5`)**:
+  - 在 [src/db_element_cache.rs](src/db_element_cache.rs) 抽出 `ElementCachePool` 与 `ShardedDbCache` 独立纯内存深层模块，将未启用缓存守卫内收于 `ElementCachePool`（修复未开缓存仍刷全局线程局部 L1 `TLS_ELEM_CACHE` 导致跨池失效的问题），并在写回后复检 `epoch` 封堵并发清空/换库竞态。
+  - 删除 `DbSet` 上双写散落的 `element_cache` / `element_cache_entries` 等状态并修复 `add_db` 重复递增 `cache_epoch` 与 `fork_without` 计数/epoch 漂移，保留原有对外接口及 [src/db_element.rs](src/db_element.rs) 中的 `ElementCacheStats` 导出不变。
+  - 在 [src/page/io.rs](src/page/io.rs) 将 `PageReader.counters` 收口为 `Arc<IoCounters>`，使 `clone_for_parallel_read` 在并行扫描期间共享并真实累计 `pages_read` / `bytes_read`；并在 [tests/parallel_scan_and_cache.rs](tests/parallel_scan_and_cache.rs) 新增 `io_stats().pages_read > 0` 断言。
+
+### Verification
+
+- `cargo clippy --all-targets --no-deps -- -D warnings` zero warnings.
+- `cargo test --lib` **614 passed / 0 failed / 2 ignored** (including 4 new in-memory concurrency/eviction unit tests in `db_element_cache::tests`); `--bins` **8 passed / 0 failed**; 21 non-corpus integration suites **96 passed / 0 failed / 3 ignored**.
+
 ## 0.9.3 — 2026-12-06
 
 ### Changed
