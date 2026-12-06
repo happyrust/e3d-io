@@ -14,6 +14,20 @@
                 session, before the two copies part. The refnos it mints fill
                 {{SETUP0}}, {{SETUP1}}, ... in e3d.pml and ops.json (the convention of
                 spamap_probe.ps1).
+    expect.json optional: {"refused": {"e3d": <regex>, "e3dio": <regex>}} marks an
+                operation E3D refuses. The case is REFUSED (a pass) when e3d-io's dry-run
+                fails matching "e3dio", E3D logs a PML error matching "e3d" and writes no
+                session; e3d-io accepting it, or E3D saving it, is an ERROR.
+  A family directory may hold family.json, whose keys stand in for parameters not given on
+  the command line: project (a project directory beside -Project's), project_code, db
+  (-DbRelative), mdb, login and macro_encoding. -MacroEncoding is how the macro file is
+  written: E3D reads a macro as UTF-8 only when it starts with a BOM (utf8bom) and decodes
+  each byte of one without a BOM as a character of its own; l3_suite cannot read a GBK one;
+  ascii refuses any non-ASCII text (docs/evidence/2026-12-06-a8-text.md).
+  A project other than AMS runs through gen-model's run_ams_c_entrymacro.bat in l3_suite's
+  wrapper (L3-ALIVE, the macro, L3-DONE, QUIT), as format0_gate.ps1 does, because
+  l3_suite --check-driver insists on the AMS layout; its system and comms databases are
+  reset with the database before each case.
   For each case:
   1. resets E3D's copy from the frozen sample, writes the setup on it and copies the
      file to e3d-io's copy, so both start byte-identical, setup session included;
@@ -47,6 +61,7 @@
 .EXAMPLE
   pwsh -File tools/e3d/parity_matrix.ps1
   pwsh -File tools/e3d/parity_matrix.ps1 -Only new-box,rename
+  pwsh -File tools/e3d/parity_matrix.ps1 -Cases tools/e3d/parity_cases/text/format0 -Scratch D:\e3dio-parity-text0
   pwsh -File tools/e3d/parity_matrix.ps1 -RediffOnly D:\e3dio-parity-matrix -Scratch D:\e3dio-rediff
 #>
 [CmdletBinding()]
@@ -62,10 +77,36 @@ param(
     [string]$InstallDir = 'E:\reverse\e3d\shadow_e3d31_gen_model_test',
     [int]$QuitGraceSeconds = 30,
     [string]$DbRelative = 'ams000\ams8000_0001',
-    [string]$ExemptFile = (Join-Path $PSScriptRoot 'parity_exempt.tsv')
+    [string]$ExemptFile = (Join-Path $PSScriptRoot 'parity_exempt.tsv'),
+    [ValidateSet('ascii', 'utf8', 'utf8bom', 'gbk')]
+    [string]$MacroEncoding = 'ascii',
+    [string]$ProjectCode = 'AMS',
+    [string]$Mdb = '/ALL',
+    [string]$Login = 'SYSTEM/XXXXXX',
+    [int]$TimeoutSeconds = 300
 )
 
 $ErrorActionPreference = 'Stop'
+# A family directory may carry family.json: the project, database, MDB and macro encoding its
+# cases run on. A parameter given on the command line wins over the file.
+$familyFile = Join-Path $Cases 'family.json'
+if (-not $RediffOnly -and (Test-Path -LiteralPath $familyFile)) {
+    $family = [IO.File]::ReadAllText($familyFile) | ConvertFrom-Json
+    $fromFamily = [ordered]@{ project = 'Project'; project_code = 'ProjectCode'; db = 'DbRelative'; mdb = 'Mdb'; login = 'Login'; macro_encoding = 'MacroEncoding' }
+    foreach ($key in $fromFamily.Keys) {
+        $param = $fromFamily[$key]
+        $value = $family.$key
+        if ($null -eq $value -or $PSBoundParameters.ContainsKey($param)) { continue }
+        # 'project' names a project directory beside the default one, under the samples root.
+        if ($key -eq 'project') { $value = Join-Path (Split-Path $Project -Parent) $value }
+        if ($key -eq 'macro_encoding' -and $value -notin 'ascii', 'utf8', 'utf8bom', 'gbk') { throw "$familyFile macro_encoding '$value' is not ascii, utf8, utf8bom or gbk" }
+        Set-Variable -Name $param -Value ([string]$value)
+    }
+}
+# l3_suite --check-driver insists on the AMS layout; any other project goes through the
+# launcher behind it (format0_gate.ps1 does the same).
+$viaLauncher = $ProjectCode -ne 'AMS'
+$codeLower = $ProjectCode.ToLowerInvariant()
 $scopes = @('session', 'page0', 'base', 'elements', 'record', 'table', 'page1')
 $crate = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $sourceDb = Join-Path $Project $DbRelative
@@ -97,8 +138,21 @@ if (-not $StandIn -and -not $RediffOnly) {
         if ($fallback) { Write-Output "l3_suite not at $L3Exe; using $fallback"; $L3Exe = $fallback }
     }
     if (-not $env:L3_E3D_INSTALL_DIR) { $env:L3_E3D_INSTALL_DIR = $InstallDir }
-    foreach ($required in @($GenModel, $L3Exe, (Join-Path $env:L3_E3D_INSTALL_DIR 'des.exe'))) {
+    $launcher = Join-Path $GenModel 'scripts\e3d\run_ams_c_entrymacro.bat'
+    foreach ($required in @($GenModel, $(if ($viaLauncher) { $launcher } else { $L3Exe }), (Join-Path $env:L3_E3D_INSTALL_DIR 'des.exe'))) {
         if (-not (Test-Path -LiteralPath $required)) { throw "missing: $required" }
+    }
+    if ($viaLauncher) {
+        # The launcher binds projects_dir to $Scratch, so E3D opens the copy only if the
+        # project's evars roots every folder at %projects_dir%.
+        $evars = Join-Path $Project "evars$(Split-Path $Project -Leaf).bat"
+        if (-not (Test-Path -LiteralPath $evars)) { throw "missing: $evars" }
+        $outside = @(foreach ($line in Get-Content -LiteralPath $evars) {
+            if ($line -notmatch '^\s*set\s+"?\w+=([^"]*)') { continue }
+            $value = $Matches[1]
+            if ($value -match '[\\/:]' -and $value -notmatch '^%projects_dir%') { $line.Trim() }
+        })
+        if ($outside) { throw "$evars sets a folder outside %projects_dir%, so E3D would open the original project: $($outside -join ' | ')" }
     }
 }
 foreach ($required in $(if ($RediffOnly) { @($RediffOnly, $ExemptFile) } else { @($Cases, $sourceDb, $ExemptFile) })) {
@@ -124,9 +178,9 @@ if ($RediffOnly) {
     if (-not $caseDirs) { throw "no case directory with an ops.json under $Cases$(if ($Only) { ' named ' + ($Only -join ', ') })" }
 }
 
-if (-not $StandIn -and -not $RediffOnly -and -not (Test-Path (Join-Path $projectCopy 'ams000\amssys'))) {
+if (-not $StandIn -and -not $RediffOnly -and -not (Test-Path (Join-Path $projectCopy "$($codeLower)000\$($codeLower)sys"))) {
     New-Item -ItemType Directory -Force $projectCopy | Out-Null
-    robocopy $Project $projectCopy /E /XD amspic amsdrg /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+    robocopy $Project $projectCopy /E /XD "$($codeLower)pic" "$($codeLower)drg" /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed with $LASTEXITCODE" }
     Write-Output "project copied to $projectCopy"
 }
@@ -159,6 +213,18 @@ function Expand-Placeholders([string]$text, [hashtable]$fill, [string]$what) {
     foreach ($key in $fill.Keys) { $text = $text.Replace("{{$key}}", $fill[$key]) }
     if ($text -match '\{\{[A-Z0-9]+\}\}') { throw "$what still has a placeholder: $($Matches[0])" }
     $text
+}
+
+function Write-Macro([string]$path, [string]$text) {
+    if ($MacroEncoding -eq 'ascii' -and $text -match '[^\x00-\x7F]') { throw "the macro holds non-ASCII text ('$($Matches[0])'); give -MacroEncoding" }
+    $encoding = switch ($MacroEncoding) {
+        'ascii' { [Text.Encoding]::ASCII }
+        'utf8' { $utf8 }
+        'utf8bom' { [Text.UTF8Encoding]::new($true) }
+        'gbk' { [Text.Encoding]::GetEncoding(936) }
+    }
+    # Set-Content ended the file with a newline; E3D may skip an unterminated last line.
+    [IO.File]::WriteAllText($path, $text + [Environment]::NewLine, $encoding)
 }
 
 function Get-Sessions([string]$db) {
@@ -204,45 +270,133 @@ function Get-ShutdownVerdict($evidence, $sessions, [int]$saveSesno, [int]$graceS
     }
 }
 
-function Invoke-E3dHalf([string]$name, [string]$dir, [string]$db, [int]$preRunSes, [string]$macroPath, [string]$caseLog) {
+# One E3D session through the launcher behind l3_suite, in the wrapper l3_suite writes
+# (L3-ALIVE, the macro, L3-DONE, QUIT), for a project l3_suite cannot open.
+function Invoke-LauncherSession([string]$macroPath, [string]$out) {
+    $alive = Join-Path $out 'alive.log'
+    $done = Join-Path $out 'done.log'
+    $wrapper = Join-Path $out 'wrapper.mac'
+    $lines = @("ALPHA LOG `"$(& $forward $alive)`" OVER", '$P L3-ALIVE', 'ALPHA LOG END', "`$M `"$(& $forward $macroPath)`"", "ALPHA LOG `"$(& $forward $done)`" OVER", '$P L3-DONE', 'ALPHA LOG END', 'QUIT')
+    [IO.File]::WriteAllText($wrapper, ($lines -join "`r`n") + "`r`n", [Text.Encoding]::ASCII)
+    $leaf = Split-Path $projectCopy -Leaf
+    $driverEnv = [ordered]@{
+        L3_E3D_PROJECTS_DIR    = $Scratch
+        L3_E3D_PROJECT_NAME    = $leaf
+        L3_E3D_PROJECT_EVAR    = (Join-Path $projectCopy "evars$leaf.bat")
+        L3_E3D_PROJECT         = $ProjectCode
+        L3_E3D_LOGIN           = $Login
+        L3_E3D_MDB             = $Mdb
+        L3_E3D_TIMEOUT_SECONDS = [string]$TimeoutSeconds
+        L3_E3D_PID_FILE        = (Join-Path $out 'e3d.pid')
+    }
+    $saved = @{}
+    foreach ($key in $driverEnv.Keys) {
+        $saved[$key] = [Environment]::GetEnvironmentVariable($key)
+        [Environment]::SetEnvironmentVariable($key, $driverEnv[$key])
+    }
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $run = Invoke-Native { cmd /d /c $launcher (& $forward $wrapper) }
+    } finally {
+        $ErrorActionPreference = $prevEap
+        foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key]) }
+    }
+    [IO.File]::WriteAllText((Join-Path $out 'launcher.stdout.txt'), [string]$run.Output, $utf8)
+    [pscustomobject]@{
+        exit_code = $run.ExitCode
+        alive = [bool]((Test-Path -LiteralPath $alive) -and ((Get-Content -LiteralPath $alive -Raw) -match 'L3-ALIVE'))
+        done = [bool]((Test-Path -LiteralPath $done) -and ((Get-Content -LiteralPath $done -Raw) -match 'L3-DONE'))
+    }
+}
+
+# The launcher's counterpart of Get-ShutdownVerdict: it leaves no check-driver evidence, so the
+# markers, its exit code (124 is its timeout kill, 1 a non-zero des.exe exit) and the database
+# decide. E3D writes its reason-15 exit session only into a database whose history has one:
+# none of TES023's 18 sessions is one, and E3D left it after a clean exit 0 without writing one.
+function Get-LauncherShutdownVerdict($launch, $sessions, [int]$saveSesno, [int]$baseSesno) {
+    $exit = @($sessions | Where-Object { $_ -and $_.tail.reason -eq 15 -and [int]$_.sesno -gt $saveSesno } | Sort-Object { [int]$_.sesno } | Select-Object -First 1)[0]
+    $writesExitSession = [bool]@($sessions | Where-Object { $_ -and $_.tail.reason -eq 15 -and [int]$_.sesno -le $baseSesno }).Count
+    $problem = if (-not $launch) {
+        'the launcher was never run'
+    } elseif ($launch.exit_code -eq 124) {
+        "the launcher killed E3D after $TimeoutSeconds s"
+    } elseif (-not $launch.alive) {
+        'E3D never reached its command loop (no L3-ALIVE)'
+    } elseif (-not $launch.done) {
+        'E3D did not run the macro through (no L3-DONE)'
+    } elseif ($launch.exit_code -ne 0) {
+        "E3D exited with a non-zero code (launcher exit $($launch.exit_code))"
+    } elseif ($writesExitSession -and -not $exit) {
+        "E3D exited but wrote no reason-15 exit session after session $saveSesno"
+    } else {
+        $null
+    }
+    [pscustomobject]@{
+        exit_session = $(if ($exit) { [int]$exit.sesno } else { $null })
+        exit_runum = $(if ($exit) { [int]$exit.tail.runum } else { $null })
+        writes_exit_session = $writesExitSession
+        forced = [bool]($launch -and $launch.exit_code -eq 124)
+        tail_markers = $null
+        launcher_exit = $(if ($launch) { $launch.exit_code } else { $null })
+        problem = $problem
+    }
+}
+
+# E3D's half. With -ExpectRefusal a logged PML error and a missing session are the expected
+# answer, returned rather than thrown.
+function Invoke-E3dHalf([string]$name, [string]$dir, [string]$db, [int]$preRunSes, [string]$macroPath, [string]$caseLog, [bool]$ExpectRefusal = $false) {
     $session = $null
+    $launch = $null
     foreach ($attempt in 1..3) {
         $out = Join-Path $dir "driver-$attempt"
         New-Item -ItemType Directory -Force $out | Out-Null
-        $driverArgs = @('--check-driver', $macroPath, '--project-dir', $projectCopy, '--output', $out, '--target-db-file', $db, '--aios-project', 'e3dio-parity-gate')
-        $previous = $env:L3_ALLOW_EXISTING_E3D_SESSION
-        $env:L3_ALLOW_EXISTING_E3D_SESSION = '1'
-        # l3_suite's wrapper QUITs after L3-DONE and kills E3D once E3D_MCP_DONE_GRACE_SECS
-        # (5 s by default) pass; E3D can take longer to write its exit session.
-        $previousGrace = $env:E3D_MCP_DONE_GRACE_SECS
-        $env:E3D_MCP_DONE_GRACE_SECS = [string]$QuitGraceSeconds
-        Push-Location $GenModel
-        $prevEap = $ErrorActionPreference
-        try {
-            # The shadow install dies dirty during DLL_PROCESS_DETACH and says so on
-            # stderr; the database is the verdict (parity_gate.ps1).
-            $ErrorActionPreference = 'Continue'
-            & $L3Exe @driverArgs 2>&1 | Out-File -FilePath (Join-Path $out 'l3_suite.stdout.txt')
-        } finally {
-            $ErrorActionPreference = $prevEap
-            Pop-Location
-            if ($null -eq $previous) { Remove-Item Env:\L3_ALLOW_EXISTING_E3D_SESSION -ErrorAction SilentlyContinue } else { $env:L3_ALLOW_EXISTING_E3D_SESSION = $previous }
-            if ($null -eq $previousGrace) { Remove-Item Env:\E3D_MCP_DONE_GRACE_SECS -ErrorAction SilentlyContinue } else { $env:E3D_MCP_DONE_GRACE_SECS = $previousGrace }
+        if ($viaLauncher) {
+            $launch = Invoke-LauncherSession $macroPath $out
+        } else {
+            $driverArgs = @('--check-driver', $macroPath, '--project-dir', $projectCopy, '--output', $out, '--target-db-file', $db, '--aios-project', 'e3dio-parity-gate')
+            $previous = $env:L3_ALLOW_EXISTING_E3D_SESSION
+            $env:L3_ALLOW_EXISTING_E3D_SESSION = '1'
+            # l3_suite's wrapper QUITs after L3-DONE and kills E3D once E3D_MCP_DONE_GRACE_SECS
+            # (5 s by default) pass; E3D can take longer to write its exit session.
+            $previousGrace = $env:E3D_MCP_DONE_GRACE_SECS
+            $env:E3D_MCP_DONE_GRACE_SECS = [string]$QuitGraceSeconds
+            Push-Location $GenModel
+            $prevEap = $ErrorActionPreference
+            try {
+                # The shadow install dies dirty during DLL_PROCESS_DETACH and says so on
+                # stderr; the database is the verdict (parity_gate.ps1).
+                $ErrorActionPreference = 'Continue'
+                & $L3Exe @driverArgs 2>&1 | Out-File -FilePath (Join-Path $out 'l3_suite.stdout.txt')
+            } finally {
+                $ErrorActionPreference = $prevEap
+                Pop-Location
+                if ($null -eq $previous) { Remove-Item Env:\L3_ALLOW_EXISTING_E3D_SESSION -ErrorAction SilentlyContinue } else { $env:L3_ALLOW_EXISTING_E3D_SESSION = $previous }
+                if ($null -eq $previousGrace) { Remove-Item Env:\E3D_MCP_DONE_GRACE_SECS -ErrorAction SilentlyContinue } else { $env:E3D_MCP_DONE_GRACE_SECS = $previousGrace }
+            }
         }
         $newest = Get-NewestSession $db
         if ($newest -and $newest.sesno -gt $preRunSes) { $session = $newest; break }
         # A logged PML error is an answer, not flake: retrying cannot change it.
         if ((Test-Path $caseLog) -and ((Get-Content $caseLog -Raw) -match 'PARITY-MATRIX-(ERROR|SAVE-ERROR|SAVED)')) { break }
-        Write-Output "     ($($name) attempt $($attempt): no session newer than $preRunSes - retrying)"
+        # Write-Host: anything written to the output stream would become part of the return value.
+        Write-Host "     ($($name) attempt $($attempt): no session newer than $preRunSes - retrying)"
     }
     $errors = @(if (Test-Path $caseLog) { Get-Content $caseLog | Where-Object { $_ -match 'PARITY-MATRIX-(ERROR|SAVE-ERROR)' } })
-    if ($errors) { throw ('E3D reported: ' + ($errors -join ' | ')) }
-    if (-not $session) { throw "E3D wrote no session newer than $preRunSes after 3 attempts; see $dir" }
-    $evidencePath = Join-Path $out 'check-driver-evidence.json'
-    $evidence = if (Test-Path -LiteralPath $evidencePath) { Get-Content -LiteralPath $evidencePath -Raw | ConvertFrom-Json } else { $null }
-    [pscustomobject]@{ session = $session; shutdown = (Get-ShutdownVerdict $evidence (Get-Sessions $db) ([int]$session.sesno) $QuitGraceSeconds) }
+    if (-not $ExpectRefusal) {
+        if ($errors) { throw ('E3D reported: ' + ($errors -join ' | ')) }
+        if (-not $session) { throw "E3D wrote no session newer than $preRunSes after 3 attempts; see $dir" }
+    }
+    $saveSesno = if ($session) { [int]$session.sesno } else { $preRunSes }
+    $shutdown = if ($viaLauncher) {
+        Get-LauncherShutdownVerdict $launch (Get-Sessions $db) $saveSesno $preRunSes
+    } else {
+        $evidencePath = Join-Path $out 'check-driver-evidence.json'
+        $evidence = if (Test-Path -LiteralPath $evidencePath) { Get-Content -LiteralPath $evidencePath -Raw | ConvertFrom-Json } else { $null }
+        Get-ShutdownVerdict $evidence (Get-Sessions $db) $saveSesno $QuitGraceSeconds
+    }
+    [pscustomobject]@{ session = $session; shutdown = $shutdown; errors = $errors }
 }
-
 # 5. session-diff and its verdict. Exit 1 is an unexempted difference; 2 a comparison
 # that could not be made.
 function Invoke-Diff($row, [string]$caseE3d, [string]$caseIo, [string]$dir) {
@@ -272,8 +426,10 @@ foreach ($caseDir in $caseDirs) {
     $name = $caseDir.Name
     $dir = Join-Path $Scratch $name
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    $row = [ordered]@{ case = $name; result = 'ERROR'; seconds = $null; e3d_session = $null; e3dio_session = $null; e3d_shutdown = $null; scopes = $null; unexempted = @(); classified = @(); diff = $null; error = $null }
+    $row = [ordered]@{ case = $name; result = 'ERROR'; seconds = $null; e3d_session = $null; e3dio_session = $null; e3d_shutdown = $null; scopes = $null; unexempted = @(); classified = @(); refused = $null; diff = $null; error = $null }
     Write-Output "=== $name"
+    $refusal = $null
+    $e3dioRefusal = $null
     try {
         if ($RediffOnly) {
             # The saved copies are only read; the diff goes to $dir.
@@ -292,9 +448,22 @@ foreach ($caseDir in $caseDirs) {
             $caseIo = Join-Path $dir 'e3dio_db'
             $e3dWork = if ($StandIn) { $caseE3d } else { Join-Path $projectCopy $DbRelative }
 
+            # expect.json: {"refused": {"e3d": regex, "e3dio": regex}} marks an operation E3D
+            # refuses; the case passes as REFUSED only if e3d-io refuses it too.
+            $expectFile = Join-Path $caseDir.FullName 'expect.json'
+            $refusal = if (Test-Path -LiteralPath $expectFile) { ([IO.File]::ReadAllText($expectFile, $utf8) | ConvertFrom-Json).refused } else { $null }
+            if ($refusal -and (-not $refusal.e3d -or -not $refusal.e3dio)) { throw "$name/expect.json: refused needs both an e3d and an e3dio pattern" }
+
             # 1. One start for both sides, setup session included.
             Copy-Item -LiteralPath $sourceDb $e3dWork -Force
             if ((Get-FileHash -LiteralPath $e3dWork).Hash -ne $sourceHash) { throw 'the reset copy differs from the frozen sample' }
+            if ($viaLauncher -and -not $StandIn) {
+                # The system and comms databases E3D's last session wrote go back too.
+                $dbFolder = Split-Path $DbRelative -Parent
+                foreach ($relative in @((Join-Path $dbFolder "$($codeLower)sys"), (Join-Path $dbFolder "$($codeLower)com"))) {
+                    Copy-Item -LiteralPath (Join-Path $Project $relative) (Join-Path $projectCopy $relative) -Force
+                }
+            }
             $fill = @{}
             $setup = Join-Path $caseDir.FullName 'setup.json'
             if (Test-Path -LiteralPath $setup) {
@@ -309,8 +478,8 @@ foreach ($caseDir in $caseDirs) {
             $preRunSes = (Get-NewestSession $e3dWork).sesno
 
             $ops = Join-Path $dir 'ops.json'
-            [IO.File]::WriteAllText($ops, (Expand-Placeholders (Get-Content -LiteralPath (Join-Path $caseDir.FullName 'ops.json') -Raw) $fill "$name/ops.json"), $utf8)
-            $pml = Expand-Placeholders (Get-Content -LiteralPath (Join-Path $caseDir.FullName 'e3d.pml') -Raw) $fill "$name/e3d.pml"
+            [IO.File]::WriteAllText($ops, (Expand-Placeholders ([IO.File]::ReadAllText((Join-Path $caseDir.FullName 'ops.json'), $utf8)) $fill "$name/ops.json"), $utf8)
+            $pml = Expand-Placeholders ([IO.File]::ReadAllText((Join-Path $caseDir.FullName 'e3d.pml'), $utf8)) $fill "$name/e3d.pml"
             $pmlLines = @($pml -split '\r?\n')
             $body = for ($i = 0; $i -lt $pmlLines.Count; $i++) {
                 $line = $pmlLines[$i].Trim()
@@ -325,17 +494,46 @@ foreach ($caseDir in $caseDirs) {
             $caseLog = Join-Path $dir 'e3d_pml.log'
             $macro = $macroTemplate.Replace('{{CASELOG}}', (& $forward $caseLog)).Replace('{{MACROLOG}}', (& $forward ([IO.Path]::ChangeExtension($macroPath, '.log'))))
             $macro = $macro.Replace('{{NAME}}', $name).Replace('{{BODY}}', ($body -join [Environment]::NewLine))
-            Set-Content -Path $macroPath -Value $macro -Encoding ASCII
+            Write-Macro $macroPath $macro
 
-            # 2. A case whose ops e3d-io refuses never reaches E3D.
-            Invoke-Apply $caseIo $ops (Join-Path $dir 'dry-run.report.json') @('--dry-run')
+            # 2. A case whose ops e3d-io refuses never reaches E3D, unless E3D is to refuse them too.
+            if ($refusal) {
+                $accepted = $false
+                try {
+                    Invoke-Apply $caseIo $ops (Join-Path $dir 'dry-run.report.json') @('--dry-run')
+                    $accepted = $true
+                } catch {
+                    if ($_.Exception.Message -notmatch $refusal.e3dio) { throw "e3d-io refused, but not as expect.json says (/$($refusal.e3dio)/): $($_.Exception.Message)" }
+                    $e3dioRefusal = $_.Exception.Message
+                }
+                if ($accepted) { throw 'e3d-io accepts an operation expect.json says E3D refuses' }
+            } else {
+                Invoke-Apply $caseIo $ops (Join-Path $dir 'dry-run.report.json') @('--dry-run')
+            }
 
             # 3. E3D's half first: e3d-io writes the USER and comment E3D recorded.
-            if ($StandIn) {
+            if ($refusal -and $StandIn) {
+                $row.result = 'REFUSED'
+                $row.refused = [ordered]@{ e3d = 'stand-in: not run'; e3dio = $e3dioRefusal }
+            } elseif ($refusal) {
+                $half = Invoke-E3dHalf $name $dir $e3dWork $preRunSes $macroPath $caseLog $true
+                $row.e3d_shutdown = $half.shutdown
+                Copy-Item -LiteralPath $e3dWork $caseE3d -Force
+                $e3dRefusal = @($half.errors | Where-Object { $_ -match $refusal.e3d })
+                if ($half.session) { throw "E3D wrote session $($half.session.sesno), but expect.json says it refuses the operation" }
+                if (-not $e3dRefusal) { throw "E3D did not refuse as expect.json says (/$($refusal.e3d)/); it reported: $(if ($half.errors) { $half.errors -join ' | ' } else { 'nothing' })" }
+                $row.refused = [ordered]@{ e3d = ($e3dRefusal -join ' | '); e3dio = $e3dioRefusal }
+                if ($half.shutdown.problem) {
+                    $row.result = 'INVALID'
+                    $row.error = "invalid run: $($half.shutdown.problem)"
+                } else {
+                    $row.result = 'REFUSED'
+                }
+            } elseif ($StandIn) {
                 $standInOps = Join-Path $caseDir.FullName 'standin.json'
                 if (-not (Test-Path -LiteralPath $standInOps)) { $standInOps = Join-Path $caseDir.FullName 'ops.json' }
                 $standInRendered = Join-Path $dir 'standin.json'
-                [IO.File]::WriteAllText($standInRendered, (Expand-Placeholders (Get-Content -LiteralPath $standInOps -Raw) $fill "$name/standin.json"), $utf8)
+                [IO.File]::WriteAllText($standInRendered, (Expand-Placeholders ([IO.File]::ReadAllText($standInOps, $utf8)) $fill "$name/standin.json"), $utf8)
                 Invoke-Apply $e3dWork $standInRendered (Join-Path $dir 'standin.report.json') @('--user', 'standin', '--comment', "parity stand-in $name")
                 $e3dSes = Get-NewestSession $e3dWork
             } else {
@@ -347,19 +545,23 @@ foreach ($caseDir in $caseDirs) {
                     $row.result = 'INVALID'
                     $row.error = "invalid run, not compared: $($half.shutdown.problem)"
                 } else {
-                    Write-Output "    E3D quit cleanly: exit session $($half.shutdown.exit_session) (reason 15, runum $($half.shutdown.exit_runum)), tail markers $($half.shutdown.tail_markers)"
+                    if ($half.shutdown.exit_session) {
+                        Write-Output "    E3D quit cleanly: exit session $($half.shutdown.exit_session) (reason 15, runum $($half.shutdown.exit_runum)), tail markers $($half.shutdown.tail_markers)"
+                    } else {
+                        Write-Output "    E3D quit cleanly: exit 0, and this database takes no reason-15 exit session"
+                    }
                 }
             }
-            $row.e3d_session = [int]$e3dSes.sesno
+            if (-not $refusal) { $row.e3d_session = [int]$e3dSes.sesno }
 
             # 4. e3d-io's half.
-            if ($row.result -ne 'INVALID') {
+            if ($row.result -notin 'INVALID', 'REFUSED') {
                 Invoke-Apply $caseIo $ops (Join-Path $dir 'apply.report.json') @('--user', [string]$e3dSes.user, '--comment', [string]$e3dSes.comment)
                 $row.e3dio_session = [int](Get-NewestSession $caseIo).sesno
             }
 
         }
-        if ($row.result -ne 'INVALID') { Invoke-Diff $row $caseE3d $caseIo $dir }
+        if ($row.result -notin 'INVALID', 'REFUSED') { Invoke-Diff $row $caseE3d $caseIo $dir }
     } catch {
         $row.error = $_.Exception.Message
     }
@@ -388,9 +590,14 @@ foreach ($row in $results) {
     Write-Output (('{0,-16} {1,-6} {2,8}' -f $row.case, $row.result, $row.seconds) + ($cells -join ''))
 }
 Write-Output '(each scope: differences/unexempted)'
-foreach ($row in @($results | Where-Object { $_.result -ne 'PASS' })) {
+foreach ($row in @($results | Where-Object { $_.result -notin 'PASS', 'REFUSED' })) {
     Write-Output "--- $($row.case) $($row.result)$(if ($row.error) { ': ' + $row.error })"
     foreach ($line in $row.unexempted) { Write-Output "  $line" }
+}
+foreach ($row in @($results | Where-Object result -eq 'REFUSED')) {
+    Write-Output "--- $($row.case) REFUSED by both, as expect.json says"
+    Write-Output "  E3D:    $($row.refused.e3d)"
+    Write-Output "  e3d-io: $($row.refused.e3dio)"
 }
 foreach ($row in @($results | Where-Object { $_.classified })) {
     Write-Output "--- $($row.case) classified, not failed"

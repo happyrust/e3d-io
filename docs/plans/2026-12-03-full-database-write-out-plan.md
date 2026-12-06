@@ -294,6 +294,7 @@ A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transac
 | AF-10 | WORL 下新建的元素，E3D 放进页 1 的第一个会增长的 extent，e3d-io 原来放在主 extent | `create/site` | 已修（2026-12-06）：`Transaction::allocate` 把主 extent 改成页 1 的第一个 extent；推翻 phase-3 Property 27 里"主 extent 插入不提高计数器"的说法（`docs/evidence/2026-12-06-a3-create.md`） |
 
 A5（`structure/`，5 个场景）真机 5/5 PASS。
+A8（`text/`）：`FORMAT 1`（`ams8000_0001`）8 个场景真机 6 PASS、2 REFUSED（121 个字符的 `DESC`，E3D 报 `(2,9)`，e3d-io 同样拒写）；`FORMAT 0`（`text/format0/`，`TES023`）5 个场景 4 PASS、1 REFUSED（无转义形式的 U+2013，E3D 报 `(2,89)`）。没有查出写入差异，AF-30 到 AF-39 未用。中文经宏送进 E3D 要求宏带 UTF-8 BOM，运行器为此加了 `-MacroEncoding`；`TES000` 不是 AMS 结构，运行器加了 `family.json` 与 launcher 路径；E3D 拒绝的操作用 `expect.json` 标记（`docs/evidence/2026-12-06-a8-text.md`）。
 A3（`create/`）：9 个场景真机 PASS；另有 10 个名词因 `SPAMAP` 包围盒还不能算而被拒写，放在 `tools/e3d/parity_cases_blocked/create/`，留给 A7。STRU 的移动和重排因 SCTN 的 `SPAMAP` 包围盒尚未实现而被拒写，留给 A7。
 
 ---
