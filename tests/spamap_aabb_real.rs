@@ -305,3 +305,71 @@ fn every_catalogued_nozzle_is_held_against_its_stored_entries() {
     assert_eq!(agree + unreachable, total, "every reachable catalogued NOZZ agrees word for word");
     assert!(agree > 0, "the corpus holds catalogued nozzles");
 }
+
+/// A SCTN with a SPRE is `BOXELE` box type 1 with a catalogue profile:
+/// `MBXSTL` sweeps the profile's SPRO outlines between the end planes, and
+/// `MPBOX2` merges the SNOD members. Every one E3D wrote an entry for, whose
+/// catalogue is mounted, agrees word for word, flags included.
+#[test]
+fn every_catalogued_section_is_held_against_its_stored_entries() {
+    if common::missing(&[DESVIR, ATTLIB]) || common::missing(CORPUS) {
+        return;
+    }
+    let Some(mut source) = common::catalogue::source() else { return };
+    // The profile catalogue ams8000's other catalogued sections reach.
+    let profiles = std::path::Path::new(common::catalogue::AMS_DIR).join("ams6890_0001");
+    if profiles.is_file() {
+        source.mount(&profiles).expect("the profile catalogue mounts");
+    }
+    let templates = common::catalogue::templates();
+    let rules = RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let built_in = BuiltInAabb::new(rules, &composer);
+    let reader = e3d_io::spatial::branch::geometry::BranchGeometry::new(rules, &source, &composer).with_templates(&templates);
+    let codec = SpamapCodec::new(rules);
+    let sctn = db1_hash("SCTN");
+    let (mut agree, mut unreachable, mut total) = (0, 0, 0);
+    let mut why: BTreeMap<String, usize> = BTreeMap::new();
+    for path in CORPUS {
+        let Some(session) = Session::open(path, SessionSelector::Latest) else { continue };
+        let mut stored: BTreeMap<RefNo, Vec<SpamapEntry>> = BTreeMap::new();
+        for entry in &session.table {
+            stored.entry(entry.refno()).or_default().push(*entry);
+        }
+        for (refno, mut entries) in stored {
+            if session.state.noun(refno) != Some(sctn) || !session.e3d_wrote(refno) {
+                continue;
+            }
+            let catalogued = matches!(session.state.attr(refno, db1_hash("SPRE")), Ok(Some(e3d_io::record::descriptor::DescriptorValue::RefNo(at))) if at.word0 != 0 || at.word1 != 0);
+            if !catalogued {
+                continue;
+            }
+            total += 1;
+            let made = match reader.design_section_box(&session.state, refno, &built_in) {
+                Ok((AabbOutcome::Aabb(aabb), Some(flags))) => codec.encode_box(refno, 0, &aabb, flags).expect("in range").expect("confirmed rules"),
+                Ok((AabbOutcome::MissingInput(input), _)) => {
+                    *why.entry(input.to_string()).or_default() += 1;
+                    unreachable += 1;
+                    continue;
+                }
+                Ok(other) => panic!("{path} {refno}: {other:?}"),
+                Err(error) => {
+                    let text = error.to_string();
+                    let key = text.split(':').next_back().unwrap_or_default().trim().to_string();
+                    *why.entry(if text.contains("not mounted") || text.contains("NotMounted") { "catalogue not mounted".into() } else { key }).or_default() += 1;
+                    unreachable += 1;
+                    continue;
+                }
+            };
+            entries.sort_unstable();
+            if entries == [made] {
+                agree += 1;
+            } else {
+                eprintln!("{path} {refno}: stored {entries:?}, made {made:?}");
+            }
+        }
+    }
+    eprintln!("catalogued SCTN: {agree} agree, {unreachable} unreachable ({why:?}), of {total}");
+    assert_eq!(agree + unreachable, total, "every reachable catalogued SCTN agrees word for word");
+    assert!(agree > 0, "the corpus holds catalogued sections");
+}
