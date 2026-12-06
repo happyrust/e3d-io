@@ -11,6 +11,7 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::{IoCounters, IoStats, PageId, PageSize, PageSource, ReadIntent};
 use crate::error::{E3dReaderError, PageIoError};
@@ -227,11 +228,18 @@ fn open_extent(ext: u16, path: &Path) -> Result<(Extent, u32), PageIoError> {
 /// here allocates per read.
 #[derive(Debug)]
 pub struct PageReader {
-    extents: ExtentSet,
+    extents: Arc<ExtentSet>,
     counters: IoCounters,
 }
 
 impl PageReader {
+    pub(crate) fn clone_for_parallel_read(&self) -> Self {
+        Self {
+            extents: Arc::clone(&self.extents),
+            counters: IoCounters::default(),
+        }
+    }
+
     /// Open a database file and take its page size from the header.
     ///
     /// Sibling extent files (`_0002` onward, next to a `_0001`) are attached
@@ -245,14 +253,16 @@ impl PageReader {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, E3dReaderError> {
         let path = path.as_ref();
         Ok(Self {
-            extents: ExtentSet::open_primary(path)?,
+            extents: Arc::new(ExtentSet::open_primary(path)?),
             counters: IoCounters::default(),
         })
     }
 
     /// Register another extent file so `PageId { ext, .. }` can reach it.
     pub fn attach_extent(&mut self, ext: u16, path: impl AsRef<Path>) -> Result<(), PageIoError> {
-        self.extents.attach(ext, path)
+        Arc::get_mut(&mut self.extents)
+            .expect("cannot attach_extent while PageReader is shared across parallel readers")
+            .attach(ext, path)
     }
 
     /// Path of the primary extent.

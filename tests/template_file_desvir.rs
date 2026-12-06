@@ -1,5 +1,3 @@
-#![allow(deprecated)] // exercises the ATGTDF-position path on purpose
-
 //! Slice 4 Step 16 — `desvir.dat` end-to-end template loader test.
 //!
 //! Validates the new noun-template `.dat` file reader against the real
@@ -11,9 +9,8 @@
 //!    `NounTemplate::load_from_template_file` path.
 //! 3. Verifies the template has the expected shape (count > 9, beats
 //!    the ATGTDF-position baseline of 9 attrs).
-//! 4. Opens the fixture DB, runs the template-aware engine on a NXTR
-//!    element, and compares against the legacy `summarize_element`
-//!    (global ATGTDF-position) output.
+//! 4. Opens the fixture DB and runs descriptor-backed extraction on a NXTR
+//!    element.
 //!
 //! Per IDA evidence (`pdms-io-fork-engine-v2/docs/ida-3.1-structures.md
 //! §14.7`), `desvir.dat` declares `template_type = 0x000B0692` and
@@ -23,7 +20,7 @@
 use std::path::Path;
 
 use e3d_attlib::{db1_dehash, AttlibData};
-use e3d_io::record::template::NounTemplate;
+use e3d_io::record::template::{NounTemplate, TemplateProvider};
 use e3d_io::record::template_file::TemplateFile;
 use e3d_io::ReadOnlyEngine;
 
@@ -129,18 +126,10 @@ fn desvir_header_children_and_nxtr_payload() {
     );
 }
 
-/// End-to-end: load the real NXTR template from `desvir.dat`, drive
-/// `engine.summarize_element_with_template` on the fixture element,
-/// and compare against the legacy `summarize_element` (global ATGTDF
-/// position) baseline.
-///
-/// Per IDA `ATNLOG` semantics the template's value-add is **filtering
-/// to the noun's actual attribute set** rather than scanning all 151
-/// ATGTDF entries — so the template path may decode FEWER attributes
-/// when the global ATGTDF table has positions that happen to be
-/// non-zero on the element but don't actually belong to NXTR's schema.
+/// End-to-end: load the real NXTR template from `desvir.dat` and drive
+/// `engine.extract_element_with_descriptors` on the fixture element.
 #[test]
-fn engine_summarize_nxtr_with_real_template_vs_legacy() {
+fn engine_extracts_nxtr_with_real_template() {
     if !desvir_present() || !fixtures_present() {
         eprintln!("SKIP: desvir.dat or DB fixture not present");
         return;
@@ -175,64 +164,37 @@ fn engine_summarize_nxtr_with_real_template_vs_legacy() {
         .expect("the fixture indexes at least one NXTR");
     println!("[fixture] first NXTR in the index: {refno}");
 
-    let via_template = engine
-        .summarize_element_with_template(refno, &attlib, &template)
-        .expect("template summarize");
-    let via_legacy = engine
-        .summarize_element(refno, &attlib, 0)
-        .expect("legacy summarize");
-
-    println!(
-        "[template path] {} non-zero attrs (filtered to NXTR's {} schema attrs)",
-        via_template.attributes.len(),
-        template.attrs.len()
-    );
-    for (n, v) in via_template.attributes.iter().take(15) {
-        println!("    {n:<12} = {v:?}");
-    }
-    println!(
-        "[legacy path  ] {} non-zero attrs (scanned all {} ATGTDF entries)",
-        via_legacy.attributes.len(),
-        attlib.attr_defs_unique().count()
-    );
-    for (n, v) in via_legacy.attributes.iter().take(15) {
-        println!("    {n:<12} = {v:?}");
-    }
-
-    // Basic shape checks.
-    assert_eq!(via_template.refno, refno);
-    assert_eq!(via_template.noun_hash, NXTR_HASH);
-    // The template-path output is bounded by template.attrs.len() (one
-    // entry per template slot at most). Cannot be more than that.
-    assert!(
-        via_template.attributes.len() <= template.attrs.len(),
-        "template path cannot emit more attrs than the template carries"
-    );
-    // Sanity: at least the legacy path should still produce non-zero
-    // attrs (regression check against the engine modification).
-    assert!(
-        !via_legacy.attributes.is_empty(),
-        "legacy path must still produce attributes (regression check)"
-    );
-
-    // The template path's output is the SUBSET of legacy-path attrs
-    // whose hashes appear in NXTR's template. Verify the overlap.
-    let template_hashes: std::collections::HashSet<u32> =
-        template.attrs.iter().map(|a| a.hash).collect();
-    let legacy_in_template = via_legacy
+    let mut provider = TemplateProvider::open(DESVIR_PATH, Some(DESIGN_TEMPLATE_TYPE))
+        .expect("open TemplateProvider");
+    let extraction = engine
+        .extract_element_with_descriptors(refno, &attlib, &mut provider)
+        .expect("descriptor extraction");
+    let decoded_count = extraction
         .attributes
         .iter()
-        .filter(|(name, _)| {
-            // Resolve name back to hash; if name lookup fails, treat as
-            // not-in-template (conservative).
-            let name_hash = e3d_attlib::db1_hash(name);
-            template_hashes.contains(&name_hash)
-        })
+        .filter(|a| a.value.is_some())
         .count();
+
     println!(
-        "[overlap] {} of {} legacy attrs are listed in NXTR's template",
-        legacy_in_template,
-        via_legacy.attributes.len()
+        "[descriptor path] {} decoded attrs (out of {} NXTR schema attrs)",
+        decoded_count,
+        template.attrs.len()
+    );
+    for a in extraction
+        .attributes
+        .iter()
+        .filter(|a| a.value.is_some())
+        .take(15)
+    {
+        println!("    {:<12} = {:?}", a.name, a.value);
+    }
+
+    assert_eq!(extraction.refno, refno);
+    assert_eq!(extraction.noun_hash, NXTR_HASH);
+    assert_eq!(extraction.attributes.len(), template.attrs.len());
+    assert!(
+        decoded_count > 0,
+        "descriptor extraction must decode attributes on real NXTR"
     );
 }
 

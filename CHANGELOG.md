@@ -13,6 +13,139 @@
 - `tools/e3d/parity_gate.ps1` compares content as well (`session-diff --page0 --content`), keeps the report as `parity.diff.json` in its scratch directory and prints the count of each scope. Its scenario inserts the EQUI `"at": "first"`, where `NEW` issued at the owner puts it. **The gate now fails**, on two differences the comparison of the session page and page 0 could not see (`docs/evidence/2026-12-03-parity-content-first-run.md`): E3D writes the new EQUI's `TYPEX` before its `NAME` and e3d-io after it, and E3D leaves the owner ZONE's claim at the session it had while e3d-io moves it to the session being written. Neither is fixed here. Two more differences are E3D's claim on its own `DBMETA` / `DBMDAT` elements while its session is open, which `parity_exempt.tsv` now exempts by noun.
 - **Where the samples are read from.** The frozen copies of the two sample projects and the pinned write fixtures are now under `D:\work\plant-code\e3d-io-samples` (`AvevaMarineSample\ams000`, `TEST\TES000`, `phase3`), beside one another and under no gate's scratch directory. `D:\e3dio-fixtures\phase3` was lost twice and the frozen `ams000` under `D:\e3dio-parity`, the parity gate's scratch directory, once, each time to something outside this repository. `tools/golden/snapshot.ps1`, `tools/mission/check-samples.ps1`, `tools/e3d/branch_ppoint_probe.ps1` and `tools/e3d/q16_selfcheck.ps1` default to the new directories; `tools/e3d/regression.ps1` (`-AMSProject`, `-TESProject`) and `tools/e3d/parity_gate.ps1` (`-Project`) read the frozen project copies when the machine has them and the installed projects otherwise, and say which. The freeze was recorded again on the new copies: against the 2026-11-30 freeze, `TES000` (117 files) and `phase3` (6) are unchanged, and 30 of the 452 `ams000` files differ, because that copy had no second copy and `ams000` was taken again from the installed project on 2026-12-03. A number measured on the earlier frozen `ams000` compares with one measured now only for a session both hold.
 
+## 0.9.3 — 2026-12-06
+
+### Changed
+
+- **Thread-local L1 cache, off-mutex concurrent record parsing & `scan_elements_parallel` (`0516e58`)**:
+  - Added a 512-slot direct-mapped thread-local L1 cache (`TLS_ELEM_CACHE` keyed by `(set_id, epoch, refno)` storing `Weak<...>` with zero shared `RwLock` contention and zero extra memory retention) for `cached_parsed` / `store_parsed` / `cached_extraction` / `store_extraction` in [src/db_element.rs](src/db_element.rs).
+  - Moved pure CPU `ParsedElement::parse_as` decoding out of `Mutex<OpenDb>` in `DbElement::parsed_uncounted` so concurrent threads decode record bytes in parallel, re-entering `with_db` only when `record::hunk::has_hunks(&parsed)` is true.
+  - Wrapped `PageReader.extents` in `Arc<ExtentSet>` with `clone_for_parallel_read` in [src/page/io.rs](src/page/io.rs) and added `ReadOnlyEngine::scan_elements_parallel(&mut self, tier, threads)` using contiguous chunking over `std::thread::scope` in [src/engine.rs](src/engine.rs), preserving page locality and exact entry order across all `ScanTier` levels.
+- **Parallel read-trace replay helper (`ef5119d`)**:
+  - Added `read_stats::replay_element_reads(&[RefNo])` in [src/read_stats.rs](src/read_stats.rs) so outer worker threads can merge ordered `RefNo` traces captured by nested parallel subtasks via `trace_element_reads_isolated`.
+
+### Verification & Performance
+
+- `cargo clippy --all-targets --no-deps -- -D warnings` zero warnings; `cargo test --lib` **611 passed / 0 failed / 2 ignored**; 6 integration suites (`db_element_facade`, `dbset_element_cache_limit`, `dbset_generations`, `page_cache`, `page_l0_contract`, `parallel_scan_and_cache`) **18 passed / 0 failed / 1 ignored**.
+- Real-corpus `--release` alternating scan parity (`ScanTier::Full`, `warmup=1`, `n=5`, `threads=10`, strict element-by-element equality on `(refno, noun_hash, owner, name, members.len(), explicit_attributes.len(), implicit_data.len())`):
+  - `aps250110_0001` (`26,187` elements): `17.42 ms -> 9.36 ms` (**1.86x**), 100% parity.
+  - `ams8000_0001` (`6,542` elements): `5.07 ms -> 3.66 ms` (**1.38x**), 100% parity.
+
+## 0.9.2 — 2026-12-05
+
+### Changed
+
+- **SPAMAP shared element cache & `FxHashMap` acceleration (`6acca81`, closes #8 item 1)**:
+  - Exposed `DbSet::attlib()`, wired `CatalogueSource` (`new_with_attlib`) with a 65,536-slot shared element cache, and updated `DatabaseChecker::open_files` to reuse `catalogue.attlib()` instead of reparsing `attlib.dat`.
+  - Replaced `HashMap` with `FxHashMap` in `spatial::state::ReadState` (`elements` and `HeaderScan::members`), eliminating ~852k redundant element parses and ~817k attribute extractions per full SPAMAP database check.
+- **`NounCatalog::read` owned DOM consumption & Peak RSS reduction (`67a3978`, closes #8 item 2)**:
+  - Streamed `noun_layout.json` and `noun_attr_fields.json` via `File::open` + `BufReader` + `serde_json::from_reader`, sequentially dropping `layout` before parsing `fields` and moving `"f"` attribute maps directly into `AttributeFieldRecord` without `values.clone()`.
+  - Migrated internal lookup maps (`noun_indices`, `fields`, `storage_aliases`, `alias_headings`) and temporary builders in `noun_catalog` to `FxHashMap` while preserving the public `NounCatalog` / `AttributeFieldRecord` API unchanged.
+
+### Verification & Performance
+
+- `cargo clippy --all-targets --no-deps -- -D warnings` zero warnings; `cargo test --lib` **610 passed / 0 failed / 2 ignored**; 10 integration suites (`core_rules_registry`, `e3d-descriptor`, `noun_catalog_current`, `param_env_source_compat`, `send_sync`, `spamap_branch_check_props`, `spamap_branch_geometry_props`, `write_stage11_branch_cli`, `write_stage6_cli`, `write_stage6_merge`) **54 passed / 0 failed**.
+- Interleaved A/B `--release` comparison (`v0.9.1@b75e635` vs `v0.9.2`, `warmup=1`, `rounds=5`, `n=5`, canonical SHA-256 100% parity with `v0.8.0`/`v0.9.1` across all 5 cases; Apple M1 Pro 10-core / 16 GiB; concurrent host `cargo check` load 35.18–40.39, tracked in [happyrust/e3d-io#8](https://github.com/happyrust/e3d-io/issues/8)):
+  - `io_spamap_check`: Wall `4711.51 ms -> 290.80 ms` (**-93.83%**, `mw_p=0.0122`, IQR `45.21 ms`), CPU `4069.07 ms -> 257.38 ms` (**-93.67%**), Peak RSS `84.95 -> 94.77 MB` (+9.82 MB for shared element cache).
+  - `io_batch_extract_name`: Peak RSS `397.12 MB -> 190.19 MB` (**-52.11%**, `mw_p=0.0122`, IQR `0.07 MB`), Wall `270.39 ms -> 191.53 ms` (**-29.17%**, `mw_p=0.0122`), CPU `245.03 -> 177.80 ms` (**-27.44%**), identical `read_stats` (`parse_misses=2000`, `parse_hits=7218`).
+  - `io_mdb_declare` / `io_dbview_diff` / `io_tx_spatial`: statistical parity (`mw_p = 0.21..1.0`), `io_dbview_diff` Peak RSS `3.86 -> 3.72 MB` (-3.63%), exact JSON digests.
+
+## 0.9.1 — 2026-12-05
+
+### Changed
+
+- **SPAMAP & branch surface tightening (R1–R3)**:
+  - Internalized `RecordItemPatch` in `write::spamap::plan` (`prepare_stage` + `apply_record_item_patches`), keeping `SpatialStage::prepare` focused on session snapshot assembly (`df86d4a`).
+  - Removed redundant `CatalogueSource::resolve_component_start` wrapper and wired `spatial::rules` directly to `resolve_component` (`807c306`).
+  - Extracted shared `mount_catalogues_in_pack` and `open_branch_read_session` helpers in `e3d-descriptor`, and narrowed `spatial::check::check_all_with_branches` to crate-private `fn` (`2d4d2e0`).
+
+### Verification & Performance
+
+- `cargo clippy --all-targets --no-deps -- -D warnings` zero warnings; `cargo test --lib` **610 passed / 0 failed / 2 ignored**; 8 integration suites (`write_stage6_cli`, `write_stage6_merge`, `write_stage11_branch_cli`, `core_rules_registry`, `send_sync`, `param_env_source_compat`, `spamap_branch_geometry_props`, `spamap_branch_check_props`) **47 passed / 0 failed**.
+- Three-stage Latin-square interleaved `--release` comparison (`v0.8.0@af3168e` / `v0.9.0@86a4a8f` / `v0.9.1`, `warmup=1`, `rounds=5`, `n=5`, canonical SHA-256 100% exact parity across all 5 cases; concurrent host build load 21.5–42.7 during measurement, tracked in [happyrust/e3d-io#8](https://github.com/happyrust/e3d-io/issues/8)):
+  - `io_spamap_check`: CPU `4647.2 ms -> 4057.1 ms -> 4248.7 ms` (**-8.58% vs v0.8.0**), Wall `5023.1 -> 4294.0 -> 4986.7 ms` (RSS `84.6 -> 85.1 -> 84.8 MB`).
+  - `io_mdb_declare`: Wall `17.48 ms -> 17.82 ms -> 14.35 ms` (**-17.89% vs v0.8.0**, **-19.48% vs v0.9.0**).
+  - `io_batch_extract_name`: CPU `237.37 ms -> 235.72 ms -> 227.97 ms` (**-3.96% vs v0.8.0**), Wall `255.1 -> 253.4 -> 255.3 ms` (statistical parity `mw_p = 1.0`, identical `read_stats`: `parse_misses=2000`, `parse_hits=7218`).
+  - `io_dbview_diff` / `io_tx_spatial`: statistical parity (`mw_p = 0.68..0.83`), exact JSON digests and `committed_sesno = 207`.
+
+## 0.9.0 — 2026-12-05
+
+### Added
+
+- **Fast lock-free & zero-clone read infrastructure**:
+  - Built-in `fast_hash` module (`FxHashMap` / `FxHashSet` / `FxBuildHasher`) and `TraceFrame` `last_refno` short-circuit (`read_stats`).
+  - `DbSet` session-isolated `set_id` / `cache_epoch`, 8-slot TLS lock-free DB cache (`Weak<ShardedElementCache>`), and 64-way `ShardedElementCache` with double-checked `parsed_uncounted`.
+  - Shared `TemplateAttrIndex` on `NounTemplate` for O(1) attribute lookup; borrowed / `try_get_*` zero-clone fast paths; 32-shard + TLS bytecode parse cache in `record::catalogue_pml`.
+- **Deepened spatial, write, and CLI pipelines**:
+  - Unified `spatial::branch` SCOM resolution & walk (`cat_box`, `catalogue`, `codec`, `design_host`, `geometry`, `member_box`); deepened `spatial::check` with `DatabaseChecker` & typed `MissKind`.
+  - Consolidated `write::spamap` single-pass planning, declarative `write::batch` orchestration, and `tty` ATTLIST comparison pipeline.
+
+### Fixed
+
+- **P0 correctness fixes (`dba5334`)**:
+  - `TemplateAttrIndex` fallback suffix scan & `apply_storage_aliases` index invalidation so storage aliases and derived `:` attributes stay visible (`find_attribute_resolves_aliases_and_derived_attrs_when_indexed`).
+  - Aligned `WordsKey::hash` with `[i32]::hash` byte-slice specialization for shared `catalogue_pml` cache (`words_key_hash_matches_slice_and_hits_shared_parse_cache`).
+  - Classified stray `"aabb"` on `write::batch` `delete`/`rename` as structured `aabb_err` (`is_aabb: true`).
+- **P1 hardening & clippy zeroing (`a58978a`)**:
+  - Dropped stale `Weak` TLS `DbSet` entries & overwrote matching `(set_id, dbno)` slots; tightened `CachedTemplateIndex::with_attlib` cache key & reset on `Clone`.
+  - Lock-free `read_stats::reset()` with `RESET_BASE` & `RETIRED_TOTALS` thread-exit retirement without racing active workers.
+  - Wired `.with_templates(state.templates())` in `DatabaseChecker::check_database`, `stored_name` fallback in `DesignHost::stored_real_fast`, and `Insert`-wins conflict resolution in `write::transaction`.
+  - Eliminated all `cargo clippy --all-targets -- -D warnings` warnings.
+
+### Performance
+
+Measured interleaved against `v0.8.0` (`af3168e`, `--release`, Apple M1 Pro 10-core / 16 GiB RAM, AMS NVMe cache, exact JSON/SHA-256 parity across all runs; tracked in [happyrust/e3d-io#8](https://github.com/happyrust/e3d-io/issues/8)):
+
+- `io_spamap_check` (`ams8000` + 3 CATAs): Wall `4450.5 ms -> 3934.1 ms` (**-11.60%**, `mw_p = 0.0122`), CPU `4441.5 ms -> 3909.0 ms` (**-11.99%**).
+- `io_mdb_declare` / `io_dbview_diff` / `io_batch_extract_name` / `io_tx_spatial`: Statistical parity (`mw_p = 0.53 .. 1.0`) with identical digests/counts; `io_batch_extract_name` inner extract+name loop `24.99 ms -> 21.68 ms`.
+
+## 0.8.0 — 2026-12-05
+
+### Added
+
+- **Composable parameter overlays & full numeric reads**: Added `DesignHost::number_full` and `record::catalogue_eval::{ParamEnvHook, ParamEnvOverlay}` so downstream evaluators (such as `e3d-model`'s `PPointParamEnv` and `PreviousElementEnv`) reuse parameter/direction overrides without duplicating forwarding boilerplate (`tests/param_env_source_compat.rs` preserved).
+- **Logical element comparison & delta helpers**: Added `ParsedElement::{implicit_data_equal_logical, explicit_attributes_equal_ignoring_order}` and `ElementDelta::{of_with_view, of_with_engine}` for layout-invariant element diffing.
+- **Shared compilation, census, and locating helpers**: Extracted `schema_compile`, `spatial::census`, `mdb::{database_mark, find_sys_file}`, and exposed `ReadState::templates` (`Arc<TemplateSource>`).
+
+### Changed
+
+- **Session snapshot & template reuse (C8)**: Shared `ReadState` / engine snapshots across `StageContext`, `SpatialStage`, and `plan_side_tables`; dropped `RuleSet::candidates` indirection and duplicate 11-word session header writer (ADR-0003 preserved).
+- **Split `db_param_env` into focused submodules (C7)**: Broke monolithic `db_param_env.rs` into `mod`, `gtoref`, `ispe`, `pod`, `rpro`, and `tests`, removing deprecated PML/ParamEnv helpers while keeping `DbElementParamEnv` compatibility.
+- **Unified element naming & legacy cleanup (C10)**: Unified `element_name` cursor traversal, moved TTY `NAME` lookup to `stored_name`, and retired legacy `atnlog` family modules and stale tests (ADR-0002 preserved for `LegacyAttrInfo`).
+
+## 0.7.0 — 2026-12-05
+
+### Added
+
+- **Read & extraction seams**: `NounCatalog::enrich_extraction`, `SchemaPack::load_noun_catalog_with_aliases`, and `ReadOnlyEngine::extract_element_with_options` / `extract_element_with_parsed` for single-pass element + UDA enrichment without duplicate index lookups (`S2b` `index_lookups` halved from `600` to `300`).
+- **MDB dictionary & UDA loaders**: `MdbBinding::{dictionary_databases, load_uda_catalog}` and single-lookup `MdbBinding::locate_code` / `MdbWorld::find_named_in_set` routed directly through the NAME B+tree (`DbSet::find_by_name`).
+- **Typed write facade & TTY reconciliation helpers**: `Transaction::set_value` (enforcing dictionary checks and `NAME` table synchronization via `StageContext` and shared `CowStage` CoW table rewrites), `write::attr::read_reference_attribute`, public TTY reconciliation helpers in `e3d_io::tty` (`type_zero`, `read_stream_defaults_as_type_zero`, `resolve_reference_names`, `apply_display_name`), and `SpatialReport::{branch_elements, unused_branch_owners}` for direct CLI reporting without JSON reverse-parsing.
+- **Confirmed-rule registry & merge abstraction**: `core_rules::{define_candidate_enums!, define_rule_registry!}` single-source macros, `RuleSet::override_with`, and `write::merge::MergeSource` (including in-memory merge testing via `MemoryMergeSource`).
+
+### Changed
+
+- **Session view ownership**: `DbView` now owns `SessionChain` with a single forward chain walk reused across `diff_steps` and `diff_sessions`, reducing decoded page reads by `33.5%` on the 201-session chain (`621 -> 413` pages). `ReadOnlyEngine` composes `DbView + FileInfo`.
+- **Single-pass evaluation & spatial branch checks**: Unified `ParamEnv` seams (`ParameterLookup`, `DirectionAngleSource`) with single-pass `qualified_call` and `direction_spec` evaluation; split `write/record.rs` three-way merge into `write/merge/{mod, record_merge}` with single-pass `three_way_merge_and_clashes`; removed `FrameComposer` in favor of `ChainComposer`, unified 3D primitives in `spatial::aabb`, and switched `e3d-descriptor spamap-check` to a shared `BranchTreeCache` via `check_all_with_branches`.
+- **Transaction & write internals**: Removed word-slot drill holes from `Transaction` (`explicit_words_of`, `implicit_words_of`, `gpref_*`), removed duplicate `reverse::UNSET_WORDS` in favor of `descriptor::UNSET_SENTINELS`, and routed `write::group` `GPREF`/`GPRFTY` mutations through `draft.set_attribute` and `read_reference_attr`.
+
+### Performance
+
+Measured interleaved against `v0.6.0` (`74a95dd`, `--release`, Apple M1 Pro 10-core / 16 GiB RAM, AMS NVMe cache, strict digest/output parity across all runs):
+
+- `MdbWorld::locate_code` API (100 queries): `12177.726 ms -> 14.897 ms` (**817.462x** faster; `scan_calls` `300 -> 0`, `scanned_elements` `3,749,600 -> 0`).
+- `e3d-descriptor spamap-check` (`ams8000` + 4 catalogues): `51303.657 ms -> 20476.992 ms` (**2.505x** faster).
+- `DbView` 201-session diff chain (`ams7998_0001`): `40.772 ms -> 24.927 ms` (**1.636x** faster; `pages_read` `621 -> 413`).
+- API batch extract + UDA (300 elements): `28.019 ms -> 22.254 ms` (**1.259x** faster; `index_lookups` `600 -> 300`).
+- `e3d-mdb bind` CLI (15 names): `107.673 ms -> 96.627 ms` (**1.114x** faster).
+- `e3d-descriptor extract --uda on` CLI: `124.030 ms -> 111.964 ms` (**1.108x** faster).
+- `Transaction::commit_reporting` (`OnClash::Refuse` concurrent merge): `17.132 ms -> 17.376 ms` (**0.986x**, parity).
+
+### Compatibility
+
+- Downstream `ParamEnv` implementations (e.g. `e3d-model`'s `PPointParamEnv` and `PreviousElementEnv`) should implement `lookup_parameter_attribute(&self, attribute: &AttribRef<'_>) -> ParameterLookup` and `rejects_direction_angle_source(&self, source: DirectionAngleSource<'_>) -> bool` in place of the removed `fast_path_missing_parameter_is_zero` / `direction_angle` hooks.
+- `spatial::candidates` items remain `#[deprecated]` aliases re-exported for callers migrating to `core_rules::{RuleSet, RuleId, RuleState}`.
+- `SpatialReport` is `#[non_exhaustive]` and adds `branch_elements` and `unused_branch_owners`.
+
 ## 0.6.0 — 2026-12-04
 
 ### Added

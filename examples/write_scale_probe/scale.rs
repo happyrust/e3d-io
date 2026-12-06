@@ -4,7 +4,7 @@ use e3d_attlib::{db1_hash, AttlibData};
 use e3d_io::{ReadOnlyEngine, RefNo};
 use e3d_io::record::{descriptor::DescriptorValue, element::ParsedElement, template::TemplateProvider};
 use e3d_io::session::{DbView, SessionDate, SessionSelector};
-use e3d_io::spatial::{SpatialPolicy, aabb::{ChainComposer, FrameComposer, FrameOutcome, WorldFrame}, state::ReadState};
+use e3d_io::spatial::{SpatialPolicy, aabb::{ChainComposer, FrameOutcome, WorldFrame}, state::ReadState};
 use e3d_io::write::{Transaction, SessionRequest, SessionClock, WriteOptions, ElementWrite, PageFile, write_element_session_with};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};

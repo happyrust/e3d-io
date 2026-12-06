@@ -12,6 +12,7 @@ pub mod aabb;
 pub mod branch;
 #[doc(hidden)]
 pub mod candidates;
+pub mod census;
 pub mod check;
 pub mod codec;
 pub mod noun_fields;
@@ -205,6 +206,8 @@ pub struct SpatialReport {
     pub unused_aabb: Vec<RefNo>,
     pub unreachable: Vec<(RefNo, RefNo)>,
     pub catalogues: Vec<CatalogueMount>,
+    pub branch_elements: std::collections::BTreeSet<RefNo>,
+    pub unused_branch_owners: std::collections::BTreeSet<RefNo>,
 }
 
 /// Errors raised while planning or writing spatial state.

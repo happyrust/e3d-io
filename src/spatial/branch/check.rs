@@ -32,17 +32,17 @@ use super::codec::{BranchCodec, BranchCodecError, BranchElementOutcome, BranchMi
 use super::{BranchGeometryError, EntryKind};
 use crate::index::SpamapEntry;
 use crate::refno::RefNo;
-use crate::spatial::check::{Item, Unmade};
+use crate::spatial::check::{Item, MissKind};
 use crate::spatial::codec::SpamapCodec;
 use crate::spatial::rules::records_its_members;
 use crate::spatial::{SpatialState, WorldAabb};
 
 /// How many catalogue-unreachable elements a report lists in full.
-pub const LISTED_UNREACHABLE: usize = 100;
+pub(crate) const LISTED_UNREACHABLE: usize = 100;
 
 /// The reason every branch item carries when no catalogue is mounted
 /// (requirement 4.9, `design.md`'s `--catalogue` paragraph).
-pub const NO_CATALOGUE: &str = "no catalogue is mounted";
+pub(crate) const NO_CATALOGUE: &str = "no catalogue is mounted";
 
 /// The branch items of one database (requirement 4.9).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -102,9 +102,42 @@ pub fn check_branches(
             None => count_uncatalogued(&mut checked, &owner, state, &stored),
         }
     }
-    checked.unreachable_listed.sort_by_key(|(refno, _)| (refno.word0, refno.word1));
-    checked.unreachable_listed.truncate(LISTED_UNREACHABLE);
+    finalize_unreachable(&mut checked);
     checked
+}
+
+pub(crate) fn finalize_unreachable(checked: &mut BranchChecked) {
+    checked
+        .unreachable_listed
+        .sort_by_key(|(refno, _)| (refno.word0, refno.word1));
+    checked.unreachable_listed.truncate(LISTED_UNREACHABLE);
+}
+
+pub(crate) fn fallback_k0_box(
+    codec: &SpamapCodec<'_>,
+    entries: &[SpamapEntry],
+) -> Option<WorldAabb> {
+    entries
+        .iter()
+        .find(|entry| entry.k() == 0)
+        .and_then(|entry| box_of(codec, entry))
+}
+
+pub(crate) fn count_encoded_tree(
+    checked: &mut BranchChecked,
+    state: &dyn SpatialState,
+    answered: &super::codec::BranchEncoded,
+    stored: &dyn Fn(RefNo) -> Vec<SpamapEntry>,
+) {
+    for element in &answered.order {
+        let noun = noun_name(state, *element);
+        let disk = stored(*element);
+        let is_owner = answered.order.last() == Some(element);
+        let Some(outcome) = answered.elements.get(element) else {
+            continue;
+        };
+        count_element(checked, *element, &noun, is_owner, outcome, &disk);
+    }
 }
 
 fn check_tree(
@@ -117,10 +150,8 @@ fn check_tree(
 ) {
     let fallback = |refno: RefNo| -> Option<WorldAabb> {
         stored
-            .get(&refno)?
-            .iter()
-            .find(|entry| entry.k() == 0)
-            .and_then(|entry| box_of(codec, entry))
+            .get(&refno)
+            .and_then(|entries| fallback_k0_box(codec, entries))
     };
     let answered = match branch.encode_tree_with(
         state,
@@ -134,13 +165,9 @@ fn check_tree(
         }
     };
 
-    for element in &answered.order {
-        let noun = noun_name(state, *element);
-        let disk: Vec<SpamapEntry> = stored.get(element).cloned().unwrap_or_default();
-        let is_owner = answered.order.last() == Some(element);
-        let Some(outcome) = answered.elements.get(element) else { continue };
-        count_element(checked, *element, &noun, is_owner, outcome, &disk);
-    }
+    count_encoded_tree(checked, state, &answered, &|refno| {
+        stored.get(&refno).cloned().unwrap_or_default()
+    });
 }
 
 /// One element of a tree, counted in the item its outcome belongs to.
@@ -180,7 +207,7 @@ pub fn count_element(
             }
         }
         BranchElementOutcome::NeedsUnconfirmed(ids) => {
-            let pending = Err(Unmade::Pending(ids.clone()));
+            let pending = Err(MissKind::WaitingRules(ids.clone()));
             checked.entries_k.count(Some(noun), pending.clone(), || disk.clone());
             let item = if is_owner { &mut checked.head } else { &mut checked.tube };
             item.count(Some(noun), pending.clone(), || disk.clone());
@@ -198,7 +225,7 @@ pub fn count_element(
             checked.unreachable(element, unreachable.attr);
         }
         BranchElementOutcome::MissingInput(missing) => {
-            let why = Err(Unmade::Missing(describe(missing)));
+            let why = Err(MissKind::MissingInput(describe(missing)));
             checked.entries_k.count(Some(noun), why.clone(), || disk.clone());
             let item = if is_owner { &mut checked.head } else { &mut checked.tube };
             item.count(Some(noun), why.clone(), || disk.clone());
@@ -211,15 +238,15 @@ pub fn count_element(
 
 /// A tree that could not be walked at all: an unreachable catalogue is the
 /// owner's, and anything else is counted as a miss with the walk's reason.
-fn record_tree_error(checked: &mut BranchChecked, owner: RefNo, error: &BranchCodecError) {
+pub(crate) fn record_tree_error(checked: &mut BranchChecked, owner: RefNo, error: &BranchCodecError) {
     match error {
         BranchCodecError::Geometry(BranchGeometryError::Catalogue(unreachable)) => {
             checked.unreachable(owner, unreachable.attr);
         }
         other => {
             let why = other.to_string();
-            checked.entries_k.count(None, Err(Unmade::Other(why.clone())), Vec::new);
-            checked.head.count(None, Err(Unmade::Other(why)), Vec::new);
+            checked.entries_k.count(None, Err(MissKind::Error(why.clone())), Vec::new);
+            checked.head.count(None, Err(MissKind::Error(why)), Vec::new);
         }
     }
 }
@@ -243,7 +270,7 @@ fn count_uncatalogued(
     for (element, kind) in order {
         let noun = noun_name(state, element);
         let disk: Vec<SpamapEntry> = stored.get(&element).cloned().unwrap_or_default();
-        let waiting = || Err(Unmade::Missing(NO_CATALOGUE.to_owned()));
+        let waiting = || Err(MissKind::MissingInput(NO_CATALOGUE.to_owned()));
         checked.entries_k.count(Some(&noun), waiting(), || disk.clone());
         let item = match kind {
             EntryKind::Head => &mut checked.head,

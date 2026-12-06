@@ -22,7 +22,7 @@
 
 use e3d_attlib::db1_hash;
 
-use super::rules::{double_precision, every_pose_from_the_element_up, ori_by_gtori1, soft_imap};
+use super::rules::{every_pose_from_the_element_up, ori_by_gtori1, soft_imap};
 use super::{SpatialState, UndecodableAttr, Walk, WorldAabb};
 use crate::core_rules::{candidate, Arithmetic, Compose, OriForm, RuleId, RuleSet, Slot};
 use crate::record::descriptor::DescriptorValue;
@@ -69,6 +69,122 @@ impl WorldFrame {
     }
 }
 
+/// Multiply or normalize helpers shared across spatial sub-modules.
+#[inline]
+pub(crate) fn vec_sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+#[inline]
+pub(crate) fn vec_add_scaled(org: [f64; 3], dir: [f64; 3], s: f64) -> [f64; 3] {
+    [org[0] + dir[0] * s, org[1] + dir[1] * s, org[2] + dir[2] * s]
+}
+
+#[inline]
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[inline]
+pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+#[inline]
+pub(crate) fn vec_len_sq(v: [f64; 3]) -> f64 {
+    v[0] * v[0] + v[1] * v[1] + v[2] * v[2]
+}
+
+#[inline]
+pub(crate) fn vec_len(v: [f64; 3]) -> f64 {
+    vec_len_sq(v).sqrt()
+}
+
+#[inline]
+pub(crate) fn normalize(v: [f64; 3], min_len: f64) -> Option<[f64; 3]> {
+    let l = vec_len(v);
+    if l > min_len && l.is_finite() {
+        Some([v[0] / l, v[1] / l, v[2] / l])
+    } else {
+        None
+    }
+}
+
+#[inline]
+pub(crate) fn rotate_vec(rot: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    [
+        rot[0][0] * v[0] + rot[0][1] * v[1] + rot[0][2] * v[2],
+        rot[1][0] * v[0] + rot[1][1] * v[1] + rot[1][2] * v[2],
+        rot[2][0] * v[0] + rot[2][1] * v[1] + rot[2][2] * v[2],
+    ]
+}
+
+pub(crate) fn merge_aabb(acc: &mut Option<[f64; 6]>, bx: [f64; 6]) {
+    match acc {
+        None => *acc = Some(bx),
+        Some(a) => {
+            for i in 0..3 {
+                if bx[i] < a[i] {
+                    a[i] = bx[i];
+                }
+                if bx[i + 3] > a[i + 3] {
+                    a[i + 3] = bx[i + 3];
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn merge_point(acc: &mut Option<[f64; 6]>, frame: &WorldFrame, local: [f64; 3]) {
+    let p = frame.point(local);
+    merge_aabb(acc, [p[0], p[1], p[2], p[0], p[1], p[2]]);
+}
+
+/// Core's `boxlib/MBXSNO`: end-circle AABB for CYLIs, CONEs, and offset snouts.
+pub(crate) fn snout_aabb(
+    frame: &WorldFrame,
+    heig_mm: f64,
+    offset_mm: [f64; 2],
+    top_mm: f64,
+    bottom_mm: f64,
+) -> [f64; 6] {
+    let half = [offset_mm[0] * 0.5, offset_mm[1] * 0.5, heig_mm * 0.5];
+    let ends = [(half, top_mm * 0.5), (half.map(|v| -v), bottom_mm * 0.5)];
+    let mut aabb = [0.0; 6];
+    for (end, (centre_own, radius)) in ends.into_iter().enumerate() {
+        for axis in 0..3 {
+            let row = frame.rotation[axis];
+            let centre = row[0] * centre_own[0]
+                + row[1] * centre_own[1]
+                + row[2] * centre_own[2]
+                + frame.origin_mm[axis];
+            let square = 1.0 - row[2] * row[2];
+            let reach = if square >= 0.0 {
+                radius * square.sqrt()
+            } else {
+                0.0
+            };
+            let (low, high) = (centre - reach, centre + reach);
+            if end == 0 {
+                aabb[axis] = low;
+                aabb[axis + 3] = high;
+            } else {
+                if low < aabb[axis] {
+                    aabb[axis] = low;
+                }
+                if high > aabb[axis + 3] {
+                    aabb[axis + 3] = high;
+                }
+            }
+        }
+    }
+    aabb
+}
+
 /// The matrix product `a · b`.
 pub fn multiply(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
     let mut product = [[0.0; 3]; 3];
@@ -98,12 +214,6 @@ pub enum FrameOutcome {
     NeedsUnconfirmed(Vec<RuleId>),
     /// The owner chain ends, or runs deeper than any real one, before a WORL.
     NoWorld,
-}
-
-/// Puts an element's pose and its owners' together into its world frame.
-/// Replaceable, as the evidence on ORI and on composing may ask.
-pub trait FrameComposer {
-    fn world_frame(&self, state: &dyn SpatialState, refno: RefNo) -> Result<FrameOutcome, UndecodableAttr>;
 }
 
 /// The composer by the rules: up the owner chain to WORL, each link's POS and
@@ -162,28 +272,25 @@ pub(crate) fn compose_world_frame(
                 let Some(rotation) = ori_by_gtori1(&ori) else {
                     return Ok(FrameOutcome::NeedsUnconfirmed(vec![RuleId::AabbOriForm]));
                 };
-                Some(rotation.map(|row| row.map(double_precision)))
+                Some(rotation)
             }
             None => None,
         };
         chain.push(Link {
             refno,
             noun,
-            pos_mm: pos_mm.map(|pos| pos.map(double_precision)),
+            pos_mm,
             rotation,
         });
     }
     Ok(match every_pose_from_the_element_up(&chain) {
-        Some(frame) => FrameOutcome::Frame(WorldFrame {
-            rotation: frame.rotation.map(|row| row.map(double_precision)),
-            origin_mm: frame.origin_mm.map(double_precision),
-        }),
+        Some(frame) => FrameOutcome::Frame(frame),
         None => FrameOutcome::NeedsUnconfirmed(vec![RuleId::AabbCompose]),
     })
 }
 
-impl FrameComposer for ChainComposer<'_> {
-    fn world_frame(&self, state: &dyn SpatialState, refno: RefNo) -> Result<FrameOutcome, UndecodableAttr> {
+impl ChainComposer<'_> {
+    pub fn world_frame(&self, state: &dyn SpatialState, refno: RefNo) -> Result<FrameOutcome, UndecodableAttr> {
         if matches!(
             (&self.rules.ori_form, &self.rules.compose, &self.rules.arithmetic),
             (
@@ -261,7 +368,7 @@ pub enum AabbOutcome {
 #[derive(Clone, Copy)]
 pub struct BuiltInAabb<'r> {
     rules: &'r RuleSet,
-    composer: &'r dyn FrameComposer,
+    composer: &'r ChainComposer<'r>,
 }
 
 /// A solid's sizes as stored, in mm.
@@ -310,7 +417,7 @@ const UDET_IMAP: &str = "the IMAP a UDET gives the element or one of its members
 const UNBUILT_MEMBER: &str = "the box of a member of a noun the built-in AABB does not compute";
 
 impl<'r> BuiltInAabb<'r> {
-    pub fn new(rules: &'r RuleSet, composer: &'r dyn FrameComposer) -> Self {
+    pub fn new(rules: &'r RuleSet, composer: &'r ChainComposer<'r>) -> Self {
         Self { rules, composer }
     }
 
@@ -611,7 +718,7 @@ mod tests {
     #[test]
     fn the_candidates_give_the_native_boxs_stored_entry_word_for_word() {
         let tree = native_box();
-        let rules = RuleSet::candidates(&candidates::pick());
+        let rules = RuleSet::override_with(&candidates::pick());
         let AabbOutcome::Aabb(aabb) = compute(&rules, &tree, NATIVE_BOX).unwrap() else { panic!("a BOX") };
         let Encoded::Entries { entries, .. } = SpamapCodec::new(&rules).encode(NATIVE_BOX, &tree, &aabb).unwrap() else {
             panic!("the candidates encode a BOX")
@@ -626,7 +733,7 @@ mod tests {
     fn requirement_6_17s_box_is_bounded_exactly() {
         let box_26484 = RefNo::new(24_384, 26_484);
         let tree = a_box(owners([0.0; 3], [0.0; 3]), box_26484, [1000.0, 2000.0, 3000.0], [301.0, 400.0, 500.0]);
-        let rules = RuleSet::candidates(&candidates::pick());
+        let rules = RuleSet::override_with(&candidates::pick());
         assert_eq!(
             compute(&rules, &tree, box_26484).unwrap(),
             AabbOutcome::Aabb(WorldAabb::new([849.5, 1800.0, 2750.0], [1150.5, 2200.0, 3250.0]).unwrap())
@@ -657,7 +764,7 @@ mod tests {
         );
         assert!(matches!(compute(&RuleSet::candidates_alone(&pick), &native_box(), NATIVE_BOX).unwrap(), AabbOutcome::Aabb(_)));
         assert_eq!(
-            compute(&RuleSet::candidates(&candidates::pick()), &flat, flat_refno).unwrap(),
+            compute(&RuleSet::override_with(&candidates::pick()), &flat, flat_refno).unwrap(),
             AabbOutcome::Aabb(WorldAabb::new([-50.0, -0.25, -0.25], [50.0, 0.25, 0.25]).unwrap()),
             "BOXELE measures −200 and 0 alike as 0.5"
         );
@@ -666,7 +773,7 @@ mod tests {
     #[test]
     fn an_owners_undecodable_pos_is_reported_whatever_the_rules() {
         let tree = native_box().with(EQUI, "EQUI", Some(ZONE), &[("POS", DescriptorValue::Text("x".into()))]);
-        for rules in [*RuleSet::confirmed(), RuleSet::candidates(&candidates::pick())] {
+        for rules in [*RuleSet::confirmed(), RuleSet::override_with(&candidates::pick())] {
             assert_eq!(
                 compute(&rules, &tree, NATIVE_BOX),
                 Err(UndecodableAttr { refno: EQUI, name: "POS".into(), hash: db1_hash("POS") })
@@ -676,7 +783,7 @@ mod tests {
 
     #[test]
     fn a_chain_that_misses_the_world_and_other_nouns_have_no_built_in_box() {
-        let rules = RuleSet::candidates(&candidates::pick());
+        let rules = RuleSet::override_with(&candidates::pick());
         let orphan = native_box().with(ZONE, "ZONE", None, &[]);
         assert_eq!(compute(&rules, &orphan, NATIVE_BOX).unwrap(), AabbOutcome::NoWorld);
         assert_eq!(compute(&rules, &native_box(), EQUI).unwrap(), AabbOutcome::NotBuiltIn);

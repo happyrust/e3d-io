@@ -24,13 +24,12 @@ pub(crate) struct SpamapEditSet {
 pub(crate) struct SpamapPlan {
     pub(crate) edits: SpamapEditSet,
     pub(crate) report: SpatialReport,
-    pub(crate) record_items: Vec<RecordItemPatch>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RecordItemPatch {
-    pub(crate) refno: RefNo,
-    pub(crate) key0: u32,
-    pub(crate) k: u32,
+struct RecordItemPatch {
+    refno: RefNo,
+    key0: u32,
+    k: u32,
 }
 
 trait RecomputeView: SpatialState {
@@ -41,6 +40,7 @@ trait RecomputeView: SpatialState {
     fn final_record(&self, r: RefNo) -> Option<super::super::RecordDraft>;
     fn changed_attrs(
         &self,
+        r: RefNo,
         old: &super::super::RecordDraft,
         new: &super::super::RecordDraft,
     ) -> Vec<u32>;
@@ -64,21 +64,33 @@ impl RecomputeView for EndState<'_, '_> {
     }
     fn changed_attrs(
         &self,
+        r: RefNo,
         old: &super::super::RecordDraft,
         new: &super::super::RecordDraft,
     ) -> Vec<u32> {
-        self.previous.changed_attrs(old, new)
+        self.changed_attrs_for(r, old, new)
     }
     fn children(&self, r: RefNo, deleted: bool) -> Vec<RefNo> {
         self.children(r, deleted)
     }
 }
 
+#[derive(Debug, Clone, Default)]
+struct RecomputeTarget {
+    causes: Vec<RecomputeCause>,
+    branch_kinds: BTreeSet<EntryKind>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct RecomputePlan {
+    targets: BTreeMap<RefNo, RecomputeTarget>,
+}
+
 fn geometric(noun: u32) -> bool {
     matches!(crate::spatial::rules::imap_of(noun), 1 | 5 | 7)
 }
-fn add(set: &mut BTreeMap<RefNo, Vec<RecomputeCause>>, r: RefNo, cause: RecomputeCause) {
-    let causes = set.entry(r).or_default();
+fn add_cause(targets: &mut BTreeMap<RefNo, RecomputeTarget>, r: RefNo, cause: RecomputeCause) {
+    let causes = &mut targets.entry(r).or_default().causes;
     if !causes.contains(&cause) {
         causes.push(cause);
     }
@@ -89,7 +101,7 @@ fn descendants(
     kind: DescendantKind,
     deleted: bool,
     cause: RecomputeCause,
-    set: &mut BTreeMap<RefNo, Vec<RecomputeCause>>,
+    targets: &mut BTreeMap<RefNo, RecomputeTarget>,
 ) {
     if !deleted
         && !end
@@ -111,7 +123,7 @@ fn descendants(
         if deleted
             || (end.noun(r).is_some_and(geometric) && core_rules::descendants_included(kind, depth))
         {
-            add(set, r, cause.clone());
+            add_cause(targets, r, cause.clone());
         }
         if deleted
             || end
@@ -136,17 +148,6 @@ fn first_non3(state: &dyn SpatialState, r: RefNo) -> Option<RefNo> {
         at = state.owner(r);
     }
     None
-}
-
-pub(crate) fn recompute_set(end: &EndState<'_, '_>) -> BTreeMap<RefNo, Vec<RecomputeCause>> {
-    collect_recompute_set(end)
-}
-
-pub(crate) fn branch_recompute(
-    end: &EndState<'_, '_>,
-    base_set: &mut BTreeMap<RefNo, Vec<RecomputeCause>>,
-) -> BTreeMap<RefNo, BTreeSet<EntryKind>> {
-    collect_branch_recompute(end, base_set, core_rules::branch_recompute_row)
 }
 
 fn is_branch_owner(state: &dyn SpatialState, r: RefNo) -> bool {
@@ -234,15 +235,11 @@ fn collect_branch_owners_below(end: &impl RecomputeView, ancestor: RefNo) -> Vec
     owners
 }
 
-/// Clause ⑧ of `Recompute_Set` (requirement 5.6): classifies batch edits into
-/// [`BranchChange`]s, expands [`BranchRow`] scopes (treating `Unconfirmed` as
-/// `Triggers` per D7), and merges surviving `Branch_Element`s already in
-/// `base_set` (clauses ①–⑦) with their full [`EntryKind`] set.
-fn collect_branch_recompute(
+fn collect_recompute(
     end: &impl RecomputeView,
-    base_set: &mut BTreeMap<RefNo, Vec<RecomputeCause>>,
     row_of: impl Fn(u32, BranchChange) -> BranchRow,
-) -> BTreeMap<RefNo, BTreeSet<EntryKind>> {
+) -> RecomputePlan {
+    let mut targets: BTreeMap<RefNo, RecomputeTarget> = BTreeMap::new();
     let reordered = detect_reordered(end);
     let touched: BTreeSet<RefNo> = end
         .drafts()
@@ -259,47 +256,136 @@ fn collect_branch_recompute(
     for r in touched {
         let old = end.old_record(r);
         let new = end.final_record(r);
-        let deleted = end.drafts().get(&r).is_some_and(Option::is_none) || new.is_none();
+        let deleted = end.drafts().get(&r).is_some_and(Option::is_none);
+        let branch_deleted = deleted || new.is_none();
+        if deleted {
+            add_cause(&mut targets, r, RecomputeCause::Deleted);
+            descendants(
+                end,
+                r,
+                DescendantKind::Move,
+                true,
+                RecomputeCause::AncestorDeleted(r),
+                &mut targets,
+            );
+        }
         let inserted = end.inserted(r);
-        let old_owner = old.as_ref().map(|d| d.owner).filter(|o| o.is_valid());
-        let new_owner = new.as_ref().map(|d| d.owner).filter(|o| o.is_valid());
-        let moved = !inserted && !deleted && old_owner != new_owner;
+        let moved = old
+            .as_ref()
+            .zip(new.as_ref())
+            .is_some_and(|(a, b)| a.owner != b.owner);
         let noun = new
             .as_ref()
             .or(old.as_ref())
             .map(|d| d.noun_hash)
             .unwrap_or(0);
-        let raw_changed: Vec<u32> = old
+        let changed: Vec<_> = old
             .as_ref()
             .zip(new.as_ref())
-            .map(|(a, b)| end.changed_attrs(a, b))
+            .map(|(a, b)| end.changed_attrs(r, a, b))
             .unwrap_or_default()
             .into_iter()
             .filter(|h| core_rules::recompute_row(noun, *h) != Trigger::DoesNotTrigger)
             .collect();
+        let order =
+            reordered.contains(&r) && core_rules::member_order_row(noun) != Trigger::DoesNotTrigger;
 
-        // Deletions and moves out are resolved in `previous_state` (requirement 5.6).
-        if deleted {
+        // Clauses ①–⑦
+        let new_owner = new.as_ref().map(|d| d.owner).filter(|o| o.is_valid());
+        let in_branch_tree =
+            is_branch_owner(end, r) || new_owner.is_some_and(|o| is_branch_owner(end, o));
+        if !in_branch_tree && geometric(noun) {
+            if inserted {
+                add_cause(&mut targets, r, RecomputeCause::Inserted);
+            }
+            if !changed.is_empty() {
+                add_cause(&mut targets, r, RecomputeCause::OwnAttrs(changed.clone()));
+            }
+            if moved {
+                add_cause(&mut targets, r, RecomputeCause::OwnerChanged);
+            }
+            if order {
+                add_cause(&mut targets, r, RecomputeCause::MemberOrder);
+            }
+        }
+        if moved {
+            descendants(
+                end,
+                r,
+                DescendantKind::Move,
+                false,
+                RecomputeCause::AncestorOwner(r),
+                &mut targets,
+            );
+        }
+        if order {
+            descendants(
+                end,
+                r,
+                DescendantKind::Move,
+                false,
+                RecomputeCause::AncestorMemberOrder(r),
+                &mut targets,
+            );
+        }
+        if !changed.is_empty() {
+            let kind = if changed.contains(&ori_hash) {
+                DescendantKind::Ori
+            } else {
+                DescendantKind::Pos
+            };
+            descendants(
+                end,
+                r,
+                kind,
+                false,
+                RecomputeCause::AncestorAttrs {
+                    ancestor: r,
+                    attrs: changed.clone(),
+                },
+                &mut targets,
+            );
+        }
+        if crate::spatial::rules::imap_of(noun) == 3
+            && (inserted || moved || order || !changed.is_empty() || new.is_none())
+        {
+            if new.is_some() {
+                if let Some(a) = first_non3(end, r) {
+                    add_cause(&mut targets, a, RecomputeCause::Imap3Member(r));
+                }
+            }
+            if moved || new.is_none() {
+                if let Some(a) = first_non3(end.previous_state(), r) {
+                    add_cause(&mut targets, a, RecomputeCause::Imap3Member(r));
+                }
+            }
+        }
+
+        // Clause ⑧ classification
+        let old_owner = old.as_ref().map(|d| d.owner).filter(|o| o.is_valid());
+        let branch_moved = !inserted && !branch_deleted && old_owner != new_owner;
+        if branch_deleted {
             if let Some(prev_owner) = old_owner.filter(|&o| is_branch_owner(end.previous_state(), o))
             {
                 events.push((prev_owner, r, BranchChange::MemberDeleted, true));
             }
             continue;
         }
-        if moved {
+        if branch_moved {
             if let Some(prev_owner) = old_owner.filter(|&o| is_branch_owner(end.previous_state(), o))
             {
                 events.push((prev_owner, r, BranchChange::MovedOut, true));
             }
         }
-
-        // Insertions, moves in, reorders and attribute changes are resolved in `end`.
         if is_branch_owner(end, r) {
-            if inserted || moved || raw_changed.contains(&pos_hash) || raw_changed.contains(&ori_hash)
+            if inserted
+                || branch_moved
+                || changed.contains(&pos_hash)
+                || changed.contains(&ori_hash)
             {
                 events.push((r, r, BranchChange::OwnerPose, false));
             }
-            for &attr in &raw_changed {
+            for &attr in &changed {
                 if attr != pos_hash && attr != ori_hash {
                     events.push((r, r, BranchChange::OwnerAttr { attr }, false));
                 }
@@ -307,32 +393,45 @@ fn collect_branch_recompute(
         } else if let Some(owner) = new_owner.filter(|&o| is_branch_owner(end, o)) {
             if inserted {
                 events.push((owner, r, BranchChange::MemberInserted, false));
-            } else if moved {
+            } else if branch_moved {
                 events.push((owner, r, BranchChange::MovedIn, false));
             }
             if reordered.contains(&r) {
                 events.push((owner, r, BranchChange::MemberReordered, false));
             }
             if !inserted {
-                for &attr in &raw_changed {
+                for &attr in &changed {
                     events.push((owner, r, BranchChange::MemberAttr { attr }, false));
                 }
             }
-        } else if moved || raw_changed.contains(&pos_hash) || raw_changed.contains(&ori_hash) {
+        } else if branch_moved || changed.contains(&pos_hash) || changed.contains(&ori_hash) {
             for branch_owner in collect_branch_owners_below(end, r) {
                 events.push((branch_owner, r, BranchChange::AncestorPose, false));
             }
         }
     }
 
-    let mut branch_set: BTreeMap<RefNo, BTreeSet<EntryKind>> = BTreeMap::new();
-    // `(target_refno, change, at)` -> `BTreeSet<EntryKind>` for `RecomputeCause::Branch`
+    // Any surviving `Branch_Element` already reached by clauses ①–⑦ gets its
+    // full `EntryKind` set before clause ⑧ causes are appended.
+    let existing_keys: Vec<RefNo> = targets.keys().copied().collect();
+    for r in existing_keys {
+        if is_branch_owner(end, r) {
+            targets
+                .entry(r)
+                .or_default()
+                .branch_kinds
+                .insert(EntryKind::Head);
+        } else if end.owner(r).is_some_and(|o| is_branch_owner(end, o)) {
+            let kinds = &mut targets.entry(r).or_default().branch_kinds;
+            kinds.insert(EntryKind::Member);
+            kinds.insert(EntryKind::Tube);
+        }
+    }
+
+    // Expand clause ⑧ scopes directly into `targets`.
     let mut cause_kinds: BTreeMap<(RefNo, usize), (BranchChange, RefNo, BTreeSet<EntryKind>)> =
         BTreeMap::new();
-
     for (event_idx, (owner, at, change, in_prev)) in events.into_iter().enumerate() {
-        // If the `Branch_Owner` itself was deleted in this batch, its members
-        // go through the deleted-subtree path rather than branch recomputation.
         if !is_branch_owner(end, owner) {
             continue;
         }
@@ -347,8 +446,6 @@ fn collect_branch_recompute(
         };
 
         let mut record_target = |target: RefNo, kind: EntryKind| {
-            // Only surviving elements still belonging to `owner` (or `owner` itself)
-            // receive branch entries in `end`.
             let valid_in_end = match kind {
                 EntryKind::Head => target == owner && is_branch_owner(end, target),
                 EntryKind::Member | EntryKind::Tube => end.owner(target) == Some(owner),
@@ -356,7 +453,7 @@ fn collect_branch_recompute(
             if !valid_in_end {
                 return;
             }
-            branch_set.entry(target).or_default().insert(kind);
+            targets.entry(target).or_default().branch_kinds.insert(kind);
             cause_kinds
                 .entry((target, event_idx))
                 .or_insert_with(|| (change, at, BTreeSet::new()))
@@ -411,23 +508,9 @@ fn collect_branch_recompute(
         }
     }
 
-    // Merge clauses ①–⑦ (`base_set` before clause ⑧ causes are appended): any
-    // surviving `Branch_Element` already in `base_set` gets its full `EntryKind`
-    // set (`Head` for owner, `Member + Tube` for member).
-    let existing_keys: Vec<RefNo> = base_set.keys().copied().collect();
-    for r in existing_keys {
-        if is_branch_owner(end, r) {
-            branch_set.entry(r).or_default().insert(EntryKind::Head);
-        } else if end.owner(r).is_some_and(|o| is_branch_owner(end, o)) {
-            let entry = branch_set.entry(r).or_default();
-            entry.insert(EntryKind::Member);
-            entry.insert(EntryKind::Tube);
-        }
-    }
-
     for ((target, _), (change, at, kinds)) in cause_kinds {
-        add(
-            base_set,
+        add_cause(
+            &mut targets,
             target,
             RecomputeCause::Branch {
                 change,
@@ -437,162 +520,189 @@ fn collect_branch_recompute(
         );
     }
 
-    branch_set
-}
-fn collect_recompute_set(end: &impl RecomputeView) -> BTreeMap<RefNo, Vec<RecomputeCause>> {
-    let mut set = BTreeMap::new();
-    let reordered = detect_reordered(end);
-    let touched: BTreeSet<_> = end
-        .drafts()
-        .keys()
-        .chain(reordered.iter())
-        .copied()
-        .collect();
-    for r in touched {
-        let old = end.old_record(r);
-        let new = end.final_record(r);
-        if end.drafts().get(&r).is_some_and(Option::is_none) {
-            add(&mut set, r, RecomputeCause::Deleted);
-            descendants(
-                end,
-                r,
-                DescendantKind::Move,
-                true,
-                RecomputeCause::AncestorDeleted(r),
-                &mut set,
-            );
-        }
-        let inserted = end.inserted(r);
-        let moved = old
-            .as_ref()
-            .zip(new.as_ref())
-            .is_some_and(|(a, b)| a.owner != b.owner);
-        let noun = new
-            .as_ref()
-            .or(old.as_ref())
-            .map(|d| d.noun_hash)
-            .unwrap_or(0);
-        let changed: Vec<_> = old
-            .as_ref()
-            .zip(new.as_ref())
-            .map(|(a, b)| end.changed_attrs(a, b))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|h| core_rules::recompute_row(noun, *h) != Trigger::DoesNotTrigger)
-            .collect();
-        let order =
-            reordered.contains(&r) && core_rules::member_order_row(noun) != Trigger::DoesNotTrigger;
-        let in_branch_tree = is_branch_owner(end, r)
-            || new
-                .as_ref()
-                .map(|d| d.owner)
-                .filter(|o| o.is_valid())
-                .is_some_and(|o| is_branch_owner(end, o));
-        if !in_branch_tree && geometric(noun) {
-            if inserted {
-                add(&mut set, r, RecomputeCause::Inserted);
-            }
-            if !changed.is_empty() {
-                add(&mut set, r, RecomputeCause::OwnAttrs(changed.clone()));
-            }
-            if moved {
-                add(&mut set, r, RecomputeCause::OwnerChanged);
-            }
-            if order {
-                add(&mut set, r, RecomputeCause::MemberOrder);
-            }
-        }
-        if moved {
-            descendants(
-                end,
-                r,
-                DescendantKind::Move,
-                false,
-                RecomputeCause::AncestorOwner(r),
-                &mut set,
-            );
-        }
-        if order {
-            descendants(
-                end,
-                r,
-                DescendantKind::Move,
-                false,
-                RecomputeCause::AncestorMemberOrder(r),
-                &mut set,
-            );
-        }
-        if !changed.is_empty() {
-            let kind = if changed.contains(&e3d_attlib::db1_hash("ORI")) {
-                DescendantKind::Ori
-            } else {
-                DescendantKind::Pos
-            };
-            descendants(
-                end,
-                r,
-                kind,
-                false,
-                RecomputeCause::AncestorAttrs {
-                    ancestor: r,
-                    attrs: changed.clone(),
-                },
-                &mut set,
-            );
-        }
-        if crate::spatial::rules::imap_of(noun) == 3
-            && (inserted || moved || order || !changed.is_empty() || new.is_none())
-        {
-            if new.is_some() {
-                if let Some(a) = first_non3(end, r) {
-                    add(&mut set, a, RecomputeCause::Imap3Member(r));
-                }
-            }
-            if moved || new.is_none() {
-                if let Some(a) = first_non3(end.previous_state(), r) {
-                    add(&mut set, a, RecomputeCause::Imap3Member(r));
-                }
-            }
-        }
-    }
-    set
+    RecomputePlan { targets }
 }
 
-pub(crate) fn plan(
+fn classify_unused_given_aabb<S: RecomputeView>(
+    end: &S,
+    written: RefNo,
+    targets: &BTreeMap<RefNo, RecomputeTarget>,
+    is_blocked: impl FnOnce() -> bool,
+) -> (bool, bool) {
+    let owner_branch = is_branch_owner(end, written);
+    let unused = if owner_branch {
+        true
+    } else if end.owner(written).is_some_and(|o| is_branch_owner(end, o)) {
+        !targets
+            .get(&written)
+            .is_some_and(|t| t.branch_kinds.contains(&EntryKind::Member))
+            || is_blocked()
+    } else {
+        !targets.contains_key(&written)
+    };
+    (unused, owner_branch)
+}
+
+fn is_branch_element_in_transition_kind<S: RecomputeView>(
+    end: &S,
+    r: RefNo,
+    has_branch_kinds: bool,
+) -> bool {
+    let prev_state = end.previous_state();
+    has_branch_kinds
+        || is_branch_owner(end, r)
+        || end.owner(r).is_some_and(|o| is_branch_owner(end, o))
+        || is_branch_owner(prev_state, r)
+        || prev_state.owner(r).is_some_and(|o| is_branch_owner(prev_state, o))
+}
+
+#[cfg(test)]
+fn is_branch_element_in_transition<S: RecomputeView>(
+    end: &S,
+    r: RefNo,
+    targets: &BTreeMap<RefNo, RecomputeTarget>,
+) -> bool {
+    is_branch_element_in_transition_kind(
+        end,
+        r,
+        targets.get(&r).is_some_and(|t| !t.branch_kinds.is_empty()),
+    )
+}
+
+pub(crate) fn prepare_stage(
+    stage: &SpatialStage,
+    end: &EndState<'_, '_>,
+    path: &std::path::Path,
+    elements: &mut Vec<super::super::ElementWrite>,
+    templates: &super::end_state::Templates<'_>,
+    read_old_spamap: impl FnOnce() -> Result<Option<Vec<SpamapEntry>>, SpatialError>,
+) -> Result<SpamapPlan, super::super::WriteError> {
+    let (plan, patches) = plan_stage(stage, end, &stage.reminted, read_old_spamap)?;
+    apply_record_item_patches(path, end.previous, elements, templates, &patches)?;
+    Ok(plan)
+}
+
+fn apply_record_item_patches(
+    path: &std::path::Path,
+    previous: &super::Snapshot<'_>,
+    elements: &mut Vec<super::super::ElementWrite>,
+    shared: &super::end_state::Templates<'_>,
+    patches: &[RecordItemPatch],
+) -> Result<(), super::super::WriteError> {
+    if patches.is_empty() {
+        return Ok(());
+    }
+    let text = previous.text_format();
+    let hash = crate::index::SPAMAP_NAME_HASH;
+    let mut positions: HashMap<_, _> = elements
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(i, e)| match e {
+            super::super::ElementWrite::Insert(d) | super::super::ElementWrite::Update(d) => {
+                Some((d.refno, i))
+            }
+            super::super::ElementWrite::Delete(_) => None,
+        })
+        .collect();
+    for patch in patches {
+        let position = match positions.get(&patch.refno).copied() {
+            Some(position) => position,
+            None => {
+                let draft = previous
+                    .record(patch.refno)
+                    .map_err(|detail| super::super::WriteError::Io {
+                        path: path.to_path_buf(),
+                        source: std::io::Error::other(detail),
+                    })?
+                    .ok_or_else(|| super::super::WriteError::Io {
+                        path: path.to_path_buf(),
+                        source: std::io::Error::other("missing record for SPAMAP patch"),
+                    })?;
+                let has_spamap = shared
+                    .borrow_mut()
+                    .template_for(draft.noun_hash)?
+                    .is_some_and(|t| t.attrs.iter().any(|a| a.hash == hash));
+                if !has_spamap {
+                    continue;
+                }
+                elements.push(super::super::ElementWrite::Update(draft));
+                let idx = elements.len() - 1;
+                positions.insert(patch.refno, idx);
+                idx
+            }
+        };
+        let (super::super::ElementWrite::Insert(draft)
+        | super::super::ElementWrite::Update(draft)) = &mut elements[position]
+        else {
+            unreachable!()
+        };
+        let mut provider = shared.borrow_mut();
+        let template =
+            provider
+                .template_for(draft.noun_hash)?
+                .ok_or_else(|| super::super::WriteError::Io {
+                    path: path.to_path_buf(),
+                    source: std::io::Error::other("missing SPAMAP template"),
+                })?;
+        let Some(attr) = template.attrs.iter().find(|a| a.hash == hash) else {
+            continue;
+        };
+        let mut slots = draft.read_word_array(attr);
+        slots.resize(
+            slots.len().max(patch.k as usize + 1),
+            super::super::attr::UNSET_WORD,
+        );
+        slots[patch.k as usize] = patch.key0;
+        super::super::attr::set_attribute(
+            draft,
+            template,
+            hash,
+            &crate::record::descriptor::DescriptorValue::RawWords(slots),
+            text,
+        )
+        .map_err(|error| SpatialError::UndecodableAttr {
+            refno: patch.refno,
+            name: error.to_string(),
+            hash,
+        })?;
+    }
+    Ok(())
+}
+
+fn plan_stage(
     stage: &SpatialStage,
     end: &EndState<'_, '_>,
     remint: &[(RefNo, RefNo)],
-    previous_entries: Option<&[SpamapEntry]>,
-    mut set: BTreeMap<RefNo, Vec<RecomputeCause>>,
-    branch_set: BTreeMap<RefNo, BTreeSet<EntryKind>>,
-) -> Result<SpamapPlan, SpatialError> {
+    read_old_spamap: impl FnOnce() -> Result<Option<Vec<SpamapEntry>>, SpatialError>,
+) -> Result<(SpamapPlan, Vec<RecordItemPatch>), SpatialError> {
     let mut result = SpamapPlan {
         report: stage.report(),
         ..SpamapPlan::default()
     };
+    let mut record_items = Vec::new();
     if stage.policy == SpatialPolicy::Off {
-        return Ok(result);
+        return Ok((result, record_items));
     }
-    for &r in branch_set.keys() {
-        set.entry(r).or_default();
-    }
+    let recompute = collect_recompute(end, core_rules::branch_recompute_row);
+    let previous_entries = if recompute.targets.is_empty() {
+        None
+    } else {
+        read_old_spamap()?
+    };
     let remint: HashMap<_, _> = remint.iter().copied().collect();
     let remint_rev: HashMap<RefNo, RefNo> =
         remint.iter().map(|(&given, &written)| (written, given)).collect();
     for &given in stage.given.keys() {
         let written = *remint.get(&given).unwrap_or(&given);
-        let unused = if is_branch_owner(end, written) {
-            true
-        } else if end.owner(written).is_some_and(|o| is_branch_owner(end, o)) {
-            !branch_set
-                .get(&written)
-                .is_some_and(|kinds| kinds.contains(&EntryKind::Member))
-                || end.blocking_ancestor(written).is_some()
-        } else {
-            !set.contains_key(&written)
-        };
+        let (unused, owner_branch) = classify_unused_given_aabb(end, written, &recompute.targets, || {
+            end.blocking_ancestor(written).is_some()
+        });
         if unused {
             result.report.unused_aabb.push(given);
+            if owner_branch {
+                result.report.unused_branch_owners.insert(given);
+            }
         }
     }
     result.report.unused_aabb.sort();
@@ -601,17 +711,20 @@ pub(crate) fn plan(
     let built_in = BuiltInAabb::new(RuleSet::confirmed(), &composer);
     let mut old_by_refno: HashMap<RefNo, Vec<SpamapEntry>> = HashMap::new();
     for entry in previous_entries.unwrap_or_default() {
-        old_by_refno.entry(entry.refno()).or_default().push(*entry);
+        old_by_refno.entry(entry.refno()).or_default().push(entry);
     }
 
-    // Group surviving, unblocked `Branch_Element`s in `branch_set` by their
-    // `Branch_Owner` so each touched `Branch_Tree` is encoded at most once.
+    // Group surviving, unblocked `Branch_Element`s in `recompute.targets` by
+    // their `Branch_Owner` so each touched `Branch_Tree` is encoded at most once.
     let mut surviving_branch_target: BTreeMap<RefNo, (RefNo, BTreeSet<EntryKind>)> =
         BTreeMap::new();
     let mut trees_to_encode: BTreeMap<RefNo, BTreeMap<RefNo, BTreeSet<EntryKind>>> =
         BTreeMap::new();
-    for (&r, kinds) in &branch_set {
-        if end.noun(r).is_none() || end.blocking_ancestor(r).is_some() {
+    for (&r, target_entry) in &recompute.targets {
+        if target_entry.branch_kinds.is_empty()
+            || end.noun(r).is_none()
+            || end.blocking_ancestor(r).is_some()
+        {
             continue;
         }
         let branch_owner = if is_branch_owner(end, r) {
@@ -620,11 +733,11 @@ pub(crate) fn plan(
             end.owner(r).filter(|&o| is_branch_owner(end, o))
         };
         if let Some(owner) = branch_owner {
-            surviving_branch_target.insert(r, (owner, kinds.clone()));
+            surviving_branch_target.insert(r, (owner, target_entry.branch_kinds.clone()));
             trees_to_encode
                 .entry(owner)
                 .or_default()
-                .insert(r, kinds.clone());
+                .insert(r, target_entry.branch_kinds.clone());
         }
     }
 
@@ -701,7 +814,8 @@ pub(crate) fn plan(
     }
 
     let mut missing = Vec::new();
-    for (r, causes) in set {
+    for (r, target_entry) in recompute.targets {
+        let causes = target_entry.causes;
         let given_as = remint_rev.get(&r).copied();
         let given = stage.given.get(&given_as.unwrap_or(r));
         let old = old_by_refno.remove(&r).unwrap_or_default();
@@ -871,7 +985,7 @@ pub(crate) fn plan(
                 .iter()
                 .any(|o| o.key[3] == e.key[3] && o.key[0] == e.key[0])
             {
-                result.record_items.push(RecordItemPatch {
+                record_items.push(RecordItemPatch {
                     refno: r,
                     key0: e.key[0],
                     k: e.key[3],
@@ -882,12 +996,20 @@ pub(crate) fn plan(
             if !target.iter().any(|new| new.key[3] == e.key[3])
                 && (!target.is_empty() || (exists && (is_surviving_branch || e.key[3] >= 1)))
             {
-                result.record_items.push(RecordItemPatch {
+                record_items.push(RecordItemPatch {
                     refno: r,
-                    key0: 0x8000_0001,
+                    key0: crate::write::attr::UNSET_WORD,
                     k: e.key[3],
                 });
             }
+        }
+        let is_in_transition = is_branch_element_in_transition_kind(
+            end,
+            r,
+            !target_entry.branch_kinds.is_empty(),
+        );
+        if is_in_transition {
+            result.report.branch_elements.insert(r);
         }
         result.report.elements.insert(
             r,
@@ -919,7 +1041,7 @@ pub(crate) fn plan(
         }
         result.report.skipped = missing;
     }
-    Ok(result)
+    Ok((result, record_items))
 }
 fn spatial_attr(e: crate::spatial::UndecodableAttr) -> SpatialError {
     SpatialError::UndecodableAttr {
@@ -1005,7 +1127,7 @@ mod tests {
         fn final_record(&self, r: RefNo) -> Option<RecordDraft> {
             self.final_tree.0.get(&r).cloned()
         }
-        fn changed_attrs(&self, a: &RecordDraft, b: &RecordDraft) -> Vec<u32> {
+        fn changed_attrs(&self, _r: RefNo, a: &RecordDraft, b: &RecordDraft) -> Vec<u32> {
             if a.implicit()[11] == b.implicit()[11] {
                 vec![]
             } else {
@@ -1246,7 +1368,18 @@ mod tests {
             }
             edits.insert(inserted,Some(final_tree.0[&inserted].clone()));
             let model=Model { old,final_tree,edits,inserted };
-            prop_assert_eq!(collect_recompute_set(&model).into_keys().collect::<BTreeSet<_>>(),reference(&model));
+            let no_branch_events = |_: u32, _: BranchChange| BranchRow {
+                member: (Trigger::DoesNotTrigger, vec![]),
+                tube: (Trigger::DoesNotTrigger, vec![]),
+                head: (Trigger::DoesNotTrigger, vec![]),
+            };
+            prop_assert_eq!(
+                collect_recompute(&model, no_branch_events)
+                    .targets
+                    .into_keys()
+                    .collect::<BTreeSet<_>>(),
+                reference(&model)
+            );
         }
     }
 
@@ -1335,7 +1468,7 @@ mod tests {
         fn final_record(&self, r: RefNo) -> Option<RecordDraft> {
             self.0.final_tree.0.get(&r).cloned()
         }
-        fn changed_attrs(&self, _a: &RecordDraft, b: &RecordDraft) -> Vec<u32> {
+        fn changed_attrs(&self, _r: RefNo, _a: &RecordDraft, b: &RecordDraft) -> Vec<u32> {
             self.0.changed_by_ref.get(&b.refno).cloned().unwrap_or_default()
         }
         fn children(&self, r: RefNo, deleted: bool) -> Vec<RefNo> {
@@ -1548,9 +1681,20 @@ mod tests {
                     spkbrk_true: &bm.spkbrk_true,
                 },
             );
-            let mut base_set = collect_recompute_set(&wrapper);
-            let base_keys: BTreeSet<RefNo> = base_set.keys().copied().collect();
-            let got = collect_branch_recompute(&wrapper, &mut base_set, row_fn);
+            let base_keys: BTreeSet<RefNo> = collect_recompute(&wrapper, |_, _| BranchRow {
+                member: (Trigger::DoesNotTrigger, vec![]),
+                tube: (Trigger::DoesNotTrigger, vec![]),
+                head: (Trigger::DoesNotTrigger, vec![]),
+            })
+            .targets
+            .into_keys()
+            .collect();
+            let got: BTreeMap<RefNo, BTreeSet<EntryKind>> = collect_recompute(&wrapper, row_fn)
+                .targets
+                .into_iter()
+                .filter(|(_, t)| !t.branch_kinds.is_empty())
+                .map(|(r_id, t)| (r_id, t.branch_kinds))
+                .collect();
 
             // Direct reference translation of Requirement 5.6:
             let mut expected: BTreeMap<RefNo, BTreeSet<EntryKind>> = BTreeMap::new();
@@ -1664,5 +1808,79 @@ mod tests {
 
             prop_assert_eq!(got, expected);
         }
+    }
+
+    #[test]
+    fn report_populates_branch_elements_and_unused_branch_owners() {
+        let owner_ref = RefNo::new(1, 10);
+        let member_ref = RefNo::new(1, 11);
+        let moved_member_ref = RefNo::new(1, 13);
+        let plain_box = RefNo::new(1, 12);
+
+        let mk = |refno, noun_name, owner, members| {
+            let mut d = RecordDraft::new(
+                refno,
+                e3d_attlib::db1_hash(noun_name),
+                owner,
+                vec![0; 11],
+                members,
+                vec![],
+            )
+            .unwrap();
+            d.implicit[10] |= crate::record::template::WIDE_LAYOUT_FLAG;
+            d
+        };
+
+        let mut old_tree = Tree::default();
+        old_tree.0.insert(owner_ref, mk(owner_ref, "BRAN", RefNo::new(1, 1), vec![member_ref]));
+        old_tree.0.insert(moved_member_ref, mk(moved_member_ref, "ELBO", owner_ref, vec![]));
+
+        let mut final_tree = Tree::default();
+        final_tree.0.insert(owner_ref, mk(owner_ref, "BRAN", RefNo::new(1, 1), vec![member_ref]));
+        final_tree.0.insert(member_ref, mk(member_ref, "ELBO", owner_ref, vec![]));
+        final_tree.0.insert(moved_member_ref, mk(moved_member_ref, "ELBO", RefNo::new(1, 1), vec![]));
+        final_tree.0.insert(plain_box, mk(plain_box, "BOX", RefNo::new(1, 1), vec![]));
+
+        let model = Model {
+            old: old_tree,
+            final_tree,
+            edits: BTreeMap::new(),
+            inserted: RefNo::new(0, 0),
+        };
+
+        let mut targets: BTreeMap<RefNo, RecomputeTarget> = BTreeMap::new();
+        targets.insert(
+            plain_box,
+            RecomputeTarget {
+                causes: vec![RecomputeCause::Inserted],
+                branch_kinds: BTreeSet::new(),
+            },
+        );
+        targets.insert(
+            owner_ref,
+            RecomputeTarget {
+                causes: Vec::new(),
+                branch_kinds: BTreeSet::from([EntryKind::Head]),
+            },
+        );
+        targets.insert(
+            member_ref,
+            RecomputeTarget {
+                causes: Vec::new(),
+                branch_kinds: BTreeSet::from([EntryKind::Member, EntryKind::Tube]),
+            },
+        );
+
+        let (unused, is_owner_unused) =
+            classify_unused_given_aabb(&model, owner_ref, &targets, || false);
+        assert!(unused && is_owner_unused);
+        let (unused_box, is_owner_box) =
+            classify_unused_given_aabb(&model, plain_box, &targets, || false);
+        assert!(!unused_box && !is_owner_box);
+
+        assert!(is_branch_element_in_transition(&model, owner_ref, &targets));
+        assert!(is_branch_element_in_transition(&model, member_ref, &targets));
+        assert!(is_branch_element_in_transition(&model, moved_member_ref, &targets));
+        assert!(!is_branch_element_in_transition(&model, plain_box, &targets));
     }
 }

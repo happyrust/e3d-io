@@ -77,39 +77,93 @@ fn direction_name(code: u32) -> Option<&'static str> {
         .copied()
 }
 
-/// Render a direction specification the way E3D's `Q` command does.
-pub fn render(words: &[u32]) -> Option<String> {
+enum ParsedDirection<'a> {
+    Turns {
+        first: u32,
+        segments: Vec<(&'a [u32], u32)>,
+    },
+    Components(Vec<(u32, &'a [u32])>),
+}
+
+fn parse_direction(words: &[u32]) -> Option<ParsedDirection<'_>> {
     let [declared, leading, HEADER_WORD, opcode, body @ ..] = words else {
         return None;
     };
     if *declared as usize != words.len() || !LEADING_WORDS.contains(leading) {
         return None;
     }
-    let turns = opcode.checked_sub(OPCODE_BASE)?.checked_sub(1)?;
+    if *opcode == COMPONENT_OPCODE {
+        let mut rest = body.strip_prefix(&COMPONENT_HEADER)?;
+        rest = rest.strip_suffix(&[TERMINATOR, COMPONENT_END])?;
+        let mut components = Vec::new();
+        while let Some((&code, tail)) = rest.split_first() {
+            direction_name(code)?;
+            let length = usize::try_from(*tail.first()?).ok()?;
+            let program = tail.get(..length)?;
+            components.push((code, program));
+            rest = tail.get(length..)?;
+        }
+        return Some(ParsedDirection::Components(components));
+    }
+
+    let turns = usize::try_from(opcode.checked_sub(OPCODE_BASE)?.checked_sub(1)?).ok()?;
     let (&TERMINATOR, body) = body.split_last()? else {
         return None;
     };
-
     let (first, mut rest) = body.split_first()?;
-    let first = direction_name(*first)?;
-    // Only a leading reversed axis is announced.
-    let mut out = match first.starts_with('-') {
-        true => format!("AXIS {first}"),
-        false => first.to_string(),
-    };
+    direction_name(*first)?;
+    let mut segments = Vec::with_capacity(turns);
     for _ in 0..turns {
-        let length = *rest.first()? as usize;
+        let length = usize::try_from(*rest.first()?).ok()?;
         let program = rest.get(..length)?;
-        let program: Vec<i32> = program.iter().map(|word| *word as i32).collect();
-        out.push(' ');
-        out.push_str(&crate::record::catalogue_pml::render(&program)?);
         rest = rest.get(length..)?;
         let (next, tail) = rest.split_first()?;
-        out.push(' ');
-        out.push_str(direction_name(*next)?);
+        direction_name(*next)?;
+        segments.push((program, *next));
         rest = tail;
     }
-    rest.is_empty().then_some(out)
+    rest.is_empty().then_some(ParsedDirection::Turns {
+        first: *first,
+        segments,
+    })
+}
+
+fn program_i32(words: &[u32]) -> Vec<i32> {
+    words.iter().map(|word| *word as i32).collect()
+}
+
+/// Render a direction specification the way E3D's `Q` command does.
+pub fn render(words: &[u32]) -> Option<String> {
+    match parse_direction(words)? {
+        ParsedDirection::Turns { first, segments } => {
+            let first_name = direction_name(first)?;
+            // Only a leading reversed axis is announced.
+            let mut out = match first_name.starts_with('-') {
+                true => format!("AXIS {first_name}"),
+                false => first_name.to_string(),
+            };
+            for (program, next) in segments {
+                let program = program_i32(program);
+                out.push(' ');
+                out.push_str(&crate::record::catalogue_pml::render(&program)?);
+                out.push(' ');
+                out.push_str(direction_name(next)?);
+            }
+            Some(out)
+        }
+        ParsedDirection::Components(components) => {
+            if components.is_empty() {
+                return None;
+            }
+            let mut parts = Vec::with_capacity(components.len() * 2);
+            for (code, program) in components {
+                let program = program_i32(program);
+                parts.push(direction_name(code)?.to_string());
+                parts.push(crate::record::catalogue_pml::render(&program)?);
+            }
+            Some(parts.join(" "))
+        }
+    }
 }
 
 fn direction_vector(code: u32) -> Option<[f64; 3]> {
@@ -133,81 +187,56 @@ pub fn direction(
     words: &[u32],
     env: &dyn crate::record::catalogue_eval::ParamEnv,
 ) -> Option<[f64; 3]> {
-    let [declared, leading, HEADER_WORD, opcode, body @ ..] = words else {
-        return None;
-    };
-    if *declared as usize != words.len() || !LEADING_WORDS.contains(leading) {
-        return None;
-    }
-    if *opcode == COMPONENT_OPCODE {
-        return component_direction(body, env);
-    }
-    let turns = usize::try_from(opcode.checked_sub(OPCODE_BASE)?.checked_sub(1)?).ok()?;
-    let (&TERMINATOR, body) = body.split_last()? else {
-        return None;
-    };
-    let (first, mut rest) = body.split_first()?;
-    let mut vector = direction_vector(*first)?;
-    for _ in 0..turns {
-        let length = usize::try_from(*rest.first()?).ok()?;
-        let program = rest.get(..length)?;
-        let program: Vec<i32> = program.iter().map(|word| *word as i32).collect();
-        // `dopelib/DPEVAN` -> `EXEVRU`: no `EXFAST` fast path, so a parameter
-        // the instance does not have fails the angle (and with it the
-        // direction) even when the program is a bare `( ATTRIB DESP[1 ] )`.
-        // Unit 35 (degrees). A distance-typed `RPRO` cannot convert and the
-        // whole direction fails — `DPARAM` then uses +Y. Not the fast path.
-        let angle = env.direction_angle(&program)?.to_radians();
-        if !angle.is_finite() {
-            return None;
+    match parse_direction(words)? {
+        ParsedDirection::Turns { first, segments } => {
+            let mut vector = direction_vector(first)?;
+            for (program, next) in segments {
+                let program = program_i32(program);
+                // `dopelib/DPEVAN` -> `EXEVRU`: no `EXFAST` fast path, so a parameter
+                // the instance does not have fails the angle (and with it the
+                // direction) even when the program is a bare `( ATTRIB DESP[1 ] )`.
+                // Unit 35 (degrees). A distance-typed `RPRO` / `DESP` cannot convert
+                // and the whole direction fails — `DPARAM` then uses +Y.
+                let angle = crate::record::catalogue_pml::evaluate_direction_angle(&program, env)?
+                    .to_radians();
+                if !angle.is_finite() {
+                    return None;
+                }
+                let next = direction_vector(next)?;
+                vector = [
+                    vector[0] * angle.cos() + next[0] * angle.sin(),
+                    vector[1] * angle.cos() + next[1] * angle.sin(),
+                    vector[2] * angle.cos() + next[2] * angle.sin(),
+                ];
+                let length =
+                    (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]).sqrt();
+                if length <= 0.0 || !length.is_finite() {
+                    return None;
+                }
+                vector = [vector[0] / length, vector[1] / length, vector[2] / length];
+            }
+            Some(vector)
         }
-        rest = rest.get(length..)?;
-        let (next, tail) = rest.split_first()?;
-        let next = direction_vector(*next)?;
-        vector = [
-            vector[0] * angle.cos() + next[0] * angle.sin(),
-            vector[1] * angle.cos() + next[1] * angle.sin(),
-            vector[2] * angle.cos() + next[2] * angle.sin(),
-        ];
-        let length = (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]).sqrt();
-        if length <= 0.0 || !length.is_finite() {
-            return None;
+        ParsedDirection::Components(components) => {
+            let mut vector = [0.0f64; 3];
+            for (code, program) in components {
+                let axis = direction_vector(code)?;
+                let program = program_i32(program);
+                // Same `dopelib` route as the turn angles: `EXEVRU`, no fast path.
+                let scale = crate::record::catalogue_pml::evaluate_words_full(&program, env)?;
+                if !scale.is_finite() {
+                    return None;
+                }
+                for (component, unit) in vector.iter_mut().zip(axis) {
+                    *component += unit * scale;
+                }
+            }
+            let length =
+                (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]).sqrt();
+            (length > 0.0 && length.is_finite())
+                .then(|| [vector[0] / length, vector[1] / length, vector[2] / length])
         }
-        vector = [vector[0] / length, vector[1] / length, vector[2] / length];
-        rest = tail;
     }
-    rest.is_empty().then_some(vector)
-}
-
-/// The component form: `<1 33> (axis, program)+ <61 71>`, summed then normalised.
-///
-/// `body` starts just after the opcode. Every axis must be a named direction and
-/// every program must evaluate; a vector that sums to zero has no direction at
-/// all, so that is `None` too rather than an arbitrary axis.
-fn component_direction(
-    body: &[u32],
-    env: &dyn crate::record::catalogue_eval::ParamEnv,
-) -> Option<[f64; 3]> {
-    let mut rest = body.strip_prefix(&COMPONENT_HEADER)?;
-    rest = rest.strip_suffix(&[TERMINATOR, COMPONENT_END])?;
-    let mut vector = [0.0f64; 3];
-    while let Some((&code, tail)) = rest.split_first() {
-        let axis = direction_vector(code)?;
-        let length = usize::try_from(*tail.first()?).ok()?;
-        let program: Vec<i32> = tail.get(..length)?.iter().map(|word| *word as i32).collect();
-        // Same `dopelib` route as the turn angles: `EXEVRU`, no fast path.
-        let scale = crate::record::catalogue_pml::evaluate_words_full(&program, env)?;
-        if !scale.is_finite() {
-            return None;
-        }
-        for (component, unit) in vector.iter_mut().zip(axis) {
-            *component += unit * scale;
-        }
-        rest = tail.get(length..)?;
-    }
-    let length = (vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]).sqrt();
-    (length > 0.0 && length.is_finite())
-        .then(|| [vector[0] / length, vector[1] / length, vector[2] / length])
 }
 
 #[cfg(test)]
@@ -318,6 +347,10 @@ mod tests {
             106, 2, 840_258, 1, 1, 679_575, 1601, 1701, 804, 13, 10, 1, 106, 2, 840_258, 1, 1,
             1_028_067, 1601, 1701, 15, 10, 1, 106, 2, 840_258, 1, 1, 1_047_750, 1601, 1701, 61, 71,
         ];
+        assert_eq!(
+            render(&words).as_deref(),
+            Some("X ( 0.7 * ATTRIB RPRO LENG ) Y ( ATTRIB RPRO OFFY ) Z ( ATTRIB RPRO OFFZ )")
+        );
         let straight = MapParamEnv::new()
             .set_attribute("RPRO LENG", 1800.0)
             .set_attribute("RPRO OFFY", 0.0)

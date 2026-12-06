@@ -16,15 +16,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::time::Instant;
 
-use e3d_io::db_element::DbSet;
 use e3d_io::mdb::{
-    locate_code, locate_project_folder, scan_roots, MdbBinding, MdbDeclaration,
-    DEFAULT_ROOT_SCAN_TIMEOUT,
+    database_mark, find_sys_file, locate_code, locate_project_folder, scan_roots, MdbBinding,
+    MdbDeclaration, DEFAULT_ROOT_SCAN_TIMEOUT,
 };
-use e3d_io::meta::DbDescriptor;
 use e3d_io::SchemaPack;
 use serde_json::{json, Value};
 
@@ -257,29 +254,6 @@ fn declare(args: Args) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// 文件页 0 自报的库号。
-fn header_dbno(path: &Path) -> Result<u32, String> {
-    DbDescriptor::read_file(path)
-        .map(|descriptor| descriptor.db_mark)
-        .map_err(|error| error.to_string())
-}
-
-/// `<代号>sys`，文件名不分大小写。
-fn find_sys(dirs: &[PathBuf], code: &str) -> Option<PathBuf> {
-    let wanted = format!("{code}sys");
-    dirs.iter()
-        .filter_map(|dir| std::fs::read_dir(dir).ok())
-        .flat_map(|entries| entries.flatten())
-        .map(|entry| entry.path())
-        .find(|path| {
-            path.is_file()
-                && path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.eq_ignore_ascii_case(&wanted))
-        })
-}
-
 fn bind(args: Args) -> ExitCode {
     let pack = match schema(&args) {
         Ok(pack) => pack,
@@ -308,7 +282,7 @@ fn bind(args: Args) -> ExitCode {
             location.code
         ));
     }
-    let Some(sys) = find_sys(&location.db_dirs, &location.code) else {
+    let Some(sys) = find_sys_file(&location.db_dirs, &location.code) else {
         return fail(format!(
             "{} 下没有 {}sys",
             paths(&location.db_dirs),
@@ -352,7 +326,7 @@ fn bind(args: Args) -> ExitCode {
         .databases
         .iter()
         .map(|bound| {
-            let header = bound.path.as_deref().map(header_dbno);
+            let header = bound.path.as_deref().map(database_mark);
             let matches = match &header {
                 Some(Ok(dbno)) => Some(*dbno == bound.declared.dbno),
                 _ => None,
@@ -380,6 +354,7 @@ fn bind(args: Args) -> ExitCode {
     let check_ms = millis(started);
     let (resolver, resolver_problems) = binding.resolver(&pack);
     let resolver_pins = resolver.dbnos().count();
+    let opened = binding.open_db_set(&pack).map(|(set, _)| set);
 
     let started = Instant::now();
     let names: Vec<Value> = args
@@ -388,7 +363,10 @@ fn bind(args: Args) -> ExitCode {
         .into_iter()
         .flatten()
         .map(|name| {
-            let (hits, problems) = binding.find_named(name);
+            let (hits, problems) = match &opened {
+                Ok(set) => binding.find_named_in_set(set, name),
+                Err(_) => binding.find_named(name),
+            };
             let hits: Vec<String> = hits.iter().map(ToString::to_string).collect();
             json!({ "name": name, "hits": hits, "problems": problems })
         })
@@ -396,18 +374,10 @@ fn bind(args: Args) -> ExitCode {
     let names_ms = millis(started);
 
     let started = Instant::now();
-    let opened = pack
-        .attlib()
+    let sites = match opened
         .map_err(|error| error.to_string())
-        .and_then(|attlib| {
-            DbSet::with_attlib_file_and_resolver(attlib, Box::new(resolver))
-                .map_err(|error| error.to_string())
-        });
-    let sites = match opened.and_then(|set| {
-        binding
-            .site_roots(&Arc::new(set))
-            .map_err(|error| error.to_string())
-    }) {
+        .and_then(|set| binding.site_roots(&set).map_err(|error| error.to_string()))
+    {
         Ok(sites) => json!(sites
             .iter()
             .map(|site| json!({

@@ -25,6 +25,18 @@ use crate::core_rules::RuleId;
 use crate::refno::RefNo;
 use crate::spatial::UndecodableAttr;
 
+/// The canonical branch geometry segment rules in `RuleId` order.
+pub(crate) const BRANCH_SEGMENT_RULES: &[RuleId] = &[
+    RuleId::SpamapBranchWalk,
+    RuleId::SpamapBranchMemberBox,
+    RuleId::SpamapBranchTubeSpec,
+    RuleId::SpamapBranchTubeBox,
+    RuleId::SpamapBranchTubeCondition,
+    RuleId::SpamapBranchConnect,
+    RuleId::SpamapBranchAttaBreak,
+    RuleId::SpamapBranchHngtVariants,
+];
+
 /// A catalogue reference that does not resolve: which element asked, which
 /// attribute, which value, and where the chain stopped
 /// (requirement 2.5, requirement 6.8).
@@ -259,7 +271,7 @@ impl From<UndecodableAttr> for BranchGeometryError {
 /// catalogue is unreachable (requirement 3.9). [`geometry::BranchGeometry::segments`]
 /// is this list's "first error wins" wrapper.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PartialSegment {
+pub(crate) struct PartialSegment {
     pub element: RefNo,
     pub kind: EntryKind,
     pub outcome: Result<TubeSegment, BranchGeometryError>,
@@ -325,8 +337,8 @@ pub struct SpecInputs<'s> {
     pub state: &'s dyn super::SpatialState,
     pub design_element: RefNo,
     pub catalogue: Option<&'s catalogue::CatalogueSource>,
-    pub templates: Option<&'s std::cell::RefCell<crate::record::template::TemplateProvider>>,
-    pub(crate) shared_templates: Option<&'s dyn design_host::TemplateAccess>,
+    pub(crate) templates: Option<&'s dyn design_host::TemplateAccess>,
+    pub(crate) resolved_scom: Option<&'s crate::db_element::DbElement>,
 }
 
 impl std::fmt::Debug for SpecInputs<'_> {
@@ -338,22 +350,12 @@ impl std::fmt::Debug for SpecInputs<'_> {
     }
 }
 
-/// An oriented rectangular duct section (`MBXDUC`, non-TUBE tube spec).
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DuctSection {
-    pub section2_mm: f64,
-    pub offset_mm: [f64; 2],
-    pub world_rotation: [[f64; 3]; 3],
-}
-
 /// The two ends of a segment as a candidate for `spamap.branch.tube_box`
 /// takes them.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SegmentEnds {
     pub ends_mm: [[f64; 3]; 2],
-    pub duct: Option<DuctSection>,
 }
 
 /// Endpoint pair and validity flags handed to `build/LIMPOK`

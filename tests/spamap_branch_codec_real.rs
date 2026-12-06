@@ -281,7 +281,7 @@ fn every_corpus_tree_answers_one_of_the_three_ways() {
         return;
     };
     let pick: CandidatePick = candidates::pick();
-    let rules = RuleSet::candidates(&pick);
+    let rules = RuleSet::override_with(&pick);
     let composer = ChainComposer::new(&rules);
 
     let mut total = Walked::default();
@@ -431,7 +431,7 @@ fn the_pinned_baseline_bran_with_a_head_entry_is_found_and_refused_by_name() {
     }
 
     let pick = candidates::pick();
-    let rules = RuleSet::candidates(&pick);
+    let rules = RuleSet::override_with(&pick);
     let composer = ChainComposer::new(&rules);
     let codec = BranchCodec::new(&rules, &source, &composer);
     let encoded = codec

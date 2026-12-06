@@ -17,7 +17,7 @@ pub use declaration::{
     SYS_MDB_WORLD,
 };
 pub use locate::{
-    locate_code, locate_project_folder, scan_roots, DbDirHit, LocateFailure, ProjectLocation,
-    RootScan, DEFAULT_ROOT_SCAN_TIMEOUT,
+    database_mark, find_sys_file, locate_code, locate_project_folder, scan_roots, DbDirHit,
+    LocateFailure, ProjectLocation, RootScan, DEFAULT_ROOT_SCAN_TIMEOUT,
 };
 pub use world::{SiteRoot, WorldError, DESI_STYP};

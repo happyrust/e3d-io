@@ -1,9 +1,11 @@
 //! [`ReadState`]: element state as one session of a database stores it.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
+
+use crate::fast_hash::FxHashMap;
 
 use e3d_attlib::{db1_dehash, AttlibData};
 
@@ -29,12 +31,16 @@ use crate::session::SessionSelector;
 /// records those were and why, so a check can tell them from absent ones.
 pub struct ReadState {
     engine: RefCell<ReadOnlyEngine>,
-    attlib: AttlibData,
+    attlib: Arc<AttlibData>,
     templates: RefCell<TemplateProvider>,
-    elements: RefCell<HashMap<RefNo, Rc<Element>>>,
-    /// Owner to members, from one header scan of the refno index; `None`
-    /// when a record of the scan could not be read.
-    members: OnceCell<Option<HashMap<RefNo, Vec<RefNo>>>>,
+    elements: RefCell<FxHashMap<RefNo, Rc<Element>>>,
+    /// Single header scan providing both the indexed element list and owner-to-members index.
+    header_scan: OnceCell<Result<HeaderScan, String>>,
+}
+
+struct HeaderScan {
+    all_elements: Vec<RefNo>,
+    members: FxHashMap<RefNo, Vec<RefNo>>,
 }
 
 enum Element {
@@ -60,17 +66,74 @@ impl ReadState {
         attlib: AttlibData,
         templates: TemplateProvider,
     ) -> Result<Self, E3dReaderError> {
+        Self::open_shared(path, at, Arc::new(attlib), templates)
+    }
+
+    /// Open `path` sharing a pre-parsed [`AttlibData`] across multiple databases.
+    pub fn open_shared(
+        path: impl AsRef<Path>,
+        at: impl Into<SessionSelector>,
+        attlib: Arc<AttlibData>,
+        templates: TemplateProvider,
+    ) -> Result<Self, E3dReaderError> {
         Ok(Self {
             engine: RefCell::new(ReadOnlyEngine::open_at(path, at)?),
             attlib,
             templates: RefCell::new(templates),
             elements: RefCell::default(),
-            members: OnceCell::new(),
+            header_scan: OnceCell::new(),
         })
+    }
+
+    /// Open `path` directly from `desvir` and `attlib` schema file paths.
+    pub fn open_from_paths(
+        path: impl AsRef<Path>,
+        at: impl Into<SessionSelector>,
+        desvir: &Path,
+        attlib_path: &Path,
+    ) -> Result<Self, String> {
+        const DESIGN_TEMPLATE_TYPE: u32 = 0x000B_0692;
+        let attlib = AttlibData::parse_file(attlib_path).map_err(|e| format!("attlib: {e}"))?;
+        let templates = TemplateProvider::open(desvir, Some(DESIGN_TEMPLATE_TYPE))
+            .map_err(|e| format!("templates: {e}"))?;
+        Self::open(path.as_ref(), at, attlib, templates)
+            .map_err(|e| format!("open database {}: {e}", path.as_ref().display()))
+    }
+
+    fn scan_headers(&self) -> Result<&HeaderScan, String> {
+        let res = self.header_scan.get_or_init(|| {
+            let mut engine = self.engine.borrow_mut();
+            let scan = engine
+                .scan_elements(ScanTier::Header)
+                .map_err(|e| format!("walk the refno index: {e}"))?;
+            let mut all_elements = Vec::new();
+            let mut members: FxHashMap<RefNo, Vec<RefNo>> = FxHashMap::default();
+            for item in scan {
+                let element = item.map_err(|e| format!("read an indexed element: {e}"))?;
+                all_elements.push(element.refno);
+                members.entry(element.owner).or_default().push(element.refno);
+            }
+            Ok(HeaderScan {
+                all_elements,
+                members,
+            })
+        });
+        res.as_ref().map_err(String::clone)
+    }
+
+    /// Every indexed element in the selected session, cached from a single header scan
+    /// shared with [`SpatialState::members`].
+    pub fn indexed_elements(&self) -> Result<Vec<RefNo>, String> {
+        self.scan_headers()
+            .map(|scan| scan.all_elements.clone())
     }
 
     pub fn sesno(&self) -> u32 {
         self.engine.borrow().session().sesno
+    }
+
+    pub fn templates(&self) -> &RefCell<TemplateProvider> {
+        &self.templates
     }
 
     /// The page the element's record starts on, or `None` when there is no
@@ -191,16 +254,9 @@ impl SpatialState for ReadState {
     }
 
     fn members(&self, refno: RefNo) -> Option<Vec<RefNo>> {
-        let index = self.members.get_or_init(|| {
-            let mut engine = self.engine.borrow_mut();
-            let mut index: HashMap<RefNo, Vec<RefNo>> = HashMap::new();
-            for element in engine.scan_elements(ScanTier::Header).ok()? {
-                let element = element.ok()?;
-                index.entry(element.owner).or_default().push(element.refno);
-            }
-            Some(index)
-        });
-        index.as_ref().map(|index| index.get(&refno).cloned().unwrap_or_default())
+        self.scan_headers()
+            .ok()
+            .map(|scan| scan.members.get(&refno).cloned().unwrap_or_default())
     }
 
     fn expression_words(&self, refno: RefNo, hash: u32) -> Option<Vec<i32>> {

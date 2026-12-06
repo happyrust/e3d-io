@@ -1,12 +1,18 @@
 //! Parser and reconciler for an E3D TTY `ATTLIST` authority capture.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::attlib_metadata::AttributeMetadataCatalog;
+use crate::element_name;
 use crate::noun_catalog::NounCatalog;
 use crate::record::descriptor::{
     AttributeExtractionStatus, DescriptorValue, ElementExtraction, ExtractedAttribute,
 };
+use crate::record::element::ParsedElement;
+use crate::record::explicit::ExplicitAttribute;
+use crate::record::template::NounTemplate;
+use crate::uda_catalog::UdaCatalog;
+use crate::{ReadOnlyEngine, RefNo};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TtyAttributeRow {
@@ -15,7 +21,7 @@ pub struct TtyAttributeRow {
     pub rendered_value: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CompleteAttributeSource {
     BinaryImplicit,
     BinaryExplicit,
@@ -26,12 +32,39 @@ pub enum CompleteAttributeSource {
     TtyAuthority,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+impl CompleteAttributeSource {
+    /// Stable lowercase identifier used in reports.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BinaryImplicit => "binary_implicit",
+            Self::BinaryExplicit => "binary_explicit",
+            Self::CatalogDefault => "catalog_default",
+            Self::RuntimeDerived => "runtime_derived",
+            Self::BinaryUnresolved => "binary_unresolved",
+            Self::Structural => "structural",
+            Self::TtyAuthority => "tty_authority",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ValueComparison {
     Equivalent,
     NeedsReferenceResolution,
     Mismatch,
     MissingBinaryValue,
+}
+
+impl ValueComparison {
+    /// Stable lowercase identifier used in reports.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Equivalent => "equivalent",
+            Self::NeedsReferenceResolution => "needs_reference_resolution",
+            Self::Mismatch => "mismatch",
+            Self::MissingBinaryValue => "missing_binary_value",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +78,163 @@ pub struct CompleteAttributeRow {
     pub binary_value: Option<DescriptorValue>,
     pub resolved_reference_name: Option<String>,
     pub comparison: ValueComparison,
+}
+
+/// Configuration for comparing an element extraction against a TTY `ATTLIST` capture.
+pub struct AttlistCompareOptions<'a> {
+    pub uda_enabled: bool,
+    pub catalog: Option<&'a NounCatalog>,
+    pub metadata: &'a AttributeMetadataCatalog,
+    pub uda_catalog: Option<&'a UdaCatalog>,
+    pub reference_dbs: &'a [&'a str],
+    pub template: Option<&'a NounTemplate>,
+}
+
+/// Catalog attribute defined for a noun that was absent from the TTY capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogMissingAttr {
+    pub hash: u32,
+    pub name: String,
+    pub report_name: String,
+}
+
+/// Summary of agreement between the TTY capture and the noun's logical catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogComparison {
+    pub enabled: bool,
+    pub noun_present: bool,
+    pub logical_attribute_count: Option<usize>,
+    pub catalog_missing_from_tty: Vec<CatalogMissingAttr>,
+    pub tty_not_in_catalog: Vec<String>,
+}
+
+/// Complete outcome of the 9-step element-to-TTY `ATTLIST` comparison pipeline.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttlistComparisonReport {
+    pub extraction: ElementExtraction,
+    pub rows: Vec<CompleteAttributeRow>,
+    pub tty_unique_count: usize,
+    pub uda_enabled: bool,
+    pub deferred_uda: Vec<TtyAttributeRow>,
+    pub source_counts: BTreeMap<CompleteAttributeSource, usize>,
+    pub comparison_counts: BTreeMap<ValueComparison, usize>,
+    pub catalog_comparison: CatalogComparison,
+}
+
+/// Execute the 9-step TTY `ATTLIST` comparison pipeline for a single element:
+/// 1. Convert chunk-2 explicit template defaults to typed zeros (`read_stream_defaults_as_type_zero`).
+/// 2. Enrich extraction with noun catalog metadata (`catalog.enrich_extraction`).
+/// 3. Materialize UDA values when `uda_enabled` (`uda_catalog.materialize_for_element`).
+/// 4. Parse the raw TTY `ATTLIST` capture (`parse_attlist_capture`).
+/// 5. Separate leading-`:` UDA rows into `deferred_uda` when UDAs are disabled.
+/// 6. Reconcile captured rows against extracted attributes (`reconcile_attlist`).
+/// 7. Resolve reference names across `reference_dbs` and apply them (`resolve_reference_names` + `apply_reference_names`).
+/// 8. Populate derived `NAME` via display name when available (`apply_display_name`).
+/// 9. Aggregate unique counts, source/comparison counts, and catalog comparison statistics.
+pub fn compare_element_attlist(
+    engine: Option<&mut ReadOnlyEngine>,
+    mut extraction: ElementExtraction,
+    explicit_attributes: &[ExplicitAttribute],
+    tty_capture: &str,
+    options: &AttlistCompareOptions<'_>,
+) -> Result<AttlistComparisonReport, String> {
+    if let Some(template) = options.template {
+        read_stream_defaults_as_type_zero(&mut extraction, template);
+    }
+    if let Some(catalog) = options.catalog {
+        catalog.enrich_extraction(&mut extraction);
+    }
+    if options.uda_enabled {
+        if let Some(uda_catalog) = options.uda_catalog {
+            uda_catalog.materialize_for_element(&mut extraction, explicit_attributes);
+        }
+    }
+
+    let captured_rows = parse_attlist_capture(tty_capture)?;
+    let (tty_rows, deferred_uda): (Vec<_>, Vec<_>) = if options.uda_enabled {
+        (captured_rows, Vec::new())
+    } else {
+        captured_rows
+            .into_iter()
+            .partition(|row| !row.name.starts_with(':'))
+    };
+
+    let mut rows = reconcile_attlist(&tty_rows, &extraction, options.metadata, options.catalog);
+    if !options.reference_dbs.is_empty() {
+        let reference_names =
+            resolve_reference_names(&rows, options.reference_dbs, options.catalog)?;
+        apply_reference_names(&mut rows, &reference_names);
+    }
+    if let (Some(engine), Some(catalog)) = (engine, options.catalog) {
+        apply_display_name(&mut rows, engine, catalog, extraction.refno);
+    }
+
+    let mut source_counts = BTreeMap::new();
+    let mut comparison_counts = BTreeMap::new();
+    let mut tty_names = HashSet::new();
+    for row in &rows {
+        *source_counts.entry(row.source).or_default() += 1;
+        *comparison_counts.entry(row.comparison).or_default() += 1;
+        tty_names.insert(row.name.to_ascii_lowercase());
+    }
+    let tty_unique_count = tty_names.len();
+
+    let catalog_noun = options
+        .catalog
+        .and_then(|catalog| catalog.noun(extraction.noun_hash));
+    let catalog_names = catalog_noun
+        .map(|noun| {
+            noun.attrs
+                .iter()
+                .map(|attr| {
+                    options
+                        .metadata
+                        .report_name(attr.hash)
+                        .unwrap_or(&attr.name)
+                        .to_ascii_lowercase()
+                })
+                .collect::<HashSet<_>>()
+        })
+        .unwrap_or_default();
+    let catalog_missing_from_tty = catalog_noun
+        .map(|noun| {
+            noun.attrs
+                .iter()
+                .filter_map(|attr| {
+                    let report_name = options.metadata.report_name(attr.hash).unwrap_or(&attr.name);
+                    (!tty_names.contains(&report_name.to_ascii_lowercase())).then(|| {
+                        CatalogMissingAttr {
+                            hash: attr.hash,
+                            name: attr.name.clone(),
+                            report_name: report_name.to_owned(),
+                        }
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let tty_not_in_catalog = rows
+        .iter()
+        .filter(|row| !catalog_names.contains(&row.name.to_ascii_lowercase()))
+        .map(|row| row.name.clone())
+        .collect();
+
+    Ok(AttlistComparisonReport {
+        extraction,
+        rows,
+        tty_unique_count,
+        uda_enabled: options.uda_enabled,
+        deferred_uda,
+        source_counts,
+        comparison_counts,
+        catalog_comparison: CatalogComparison {
+            enabled: options.catalog.is_some(),
+            noun_present: catalog_noun.is_some(),
+            logical_attribute_count: catalog_noun.map(|noun| noun.attrs.len()),
+            catalog_missing_from_tty,
+            tty_not_in_catalog,
+        },
+    })
 }
 
 pub fn parse_attlist_capture(input: &str) -> Result<Vec<TtyAttributeRow>, String> {
@@ -296,7 +486,7 @@ fn compare_extracted_tty_value(
     compare_tty_value_as(value, rendered, unit)
 }
 
-pub fn apply_reference_names(
+fn apply_reference_names(
     rows: &mut [CompleteAttributeRow],
     names: &HashMap<crate::RefNo, String>,
 ) {
@@ -318,6 +508,150 @@ pub fn apply_reference_names(
         };
         row.resolved_reference_name = Some(named);
     }
+}
+
+/// Replace template defaults coming from a noun's explicit-stream chunk 2 with
+/// typed zero values so extraction output matches TTY `ATTLIST`.
+///
+/// Only attributes located in the explicit stream (wide word offset 0) with a
+/// chunk-2 default entry are turned into [`AttributeExtractionStatus::CatalogDefault`].
+/// Boolean template defaults are preserved.
+fn read_stream_defaults_as_type_zero(
+    extraction: &mut ElementExtraction,
+    template: &NounTemplate,
+) -> usize {
+    let mut zeroed = 0;
+    for extracted in &mut extraction.attributes {
+        if extracted.status != AttributeExtractionStatus::TemplateDefault {
+            continue;
+        }
+        if matches!(extracted.value, Some(DescriptorValue::Bool(_))) {
+            continue;
+        }
+        let from_explicit_stream = template
+            .attrs
+            .iter()
+            .find(|attr| attr.hash == extracted.hash)
+            .is_some_and(|attr| attr.wide.location.word_offset() == 0)
+            && template.defaults.explicit_for(extracted.hash).is_some();
+        if !from_explicit_stream {
+            continue;
+        }
+        extracted.value = extracted.value.as_ref().map(type_zero);
+        extracted.status = AttributeExtractionStatus::CatalogDefault;
+        zeroed += 1;
+    }
+    zeroed
+}
+
+/// The zero of a value's own type — what E3D reports for an attribute of that
+/// type with nothing behind it.
+fn type_zero(value: &DescriptorValue) -> DescriptorValue {
+    match value {
+        DescriptorValue::Unset
+        | DescriptorValue::Text(_)
+        | DescriptorValue::TextList(_)
+        | DescriptorValue::RefNoArray(_) => DescriptorValue::Unset,
+        DescriptorValue::Word { .. } => DescriptorValue::Word { raw: 0, text: None },
+        DescriptorValue::Bool(_) => DescriptorValue::Bool(false),
+        DescriptorValue::Int(_) => DescriptorValue::Int(0),
+        DescriptorValue::Real(_) => DescriptorValue::Real(0.0),
+        DescriptorValue::RefNo(_) => DescriptorValue::RefNo(RefNo::new(0, 0)),
+        DescriptorValue::IntArray(values) => DescriptorValue::IntArray(vec![0; values.len()]),
+        DescriptorValue::RealArray(values) => DescriptorValue::RealArray(vec![0.0; values.len()]),
+        DescriptorValue::WordArray(values) => DescriptorValue::WordArray(vec![0; values.len()]),
+        DescriptorValue::BoolArray(values) => DescriptorValue::BoolArray(vec![false; values.len()]),
+        DescriptorValue::RawWords(values) => DescriptorValue::RawWords(vec![0; values.len()]),
+    }
+}
+
+/// Resolve names for reference rows marked `NeedsReferenceResolution`.
+///
+/// Strictly two-pass across `databases`: pass 1 scans every database for stored
+/// explicit `NAME` values (reusing opened engines); pass 2 falls back to
+/// [`element_name::display_name`] only for remaining unresolved refs.
+fn resolve_reference_names(
+    rows: &[CompleteAttributeRow],
+    databases: &[&str],
+    catalog: Option<&NounCatalog>,
+) -> Result<HashMap<RefNo, String>, String> {
+    let mut unresolved = rows
+        .iter()
+        .filter(|row| row.comparison == ValueComparison::NeedsReferenceResolution)
+        .flat_map(|row| match row.binary_value.as_ref() {
+            Some(DescriptorValue::RefNo(refno)) => vec![*refno],
+            Some(DescriptorValue::RefNoArray(refnos)) => refnos.clone(),
+            _ => Vec::new(),
+        })
+        .filter(|refno| refno.word0 != 0 || refno.word1 != 0)
+        .collect::<HashSet<_>>();
+    let mut names = HashMap::new();
+    let mut engines: Vec<(&str, ReadOnlyEngine)> = Vec::with_capacity(databases.len());
+    for database in databases {
+        if unresolved.is_empty() {
+            break;
+        }
+        let mut engine = ReadOnlyEngine::open(database)
+            .map_err(|error| format!("open reference database {database}: {error}"))?;
+        let text_format = engine.text_format();
+        for refno in unresolved.clone() {
+            let Some(view) = engine
+                .find_element(refno)
+                .map_err(|error| format!("resolve {refno} in {database}: {error}"))?
+            else {
+                continue;
+            };
+            let parsed = ParsedElement::parse_as(&view.raw_bytes, text_format)
+                .map_err(|error| format!("parse reference {refno} in {database}: {error}"))?;
+            let Some(name) = element_name::stored_name(&parsed) else {
+                continue;
+            };
+            names.insert(refno, name);
+            unresolved.remove(&refno);
+        }
+        engines.push((*database, engine));
+    }
+    let Some(catalog) = catalog else {
+        return Ok(names);
+    };
+    for (_database, engine) in &mut engines {
+        if unresolved.is_empty() {
+            break;
+        }
+        for refno in unresolved.clone() {
+            let Some(display) = element_name::display_name(engine, catalog, refno) else {
+                continue;
+            };
+            names.insert(refno, display);
+            unresolved.remove(&refno);
+        }
+    }
+    Ok(names)
+}
+
+/// Populate the derived `Name` row for an element whose stored `NAME` is unset.
+fn apply_display_name(
+    rows: &mut [CompleteAttributeRow],
+    engine: &mut ReadOnlyEngine,
+    catalog: &NounCatalog,
+    refno: RefNo,
+) {
+    let Some(row) = rows.iter_mut().find(|row| {
+        row.name.eq_ignore_ascii_case("name")
+            && matches!(row.binary_value, None | Some(DescriptorValue::Unset))
+    }) else {
+        return;
+    };
+    let Some(display) = element_name::display_name(engine, catalog, refno) else {
+        return;
+    };
+    row.comparison = if display.eq_ignore_ascii_case(row.rendered_value.trim()) {
+        ValueComparison::Equivalent
+    } else {
+        ValueComparison::Mismatch
+    };
+    row.binary_value = Some(DescriptorValue::Text(display));
+    row.source = CompleteAttributeSource::RuntimeDerived;
 }
 
 /// What E3D shows for a reference value once every target it names is known.
@@ -860,6 +1194,7 @@ mod tests {
                 status: AttributeExtractionStatus::Decoded,
                 value: Some(DescriptorValue::Real(0.0)),
             }],
+            attr_index: Default::default(),
         };
         let tty = vec![TtyAttributeRow {
             ordinal: 0,
@@ -908,6 +1243,7 @@ mod tests {
                 ),
                 attribute(1, ":SPREF", DescriptorValue::RefNo(RefNo::new(0, 0))),
             ],
+            attr_index: Default::default(),
         };
         let tty = vec![TtyAttributeRow {
             ordinal: 0,
@@ -1056,6 +1392,7 @@ mod tests {
                 ),
                 attribute(722860, "POSF", DescriptorValue::Bool(true)),
             ],
+            attr_index: Default::default(),
         };
         let tty = ["Position E 7036mm S 21612mm U 3200mm", "Posflag true"]
             .iter()
@@ -1117,6 +1454,7 @@ mod tests {
                 status: AttributeExtractionStatus::Decoded,
                 value: Some(DescriptorValue::Word { raw: 0, text: None }),
             }],
+            attr_index: Default::default(),
         };
         let tty = vec![TtyAttributeRow {
             ordinal: 0,
@@ -1432,5 +1770,271 @@ mod tests {
         apply_reference_names(&mut rows, &names);
         assert_eq!(rows[0].comparison, ValueComparison::Equivalent);
         assert_eq!(rows[0].resolved_reference_name.as_deref(), Some("/VMB1"));
+    }
+
+    #[test]
+    fn type_zero_covers_every_descriptor_shape() {
+        assert_eq!(type_zero(&DescriptorValue::Unset), DescriptorValue::Unset);
+        assert_eq!(type_zero(&DescriptorValue::Text("x".into())), DescriptorValue::Unset);
+        assert_eq!(
+            type_zero(&DescriptorValue::TextList(vec!["a".into()])),
+            DescriptorValue::Unset
+        );
+        assert_eq!(
+            type_zero(&DescriptorValue::RefNoArray(vec![RefNo::new(1, 2)])),
+            DescriptorValue::Unset
+        );
+        assert_eq!(
+            type_zero(&DescriptorValue::Word {
+                raw: 99,
+                text: Some("ABCD".into()),
+            }),
+            DescriptorValue::Word { raw: 0, text: None }
+        );
+        assert_eq!(type_zero(&DescriptorValue::Bool(true)), DescriptorValue::Bool(false));
+        assert_eq!(type_zero(&DescriptorValue::Int(42)), DescriptorValue::Int(0));
+        assert_eq!(type_zero(&DescriptorValue::Real(3.5)), DescriptorValue::Real(0.0));
+        assert_eq!(
+            type_zero(&DescriptorValue::RefNo(RefNo::new(7, 8))),
+            DescriptorValue::RefNo(RefNo::new(0, 0))
+        );
+        assert_eq!(
+            type_zero(&DescriptorValue::IntArray(vec![1, 2, 3])),
+            DescriptorValue::IntArray(vec![0, 0, 0])
+        );
+        assert_eq!(
+            type_zero(&DescriptorValue::RealArray(vec![1.0, 2.0])),
+            DescriptorValue::RealArray(vec![0.0, 0.0])
+        );
+        assert_eq!(
+            type_zero(&DescriptorValue::WordArray(vec![1, 2])),
+            DescriptorValue::WordArray(vec![0, 0])
+        );
+        assert_eq!(
+            type_zero(&DescriptorValue::BoolArray(vec![true, false])),
+            DescriptorValue::BoolArray(vec![false, false])
+        );
+        assert_eq!(
+            type_zero(&DescriptorValue::RawWords(vec![11, 22, 33, 44])),
+            DescriptorValue::RawWords(vec![0, 0, 0, 0])
+        );
+    }
+
+    #[test]
+    fn read_stream_defaults_as_type_zero_only_touches_explicit_template_defaults() {
+        use crate::record::template::{NounDefaultEntry, NounDefaults, TemplateAttr};
+
+        let napp = e3d_attlib::db1_hash("NAPP");
+        let flag = e3d_attlib::db1_hash("FLAG");
+        let impli = e3d_attlib::db1_hash("IMPLI");
+        let desc = e3d_attlib::db1_hash("DESC");
+
+        let mk_attr = |hash, offset| TemplateAttr {
+            hash,
+            stride: 10,
+            aux: 3,
+            storage_type_code: 3,
+            logical_count: 1,
+            compact: StorageDescriptor {
+                storage_words: 1,
+                location: EncodedLocation { raw: offset },
+                flags: 0,
+            },
+            wide: StorageDescriptor {
+                storage_words: 1,
+                location: EncodedLocation { raw: offset },
+                flags: 0,
+            },
+            tail: Vec::new(),
+            authoritative: true,
+        };
+        let template = NounTemplate {
+            noun_hash: 1,
+            attrs: vec![mk_attr(napp, 0), mk_attr(flag, 0), mk_attr(impli, 12), mk_attr(desc, 0)],
+            defaults: NounDefaults {
+                implicit: Vec::new(),
+                explicit: vec![
+                    NounDefaultEntry { hash: napp, storage_type_code: 3, words: vec![5] },
+                    NounDefaultEntry { hash: flag, storage_type_code: 5, words: vec![1] },
+                    NounDefaultEntry { hash: impli, storage_type_code: 3, words: vec![7] },
+                ],
+            },
+            ..NounTemplate::default()
+        };
+        let mk_ext = |hash, name: &str, status, value| ExtractedAttribute {
+            hash,
+            name: name.into(),
+            storage_type_code: 3,
+            semantic_type_code: None,
+            semantic_size: None,
+            layout: StorageLayout::Wide,
+            storage: StorageDescriptor {
+                storage_words: 1,
+                location: EncodedLocation { raw: 0 },
+                flags: 0,
+            },
+            status,
+            value: Some(value),
+        };
+
+        let mut extraction = ElementExtraction {
+            refno: RefNo::new(1, 1),
+            owner: RefNo::new(0, 0),
+            noun_hash: 1,
+            noun_name: Some("TEST".into()),
+            implicit_word_count: 15,
+            format_word_10: 0,
+            layout: StorageLayout::Wide,
+            attributes: vec![
+                mk_ext(napp, "NAPP", AttributeExtractionStatus::TemplateDefault, DescriptorValue::Int(5)),
+                mk_ext(flag, "FLAG", AttributeExtractionStatus::TemplateDefault, DescriptorValue::Bool(true)),
+                mk_ext(impli, "IMPLI", AttributeExtractionStatus::TemplateDefault, DescriptorValue::Int(7)),
+                mk_ext(desc, "DESC", AttributeExtractionStatus::DecodedExplicit, DescriptorValue::Text("kept".into())),
+            ],
+            attr_index: Default::default(),
+        };
+
+        let count = read_stream_defaults_as_type_zero(&mut extraction, &template);
+        assert_eq!(count, 1);
+        assert_eq!(extraction.attributes[0].value, Some(DescriptorValue::Int(0)));
+        assert_eq!(extraction.attributes[0].status, AttributeExtractionStatus::CatalogDefault);
+        // Bool defaults stay untouched
+        assert_eq!(extraction.attributes[1].value, Some(DescriptorValue::Bool(true)));
+        assert_eq!(extraction.attributes[1].status, AttributeExtractionStatus::TemplateDefault);
+        // Implicit slot defaults stay untouched
+        assert_eq!(extraction.attributes[2].value, Some(DescriptorValue::Int(7)));
+        assert_eq!(extraction.attributes[2].status, AttributeExtractionStatus::TemplateDefault);
+        // Decoded explicit values stay untouched
+        assert_eq!(extraction.attributes[3].value, Some(DescriptorValue::Text("kept".into())));
+    }
+
+    #[test]
+    fn compare_element_attlist_defers_uda_and_aggregates_counts_in_memory() {
+        use crate::attlib_metadata::AttributeMetadataCatalog;
+        use crate::record::template::{NounDefaultEntry, NounDefaults, TemplateAttr};
+
+        let napp = e3d_attlib::db1_hash("NAPP");
+        let desc = e3d_attlib::db1_hash("DESC");
+        let template = NounTemplate {
+            noun_hash: 1,
+            attrs: vec![TemplateAttr {
+                hash: napp,
+                stride: 10,
+                aux: 3,
+                storage_type_code: 3,
+                logical_count: 1,
+                compact: StorageDescriptor {
+                    storage_words: 1,
+                    location: EncodedLocation { raw: 0 },
+                    flags: 0,
+                },
+                wide: StorageDescriptor {
+                    storage_words: 1,
+                    location: EncodedLocation { raw: 0 },
+                    flags: 0,
+                },
+                tail: Vec::new(),
+                authoritative: true,
+            }],
+            defaults: NounDefaults {
+                implicit: Vec::new(),
+                explicit: vec![NounDefaultEntry {
+                    hash: napp,
+                    storage_type_code: 3,
+                    words: vec![5],
+                }],
+            },
+            ..NounTemplate::default()
+        };
+        let extraction = ElementExtraction {
+            refno: RefNo::new(1, 1),
+            owner: RefNo::new(0, 0),
+            noun_hash: 1,
+            noun_name: Some("TEST".into()),
+            implicit_word_count: 15,
+            format_word_10: 0,
+            layout: StorageLayout::Wide,
+            attributes: vec![
+                ExtractedAttribute {
+                    hash: napp,
+                    name: "NAPP".into(),
+                    storage_type_code: 3,
+                    semantic_type_code: None,
+                    semantic_size: None,
+                    layout: StorageLayout::Wide,
+                    storage: StorageDescriptor {
+                        storage_words: 1,
+                        location: EncodedLocation { raw: 0 },
+                        flags: 0,
+                    },
+                    status: AttributeExtractionStatus::TemplateDefault,
+                    value: Some(DescriptorValue::Int(5)),
+                },
+                ExtractedAttribute {
+                    hash: desc,
+                    name: "DESC".into(),
+                    storage_type_code: 1,
+                    semantic_type_code: None,
+                    semantic_size: None,
+                    layout: StorageLayout::Wide,
+                    storage: StorageDescriptor {
+                        storage_words: 1,
+                        location: EncodedLocation { raw: 0 },
+                        flags: 0,
+                    },
+                    status: AttributeExtractionStatus::DecodedExplicit,
+                    value: Some(DescriptorValue::Text("ok".into())),
+                },
+            ],
+            attr_index: Default::default(),
+        };
+        let capture = "\
+NOUN-ATTLIST-BEGIN
+ZZA Napp
+Napp 0
+ZZA Desc
+Desc ok
+ZZA DESC
+DESC ok
+ZZA :MyUda
+:MyUda hello
+NOUN-ATTLIST-END
+";
+        let metadata = AttributeMetadataCatalog::default();
+        let options = AttlistCompareOptions {
+            uda_enabled: false,
+            catalog: None,
+            metadata: &metadata,
+            uda_catalog: None,
+            reference_dbs: &[],
+            template: Some(&template),
+        };
+        let report = compare_element_attlist(None, extraction, &[], capture, &options).unwrap();
+        assert_eq!(report.rows.len(), 3);
+        assert_eq!(report.tty_unique_count, 2);
+        assert_eq!(report.deferred_uda.len(), 1);
+        assert_eq!(report.deferred_uda[0].name, ":MyUda");
+        assert_eq!(
+            report
+                .source_counts
+                .get(&CompleteAttributeSource::CatalogDefault)
+                .copied(),
+            Some(1)
+        );
+        assert_eq!(
+            report
+                .source_counts
+                .get(&CompleteAttributeSource::BinaryExplicit)
+                .copied(),
+            Some(2)
+        );
+        assert_eq!(
+            report
+                .comparison_counts
+                .get(&ValueComparison::Equivalent)
+                .copied(),
+            Some(3)
+        );
+        assert!(!report.catalog_comparison.enabled);
     }
 }

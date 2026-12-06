@@ -39,7 +39,6 @@
 //!
 //! See [`block`] for a block's own layout and the counts behind it.
 
-pub mod atnlog;
 pub mod attrs;
 pub mod axis_spec;
 pub mod block;

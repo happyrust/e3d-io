@@ -7,7 +7,6 @@
 use super::{ATTLIB, DESVIR};
 use e3d_attlib::AttlibData;
 use e3d_io::core_rules::RuleSet;
-use e3d_io::engine::ScanTier;
 use e3d_io::index::{read_spamap, SpamapEntry, SpamapRead};
 use e3d_io::record::template::TemplateProvider;
 use e3d_io::session::{DbView, SessionSelector};
@@ -16,7 +15,7 @@ use e3d_io::spatial::branch::codec::BranchCodec;
 use e3d_io::spatial::check::{check, check_coverage, check_coverage_with_branches, Authors, Checked, Item};
 use e3d_io::spatial::codec::SpamapCodec;
 use e3d_io::spatial::state::ReadState;
-use e3d_io::{ReadOnlyEngine, RefNo};
+use e3d_io::RefNo;
 
 const DESIGN_TEMPLATE_TYPE: u32 = 0x000B_0692;
 
@@ -47,9 +46,9 @@ impl Session {
 
     /// Every element the session's refno index lists, in index order.
     pub fn elements(&self) -> Vec<RefNo> {
-        let mut engine = ReadOnlyEngine::open_at(&self.path, self.sesno).expect("open the engine");
-        let scan = engine.scan_elements(ScanTier::Header).expect("walk the refno index");
-        scan.map(|element| element.expect("read an indexed element's header").refno).collect()
+        self.state
+            .indexed_elements()
+            .expect("walk the refno index")
     }
 
     /// Property 7's reconciliation over every element of the session under `rules`.

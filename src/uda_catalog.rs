@@ -612,6 +612,7 @@ mod tests {
                 extracted("DREA", DescriptorValue::Real(0.0)),
                 extracted("DFLT", DescriptorValue::Text("0".into())),
             ],
+            attr_index: Default::default(),
         };
         let definition = parse_definition(&extraction).unwrap();
         assert_eq!(definition.name, "H-AIRQUANTITY");
@@ -663,6 +664,7 @@ mod tests {
                 extracted("ULEN", DescriptorValue::Word { raw: 5, text: None }),
                 extracted("ELEL", DescriptorValue::WordArray(vec![808_220])),
             ],
+            attr_index: Default::default(),
         };
 
         let definition = parse_definition(&extraction).unwrap();
@@ -784,6 +786,7 @@ mod tests {
             format_word_10: 0,
             layout: StorageLayout::Compact,
             attributes: Vec::new(),
+            attr_index: Default::default(),
         };
 
         assert_eq!(catalog.materialize_for_element(&mut extraction, &[]), 0);
@@ -830,6 +833,7 @@ mod tests {
             format_word_10: 0,
             layout: StorageLayout::Compact,
             attributes: Vec::new(),
+            attr_index: Default::default(),
         }
     }
 

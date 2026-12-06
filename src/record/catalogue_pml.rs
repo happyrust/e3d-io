@@ -55,12 +55,17 @@
 //! quietly stopped reading, and the only symptom would be a number going
 //! missing on a formula that still prints.
 
+use std::borrow::Borrow;
+use std::cell::RefCell;
 use std::fmt::Write as _;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use e3d_attlib::system_names::SYSTEM_HASH_MAX;
 use e3d_attlib::{db1_dehash, lookup_system_name};
 
-use crate::record::catalogue_eval::{AttribRef, ParamEnv};
+use crate::fast_hash::FxHashMap;
+use crate::record::catalogue_eval::{AttribRef, DirectionAngleSource, ParamEnv, ParameterLookup};
 use crate::uda_catalog::UdaCatalog;
 
 /// Word 0 of the program, before any opcode. Every sampled blob carries it.
@@ -316,6 +321,9 @@ pub const PREVIOUS_ELEMENT_NAME: &str = "PREV";
 const SUBSCRIPT_FROM_STACK: [i32; 2] = [-1, -1];
 /// The qualifier of an attribute named by a second word instead.
 const SECOND_NAME_FOLLOWS: [i32; 2] = [1, 1];
+/// Trailer words of a single-argument qualified attribute call such as `ATTRIB PWALLT(1)`.
+const QUALIFIED_CALL_TRAILER: [i32; 3] = [2100, 1, 2002];
+const QUALIFIED_CALL_WORDS: usize = 11;
 
 /// Word 2 of a number sets this bit when the number is an IEEE double.
 const DOUBLE_FLAG: i32 = 0x4000_0000;
@@ -555,56 +563,122 @@ pub fn render_with_dictionary(words: &[i32], dictionary: Option<&UdaCatalog>) ->
 /// position specification (`PTCD`'s angles) never see the fast path; those go
 /// through [`evaluate_words_full`].
 pub fn evaluate_words(words: &[i32], env: &dyn ParamEnv) -> Option<f64> {
-    evaluate(words, env, FastPath::AsYparun).or_else(|| {
-        let normalized = rewrite_qualified_attribute_calls(words)?;
-        evaluate(&normalized, env, FastPath::AsYparun)
-    })
+    evaluate(words, env, FastPath::AsYparun)
 }
 
-/// Normalize single-argument qualified calls such as `ATTRIB PWALLT(1)`
-/// (`[106, 2, hash, 1, 1, 0, 2100, 1, 2002, 1601, 1701]`) into standard
-/// stack-subscript form (`[106, 2, hash, -1, -1, 0, 1601, 1701]`).
-pub fn rewrite_qualified_attribute_calls(words: &[i32]) -> Option<Vec<i32>> {
-    if words.len() < 13 || words[0] as usize != words.len() || words[1] != 1 {
-        return None;
+const PML_PARSE_SHARDS: usize = 32;
+const PML_PARSE_SHARD_LIMIT: usize = 512;
+
+#[derive(Eq, PartialEq)]
+struct WordsKey(Box<[i32]>);
+
+impl Borrow<[i32]> for WordsKey {
+    #[inline]
+    fn borrow(&self) -> &[i32] {
+        &self.0
     }
-    let mut out = Vec::with_capacity(words.len());
-    out.push(0);
-    out.push(words[1]);
-    let mut i = 2usize;
-    let mut changed = false;
-    while i < words.len() {
-        if i + 11 <= words.len()
-            && words[i] == 106
-            && words[i + 1] == 2
-            && words[i + 3] == 1
-            && words[i + 4] == 1
-            && words[i + 5] == 0
-            && words[i + 6] == 2100
-            && words[i + 7] == 1
-            && words[i + 8] == 2002
-            && words[i + 9] == 1601
-            && words[i + 10] == 1701
-        {
-            out.extend_from_slice(&[106, 2, words[i + 2], -1, -1, 0, 1601, 1701]);
-            i += 11;
-            changed = true;
-        } else {
-            out.push(words[i]);
-            i += 1;
+}
+
+impl Hash for WordsKey {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (*self.0).hash(state);
+    }
+}
+
+#[repr(align(128))]
+struct PmlParseShard(RwLock<FxHashMap<WordsKey, Option<Arc<[Step]>>>>);
+
+impl Default for PmlParseShard {
+    fn default() -> Self {
+        Self(RwLock::new(FxHashMap::default()))
+    }
+}
+
+#[inline]
+fn hash_words(words: &[i32]) -> u64 {
+    let mut h = words.len() as u64;
+    for &w in words {
+        h = h
+            .rotate_left(5)
+            .wrapping_add(w as u32 as u64)
+            .wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    h
+}
+
+fn parse_cache() -> &'static [PmlParseShard; PML_PARSE_SHARDS] {
+    static CACHE: OnceLock<[PmlParseShard; PML_PARSE_SHARDS]> = OnceLock::new();
+    CACHE.get_or_init(|| std::array::from_fn(|_| PmlParseShard::default()))
+}
+
+const TLS_PML_SLOTS: usize = 128;
+
+#[derive(Clone)]
+struct TlsPmlEntry {
+    hash: u64,
+    words: Box<[i32]>,
+    steps: Option<Arc<[Step]>>,
+}
+
+thread_local! {
+    static TLS_PML_CACHE: RefCell<Vec<Option<TlsPmlEntry>>> = RefCell::new(vec![None; TLS_PML_SLOTS]);
+}
+
+fn parse_cached(words: &[i32]) -> Option<Arc<[Step]>> {
+    if words.len() > 256 {
+        return parse(words).map(Arc::<[Step]>::from);
+    }
+    let h = hash_words(words);
+    let tls_idx = (h as usize) & (TLS_PML_SLOTS - 1);
+    if let Some(hit) = TLS_PML_CACHE.with(|cell| {
+        let slots = cell.borrow();
+        if let Some(entry) = &slots[tls_idx] {
+            if entry.hash == h && entry.words.as_ref() == words {
+                return Some(entry.steps.clone());
+            }
         }
+        None
+    }) {
+        return hit;
     }
-    if !changed {
-        return None;
-    }
-    out[0] = i32::try_from(out.len()).ok()?;
-    Some(out)
+
+    let idx = ((h >> 16) as usize) & (PML_PARSE_SHARDS - 1);
+    let shard = &parse_cache()[idx].0;
+    let parsed: Option<Arc<[Step]>> = if let Some(hit) = shard
+        .read()
+        .ok()
+        .and_then(|guard| guard.get(words).cloned())
+    {
+        hit
+    } else {
+        let built = parse(words).map(Arc::<[Step]>::from);
+        if let Ok(mut guard) = shard.write() {
+            if guard.len() >= PML_PARSE_SHARD_LIMIT {
+                guard.clear();
+            }
+            guard
+                .entry(WordsKey(words.into()))
+                .or_insert_with(|| built.clone());
+        }
+        built
+    };
+
+    TLS_PML_CACHE.with(|cell| {
+        let mut slots = cell.borrow_mut();
+        slots[tls_idx] = Some(TlsPmlEntry {
+            hash: h,
+            words: words.into(),
+            steps: parsed.clone(),
+        });
+    });
+    parsed
 }
 
 /// Return the 1-based index when a PML program is solely `ATTRIB DESP[n]` (with optional sign).
 pub fn sole_design_param_index(words: &[i32]) -> Option<usize> {
-    let steps = parse(words)?;
-    let (attr, index) = match steps.as_slice() {
+    let steps = parse_cached(words)?;
+    let (attr, index) = match &*steps {
         [Step::Number(v), Step::Attribute(attr)]
         | [Step::Number(v), Step::Attribute(attr), Step::Operator(OP_NEGATE)]
             if attr.subscript_from_stack =>
@@ -635,8 +709,8 @@ pub fn sole_design_param_index(words: &[i32]) -> Option<usize> {
 
 /// Return `<key>` when a PML program is solely `ATTRIB RPRO <key>`.
 pub(crate) fn sole_design_property(words: &[i32]) -> Option<String> {
-    let steps = parse(words)?;
-    let [Step::Attribute(attr)] = steps.as_slice() else {
+    let steps = parse_cached(words)?;
+    let [Step::Attribute(attr)] = &*steps else {
         return None;
     };
     if attr.name != "RPRO"
@@ -657,24 +731,38 @@ pub(crate) fn sole_design_property(words: &[i32]) -> Option<String> {
 /// [`evaluate_words`] without `EXFAST`'s concession: a parameter the instance
 /// does not have is fatal whatever the program's shape.
 ///
-/// Rewrites single-argument qualified attribute calls when direct evaluation
-/// misses, matching [`evaluate_words`].
+/// Evaluate a `PTCD` direction-turn angle in degrees (`dopelib/DPEVAN` -> `EXEVRU`, unit 35).
 ///
-/// `dopelib/DPEVAN` (core.dll `0x519D16D`) hands the angle inside `E ( ATTRIB
-/// DESP[1 ] ) N` straight to `exprlib/EXEVRU`; only `pplib/YPARUN` tries
-/// `EXFAST` first. So on a valve with no `DESP` the attribute `PX = ( 0.1 *
-/// ATTRIB PARA[13 ] * SIN ( ATTRIB DESP[1 ] ) )` and the direction `E ( ATTRIB
-/// DESP[1 ] ) N` both fail — but a direction `E ( ATTRIB DESP[1 ] + 10 ) N`
-/// fails too, where the same program as an attribute would read 10. E3D's
-/// export log for `/1WCC318VN` shows it: `PX` / `PY` each get a `parameter
-/// number ( 1 ) out of range` line (the fast path tried and cleared it) and an
-/// `unable to evaluate` line; `PTCD` gets only the `unable to evaluate` line.
-/// `plant-model-5/outputs/rvm-check-20261010/ida/README.md` §③.3, §④.
+/// Rejects bare `ATTRIB RPRO <key>` or `(±) ATTRIB DESP[n]` sources whose design unit
+/// or design property type is a distance (`DIST`) rather than an angle.
+pub(crate) fn evaluate_direction_angle_any<E: ParamEnv + ?Sized>(
+    words: &[i32],
+    env: &E,
+) -> Option<f64> {
+    if let Some(key) = sole_design_property(words) {
+        if env.rejects_direction_angle_source(DirectionAngleSource::DesignProperty(&key)) {
+            return None;
+        }
+    }
+    if let Some(index) = sole_design_param_index(words) {
+        if env.rejects_direction_angle_source(DirectionAngleSource::DesignParam(index)) {
+            return None;
+        }
+    }
+    evaluate(words, env, FastPath::Never)
+}
+
+/// Evaluate a `PTCD` direction-turn angle in degrees (`dopelib/DPEVAN` -> `EXEVRU`, unit 35).
+///
+/// Rejects bare `ATTRIB RPRO <key>` or `(±) ATTRIB DESP[n]` sources whose design unit
+/// or design property type is a distance (`DIST`) rather than an angle.
+pub fn evaluate_direction_angle(words: &[i32], env: &dyn ParamEnv) -> Option<f64> {
+    evaluate_direction_angle_any(words, env)
+}
+
+/// Full-path evaluator matching `exprlib/EXEVRU` (`FastPath::Never`).
 pub fn evaluate_words_full(words: &[i32], env: &dyn ParamEnv) -> Option<f64> {
-    evaluate(words, env, FastPath::Never).or_else(|| {
-        let normalized = rewrite_qualified_attribute_calls(words)?;
-        evaluate(&normalized, env, FastPath::Never)
-    })
+    evaluate(words, env, FastPath::Never)
 }
 
 /// Whether `exppdms/EXFAST` gets a look at the program before the full
@@ -687,16 +775,16 @@ enum FastPath {
     Never,
 }
 
-fn evaluate(words: &[i32], env: &dyn ParamEnv, fast_path: FastPath) -> Option<f64> {
-    let mut stack: Vec<Value> = Vec::new();
-    let steps = parse(words)?;
+fn evaluate<E: ParamEnv + ?Sized>(words: &[i32], env: &E, fast_path: FastPath) -> Option<f64> {
+    let steps = parse_cached(words)?;
+    let mut stack: Vec<Value> = Vec::with_capacity(8);
     let fast_path = fast_path == FastPath::AsYparun && fast_path_eligible(&steps);
 
-    for step in steps {
+    for step in &*steps {
         match step {
-            Step::Number(value) => stack.push(Value::Number(value)),
-            Step::Inches(value) => stack.push(Value::Number(value * MILLIMETRES_PER_INCH)),
-            Step::Text(value) => stack.push(Value::Text(value)),
+            Step::Number(value) => stack.push(Value::Number(*value)),
+            Step::Inches(value) => stack.push(Value::Number(*value * MILLIMETRES_PER_INCH)),
+            Step::Text(value) => stack.push(Value::Text(value.clone())),
             Step::Attribute(attribute) => {
                 let subscript = match attribute.subscript_from_stack {
                     true => Some(stack.pop()?.number()?),
@@ -721,66 +809,66 @@ fn evaluate(words: &[i32], env: &dyn ParamEnv, fast_path: FastPath) -> Option<f6
                     stack.push(Value::Number(value));
                     continue;
                 }
-                let owners: Vec<&str> = attribute.owners.iter().map(String::as_str).collect();
+                let owners_vec: Vec<&str> = if attribute.owners.is_empty() {
+                    Vec::new()
+                } else {
+                    attribute.owners.iter().map(String::as_str).collect()
+                };
+                let owners: &[&str] = &owners_vec;
                 let reference = AttribRef {
                     name: &attribute.name,
                     subscript,
                     qualifier: attribute.qualifier.as_deref(),
-                    owner_chain: &owners,
+                    owner_chain: owners,
                 };
-                let mut value = env.attribute_number(&reference);
                 // The plain shape is `[1, 1]` — inline subscript 1. On a scalar
                 // that is the value itself; on an array (`ATTRIB PARA` written
                 // with `[1, 1]`) it is the first entry, which the unsubscripted
                 // lookup cannot give.
-                if value.is_none()
-                    && subscript.is_none()
-                    && attribute.qualifier.is_none()
-                    && owners.is_empty()
-                {
-                    value = env.attribute_number(&AttribRef {
-                        subscript: Some(1.0),
-                        ..reference
-                    });
-                }
-                let value = match value {
-                    Some(value) => value,
-                    // `EXFAST`'s one concession: a parameter the instance does
-                    // not have reads as 0 and the program goes on. See
-                    // [`fast_path_eligible`].
-                    None if fast_path
-                        && is_parameter_array(&attribute.name)
-                        && env.fast_path_missing_parameter_is_zero(&attribute.name, subscript) =>
+                let lookup = match env.lookup_parameter_attribute(&reference) {
+                    ParameterLookup::Value(value) => ParameterLookup::Value(value),
+                    other
+                        if subscript.is_none()
+                            && attribute.qualifier.is_none()
+                            && owners.is_empty() =>
                     {
-                        0.0
+                        match env.lookup_parameter_attribute(&AttribRef {
+                            subscript: Some(1.0),
+                            ..reference
+                        }) {
+                            ParameterLookup::Value(value) => ParameterLookup::Value(value),
+                            fallback if matches!(other, ParameterLookup::Missing) => fallback,
+                            _ => other,
+                        }
                     }
-                    // Full path. 223 (the array is there, the index is not) stays
-                    // on the stack as `Unset`: `UNSET` turns it true and `OR`
-                    // counts it false. 202 (no array — a `FITT`'s `ODES`/`OPAR`
-                    // with no `SCTN`) is a fault, and `UNSET` does not clear it.
-                    // `fast_path_missing_parameter_is_zero` is that split: true
-                    // means 223. The fast path already returned 0 or `None`
-                    // above; a program `EXFAST` would run never contains `UNSET`.
-                    None if !fast_path && is_parameter_array(&attribute.name) => {
-                        let out_of_range = env.fast_path_missing_parameter_is_zero(
-                            &attribute.name,
-                            subscript,
-                        );
-                        stack.push(if out_of_range {
-                            Value::Unset
+                    other => other,
+                };
+                let value = match lookup {
+                    ParameterLookup::Value(value) => value,
+                    ParameterLookup::OutOfRange => {
+                        if fast_path {
+                            0.0
                         } else {
-                            Value::Fault
-                        });
-                        continue;
+                            stack.push(Value::Unset);
+                            continue;
+                        }
                     }
-                    None => return None,
+                    ParameterLookup::NoArray => {
+                        if fast_path {
+                            return None;
+                        } else {
+                            stack.push(Value::Fault);
+                            continue;
+                        }
+                    }
+                    ParameterLookup::Missing => return None,
                 };
                 if !value.is_finite() {
                     return None;
                 }
                 stack.push(Value::Number(value));
             }
-            Step::Operator(operator) => apply_value(operator, &mut stack)?,
+            Step::Operator(operator) => apply_value(*operator, &mut stack)?,
         }
     }
 
@@ -798,7 +886,7 @@ const PARAMETER_ARRAYS: &[&str] = &[
     "PARA", "DESP", "IPAR", "CPAR", "DDES", "APAR", "ADES", "OPAR", "ODES",
 ];
 
-fn is_parameter_array(name: &str) -> bool {
+pub(crate) fn is_parameter_array(name: &str) -> bool {
     PARAMETER_ARRAYS.contains(&name)
 }
 
@@ -1268,6 +1356,25 @@ fn parse_attribute(words: &[i32]) -> Option<(Step, usize)> {
     }
     if let Some(found) = parse_owner_chain(words) {
         return Some(found);
+    }
+    if let [OP_ATTRIBUTE, ATTRIBUTE_SHAPE, name, 1, 1, 0, t0, t1, t2, end_first, end_second, ..] =
+        words
+    {
+        if [*t0, *t1, *t2] == QUALIFIED_CALL_TRAILER && [*end_first, *end_second] == ATTRIBUTE_END
+        {
+            let (name, uda_key) = attribute_name(*name)?;
+            return Some((
+                Step::Attribute(Attribute {
+                    name,
+                    uda_key,
+                    subscript_from_stack: true,
+                    inline_subscript: None,
+                    qualifier: None,
+                    owners: Vec::new(),
+                }),
+                QUALIFIED_CALL_WORDS,
+            ));
+        }
     }
     let [OP_ATTRIBUTE, ATTRIBUTE_SHAPE, name, first, second, third, end_first, end_second, ..] =
         words
@@ -3014,24 +3121,26 @@ mod tests {
             ) -> Option<f64> {
                 None
             }
-            fn fast_path_missing_parameter_is_zero(&self, _: &str, _: Option<f64>) -> bool {
-                false
-            }
-            fn direction_angle(&self, _: &[i32]) -> Option<f64> {
-                None
+            fn lookup_parameter_attribute(
+                &self,
+                _: &crate::record::catalogue_eval::AttribRef<'_>,
+            ) -> ParameterLookup {
+                ParameterLookup::NoArray
             }
         }
         assert_eq!(evaluate_words(&words, &MissingArray), None);
     }
 
     #[test]
-    fn rewrites_and_evaluates_single_argument_qualified_call() {
+    fn parses_renders_and_evaluates_single_argument_qualified_call() {
         let pwallt = i32::from_ne_bytes(e3d_attlib::db1_hash("PWALLT").to_ne_bytes());
         // Push 1.0 (`101, 6, 0, 0, 1073742847, 0, 0`) then qualified ATTRIB PWALLT(1).
         let words = [
             20, 1, 101, 6, 0, 0, 1_073_742_847, 0, 0, 106, 2, pwallt, 1, 1, 0, 2100, 1, 2002,
             1601, 1701,
         ];
+        assert!(parse(&words).is_some());
+        assert_eq!(render(&words).as_deref(), Some("( ATTRIB PWALLT[1 ] )"));
         let env = MapParamEnv::new().set_attribute("PWALLT[1]", 12.5);
         assert_eq!(evaluate_words(&words, &env), Some(12.5));
         assert_eq!(evaluate_words_full(&words, &env), Some(12.5));
@@ -3055,5 +3164,30 @@ mod tests {
         let tlen = i32::from_ne_bytes(e3d_attlib::db1_hash("TLEN").to_ne_bytes());
         let rpro_prog = [10, 1, 106, 2, rpro, 1, 1, tlen, 1601, 1701];
         assert_eq!(sole_design_property(&rpro_prog).as_deref(), Some("TLEN"));
+    }
+
+    #[test]
+    fn words_key_hash_matches_slice_and_hits_shared_parse_cache() {
+        use std::hash::BuildHasher;
+
+        let build = crate::fast_hash::FxBuildHasher::default();
+        for len in [0usize, 1, 2, 3, 7, 16] {
+            let slice: Vec<i32> = (0..len as i32).map(|i| i * 31 - 7).collect();
+            let key = WordsKey(slice.clone().into_boxed_slice());
+            assert_eq!(
+                build.hash_one(slice.as_slice()),
+                build.hash_one(&key),
+                "len={len}"
+            );
+        }
+
+        let rpro = i32::from_ne_bytes(e3d_attlib::db1_hash("RPRO").to_ne_bytes());
+        let hwid = i32::from_ne_bytes(e3d_attlib::db1_hash("HWID").to_ne_bytes());
+        let prog = [10, 1, 106, 2, rpro, 1, 1, hwid, 1601, 1701];
+        let first = parse_cached(&prog).expect("parsed");
+        let second = std::thread::spawn(move || parse_cached(&prog).expect("shared cache hit"))
+            .join()
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
     }
 }

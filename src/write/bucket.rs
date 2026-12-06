@@ -16,26 +16,21 @@
 
 use std::collections::BTreeMap;
 
-use crate::core_rules::{BucketCollision, BucketPersist, CounterSemantics, RuleSet};
-use crate::engine::{ReadOnlyEngine, ScanTier};
+use crate::engine::ReadOnlyEngine;
 use crate::meta::bucket::{BucketTable, ENTRY_WORDS, HEADER_WORDS};
 use crate::refno::RefNo;
 
 use super::TransactionError;
 
 /// Page 1 with the batch's counters raised, or `None` when it stays as it is:
-/// no counter to raise, a page that does not read as a bucket table, an extent
-/// listed twice, or a page-1 rule not yet confirmed. `engine` reads the pinned
-/// session; `inserted` are the batch's final inserts.
+/// no counter to raise, a page that does not read as a bucket table, or an
+/// extent listed twice. `engine` reads the pinned session; `inserted` are the
+/// batch's final inserts.
 pub(crate) fn raised_page1(
-    rules: &RuleSet,
     engine: &mut ReadOnlyEngine,
     page1: &[u8],
     inserted: &[RefNo],
 ) -> Result<Option<Vec<u8>>, TransactionError> {
-    if !writes_page1(rules) {
-        return Ok(None);
-    }
     let Ok(table) = BucketTable::parse(page1) else {
         return Ok(None);
     };
@@ -48,7 +43,7 @@ pub(crate) fn raised_page1(
     if highest.is_empty() {
         return Ok(None);
     }
-    index_maxima(rules, engine, &mut highest)?;
+    index_maxima(engine, &mut highest)?;
     for refno in inserted {
         if let Some(max) = highest.get_mut(&refno.word0) {
             *max = Some(max.map_or(refno.word1, |m| m.max(refno.word1)));
@@ -63,40 +58,20 @@ pub(crate) fn raised_page1(
     Ok(raise(page1, &required))
 }
 
-/// Whether the rules let the write side touch page 1 at all (D7: not until
-/// collision, persistence and counter meaning are all confirmed).
-fn writes_page1(rules: &RuleSet) -> bool {
-    rules.bucket_collision() == Some(BucketCollision::HistoricalReuse)
-        && rules.bucket_persist() == Some(BucketPersist::InPlace)
-        && rules.counter_semantics() == Some(CounterSemantics::NextAvailable)
-}
-
-/// Each listed extent's highest `word1` in the engine's index: the
-/// rightmost-path seek of the Open_Fast_Path when `alloc.index_order` is
-/// confirmed, else one scan, as [`super::alloc`] does.
+/// Each listed extent's highest `word1` in the engine's index via rightmost-path seek.
 fn index_maxima(
-    rules: &RuleSet,
     engine: &mut ReadOnlyEngine,
     highest: &mut BTreeMap<u32, Option<u32>>,
 ) -> Result<(), TransactionError> {
-    if rules.index_order().is_some() {
-        let root = engine.index_root();
-        for (&word0, max) in highest.iter_mut() {
-            let mut cursor = engine.index_cursor();
-            let hit = match word0.checked_add(1) {
-                Some(next) => cursor.last_before(RefNo::new(next, 0)),
-                None => cursor.last(),
-            }
-            .map_err(|error| crate::error::E3dReaderError::IndexError { page_no: root.page, detail: error.to_string() })?;
-            *max = hit.filter(|r| r.refno.word0 == word0).map(|r| r.refno.word1);
+    let root = engine.index_root();
+    for (&word0, max) in highest.iter_mut() {
+        let mut cursor = engine.index_cursor();
+        let hit = match word0.checked_add(1) {
+            Some(next) => cursor.last_before(RefNo::new(next, 0)),
+            None => cursor.last(),
         }
-    } else {
-        for element in engine.scan_elements(ScanTier::Header)? {
-            let refno = element?.refno;
-            if let Some(max) = highest.get_mut(&refno.word0) {
-                *max = Some(max.map_or(refno.word1, |m| m.max(refno.word1)));
-            }
-        }
+        .map_err(|error| crate::error::E3dReaderError::IndexError { page_no: root.page, detail: error.to_string() })?;
+        *max = hit.filter(|r| r.refno.word0 == word0).map(|r| r.refno.word1);
     }
     Ok(())
 }
@@ -176,10 +151,5 @@ mod tests {
         let mut not_a_bucket = AMS8000;
         not_a_bucket[0] = 0;
         assert_eq!(raise(&page(&not_a_bucket), &BTreeMap::from([(24_384, 30_000)])), None);
-    }
-
-    #[test]
-    fn the_confirmed_rules_write_page_1() {
-        assert!(writes_page1(RuleSet::confirmed()));
     }
 }

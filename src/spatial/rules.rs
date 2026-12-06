@@ -230,15 +230,15 @@ static OBST_ALONE_SET: OnceLock<Vec<u32>> = OnceLock::new();
 const OWNER_CHAIN_DEPTH: usize = 64;
 
 /// The nouns at which `MPBOX` enables flags whatever their `DDEP`.
-pub const ENABLE_FLAGS: &[&str] = &["SITE", "BLOCK", "SSOWLD", "HBLWLD"];
+pub(crate) const ENABLE_FLAGS: &[&str] = &["SITE", "BLOCK", "SSOWLD", "HBLWLD"];
 
 /// The nouns whose `DDEP` of 1 does not enable flags.
-pub const DDEP_DOES_NOT_ENABLE: &[&str] = &["TPWL", "APPLDW", "TRNWLD", "FEMWLD"];
+pub(crate) const DDEP_DOES_NOT_ENABLE: &[&str] = &["TPWL", "APPLDW", "TRNWLD", "FEMWLD"];
 
 /// The nouns of the box types `dbboxlib/BOXELE` computes without touching
 /// the logicals — `DB_Model::getBoxType` 2 to 17 and 20 to 22; types 1, 18,
 /// 19 and 23 hand them on to catalogue geometry or set one.
-pub const FLAGS_BY_OBST_ALONE: &[&str] = &[
+pub(crate) const FLAGS_BY_OBST_ALONE: &[&str] = &[
     "CYLI", "NCYL", "BOX", "PVOL", "RPLA", "XCELL", "NBOX", "DISH", "NDIS", "CONE", "NCON", "SNOU", "NSNO", "PYRA",
     "NPYR", "CTOR", "RTOR", "NCTO", "NRTO", "EXTR", "REVO", "NREV", "NXTR", "LOOP", "PANE", "PLOO", "PALJ", "SLCY",
     "NSLC", "POHE", "GRDM", "POGO", "DRAW", "BOUN", "POLYHE", "NPOLYH", "POIN", "IPOI", "TPOI", "PAVE", "VERT",
@@ -273,7 +273,7 @@ pub fn ori_by_gtori1(ori: &DescriptorValue) -> Option<[[f64; 3]; 3]> {
 
 /// `mathlib/SINCOS`: `(sin, cos)` of an angle in degrees, exact where
 /// `LREQ` (tolerance 0.0001) finds it 0, ±90 or ±180.
-pub fn sincos(degrees: f64) -> (f64, f64) {
+pub(crate) fn sincos(degrees: f64) -> (f64, f64) {
     let near = |a: f64, b: f64| (a - b).abs() < 0.0001f64.max(0.00001 * (a.abs() + b.abs()));
     if near(degrees, 0.0) {
         (0.0, 1.0)
@@ -321,11 +321,7 @@ pub fn every_pose_from_the_element_up(chain: &[Link]) -> Option<WorldFrame> {
 
 // --- aabb.box ----------------------------------------------------------------------
 
-/// Core's `boxlib/MBXBOX`, `BOXELE`'s box type 3 (BOX and NBOX): centred on
-/// the frame's origin, per world axis the sum of each half-length times how
-/// far its own axis leans into that world axis.
-pub fn box_by_mbxbox(frame: &WorldFrame, size_mm: [f64; 3]) -> [f64; 6] {
-    let half_mm = size_mm.map(|size| size.abs() / 2.0);
+pub(crate) fn box_from_half_extents(frame: &WorldFrame, half_mm: [f64; 3]) -> [f64; 6] {
     let mut aabb = [0.0; 6];
     for axis in 0..3 {
         let reach: f64 = (0..3).map(|own| frame.rotation[axis][own].abs() * half_mm[own]).sum();
@@ -335,49 +331,26 @@ pub fn box_by_mbxbox(frame: &WorldFrame, size_mm: [f64; 3]) -> [f64; 6] {
     aabb
 }
 
+/// Core's `boxlib/MBXBOX`, `BOXELE`'s box type 3 (BOX and NBOX): centred on
+/// the frame's origin, per world axis the sum of each half-length times how
+/// far its own axis leans into that world axis.
+pub fn box_by_mbxbox(frame: &WorldFrame, size_mm: [f64; 3]) -> [f64; 6] {
+    box_from_half_extents(frame, size_mm.map(|size| size.abs() / 2.0))
+}
+
 // --- aabb.cyli, aabb.cone ----------------------------------------------------------
 
 /// `BOXELE`'s box type 2 (CYLI and NCYL): core's `boxlib/MBXSNO` with no
 /// offset and DIAM at both ends.
 pub fn cylinder_by_end_circles(frame: &WorldFrame, diam_mm: f64, heig_mm: f64) -> [f64; 6] {
-    snout_by_end_circles(frame, heig_mm, [0.0, 0.0], diam_mm, diam_mm)
+    super::aabb::snout_aabb(frame, heig_mm, [0.0, 0.0], diam_mm, diam_mm)
 }
 
 /// `BOXELE`'s box type 5 (CONE and NCON): a DTOP or DBOT below 0 as 0, then
 /// `MBXSNO` with no offset, DTOP at the top end and DBOT at the bottom.
 pub fn cone_by_end_circles(frame: &WorldFrame, heig_mm: f64, dtop_mm: f64, dbot_mm: f64) -> [f64; 6] {
     let at_least_0 = |diam_mm: f64| if diam_mm < 0.0 { 0.0 } else { diam_mm };
-    snout_by_end_circles(frame, heig_mm, [0.0, 0.0], at_least_0(dtop_mm), at_least_0(dbot_mm))
-}
-
-/// Core's `boxlib/MBXSNO`: the top disc's centre placed by `CONCAT` at
-/// `(xoff, yoff, h) / 2` in the frame, the bottom one's at its negation, each
-/// bounded by `MBXCIR` at `r·√(1 − z_i²)` per world axis, the bottom disc
-/// joined to the top one.
-fn snout_by_end_circles(frame: &WorldFrame, heig_mm: f64, offset_mm: [f64; 2], top_mm: f64, bottom_mm: f64) -> [f64; 6] {
-    let half = [offset_mm[0] * 0.5, offset_mm[1] * 0.5, heig_mm * 0.5];
-    let ends = [(half, top_mm * 0.5), (half.map(|value| -value), bottom_mm * 0.5)];
-    let mut aabb = [0.0; 6];
-    for (end, (centre_own, radius)) in ends.into_iter().enumerate() {
-        for axis in 0..3 {
-            let row = frame.rotation[axis];
-            let centre = row[0] * centre_own[0] + row[1] * centre_own[1] + row[2] * centre_own[2] + frame.origin_mm[axis];
-            let square = 1.0 - row[2] * row[2];
-            let reach = if square >= 0.0 { radius * square.sqrt() } else { 0.0 };
-            let (low, high) = (centre - reach, centre + reach);
-            if end == 0 {
-                (aabb[axis], aabb[axis + 3]) = (low, high);
-            } else {
-                if low < aabb[axis] {
-                    aabb[axis] = low;
-                }
-                if high > aabb[axis + 3] {
-                    aabb[axis + 3] = high;
-                }
-            }
-        }
-    }
-    aabb
+    super::aabb::snout_aabb(frame, heig_mm, [0.0, 0.0], at_least_0(dtop_mm), at_least_0(dbot_mm))
 }
 
 // --- aabb.pyramid ------------------------------------------------------------------
@@ -529,7 +502,7 @@ pub fn coverage_with_branches(
 #[doc(hidden)]
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BranchCoverage {
+pub(crate) enum BranchCoverage {
     /// The head tube holds, or it does not: E3D writes the owner an entry
     /// exactly when it does.
     Gives(bool),
@@ -771,7 +744,7 @@ pub const ANCESTOR_RECOMPUTING: &[u32] = &[
 /// `spamap.branch.walk`): `DAFTER(0)` then `DFIND(PREV, 1)` walks the members
 /// from the last to the first, each producing its `Tube_Entry` segment, and
 /// `DRETUR` returns to the owner to evaluate its `Head_Entry` segment last.
-pub fn walk_tail_first_then_the_head(
+pub(crate) fn walk_tail_first_then_the_head(
     owner: RefNo,
     state: &dyn SpatialState,
 ) -> Result<Option<super::branch::WalkPlan>, UndecodableAttr> {
@@ -789,7 +762,7 @@ pub fn walk_tail_first_then_the_head(
 /// `HSTU`; HANG and SUPC read `LSRO` and `HSRO`. Nothing else branches on the
 /// owner noun (`docs/evidence/2026-11-04-spamap-branch-walk.md`,
 /// `spamap.branch.hngt_variants`).
-pub fn hngt_attributes_by_owner_noun(noun: u32) -> Option<super::branch::BranchAttrs> {
+pub(crate) fn hngt_attributes_by_owner_noun(noun: u32) -> Option<super::branch::BranchAttrs> {
     let branch_like = ["BRAN", "TRUNNI", "LUG"];
     let rod_like = ["HANG", "SUPC"];
     if branch_like.iter().any(|name| db1_hash(name) == noun) {
@@ -804,7 +777,7 @@ pub fn hngt_attributes_by_owner_noun(noun: u32) -> Option<super::branch::BranchA
 /// `dbgenlib/SPKBRK` @ `0x53A0DB8` (`docs/evidence/2026-11-04-spamap-branch-walk.md`,
 /// `spamap.branch.atta_break`): under the default session break mode (`-1` or
 /// `0`), an `ATTA` is a break point iff its own `SPKBRK` (167983192) is truthy.
-pub fn atta_breaks_by_its_spkbrk(
+pub(crate) fn atta_breaks_by_its_spkbrk(
     atta: RefNo,
     state: &dyn SpatialState,
 ) -> Result<Option<bool>, UndecodableAttr> {
@@ -824,7 +797,7 @@ pub fn atta_breaks_by_its_spkbrk(
 /// 0.005 mm (or `HVAC` duct shape/dimension match via `sub_108C7410` +
 /// `sub_108C5EE0`), non-degenerate segment, two direction sines below 0.001,
 /// two perpendicular offsets below 1.0 mm, and facing directions.
-pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> Option<bool> {
+pub(crate) fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> Option<bool> {
     if !(inputs.this_pos_ok
         && inputs.previous_pos_ok
         && inputs.this_ori_ok
@@ -838,27 +811,13 @@ pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> 
     }
     let previous = &inputs.previous;
     let this = &inputs.this;
-    let segment = [
-        previous.position_mm[0] - this.position_mm[0],
-        previous.position_mm[1] - this.position_mm[1],
-        previous.position_mm[2] - this.position_mm[2],
-    ];
-    let length = (segment[0] * segment[0] + segment[1] * segment[1] + segment[2] * segment[2]).sqrt();
-    if length <= 0.0 || !length.is_finite() {
+    let segment = super::aabb::vec_sub(previous.position_mm, this.position_mm);
+    let length = super::aabb::vec_len(segment);
+    let Some(unit) = super::aabb::normalize(segment, 0.0) else {
         return Some(false);
-    }
-    let unit = [segment[0] / length, segment[1] / length, segment[2] / length];
-    let cross_length = |direction: [f64; 3]| {
-        let cross = [
-            unit[1] * direction[2] - unit[2] * direction[1],
-            unit[2] * direction[0] - unit[0] * direction[2],
-            unit[0] * direction[1] - unit[1] * direction[0],
-        ];
-        (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt()
     };
-    let dot = |direction: [f64; 3]| {
-        unit[0] * direction[0] + unit[1] * direction[1] + unit[2] * direction[2]
-    };
+    let cross_length = |direction: [f64; 3]| super::aabb::vec_len(super::aabb::cross(unit, direction));
+    let dot = |direction: [f64; 3]| super::aabb::dot(unit, direction);
     const ANGLE_TOLERANCE: f64 = 0.001;
     const DISTANCE_TOLERANCE_MM: f64 = 1.0;
     let s1 = cross_length(this.direction);
@@ -882,7 +841,7 @@ pub fn connects_by_limpoks_quantities(inputs: &super::branch::ConnectInputs) -> 
 /// returns `None` (caller-supplied) when `MBXCOM` needs cached GML geometry
 /// (`BEND` without `GMRE`); and otherwise falls back to `MBXPOI`'s zero-extent
 /// world-origin point box.
-pub fn member_box_from_catalogue(
+pub(crate) fn member_box_from_catalogue(
     inputs: &super::branch::MemberInputs<'_>,
 ) -> Option<super::branch::MemberGeometry> {
     if let Some(aabb_mm) = inputs.catalogue_box_mm {
@@ -906,26 +865,32 @@ pub fn member_box_from_catalogue(
 /// 3. Fallback `LABEL_53` when `GMRE` is absent or holds no `TUBE` / `BOXI`
 ///    primitive: `type_word = 631901`, `OD2 = IPARAM(1) * 0.5`,
 ///    `OD1 = PARA[2] + OD2 * 2.0`, bit 1 set, bit 2 set when `OD2 != 0`.
-pub fn tube_spec_from_the_catalogue(
+pub(crate) fn tube_spec_from_the_catalogue(
     inputs: &super::branch::SpecInputs<'_>,
 ) -> Option<super::branch::TubeSpec> {
     use crate::db_param_env::DesignHostParamEnv;
     use crate::record::catalogue_eval::{AttributeNumber, ParamEnv};
-    use super::branch::design_host::StateDesignHost;
+    use super::branch::design_host::state_param_env;
 
     let spec = inputs.spec;
     if let Some(catalogue) = inputs.catalogue {
-        let scom = walk_catalogue_component(catalogue, spec)?;
+        let scom_owned;
+        let scom = match inputs.resolved_scom {
+            Some(resolved) => resolved,
+            None if spec.is_valid() => {
+                scom_owned = catalogue.resolve_component(spec, "SPRE", spec).ok()?;
+                &scom_owned
+            }
+            None => return None,
+        };
         let make_env = |insulated: bool| {
-            let host = StateDesignHost::new(
+            let env = state_param_env(
                 inputs.state,
                 inputs.design_element,
+                catalogue,
                 inputs.templates,
-                None,
-            )
-            .with_shared_templates(inputs.shared_templates)
-            .with_catalogue(catalogue);
-            let env = DesignHostParamEnv::with_design_host(Some(Box::new(host)), Some(scom.clone()));
+                scom,
+            );
             if insulated { env } else { env.without_insulation() }
         };
         let has_ispe = matches!(
@@ -1053,75 +1018,36 @@ pub fn tube_spec_from_the_catalogue(
     Some(super::branch::TubeSpec { spec, type_word, diameter_mm, flags })
 }
 
-fn walk_catalogue_component(
-    catalogue: &super::branch::catalogue::CatalogueSource,
-    start: RefNo,
-) -> Option<crate::db_element::DbElement> {
-    catalogue.resolve_component_start(start)
-}
-
 /// The two box routines (`docs/evidence/2026-11-04-spamap-branch-tube.md`,
 /// `spamap.branch.tube_box`): a TUBE's box (`MBXCY2` → `MBXCIR`) is the union
 /// of its two end circles' projections, half-extent `radius · √(1 − u_i²)` per
 /// world axis; a non-TUBE segment with duct section data (`MBXDUC` → `MBXBOX`)
 /// is the oriented box about the shifted midpoint with half-lengths
 /// `(diameter, length, section2) / 2`.
-pub fn tube_box_by_the_two_routines(
+pub(crate) fn tube_box_by_the_two_routines(
     segment: &super::branch::SegmentEnds,
     spec: &super::branch::TubeSpec,
 ) -> Option<[f64; 6]> {
-    let [first, second] = segment.ends_mm;
-    let delta = [second[0] - first[0], second[1] - first[1], second[2] - first[2]];
-    let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
-    if length <= 0.0 || !length.is_finite() {
+    if spec.type_word != 631_901 {
         return None;
     }
-    if spec.type_word == 631_901 {
-        let axis = [delta[0] / length, delta[1] / length, delta[2] / length];
-        let radius = spec.diameter_mm.abs() * 0.5;
-        let mut aabb = [0.0; 6];
-        for i in 0..3 {
-            let sq = 1.0 - axis[i] * axis[i];
-            let reach = if sq >= 0.0 { radius * sq.sqrt() } else { 0.0 };
-            let (low, high) = if first[i] <= second[i] {
-                (first[i], second[i])
-            } else {
-                (second[i], first[i])
-            };
-            aabb[i] = low - reach;
-            aabb[i + 3] = high + reach;
-        }
-        Some(aabb)
-    } else if let Some(duct) = &segment.duct {
-        let mid = [
-            (first[0] + second[0]) * 0.5,
-            (first[1] + second[1]) * 0.5,
-            (first[2] + second[2]) * 0.5,
-        ];
-        let off = [duct.offset_mm[0], 0.0, duct.offset_mm[1]];
-        let rot = duct.world_rotation;
-        let centre = [
-            mid[0] + rot[0][0] * off[0] + rot[0][1] * off[1] + rot[0][2] * off[2],
-            mid[1] + rot[1][0] * off[0] + rot[1][1] * off[1] + rot[1][2] * off[2],
-            mid[2] + rot[2][0] * off[0] + rot[2][1] * off[1] + rot[2][2] * off[2],
-        ];
-        let half = [
-            spec.diameter_mm.abs() * 0.5,
-            length * 0.5,
-            duct.section2_mm.abs() * 0.5,
-        ];
-        let mut aabb = [0.0; 6];
-        for i in 0..3 {
-            let reach = rot[i][0].abs() * half[0]
-                + rot[i][1].abs() * half[1]
-                + rot[i][2].abs() * half[2];
-            aabb[i] = centre[i] - reach;
-            aabb[i + 3] = centre[i] + reach;
-        }
-        Some(aabb)
-    } else {
-        None
+    let [first, second] = segment.ends_mm;
+    let delta = super::aabb::vec_sub(second, first);
+    let axis = super::aabb::normalize(delta, 0.0)?;
+    let radius = spec.diameter_mm.abs() * 0.5;
+    let mut aabb = [0.0; 6];
+    for i in 0..3 {
+        let sq = 1.0 - axis[i] * axis[i];
+        let reach = if sq >= 0.0 { radius * sq.sqrt() } else { 0.0 };
+        let (low, high) = if first[i] <= second[i] {
+            (first[i], second[i])
+        } else {
+            (second[i], first[i])
+        };
+        aabb[i] = low - reach;
+        aabb[i + 3] = high + reach;
     }
+    Some(aabb)
 }
 
 /// `MPBXBR` segment conjunctions (`docs/evidence/2026-11-04-spamap-branch-walk.md`,
@@ -1129,7 +1055,7 @@ pub fn tube_box_by_the_two_routines(
 /// member `Tube` requires tube-component ∧ both ends ∧ distance² ≥ 1 mm² ∧
 /// connected ∧ spec; owner `Head` requires both ends ∧ connected ∧
 /// distance² ≥ 1 mm² ∧ spec.
-pub fn segment_holds_by_the_conjunction(
+pub(crate) fn segment_holds_by_the_conjunction(
     facts: &super::branch::SegmentFacts,
 ) -> Option<Result<(), super::branch::SegmentFailure>> {
     if facts.kind == super::branch::EntryKind::Tube && !facts.tube_component {
@@ -1138,8 +1064,7 @@ pub fn segment_holds_by_the_conjunction(
     let Some(ends) = facts.ends_mm else {
         return Some(Err(super::branch::SegmentFailure::EndMissing));
     };
-    let delta = [ends[1][0] - ends[0][0], ends[1][1] - ends[0][1], ends[1][2] - ends[0][2]];
-    let distance2 = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+    let distance2 = super::aabb::vec_len_sq(super::aabb::vec_sub(ends[1], ends[0]));
     match facts.kind {
         super::branch::EntryKind::Tube => {
             if distance2 < 1.0 {
@@ -1173,7 +1098,7 @@ pub fn segment_holds_by_the_conjunction(
 /// flags; otherwise 0 for an `MBXPOI` point box, the catalogue `OBST` +
 /// insulation bits for a member box, and `TubeSpec::flags` for a `Tube` /
 /// `Head` segment.
-pub fn flags_by_the_three_bits(inputs: &super::branch::FlagInputs) -> Option<u32> {
+pub(crate) fn flags_by_the_three_bits(inputs: &super::branch::FlagInputs) -> Option<u32> {
     if !inputs.enabled {
         return Some(0);
     }

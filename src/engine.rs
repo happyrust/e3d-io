@@ -6,7 +6,6 @@ use crate::index::reference::ReferenceTable;
 use crate::index::{IndexCursor, IndexEntry, SearchResult};
 use crate::meta::{DbDescriptor, FileInfo};
 use crate::page::cache::PageCache;
-use crate::page::io::PageReader;
 use crate::page::{PageHeader, PageId};
 use crate::record::element::ParsedElement;
 use crate::record::text::TextFormat;
@@ -54,6 +53,13 @@ pub struct ScannedElement {
     pub parsed: Option<ParsedElement>,
 }
 
+/// Optional enrichment steps for [`ReadOnlyEngine::extract_element_with_options`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ExtractionOptions<'a> {
+    pub catalog: Option<&'a crate::noun_catalog::NounCatalog>,
+    pub uda: Option<&'a crate::uda_catalog::UdaCatalog>,
+}
+
 /// A streaming pass over every element the selected session indexes.
 ///
 /// Yields elements in key order, one `Result` each: a page or record that
@@ -67,6 +73,61 @@ pub struct ElementScan<'a> {
     entries: std::vec::IntoIter<IndexEntry>,
 }
 
+fn read_scanned_entry(
+    cache: &mut PageCache,
+    ext: u16,
+    tier: ScanTier,
+    text_format: TextFormat,
+    entry: &IndexEntry,
+) -> Result<ScannedElement, E3dReaderError> {
+    let confirm = |stated: RefNo| {
+        if stated == entry.refno {
+            Ok(())
+        } else {
+            Err(E3dReaderError::IndexRecordMismatch {
+                refno: entry.refno,
+                page_no: entry.page_no,
+                byte_offset: entry.offset_words * 2,
+                found: stated,
+            })
+        }
+    };
+
+    if tier == ScanTier::Header {
+        let header = record::read_record_header(
+            cache,
+            PageId::new(ext, entry.page_no),
+            entry.offset_words,
+        )?;
+        confirm(header.refno)?;
+        return Ok(ScannedElement {
+            refno: entry.refno,
+            page_no: entry.page_no,
+            offset_words: entry.offset_words,
+            noun_hash: header.noun_hash,
+            owner: header.owner,
+            name: None,
+            parsed: None,
+        });
+    }
+
+    let view = record::read_element_record(cache, ext, entry)?;
+    let parsed =
+        ParsedElement::parse_as(&view.raw_bytes, text_format).map_err(|error| {
+            E3dReaderError::Other(format!("{}: gathered record parses: {error}", entry.refno))
+        })?;
+    confirm(parsed.refno)?;
+    Ok(ScannedElement {
+        refno: entry.refno,
+        page_no: entry.page_no,
+        offset_words: entry.offset_words,
+        noun_hash: parsed.noun_hash,
+        owner: parsed.owner,
+        name: element_name::stored_name(&parsed),
+        parsed: (tier == ScanTier::Full).then_some(parsed),
+    })
+}
+
 impl ElementScan<'_> {
     /// How many elements remain, the one about to be yielded included.
     pub fn remaining(&self) -> usize {
@@ -74,52 +135,7 @@ impl ElementScan<'_> {
     }
 
     fn read(&mut self, entry: &IndexEntry) -> Result<ScannedElement, E3dReaderError> {
-        let confirm = |stated: RefNo| {
-            if stated == entry.refno {
-                Ok(())
-            } else {
-                Err(E3dReaderError::IndexRecordMismatch {
-                    refno: entry.refno,
-                    page_no: entry.page_no,
-                    byte_offset: entry.offset_words * 2,
-                    found: stated,
-                })
-            }
-        };
-
-        if self.tier == ScanTier::Header {
-            let header = record::read_record_header(
-                self.cache,
-                PageId::new(self.ext, entry.page_no),
-                entry.offset_words,
-            )?;
-            confirm(header.refno)?;
-            return Ok(ScannedElement {
-                refno: entry.refno,
-                page_no: entry.page_no,
-                offset_words: entry.offset_words,
-                noun_hash: header.noun_hash,
-                owner: header.owner,
-                name: None,
-                parsed: None,
-            });
-        }
-
-        let view = record::read_element_record(self.cache, self.ext, entry)?;
-        let parsed =
-            ParsedElement::parse_as(&view.raw_bytes, self.text_format).map_err(|error| {
-                E3dReaderError::Other(format!("{}: gathered record parses: {error}", entry.refno))
-            })?;
-        confirm(parsed.refno)?;
-        Ok(ScannedElement {
-            refno: entry.refno,
-            page_no: entry.page_no,
-            offset_words: entry.offset_words,
-            noun_hash: parsed.noun_hash,
-            owner: parsed.owner,
-            name: element_name::stored_name(&parsed),
-            parsed: (self.tier == ScanTier::Full).then_some(parsed),
-        })
+        read_scanned_entry(self.cache, self.ext, self.tier, self.text_format, entry)
     }
 }
 
@@ -159,14 +175,8 @@ pub struct DatabaseHeaderDiagnostics {
 
 /// Read-only engine for supported E3D 2.1/3.1 database files, as of one session.
 pub struct ReadOnlyEngine {
-    cache: PageCache,
-    descriptor: DbDescriptor,
+    view: crate::session::DbView,
     file_info: FileInfo,
-    path: PathBuf,
-    /// The newest session, read once at open. Its index root is the only tree
-    /// this engine descends.
-    session: SessionPage,
-    sessions_read: u32,
 }
 
 /// Open a database read-only and return its descriptor/latest-session
@@ -225,47 +235,20 @@ impl ReadOnlyEngine {
         at: SessionSelector,
         cache_capacity: usize,
     ) -> Result<Self, E3dReaderError> {
-        let path = path.as_ref();
-        let reader = PageReader::open(path)?;
-        let mut cache = PageCache::new(reader, cache_capacity);
-
-        let page0 = cache.get_page(0)?;
-        let descriptor = DbDescriptor::parse(page0)?;
-
-        let page1 = cache.get_page(FileInfo::PAGE_INDEX)?;
-        let file_info = FileInfo::parse_page1(page1)?;
-
-        let (session, sessions_read) = crate::session::resolve(&mut cache, &descriptor, at, path)?;
-        crate::read_stats::note_database_open();
-
-        Ok(Self {
-            path: path.to_path_buf(),
-            cache,
-            descriptor,
-            file_info,
-            session,
-            sessions_read,
-        })
+        let view = crate::session::DbView::open_at_with_cache(path, at, cache_capacity)?;
+        Self::from_view(view)
     }
 
     /// Promotes an already-open [`crate::session::DbView`] without reopening
     /// the file, re-walking the session chain, or recounting a database open.
-    pub(crate) fn from_view(view: crate::session::DbView) -> Result<Self, E3dReaderError> {
-        let (mut cache, descriptor, session, sessions_read, path) = view.into_parts();
-        let page1 = cache.get_page(FileInfo::PAGE_INDEX)?;
+    pub(crate) fn from_view(mut view: crate::session::DbView) -> Result<Self, E3dReaderError> {
+        let page1 = view.pages_mut().get_page(FileInfo::PAGE_INDEX)?;
         let file_info = FileInfo::parse_page1(page1)?;
-        Ok(Self {
-            path,
-            cache,
-            descriptor,
-            file_info,
-            session,
-            sessions_read,
-        })
+        Ok(Self { view, file_info })
     }
 
     pub fn descriptor(&self) -> &DbDescriptor {
-        &self.descriptor
+        self.view.descriptor()
     }
 
     /// How this database stores text, from the header's `FORMAT` word
@@ -274,7 +257,11 @@ impl ReadOnlyEngine {
     /// string, and what every record and session page parsed through this
     /// engine decodes under. See [`crate::record::text`].
     pub fn text_format(&self) -> TextFormat {
-        TextFormat::from_header(self.descriptor.header_format)
+        self.view.text_format()
+    }
+
+    pub(crate) fn view_mut(&mut self) -> &mut crate::session::DbView {
+        &mut self.view
     }
 
     /// Header diagnostics for the session this engine was opened at.
@@ -283,16 +270,18 @@ impl ReadOnlyEngine {
     /// selected historical session, including the DAB engine tag stored on
     /// that exact session page.
     pub fn header_diagnostics(&self) -> DatabaseHeaderDiagnostics {
+        let descriptor = self.view.descriptor();
+        let session = self.view.session();
         DatabaseHeaderDiagnostics {
-            database: self.path.clone(),
-            template_type_hash: self.descriptor.db_type_hash,
-            template_type_name: self.descriptor.db_type_name(),
-            template_version: self.descriptor.template_version,
-            creation_info: self.descriptor.creation_info.clone(),
-            header_format: self.descriptor.header_format,
-            session_page: self.session.page,
-            session_number: self.session.sesno,
-            dabacon_version_tag: self.session.dabacon_version_tag.clone(),
+            database: self.view.path().to_path_buf(),
+            template_type_hash: descriptor.db_type_hash,
+            template_type_name: descriptor.db_type_name(),
+            template_version: descriptor.template_version,
+            creation_info: descriptor.creation_info.clone(),
+            header_format: descriptor.header_format,
+            session_page: session.page,
+            session_number: session.sesno,
+            dabacon_version_tag: session.dabacon_version_tag.clone(),
         }
     }
 
@@ -301,19 +290,19 @@ impl ReadOnlyEngine {
     }
 
     pub fn page_size(&self) -> u32 {
-        self.cache.page_size()
+        self.view.pages().page_size()
     }
 
     pub fn io_stats(&self) -> crate::page::IoStats {
-        self.cache.stats()
+        self.view.stats()
     }
 
     pub fn sessions_read(&self) -> u32 {
-        self.sessions_read
+        self.view.sessions_read()
     }
 
     pub fn pages_mut(&mut self) -> &mut PageCache {
-        &mut self.cache
+        self.view.pages_mut()
     }
 
     /// Complete pages addressable in this file.
@@ -323,18 +312,18 @@ impl ReadOnlyEngine {
     /// cursor target — a refno prefix — which capped `ams7000_0001` at 15192
     /// of its 53406 pages.
     pub fn readable_page_count(&self) -> u32 {
-        self.cache.physical_page_count()
+        self.view.pages().physical_page_count()
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        self.view.path()
     }
 
     /// The files this engine reads, as `(extent number, path)` in extent
     /// order: the primary it was opened on and the sibling extents the open
     /// attached (see [`crate::page::io::PageReader::extent_paths`]).
     pub fn extent_paths(&self) -> Vec<(u16, PathBuf)> {
-        self.cache.reader().extent_paths()
+        self.view.pages().reader().extent_paths()
     }
 
     /// Read raw page bytes.
@@ -345,7 +334,7 @@ impl ReadOnlyEngine {
                 total_pages: self.readable_page_count(),
             });
         }
-        self.cache.get_page(page_no)
+        self.view.pages_mut().get_page(page_no)
     }
 
     /// Parse the header of a page.
@@ -359,55 +348,35 @@ impl ReadOnlyEngine {
 
     /// Every session, newest first.
     ///
-    /// Delegates to [`crate::session::walk_chain`] so there is one session
-    /// reader in the crate. The hand-written walk this replaced started from
-    /// the descriptor's `session_page_no` (+0x30) — the *oldest* session — read
-    /// exactly one page, and never followed `last_ses_pgno`: on `ams8000_0001`
-    /// it returned a one-element vector describing session 1 of 264, with no
-    /// error to say so.
+    /// Delegates to [`crate::session::DbView::walk_sessions`] so every session
+    /// page is read and parsed at most once over this engine's lifetime.
     pub fn sessions(&mut self) -> Result<Vec<SessionInfo>, E3dReaderError> {
-        let chain = crate::session::walk_chain(&mut self.cache, &self.descriptor)?;
+        let chain = self.view.walk_sessions()?;
         Ok(chain.iter().map(SessionInfo::from).collect())
     }
 
     /// The session this engine answers as of, and the root it descends from.
-    ///
-    /// One root, taken from the session page, which is where the index root is
-    /// written. The rule this replaces read every page in the file and kept
-    /// the index pages no other index page named — so it found the current
-    /// tree along with every tree left behind by an earlier session, because
-    /// the index is copy-on-write and nothing points at the old ones.
     pub fn session(&self) -> &SessionPage {
-        &self.session
+        self.view.session()
     }
 
     pub fn index_root(&self) -> PageId {
-        self.session.index_root
+        self.view.index_root()
     }
 
     /// Shared cursor over this engine's pinned session, for internal planners.
     pub(crate) fn index_cursor(&mut self) -> IndexCursor<'_> {
-        IndexCursor::at_root(&mut self.cache, self.session.index_root)
+        let root = self.view.index_root();
+        IndexCursor::at_root(self.view.pages_mut(), root)
     }
 
     /// What changed between two sessions of this file.
-    ///
-    /// Independent of the session this engine was opened at: the two roots
-    /// come off the chain, not off `self.session`. See
-    /// [`crate::session::diff::diff_between`] for the semantics — a range is
-    /// the net difference of its ends, and `from` must be the older one.
     pub fn diff_sessions(
         &mut self,
         from: impl Into<SessionSelector>,
         to: impl Into<SessionSelector>,
     ) -> Result<SessionDiff, E3dReaderError> {
-        crate::session::diff::diff_between(
-            &mut self.cache,
-            &self.descriptor,
-            &self.path,
-            from.into(),
-            to.into(),
-        )
+        self.view.diff_sessions(from, to)
     }
 
     /// The same range one retained session at a time. See
@@ -417,27 +386,18 @@ impl ReadOnlyEngine {
         from: impl Into<SessionSelector>,
         to: impl Into<SessionSelector>,
     ) -> Result<Vec<SessionDiff>, E3dReaderError> {
-        crate::session::diff::diff_steps(
-            &mut self.cache,
-            &self.descriptor,
-            &self.path,
-            from.into(),
-            to.into(),
-        )
+        self.view.diff_steps(from, to)
     }
 
     /// The records behind a diff, read through this engine's cache. See
     /// [`SessionDiff::elements`].
     pub fn changed_elements<'a>(&'a mut self, diff: &'a SessionDiff) -> ChangedElements<'a> {
-        diff.elements(&mut self.cache)
+        self.view.changed_elements(diff)
     }
 
     /// The named trees this session points at, beyond the refno index.
-    ///
-    /// See [`crate::index::reference`]: most of them are reverse-reference
-    /// tables, one per reference attribute.
     pub fn tables(&self) -> &[TableRoot] {
-        &self.session.tables
+        self.view.tables()
     }
 
     /// One reverse-reference table of the selected session, or `None` when the
@@ -446,8 +406,8 @@ impl ReadOnlyEngine {
     /// `name_hash` is `db1_hash("SPRE")` and the like — the reference
     /// attribute, not the `SPBREF`-style pseudo-attribute that reads it back.
     pub fn reference_table(&mut self, name_hash: u32) -> Option<ReferenceTable<'_>> {
-        let root = self.session.table_root(name_hash)?;
-        Some(ReferenceTable::at_root(&mut self.cache, root, name_hash))
+        let root = self.view.table_root(name_hash)?;
+        Some(ReferenceTable::at_root(self.view.pages_mut(), root, name_hash))
     }
 
     /// Everything **in this database** that references `target` through
@@ -481,8 +441,12 @@ impl ReadOnlyEngine {
     /// `core.dll` keeps a type-15 attribute's uniqueness in.
     pub fn name_table(&mut self) -> Option<crate::index::NamedTable<'_>> {
         let hash = crate::index::name_table_hash();
-        let root = self.session.table_root(hash)?;
-        Some(crate::index::NamedTable::at_root(&mut self.cache, root, hash))
+        let root = self.view.table_root(hash)?;
+        Some(crate::index::NamedTable::at_root(
+            self.view.pages_mut(),
+            root,
+            hash,
+        ))
     }
 
     /// The element stored under exactly `name` (leading `/` included), by one
@@ -506,8 +470,8 @@ impl ReadOnlyEngine {
     /// Delegates to [`IndexCursor`], which is the crate's only descent.
     pub fn search_index(&mut self, target: RefNo) -> Result<Option<SearchResult>, E3dReaderError> {
         crate::read_stats::note_index_point_lookup();
-        let root = self.session.index_root;
-        let found = IndexCursor::at_root(&mut self.cache, root)
+        let root = self.view.index_root();
+        let found = IndexCursor::at_root(self.view.pages_mut(), root)
             .seek(target)
             .map_err(|source| E3dReaderError::IndexError {
                 page_no: root.page,
@@ -529,9 +493,9 @@ impl ReadOnlyEngine {
     /// 789 831 the live trees hold, so 16% of what it returned was an address
     /// out of a tree no session can reach.
     pub fn indexed_refnos(&mut self) -> Result<Vec<(RefNo, u32, u32)>, E3dReaderError> {
-        let root = self.session.index_root;
+        let root = self.view.index_root();
         let mut out = Vec::new();
-        for found in IndexCursor::at_root(&mut self.cache, root).walk() {
+        for found in IndexCursor::at_root(self.view.pages_mut(), root).walk() {
             let found = found.map_err(|source| E3dReaderError::IndexError {
                 page_no: root.page,
                 detail: source.to_string(),
@@ -555,9 +519,10 @@ impl ReadOnlyEngine {
     /// the scan's page reads run in tree order.
     pub fn scan_elements(&mut self, tier: ScanTier) -> Result<ElementScan<'_>, E3dReaderError> {
         crate::read_stats::note_scan_call();
-        let root = self.session.index_root;
+        let root = self.view.index_root();
+        let text_format = self.text_format();
         let mut entries = Vec::new();
-        for found in IndexCursor::at_root(&mut self.cache, root).walk() {
+        for found in IndexCursor::at_root(self.view.pages_mut(), root).walk() {
             let found = found.map_err(|source| E3dReaderError::IndexError {
                 page_no: root.page,
                 detail: source.to_string(),
@@ -565,12 +530,92 @@ impl ReadOnlyEngine {
             entries.push(found.entry());
         }
         Ok(ElementScan {
-            text_format: self.text_format(),
-            cache: &mut self.cache,
+            text_format,
+            cache: self.view.pages_mut(),
             ext: root.ext,
             tier,
             entries: entries.into_iter(),
         })
+    }
+
+    /// Parallel counterpart of [`Self::scan_elements`]: preserves key order and element fields
+    /// identically while distributing page reads and record parsing across contiguous index chunks.
+    pub fn scan_elements_parallel(
+        &mut self,
+        tier: ScanTier,
+        threads: usize,
+    ) -> Result<Vec<Result<ScannedElement, E3dReaderError>>, E3dReaderError> {
+        if threads <= 1 {
+            return Ok(self.scan_elements(tier)?.collect());
+        }
+        crate::read_stats::note_scan_call();
+        let root = self.view.index_root();
+        let text_format = self.text_format();
+        let mut entries = Vec::new();
+        for found in IndexCursor::at_root(self.view.pages_mut(), root).walk() {
+            let found = found.map_err(|source| E3dReaderError::IndexError {
+                page_no: root.page,
+                detail: source.to_string(),
+            })?;
+            entries.push(found.entry());
+        }
+        if entries.len() < 256 {
+            let ext = root.ext;
+            let cache = self.view.pages_mut();
+            return Ok(entries
+                .iter()
+                .map(|entry| {
+                    crate::read_stats::note_scanned_element();
+                    read_scanned_entry(cache, ext, tier, text_format, entry)
+                })
+                .collect());
+        }
+
+        let n_workers = threads.min(entries.len() / 128).max(1);
+        if n_workers <= 1 {
+            let ext = root.ext;
+            let cache = self.view.pages_mut();
+            return Ok(entries
+                .iter()
+                .map(|entry| {
+                    crate::read_stats::note_scanned_element();
+                    read_scanned_entry(cache, ext, tier, text_format, entry)
+                })
+                .collect());
+        }
+
+        let ext = root.ext;
+        let base_reader = self.view.pages().reader();
+        let chunk_size = entries.len().div_ceil(n_workers);
+        let chunk_results: Vec<Vec<Result<ScannedElement, E3dReaderError>>> =
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(n_workers);
+                for chunk in entries.chunks(chunk_size) {
+                    let reader = base_reader.clone_for_parallel_read();
+                    handles.push(scope.spawn(move || {
+                        let mut local_cache = PageCache::new(reader, 256);
+                        chunk
+                            .iter()
+                            .map(|entry| {
+                                read_scanned_entry(&mut local_cache, ext, tier, text_format, entry)
+                            })
+                            .collect::<Vec<_>>()
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("scan_elements_parallel worker panicked"))
+                    .collect()
+            });
+
+        let mut out = Vec::with_capacity(entries.len());
+        for chunk in chunk_results {
+            for item in chunk {
+                crate::read_stats::note_scanned_element();
+                out.push(item);
+            }
+        }
+        Ok(out)
     }
 
     /// Find an element by RefNo: one descent, then the record it addresses.
@@ -595,8 +640,8 @@ impl ReadOnlyEngine {
         // The entry names a page but not a file. Every page of the descended
         // tree inherits the root's extent — the rule `RecordLoc` states — so
         // the root's extent is the entry's.
-        let ext = self.session.index_root.ext;
-        let view = record::read_element_record(&mut self.cache, ext, &found.entry)?;
+        let ext = self.view.index_root().ext;
+        let view = record::read_element_record(self.view.pages_mut(), ext, &found.entry)?;
         let stated = RefNo::new(
             u32::from_be_bytes(view.raw_bytes[4..8].try_into().expect("record header")),
             u32::from_be_bytes(view.raw_bytes[8..12].try_into().expect("record header")),
@@ -625,7 +670,7 @@ impl ReadOnlyEngine {
     /// This is the tree-root entry point that replaces "scan the database for
     /// the `WORL` noun": one B+tree descent and one record read per database.
     pub fn world(&mut self) -> Result<Option<ElementRecordView>, E3dReaderError> {
-        let refno = self.descriptor.world_refno();
+        let refno = self.descriptor().world_refno();
         let Some(view) = self.find_element(refno)? else {
             return Ok(None);
         };
@@ -661,439 +706,7 @@ impl ReadOnlyEngine {
             offset_words,
             flag: 0,
         };
-        record::read_element_record(&mut self.cache, PageId::PRIMARY, &entry)
-    }
-
-    /// Resolve an attribute value for an element by RefNo, walking the
-    /// SYNO chain when the direct slot reads as zero.
-    ///
-    /// Algorithm:
-    /// 1. Load the element and parse its record header.
-    /// 2. Decode the attribute via [`record::atnlog::decode_attribute_by_hash`]
-    ///    with `follow_syno_chain = false`.
-    /// 3. If the decoded value is "zero-like" (per the high-level API's
-    ///    own predicate), look up SYNO. If SYNO yields a non-trivial
-    ///    `DbRef`, recurse into that element. Recursion is bounded by
-    ///    `max_chain_depth` to avoid pathological cycles in corrupt data.
-    ///
-    /// Returns `Ok(Some(value))` when a value is found (direct or via
-    /// chain), `Ok(None)` when the chain ends without resolving, and
-    /// `Err(ResolveError)` when the attribute is unknown or I/O fails.
-    ///
-    /// # This addresses attributes the wrong way
-    ///
-    /// It reads slot `6 + atgtdf_position - 1`, as though attributes sat in
-    /// ATGTDF order right behind a six-word header. `core.dll` locates them by
-    /// the descriptor's `encoded_location & 0xFFFFF`, an absolute word offset
-    /// that is neither sequential nor based at six: `BRAN` puts its first
-    /// eleven at words 11, 12, 12, 12, 12, 13, 20, 27, 34, 41, 43. The values
-    /// this returns are read from the wrong words except by coincidence.
-    #[deprecated(
-        note = "addresses attributes by ATGTDF position; use extract_element_with_descriptors"
-    )]
-    pub fn resolve_attribute(
-        &mut self,
-        refno: RefNo,
-        attr_hash: u32,
-        attlib: &e3d_attlib::AttlibData,
-        max_chain_depth: u32,
-    ) -> Result<Option<record::atnlog::AttrValue>, ResolveError> {
-        use crate::record::atnlog::{
-            decode_attribute_by_hash, AttrValue, LookupError, DEFAULT_HEADER_WORDS, SYNO_CHAIN_HASH,
-        };
-        use crate::record::element::ParsedElement;
-
-        let mut current = refno;
-        let mut visited: Vec<RefNo> = Vec::with_capacity(max_chain_depth as usize + 1);
-
-        for hop in 0..=max_chain_depth {
-            if visited.contains(&current) {
-                return Err(ResolveError::ChainCycle { at: current });
-            }
-            visited.push(current);
-
-            let view = self
-                .find_element(current)
-                .map_err(ResolveError::Io)?
-                .ok_or(ResolveError::ElementNotFound(current))?;
-            let parsed = ParsedElement::parse_as(&view.raw_bytes, self.text_format())
-                .map_err(|e| ResolveError::ParseFailed(e.to_string()))?;
-
-            let value = match decode_attribute_by_hash(
-                &parsed,
-                attlib,
-                attr_hash,
-                false,
-                DEFAULT_HEADER_WORDS,
-            ) {
-                Ok(v) => v,
-                Err(LookupError::NotInAttlib(h)) => return Err(ResolveError::AttrNotInAttlib(h)),
-                Err(e) => return Err(ResolveError::Lookup(e)),
-            };
-
-            // Direct hit (non-zero): return immediately.
-            if let Some(v) = &value {
-                if !is_zero_like(v) {
-                    return Ok(value);
-                }
-            }
-            // Out of hops -> stop here with whatever direct returned.
-            if hop == max_chain_depth {
-                return Ok(value);
-            }
-
-            // Try SYNO chain on this element.
-            let syno = decode_attribute_by_hash(
-                &parsed,
-                attlib,
-                SYNO_CHAIN_HASH,
-                false,
-                DEFAULT_HEADER_WORDS,
-            );
-            let next_ref = match syno {
-                Ok(Some(AttrValue::DbRef(r))) if r.is_valid() => r,
-                _ => return Ok(value),
-            };
-            current = next_ref;
-        }
-        unreachable!("loop returns on every iteration")
-    }
-
-    #[deprecated(
-        note = "uses header-only attlib decoding; use extract_element_with_descriptors instead"
-    )]
-    pub fn summarize_element_diagnostics(
-        &mut self,
-        refno: RefNo,
-        attlib: &e3d_attlib::AttlibData,
-    ) -> Result<ElementSummaryDiagnostics, ResolveError> {
-        use crate::record::atnlog::{
-            decode_attribute_by_hash, LookupError, DEFAULT_HEADER_WORDS, SYNO_CHAIN_HASH,
-        };
-        use crate::record::element::ParsedElement;
-
-        let view = self
-            .find_element(refno)
-            .map_err(ResolveError::Io)?
-            .ok_or(ResolveError::ElementNotFound(refno))?;
-        let parsed = ParsedElement::parse_as(&view.raw_bytes, self.text_format())
-            .map_err(|e| ResolveError::ParseFailed(e.to_string()))?;
-
-        let mut attributes = Vec::new();
-        let mut skipped = Vec::new();
-        for def in attlib.attr_defs_unique() {
-            let hash = def.hash;
-            if hash == SYNO_CHAIN_HASH {
-                skipped.push(AttributeSkip {
-                    hash,
-                    name: attr_name(hash),
-                    reason: AttributeSkipReason::Structural,
-                });
-                continue;
-            }
-            match decode_attribute_by_hash(&parsed, attlib, hash, false, DEFAULT_HEADER_WORDS) {
-                Ok(Some(value)) if !is_zero_like(&value) => {
-                    attributes.push((attr_name(hash), value));
-                }
-                Ok(Some(_)) => skipped.push(AttributeSkip {
-                    hash,
-                    name: attr_name(hash),
-                    reason: AttributeSkipReason::ZeroLike,
-                }),
-                Ok(None) => skipped.push(AttributeSkip {
-                    hash,
-                    name: attr_name(hash),
-                    reason: AttributeSkipReason::SlotOutOfRange,
-                }),
-                Err(LookupError::NotInAttlib(_)) => skipped.push(AttributeSkip {
-                    hash,
-                    name: attr_name(hash),
-                    reason: AttributeSkipReason::NotInAttlib,
-                }),
-                Err(err) => skipped.push(AttributeSkip {
-                    hash,
-                    name: attr_name(hash),
-                    reason: AttributeSkipReason::DecodeFailed(err.to_string()),
-                }),
-            }
-        }
-
-        Ok(ElementSummaryDiagnostics {
-            summary: ElementSummary {
-                refno,
-                noun_hash: parsed.noun_hash,
-                noun_name: e3d_attlib::db1_dehash(parsed.noun_hash),
-                implicit_word_count: parsed.impl_len_words.max(0) as u32,
-                attributes,
-            },
-            skipped,
-        })
-    }
-}
-
-fn attr_name(hash: u32) -> String {
-    e3d_attlib::lookup_system_name(hash)
-        .map(String::from)
-        .or_else(|| e3d_attlib::db1_dehash(hash))
-        .unwrap_or_else(|| format!("0x{:08X}", hash))
-}
-
-/// "Zero-like" predicate used by [`ReadOnlyEngine::resolve_attribute`]
-/// to decide whether to walk the SYNO chain. Mirrors the predicate
-/// internal to [`record::atnlog::decode_attribute_by_hash`].
-fn is_zero_like(v: &record::atnlog::AttrValue) -> bool {
-    use record::atnlog::{AttrValue, RAW_USE_DEFAULT};
-    match v {
-        AttrValue::Bool(false) => true,
-        AttrValue::Int(0) => true,
-        AttrValue::Real(r) => *r == 0.0,
-        AttrValue::Text(0) => true,
-        AttrValue::Raw(0) => true,
-        AttrValue::Raw(w) if *w == RAW_USE_DEFAULT => true,
-        AttrValue::IntArray(a) => a.is_empty(),
-        AttrValue::RealArray(a) => a.is_empty(),
-        AttrValue::BoolArray(a) => a.is_empty(),
-        AttrValue::DbRefArray(a) => a.is_empty(),
-        AttrValue::TextArray(a) => a.is_empty(),
-        _ => false,
-    }
-}
-
-impl ReadOnlyEngine {
-    /// One-call element summary: load element, parse, and decode every
-    /// attribute known to the supplied attlib that yields a non-trivial
-    /// value. Returns an [`ElementSummary`] suitable for printing,
-    /// serialisation, or further analysis.
-    ///
-    /// This is the fast path: the element is loaded once, then each
-    /// attribute is decoded directly via the record-level API.
-    /// SYNO chain recursion is performed only for attributes whose
-    /// direct slot resolves to zero AND whose chain pointer points to
-    /// another element on this same DB. `max_chain_depth` caps the
-    /// recursion as in [`resolve_attribute`]; pass `0` to disable the
-    /// chain walk entirely (the fastest mode).
-    ///
-    /// Attributes not present in the attlib's ATGTDF table are silently
-    /// skipped; transient decode failures are also skipped (the caller
-    /// can re-run `resolve_attribute` individually to introspect).
-    ///
-    /// # This addresses attributes the wrong way
-    ///
-    /// See [`resolve_attribute`], which it shares the addressing with. On the
-    /// `NXTR` element this crate ships as a sample it produces
-    /// `VISI = Int(1079410688)` — 0x40580000, the high half of the double
-    /// 96.0 — and `UNIT = RealArray([2.12e-313, 1e-323])`. Use
-    /// [`extract_element_with_descriptors`], which reads the descriptor's own
-    /// word offsets.
-    ///
-    /// [`resolve_attribute`]: ReadOnlyEngine::resolve_attribute
-    /// [`extract_element_with_descriptors`]: ReadOnlyEngine::extract_element_with_descriptors
-    #[deprecated(
-        note = "addresses attributes by ATGTDF position; use extract_element_with_descriptors"
-    )]
-    pub fn summarize_element(
-        &mut self,
-        refno: RefNo,
-        attlib: &e3d_attlib::AttlibData,
-        max_chain_depth: u32,
-    ) -> Result<ElementSummary, ResolveError> {
-        use crate::record::atnlog::{
-            decode_attribute_by_hash, AttrValue, DEFAULT_HEADER_WORDS, SYNO_CHAIN_HASH,
-        };
-        use crate::record::element::ParsedElement;
-
-        // Single load of the target element.
-        let view = self
-            .find_element(refno)
-            .map_err(ResolveError::Io)?
-            .ok_or(ResolveError::ElementNotFound(refno))?;
-        let parsed = ParsedElement::parse_as(&view.raw_bytes, self.text_format())
-            .map_err(|e| ResolveError::ParseFailed(e.to_string()))?;
-        let noun_hash = parsed.noun_hash;
-        let noun_name = e3d_attlib::db1_dehash(noun_hash);
-
-        let mut attributes = Vec::new();
-        let mut chain_targets: Vec<(String, u32, RefNo)> = Vec::new();
-
-        // Dedup by hash: duplicate ATGTDF entries point to the same
-        // resolved slot via atgtdf_position, so re-iterating duplicates
-        // would just duplicate work and output.
-        for def in attlib.attr_defs_unique() {
-            let hash = def.hash;
-            // SYNO is structural; skip from user-facing output.
-            if hash == SYNO_CHAIN_HASH {
-                continue;
-            }
-            let direct = match decode_attribute_by_hash(
-                &parsed,
-                attlib,
-                hash,
-                /* follow_syno = */ false,
-                DEFAULT_HEADER_WORDS,
-            ) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            let name = e3d_attlib::lookup_system_name(hash)
-                .map(String::from)
-                .or_else(|| e3d_attlib::db1_dehash(hash))
-                .unwrap_or_else(|| format!("0x{:08X}", hash));
-
-            if let Some(v) = direct {
-                if !is_zero_like(&v) {
-                    attributes.push((name, v));
-                    continue;
-                }
-                // Direct was zero — queue the SYNO walk for later if
-                // chain depth permits.
-                if max_chain_depth > 0 {
-                    // Peek SYNO ref on the SAME element without
-                    // recursing yet; we collect chain targets and
-                    // resolve them in a second pass to keep the inner
-                    // loop hot in the local element.
-                    if let Ok(Some(AttrValue::DbRef(target))) = decode_attribute_by_hash(
-                        &parsed,
-                        attlib,
-                        SYNO_CHAIN_HASH,
-                        false,
-                        DEFAULT_HEADER_WORDS,
-                    ) {
-                        if target.is_valid() && target != refno {
-                            chain_targets.push((name, hash, target));
-                        }
-                    }
-                }
-            }
-        }
-
-        // Second pass: walk each chain target individually using the
-        // bounded resolve_attribute helper. This is the slow path; it
-        // only fires when an attribute genuinely needs chain resolution.
-        for (name, hash, _target) in chain_targets {
-            #[allow(deprecated)] // both halves of the same deprecated path
-            if let Ok(Some(v)) = self.resolve_attribute(refno, hash, attlib, max_chain_depth) {
-                if !is_zero_like(&v) {
-                    attributes.push((name, v));
-                }
-            }
-        }
-
-        Ok(ElementSummary {
-            refno,
-            noun_hash,
-            noun_name,
-            implicit_word_count: parsed.impl_len_words.max(0) as u32,
-            attributes,
-        })
-    }
-}
-
-/// Output of [`ReadOnlyEngine::summarize_element`]. Holds the element's
-/// identity plus every attribute that the attlib knows about and that
-/// resolved (direct or via SYNO chain) to a non-zero value.
-#[derive(Debug, Clone)]
-pub struct ElementSummary {
-    pub refno: RefNo,
-    pub noun_hash: u32,
-    pub noun_name: Option<String>,
-    pub implicit_word_count: u32,
-    pub attributes: Vec<(String, record::atnlog::AttrValue)>,
-}
-
-#[derive(Debug, Clone)]
-pub struct ElementSummaryDiagnostics {
-    pub summary: ElementSummary,
-    pub skipped: Vec<AttributeSkip>,
-}
-
-#[derive(Debug, Clone)]
-pub struct AttributeSkip {
-    pub hash: u32,
-    pub name: String,
-    pub reason: AttributeSkipReason,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AttributeSkipReason {
-    Structural,
-    NotInAttlib,
-    SlotOutOfRange,
-    DecodeFailed(String),
-    ZeroLike,
-}
-
-impl ReadOnlyEngine {
-    /// Template-aware variant of [`summarize_element`]: iterates the
-    /// supplied [`NounTemplate`]'s attribute list and decodes each one
-    /// via its **global ATGTDF position** (per IDA `ATNLOG`
-    /// `sub_55BC98B`: `value_word = page_cache[base + atgtdf_index]`).
-    /// Template provides the *which* (the noun's authoritative attr
-    /// set, per `sub_5B03900` / GALFE); attlib provides the *where*
-    /// (the global ATGTDF-position used as the slot index inside the
-    /// element record).
-    ///
-    /// **Step 16 clarification**: the previous cut of this function
-    /// used `tattr.stride` cumulatively to position element slots,
-    /// which only happened to work for ATGTSX-synthesized templates
-    /// where `stride = 1` uniformly. For real DB-file-loaded templates
-    /// (e.g. NXTR has 21 attrs with stride 10/11), the stride field is
-    /// payload-internal (used to walk the template byte stream) and
-    /// must NOT be used as an element-data slot stride.
-    ///
-    /// When the template is absent or empty, callers should fall back
-    /// to [`summarize_element`] (which iterates all of ATGTDF).
-    ///
-    /// Attributes whose hash is not present in `attlib.attr_def_map`
-    /// (the ATGTDF table) are silently skipped — the template can list
-    /// attributes the attlib doesn't carry (UDA, project-extension,
-    /// etc.); decoding those requires #2b's ATGTIX-payload decoder.
-    ///
-    /// SYNO chain resolution is NOT performed here in this first cut —
-    /// the template path is intentionally pure-fast so it can be
-    /// benchmarked against the legacy path without chain-walk noise.
-    /// Callers needing chain resolution can post-process: see
-    /// [`resolve_attribute`] for a per-hash chain walker.
-    ///
-    /// [`summarize_element`]: ReadOnlyEngine::summarize_element
-    /// [`resolve_attribute`]: ReadOnlyEngine::resolve_attribute
-    /// [`NounTemplate`]: record::template::NounTemplate
-    #[deprecated(note = "use extract_element_with_descriptors for physical noun descriptors")]
-    pub fn summarize_element_with_template(
-        &mut self,
-        refno: RefNo,
-        attlib: &e3d_attlib::AttlibData,
-        template: &record::template::NounTemplate,
-    ) -> Result<ElementSummary, ResolveError> {
-        use crate::record::element::ParsedElement;
-
-        let view = self
-            .find_element(refno)
-            .map_err(ResolveError::Io)?
-            .ok_or(ResolveError::ElementNotFound(refno))?;
-        let parsed = ParsedElement::parse_as(&view.raw_bytes, self.text_format())
-            .map_err(|e| ResolveError::ParseFailed(e.to_string()))?;
-        self.summarize_parsed_element_with_template(refno, &parsed, attlib, template)
-    }
-
-    #[deprecated(note = "use extract_element_with_descriptors for physical noun descriptors")]
-    pub fn summarize_element_with_template_provider(
-        &mut self,
-        refno: RefNo,
-        attlib: &e3d_attlib::AttlibData,
-        provider: &mut record::template::TemplateProvider,
-    ) -> Result<ElementSummary, ResolveError> {
-        let view = self
-            .find_element(refno)
-            .map_err(ResolveError::Io)?
-            .ok_or(ResolveError::ElementNotFound(refno))?;
-        let parsed = record::element::ParsedElement::parse_as(&view.raw_bytes, self.text_format())
-            .map_err(|e| ResolveError::ParseFailed(e.to_string()))?;
-        let template = provider
-            .template_for(parsed.noun_hash)
-            .map_err(ResolveError::TemplateLoad)?
-            .ok_or(ResolveError::TemplateMissing(parsed.noun_hash))?;
-
-        self.summarize_parsed_element_with_template(refno, &parsed, attlib, template)
+        record::read_element_record(self.view.pages_mut(), PageId::PRIMARY, &entry)
     }
 
     /// Decode every descriptor-backed attribute for one persisted element.
@@ -1113,11 +726,24 @@ impl ReadOnlyEngine {
         attlib: &e3d_attlib::AttlibData,
         provider: &mut record::template::TemplateProvider,
     ) -> Result<record::descriptor::ElementExtraction, ResolveError> {
+        let (extraction, _) = self.extract_element_with_parsed(refno, attlib, provider)?;
+        Ok(extraction)
+    }
+
+    /// Single-pass extraction returning both decoded attributes and the
+    /// hunk-resolved [`ParsedElement`], so callers never re-read the record
+    /// from disk or miss [`Self::resolve_hunks`] when materializing UDAs.
+    pub fn extract_element_with_parsed(
+        &mut self,
+        refno: RefNo,
+        attlib: &e3d_attlib::AttlibData,
+        provider: &mut record::template::TemplateProvider,
+    ) -> Result<(record::descriptor::ElementExtraction, ParsedElement), ResolveError> {
         let view = self
             .find_element(refno)
             .map_err(ResolveError::Io)?
             .ok_or(ResolveError::ElementNotFound(refno))?;
-        let mut parsed = record::element::ParsedElement::parse_as(&view.raw_bytes, self.text_format())
+        let mut parsed = ParsedElement::parse_as(&view.raw_bytes, self.text_format())
             .map_err(ResolveError::ParseFailed)?;
         self.resolve_hunks(&mut parsed)?;
         let template = provider
@@ -1125,7 +751,29 @@ impl ReadOnlyEngine {
             .map_err(ResolveError::TemplateLoad)?
             .ok_or(ResolveError::TemplateMissing(parsed.noun_hash))?;
 
-        self.extract_parsed_element_with_descriptors(refno, &parsed, attlib, template)
+        let extraction =
+            self.extract_parsed_element_with_descriptors(refno, &parsed, attlib, template)?;
+        Ok((extraction, parsed))
+    }
+
+    /// Extract one element and apply optional logical-catalog enrichment and
+    /// UDA materialization in a single disk read and hunk-resolution pass.
+    pub fn extract_element_with_options(
+        &mut self,
+        refno: RefNo,
+        attlib: &e3d_attlib::AttlibData,
+        provider: &mut record::template::TemplateProvider,
+        options: ExtractionOptions<'_>,
+    ) -> Result<record::descriptor::ElementExtraction, ResolveError> {
+        let (mut extraction, parsed) =
+            self.extract_element_with_parsed(refno, attlib, provider)?;
+        if let Some(catalog) = options.catalog {
+            catalog.enrich_extraction(&mut extraction);
+        }
+        if let Some(uda) = options.uda {
+            uda.materialize_for_element(&mut extraction, &parsed.explicit_attributes);
+        }
+        Ok(extraction)
     }
 
     /// Replace every hunk directory entry in `parsed`'s explicit stream with
@@ -1142,8 +790,8 @@ impl ReadOnlyEngine {
     ) -> Result<usize, record::hunk::HunkError> {
         // Every page of the descended tree inherits the root's extent, and a
         // hunk is on the writer's output page beside its record.
-        let ext = self.session.index_root.ext;
-        record::hunk::resolve_hunks(&mut self.cache, ext, parsed)
+        let ext = self.view.index_root().ext;
+        record::hunk::resolve_hunks(self.view.pages_mut(), ext, parsed)
     }
 
     /// Decode a record the caller already holds. Delegates to the free
@@ -1159,33 +807,6 @@ impl ReadOnlyEngine {
         template: &record::template::NounTemplate,
     ) -> Result<record::descriptor::ElementExtraction, ResolveError> {
         extract_parsed_element_with_descriptors(refno, parsed, attlib, template)
-    }
-
-    fn summarize_parsed_element_with_template(
-        &self,
-        refno: RefNo,
-        parsed: &record::element::ParsedElement,
-        attlib: &e3d_attlib::AttlibData,
-        template: &record::template::NounTemplate,
-    ) -> Result<ElementSummary, ResolveError> {
-        let extraction = extract_parsed_element_with_descriptors(refno, parsed, attlib, template)?;
-        let noun_hash = extraction.noun_hash;
-        let attributes = extraction
-            .attributes
-            .into_iter()
-            .filter_map(|attr| {
-                let value = descriptor_value_to_attr_value(attr.value?)?;
-                (!is_zero_like(&value)).then_some((attr.name, value))
-            })
-            .collect();
-
-        Ok(ElementSummary {
-            refno,
-            noun_hash,
-            noun_name: e3d_attlib::db1_dehash(noun_hash),
-            implicit_word_count: parsed.impl_len_words.max(0) as u32,
-            attributes,
-        })
     }
 }
 
@@ -1235,20 +856,19 @@ pub(crate) fn extract_parsed_with_optional_dictionary(
             }
             None => return Err(ResolveError::FormatWordMissing(parsed.noun_hash)),
         };
+        let template_index = template.attr_index(attlib);
         let attributes = template
             .attrs
             .iter()
-            .map(|descriptor| {
-                let name = e3d_attlib::lookup_system_name(descriptor.hash)
-                    .map(String::from)
-                    .or_else(|| e3d_attlib::db1_dehash(descriptor.hash))
-                    .unwrap_or_else(|| format!("0x{:08X}", descriptor.hash));
+            .zip(template_index.metas.iter())
+            .map(|(descriptor, meta)| {
+                let def = meta.def.as_ref();
                 let mut extracted = record::descriptor::extract_attribute(
                     parsed,
                     descriptor,
-                    attlib.and_then(|dictionary| dictionary.attr_def(descriptor.hash)),
+                    def,
                     layout,
-                    name,
+                    meta.name.clone(),
                 );
                 if extracted.status == record::descriptor::AttributeExtractionStatus::NonImplicit {
                     if let Some(explicit) = parsed
@@ -1259,7 +879,7 @@ pub(crate) fn extract_parsed_with_optional_dictionary(
                     {
                         extracted.value = Some(explicit_value_to_descriptor_value(
                             &explicit.value,
-                            attlib.and_then(|dictionary| dictionary.attr_def(descriptor.hash)),
+                            def,
                             descriptor.storage_type_code,
                             descriptor.hash,
                         ));
@@ -1276,9 +896,9 @@ pub(crate) fn extract_parsed_with_optional_dictionary(
                 ) {
                     if let Some(default) = record::descriptor::extract_default(
                         descriptor,
-                        attlib.and_then(|dictionary| dictionary.attr_def(descriptor.hash)),
+                        def,
                         &template.defaults,
-                        extracted.name.clone(),
+                        meta.name.clone(),
                     ) {
                         extracted.value = default.value;
                         extracted.status =
@@ -1293,11 +913,12 @@ pub(crate) fn extract_parsed_with_optional_dictionary(
             refno,
             owner: parsed.owner,
             noun_hash: parsed.noun_hash,
-            noun_name: e3d_attlib::db1_dehash(parsed.noun_hash),
+            noun_name: template_index.noun_name.clone(),
             implicit_word_count: parsed.impl_len_words.max(0) as u32,
             format_word_10,
             layout,
             attributes,
+            attr_index: record::descriptor::AttrIndexSlot(Some(template_index)),
         })
     }
 }
@@ -1311,31 +932,6 @@ fn read_implicit_u32(parsed: &record::element::ParsedElement, word: u32) -> Opti
             .try_into()
             .ok()?,
     ))
-}
-
-fn descriptor_value_to_attr_value(
-    value: record::descriptor::DescriptorValue,
-) -> Option<record::atnlog::AttrValue> {
-    use record::atnlog::AttrValue;
-    use record::descriptor::DescriptorValue;
-    Some(match value {
-        DescriptorValue::Unset => return None,
-        DescriptorValue::Bool(value) => AttrValue::Bool(value),
-        DescriptorValue::Int(value) => AttrValue::Int(value),
-        DescriptorValue::Real(value) => AttrValue::Real(value),
-        DescriptorValue::Text(_) => return None,
-        DescriptorValue::RefNo(value) => AttrValue::DbRef(value),
-        DescriptorValue::Word { raw, .. } => AttrValue::Text(raw),
-        DescriptorValue::IntArray(value) => AttrValue::IntArray(value),
-        DescriptorValue::RealArray(value) => AttrValue::RealArray(value),
-        DescriptorValue::RefNoArray(value) => AttrValue::DbRefArray(value),
-        DescriptorValue::WordArray(value) => AttrValue::TextArray(value),
-        DescriptorValue::BoolArray(value) => AttrValue::BoolArray(value),
-        // `AttrValue` carries no strings (its `Text` is a word); like `Text`,
-        // a string list has no summary form.
-        DescriptorValue::TextList(_) => return None,
-        DescriptorValue::RawWords(value) => AttrValue::Raw(*value.first()?),
-    })
 }
 
 fn explicit_value_to_descriptor_value(
@@ -1486,7 +1082,7 @@ mod explicit_semantic_tests {
     }
 }
 
-/// Error returned by [`ReadOnlyEngine::resolve_attribute`].
+/// Error returned when extracting descriptor-backed element attributes.
 #[derive(Debug, thiserror::Error)]
 pub enum ResolveError {
     #[error("I/O error during element lookup: {0}")]
@@ -1495,10 +1091,6 @@ pub enum ResolveError {
     ElementNotFound(RefNo),
     #[error("element record parse failed: {0}")]
     ParseFailed(String),
-    #[error("attribute hash 0x{0:08X} not present in attlib ATGTDF table")]
-    AttrNotInAttlib(u32),
-    #[error(transparent)]
-    Lookup(#[from] record::atnlog::LookupError),
     #[error(transparent)]
     TemplateLoad(#[from] record::template::TemplateLoadError),
     #[error("noun descriptor template is missing for 0x{0:08X}")]
@@ -1511,8 +1103,6 @@ pub enum ResolveError {
     FormatWordMissing(u32),
     #[error("template noun mismatch: element noun 0x{expected:08X}, template noun 0x{actual:08X}")]
     TemplateNounMismatch { expected: u32, actual: u32 },
-    #[error("SYNO chain contains cycle at RefNo({at})")]
-    ChainCycle { at: RefNo },
     #[error("a value stored out of the record could not be read: {0}")]
     Hunk(#[from] record::hunk::HunkError),
 }

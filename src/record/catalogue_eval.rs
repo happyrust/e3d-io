@@ -66,6 +66,23 @@ impl<'a> AttribRef<'a> {
     }
 }
 
+/// Which design-side parameter or property a `PTCD` direction-angle expression names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectionAngleSource<'a> {
+    DesignProperty(&'a str),
+    DesignParam(usize),
+}
+
+/// Outcome of looking up an attribute in a [`ParamEnv`], distinguishing
+/// GATPAR 223 (`OutOfRange`) and 202 (`NoArray`) in a single lookup.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ParameterLookup {
+    Value(f64),
+    OutOfRange,
+    NoArray,
+    Missing,
+}
+
 /// The instanced component an expression resolves against.
 ///
 /// Object-safe on purpose: the evaluators take `&dyn ParamEnv` so a consumer can
@@ -111,21 +128,109 @@ pub trait ParamEnv {
         None
     }
 
-    /// Whether `EXFAST` may keep 0 after this parameter-array miss.
-    ///
-    /// The default is yes (GATPAR 223: the array exists, the index does not).
-    /// A live element makes one exception: a `FITT` with no owning `SCTN`
-    /// answers `ODES`/`OPAR` as "no array" (202), and the fast path must
-    /// decline so the primitive is skipped instead of drawn at 0.
-    fn fast_path_missing_parameter_is_zero(&self, name: &str, subscript: Option<f64>) -> bool {
-        let _ = (name, subscript);
-        true
+    /// Single-pass attribute lookup that distinguishes missing parameter-array
+    /// entries (`OutOfRange`, GATPAR 223) from an absent owner array (`NoArray`,
+    /// GATPAR 202) without re-walking the hierarchy on misses.
+    fn lookup_parameter_attribute(&self, attribute: &AttribRef<'_>) -> ParameterLookup {
+        match self.attribute_number(attribute) {
+            Some(value) => ParameterLookup::Value(value),
+            None if crate::record::catalogue_pml::is_parameter_array(attribute.name) => {
+                ParameterLookup::OutOfRange
+            }
+            None => ParameterLookup::Missing,
+        }
     }
 
-    /// A direction-turn angle, the value `dopelib/DPEVAN` asks `EXEVRU` for
-    /// in degrees (unit 35). The live element fails this for a `FITT` whose
-    /// whole program is `ATTRIB RPRO <key>` and that key's `PTYP` is `DIST`.
-    fn direction_angle(&self, program: &[i32]) -> Option<f64>;
+    /// Whether a bare design property / parameter source in `PTCD` stores a
+    /// non-angular unit (e.g. `DIST`) that `dopelib/DPEVAN` must reject.
+    fn rejects_direction_angle_source(&self, source: DirectionAngleSource<'_>) -> bool {
+        let _ = source;
+        false
+    }
+}
+
+/// Optional interception hook layered over an inner [`ParamEnv`] via [`ParamEnvOverlay`].
+pub trait ParamEnvHook {
+    fn attribute_number(
+        &self,
+        _attribute: &AttribRef<'_>,
+        _inner: &dyn ParamEnv,
+    ) -> Option<Option<f64>> {
+        None
+    }
+
+    fn lookup_parameter_attribute(
+        &self,
+        attribute: &AttribRef<'_>,
+        inner: &dyn ParamEnv,
+    ) -> Option<ParameterLookup> {
+        self.attribute_number(attribute, inner)
+            .map(|found| found.map_or(ParameterLookup::Missing, ParameterLookup::Value))
+    }
+
+    fn uda_number(
+        &self,
+        _key: u32,
+        _subscript: Option<f64>,
+        _inner: &dyn ParamEnv,
+    ) -> Option<Option<f64>> {
+        None
+    }
+}
+
+/// Composable [`ParamEnv`] adapter that delegates every method to `inner` unless `hook` intercepts.
+pub struct ParamEnvOverlay<E, H> {
+    pub inner: E,
+    pub hook: H,
+}
+
+impl<E, H> ParamEnvOverlay<E, H> {
+    pub fn new(inner: E, hook: H) -> Self {
+        Self { inner, hook }
+    }
+}
+
+impl<E: ParamEnv, H: ParamEnvHook> ParamEnv for ParamEnvOverlay<E, H> {
+    fn param(&self, n: i32) -> Option<f64> {
+        self.inner.param(n)
+    }
+
+    fn iparam(&self, n: i32) -> Option<f64> {
+        self.inner.iparam(n)
+    }
+
+    fn parameter(&self, array: ParamArray, n: i32) -> Option<f64> {
+        self.inner.parameter(array, n)
+    }
+
+    fn design_dimension(&self, id: i32) -> Option<f64> {
+        self.inner.design_dimension(id)
+    }
+
+    fn attribute_number(&self, attribute: &AttribRef<'_>) -> Option<f64> {
+        if let Some(found) = self.hook.attribute_number(attribute, &self.inner) {
+            return found;
+        }
+        self.inner.attribute_number(attribute)
+    }
+
+    fn uda_number(&self, key: u32, subscript: Option<f64>) -> Option<f64> {
+        if let Some(found) = self.hook.uda_number(key, subscript, &self.inner) {
+            return found;
+        }
+        self.inner.uda_number(key, subscript)
+    }
+
+    fn lookup_parameter_attribute(&self, attribute: &AttribRef<'_>) -> ParameterLookup {
+        if let Some(found) = self.hook.lookup_parameter_attribute(attribute, &self.inner) {
+            return found;
+        }
+        self.inner.lookup_parameter_attribute(attribute)
+    }
+
+    fn rejects_direction_angle_source(&self, source: DirectionAngleSource<'_>) -> bool {
+        self.inner.rejects_direction_angle_source(source)
+    }
 }
 
 /// Which of the two stores an expression came out of.
@@ -330,10 +435,6 @@ impl ParamEnv for MapParamEnv {
             Some(index) if index.fract() == 0.0 => nth(values, index as i32),
             Some(_) => None,
         }
-    }
-
-    fn direction_angle(&self, program: &[i32]) -> Option<f64> {
-        crate::record::catalogue_pml::evaluate_words_full(program, self)
     }
 }
 

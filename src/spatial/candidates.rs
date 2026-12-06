@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 
 use e3d_attlib::db1_hash;
 
-use super::aabb::{multiply, Link, WorldFrame, IDENTITY};
+use super::aabb::{multiply, WorldFrame};
 use super::{Axis, EntryBoxes, SpatialState, UndecodableAttr};
 use crate::core_rules::{candidate, CandidatePick};
 use crate::record::descriptor::DescriptorValue;
@@ -59,7 +59,7 @@ pub fn pick() -> CandidatePick {
 /// rests on it yet: every corpus entry is already in 0.1 mm, and the native
 /// BOX `24384/24777` (milestone B plan §3.3) is the first sample that can tell.
 pub fn round_to_nearest(min_mm: f64, max_mm: f64) -> (i64, i64) {
-    ((min_mm * 10.0).round() as i64, (max_mm * 10.0).round() as i64)
+    super::rules::round_half_away_from_zero(min_mm, max_mm)
 }
 
 /// Min down and max up to the 0.1 mm grid, so the box never shrinks. A hair
@@ -101,8 +101,8 @@ pub fn last_shortest_axis(extents: [i64; 3]) -> Axis {
 /// Nothing special: an extent of 0 is below the first bucket boundary like
 /// any small one. `ams251142_0001`'s 138 flat entries and `ams7999_0001`'s
 /// point entries all sit in bucket 1.
-pub fn zero_extent_by_bucket_rule(_axis: Axis) -> Option<u8> {
-    None
+pub fn zero_extent_by_bucket_rule(axis: Axis) -> Option<u8> {
+    super::rules::leave_zero_extent_to_the_bucket(axis)
 }
 
 // --- spamap.bucket -----------------------------------------------------------------
@@ -238,47 +238,12 @@ fn about_z(degrees: f64) -> [[f64; 3]; 3] {
     [[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]]
 }
 
-// --- aabb.compose ------------------------------------------------------------------
-
-/// Every link's pose counts, each in its owner's frame: the world frame is
-/// the top link's pose, the next link's within it, and so on down to the
-/// element's own. A link without POS sits on its owner's origin, one without
-/// ORI on its owner's axes. The native BOX's own POS and ORI are 0, its pose
-/// is its EQUI's, and its ZONE and SITE sit on the origin (milestone B plan
-/// §2).
-pub fn every_pose_in_its_owners_frame(chain: &[Link]) -> Option<WorldFrame> {
-    Some(chain.iter().rev().fold(WorldFrame::WORLD, |frame, link| {
-        frame.then(link.pos_mm.unwrap_or([0.0; 3]), link.rotation.unwrap_or(IDENTITY))
-    }))
-}
-
 // --- aabb.cyli ---------------------------------------------------------------------
 
-/// The world bound of the box of these half-lengths along the frame's own
-/// axes, centred on its origin.
-fn bound_own_box(frame: &WorldFrame, half_mm: [f64; 3]) -> [f64; 6] {
-    let mut aabb = [0.0; 6];
-    for axis in 0..3 {
-        let reach: f64 = (0..3).map(|own| frame.rotation[axis][own].abs() * half_mm[own]).sum();
-        aabb[axis] = frame.origin_mm[axis] - reach;
-        aabb[axis + 3] = frame.origin_mm[axis] + reach;
-    }
-    aabb
-}
-
 /// A CYLI centred on its origin with its axis along its own z, bounded
-/// exactly: per world axis, half the height times the axis' lean into it,
-/// plus the radius times the reach of an end disc, √(1 − lean²).
+/// exactly via `cylinder_by_end_circles` with non-negative magnitudes.
 pub fn cylinder_about_its_centre(frame: &WorldFrame, diam_mm: f64, heig_mm: f64) -> [f64; 6] {
-    let (radius, half_height) = (diam_mm.abs() / 2.0, heig_mm.abs() / 2.0);
-    let mut aabb = [0.0; 6];
-    for axis in 0..3 {
-        let lean = frame.rotation[axis][2];
-        let reach = lean.abs() * half_height + radius * (1.0 - lean * lean).max(0.0).sqrt();
-        aabb[axis] = frame.origin_mm[axis] - reach;
-        aabb[axis + 3] = frame.origin_mm[axis] + reach;
-    }
-    aabb
+    super::rules::cylinder_by_end_circles(frame, diam_mm.abs(), heig_mm.abs())
 }
 
 /// The same cylinder bounded by its own box `[±r, ±r, ±h/2]` turned into the
@@ -286,60 +251,16 @@ pub fn cylinder_about_its_centre(frame: &WorldFrame, diam_mm: f64, heig_mm: f64)
 /// axes leaning into it, looser otherwise.
 pub fn cylinder_by_its_own_box(frame: &WorldFrame, diam_mm: f64, heig_mm: f64) -> [f64; 6] {
     let radius = diam_mm.abs() / 2.0;
-    bound_own_box(frame, [radius, radius, heig_mm.abs() / 2.0])
+    super::rules::box_from_half_extents(frame, [radius, radius, heig_mm.abs() / 2.0])
 }
 
 // --- aabb.degenerate ---------------------------------------------------------------
-
-/// A size of zero measures as 0.5 mm, one below zero as its magnitude. The
-/// two CYLI of DIAM 0 and HEIG 0 in TES023 (`17419/184`, `17419/284`) are
-/// stored as boxes 0.5 mm on every axis about their origin; that cannot tell
-/// a size of 0.5 from a least extent of 0.5 laid on the box afterwards.
-pub fn zero_as_half_a_millimetre(size_mm: f64) -> Option<f64> {
-    Some(if size_mm == 0.0 { 0.5 } else { size_mm.abs() })
-}
 
 /// A size below zero measures as its magnitude and zero as zero: a flat box,
 /// a cylinder of no height. Misses the two TES023 CYLI above.
 pub fn size_as_its_magnitude(size_mm: f64) -> Option<f64> {
     Some(size_mm.abs())
 }
-
-// --- spamap.branch.walk (confirmed in rules.rs) ------------------------------------
-
-pub use super::rules::walk_tail_first_then_the_head;
-
-// --- spamap.branch.member_box (confirmed in rules.rs) ------------------------------
-
-pub use super::rules::member_box_from_catalogue;
-
-// --- spamap.branch.tube_spec (confirmed in rules.rs) ------------------------------
-
-pub use super::rules::tube_spec_from_the_catalogue;
-
-// --- spamap.branch.tube_box (confirmed in rules.rs) -------------------------------
-
-pub use super::rules::tube_box_by_the_two_routines;
-
-// --- spamap.branch.tube_condition (confirmed in rules.rs) --------------------------
-
-pub use super::rules::segment_holds_by_the_conjunction;
-
-// --- spamap.branch.connect (confirmed in rules.rs) ---------------------------------
-
-pub use super::rules::connects_by_limpoks_quantities;
-
-// --- spamap.branch.atta_break (confirmed in rules.rs) ------------------------------
-
-pub use super::rules::atta_breaks_by_its_spkbrk;
-
-// --- spamap.branch.flags (confirmed in rules.rs) ----------------------------------
-
-pub use super::rules::flags_by_the_three_bits;
-
-// --- spamap.branch.hngt_variants (confirmed in rules.rs) ---------------------------
-
-pub use super::rules::hngt_attributes_by_owner_noun;
 
 #[cfg(test)]
 mod tests {

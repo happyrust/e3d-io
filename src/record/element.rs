@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::record::explicit::{parse_tail_as, ExplicitAttribute};
 use crate::record::text::TextFormat;
 use crate::refno::RefNo;
@@ -123,6 +125,57 @@ impl ParsedElement {
             text_format,
         })
     }
+
+    /// Compare implicit attribute bytes logically, ignoring the tail-block
+    /// address slots (words 6..=9, bytes `24..40`) that relocate on every rewrite.
+    pub fn implicit_data_equal_logical(&self, other: &Self) -> bool {
+        implicit_data_equal_logical(&self.implicit_data, &other.implicit_data)
+    }
+
+    /// Compare explicit attribute streams ignoring relative key reordering while
+    /// preserving order within identical hashes and exact field equality.
+    pub fn explicit_attributes_equal_ignoring_order(&self, other: &Self) -> bool {
+        explicit_attributes_equal_ignoring_order(
+            &self.explicit_attributes,
+            &other.explicit_attributes,
+        )
+    }
+}
+
+/// Compare two implicit byte slices logically by skipping header words 6..=9
+/// (`24..40`), which store physical tail-block addresses.
+pub fn implicit_data_equal_logical(before: &[u8], after: &[u8]) -> bool {
+    if before.len() != after.len() {
+        return false;
+    }
+    const ADDR_BYTES: std::ops::Range<usize> = 24..40;
+    before
+        .iter()
+        .zip(after.iter())
+        .enumerate()
+        .all(|(i, (a, b))| ADDR_BYTES.contains(&i) || a == b)
+}
+
+/// Compare two explicit attribute streams keyed by hash so cross-key reordering
+/// compares equal without ignoring duplicates or typed payload differences.
+pub fn explicit_attributes_equal_ignoring_order(
+    before: &[ExplicitAttribute],
+    after: &[ExplicitAttribute],
+) -> bool {
+    if before == after {
+        return true;
+    }
+    if before.len() != after.len() {
+        return false;
+    }
+    fn group(list: &[ExplicitAttribute]) -> BTreeMap<u32, Vec<&ExplicitAttribute>> {
+        let mut by_hash: BTreeMap<u32, Vec<&ExplicitAttribute>> = BTreeMap::new();
+        for attr in list {
+            by_hash.entry(attr.hash).or_default().push(attr);
+        }
+        by_hash
+    }
+    group(before) == group(after)
 }
 
 fn skip_padding(input: &[u8]) -> usize {
@@ -136,4 +189,51 @@ fn skip_padding(input: &[u8]) -> usize {
         }
     }
     pos
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::explicit::ExplicitValue;
+
+    #[test]
+    fn implicit_data_equal_logical_ignores_tail_block_addresses_only() {
+        let mut a = vec![0u8; 48];
+        a[0..4].copy_from_slice(&12i32.to_be_bytes());
+        a[40..44].copy_from_slice(&99u32.to_be_bytes());
+        let mut b = a.clone();
+        b[24..40].copy_from_slice(&[0xAB; 16]);
+        assert!(implicit_data_equal_logical(&a, &b));
+
+        b[42] ^= 1;
+        assert!(!implicit_data_equal_logical(&a, &b));
+        assert!(!implicit_data_equal_logical(&a, &b[..44]));
+    }
+
+    #[test]
+    fn explicit_attributes_equal_ignoring_order_buckets_by_hash() {
+        let attr = |hash, val: i32| ExplicitAttribute {
+            hash,
+            type_code: 1,
+            data_words: 1,
+            is_uda: true,
+            value: ExplicitValue::Integer(val),
+        };
+        let a1 = attr(0x10, 1);
+        let b = attr(0x20, 2);
+        let a2 = attr(0x10, 3);
+
+        assert!(explicit_attributes_equal_ignoring_order(
+            &[a1.clone(), b.clone()],
+            &[b.clone(), a1.clone()],
+        ));
+        assert!(!explicit_attributes_equal_ignoring_order(
+            &[a1.clone(), a2.clone(), b.clone()],
+            &[a2.clone(), a1.clone(), b.clone()],
+        ));
+        assert!(!explicit_attributes_equal_ignoring_order(
+            &[a1, b.clone()],
+            &[b, a2],
+        ));
+    }
 }

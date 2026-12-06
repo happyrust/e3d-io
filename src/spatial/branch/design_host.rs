@@ -56,6 +56,10 @@ impl<'d> DesignHost<'d> for DbElement {
         self.get_number(name, env)
     }
 
+    fn number_full(&self, name: &str, env: &dyn ParamEnv) -> Result<AttributeNumber, DbElementError> {
+        self.get_number_full(name, env)
+    }
+
     fn attribute_names(&self) -> Result<Vec<String>, DbElementError> {
         DbElement::attribute_names(self)
     }
@@ -90,6 +94,35 @@ impl<'d> DesignHost<'d> for DbElement {
 
     fn uda_catalog(&self) -> Option<&UdaCatalog> {
         DbElement::uda_catalog(self)
+    }
+
+    fn indexed_number(&self, name: &str, slot: usize) -> Option<f64> {
+        self.try_get_indexed_number(name, slot)
+    }
+
+    fn param_array_at(
+        &self,
+        name: &str,
+        slot: usize,
+        allow_int_array: bool,
+    ) -> Result<Option<f64>, DbElementError> {
+        self.try_get_param_array_at(name, slot, allow_int_array)
+    }
+
+    fn indexed_u32(&self, name: &str, slot: usize) -> Option<u32> {
+        self.try_get_indexed_u32(name, slot)
+    }
+
+    fn stored_real_fast(&self, name: &str) -> Result<Option<f64>, DbElementError> {
+        self.try_get_stored_real(name)
+    }
+
+    fn whole_number_fast(&self, name: &str) -> Option<i32> {
+        self.try_get_whole_number(name)
+    }
+
+    fn word_or_text_fast(&self, name: &str) -> Option<String> {
+        self.try_get_word_or_text(name)
     }
 }
 
@@ -135,8 +168,7 @@ impl TemplateAccess for RefCell<&mut TemplateProvider> {
 pub struct StateDesignHost<'s> {
     state: &'s dyn SpatialState,
     refno: RefNo,
-    templates: Option<&'s RefCell<TemplateProvider>>,
-    shared_templates: Option<&'s dyn TemplateAccess>,
+    templates: Option<&'s dyn TemplateAccess>,
     uda: Option<&'s UdaCatalog>,
     catalogue: Option<&'s super::catalogue::CatalogueSource>,
 }
@@ -155,8 +187,7 @@ impl<'s> StateDesignHost<'s> {
         Self {
             state,
             refno,
-            templates,
-            shared_templates: None,
+            templates: templates.map(|provider| provider as &dyn TemplateAccess),
             uda,
             catalogue: None,
         }
@@ -166,7 +197,7 @@ impl<'s> StateDesignHost<'s> {
         mut self,
         templates: Option<&'s dyn TemplateAccess>,
     ) -> Self {
-        self.shared_templates = templates;
+        self.templates = templates;
         self
     }
 
@@ -176,6 +207,27 @@ impl<'s> StateDesignHost<'s> {
         self.catalogue = Some(catalogue);
         self
     }
+}
+
+/// Construct a [`DesignHostParamEnv`] pairing a design-side [`StateDesignHost`]
+/// with its resolved catalogue `component`.
+pub(crate) fn state_param_env<'s>(
+    state: &'s dyn SpatialState,
+    element: RefNo,
+    catalogue: &'s super::catalogue::CatalogueSource,
+    templates: Option<&'s dyn TemplateAccess>,
+    component: &crate::db_element::DbElement,
+) -> crate::db_param_env::DesignHostParamEnv<'s> {
+    let host = StateDesignHost::new(state, element, None, None)
+        .with_shared_templates(templates)
+        .with_catalogue(catalogue);
+    crate::db_param_env::DesignHostParamEnv::with_design_host(
+        Some(Box::new(host)),
+        Some(component.clone()),
+    )
+}
+
+impl<'s> StateDesignHost<'s> {
 
     /// The attribute names this element's noun declares, from the template.
     fn template_names(&self) -> Result<Vec<String>, DbElementError> {
@@ -186,10 +238,7 @@ impl<'s> StateDesignHost<'s> {
                 refno: self.refno,
                 detail: "no such element in this state".into(),
             })?;
-        let template_access = self
-            .shared_templates
-            .or_else(|| self.templates.map(|provider| provider as &dyn TemplateAccess));
-        if let Some(templates) = template_access {
+        if let Some(templates) = self.templates {
             let hashes = templates
                 .attr_hashes(noun)
                 .map_err(|error| DbElementError::Parse {
@@ -232,6 +281,26 @@ impl<'s> StateDesignHost<'s> {
     fn expression_words(&self, hash: u32) -> Option<Vec<i32>> {
         self.state.expression_words(self.refno, hash)
     }
+    fn eval_number(
+        &self,
+        name: &str,
+        env: &dyn ParamEnv,
+        evaluator: fn(&[i32], &dyn ParamEnv) -> Option<f64>,
+    ) -> Result<AttributeNumber, DbElementError> {
+        let hash = self.hash_of(name);
+        let explicit_words = self.expression_words(hash);
+        let value = self
+            .state
+            .attr(self.refno, hash)
+            .map_err(|_| self.undecodable(name, hash))?;
+        Ok(attr_formula::evaluate_numeric_attribute(
+            explicit_words.as_deref(),
+            value.as_ref(),
+            env,
+            self.uda,
+            evaluator,
+        ))
+    }
 }
 
 impl<'d, 's: 'd> DesignHost<'d> for StateDesignHost<'s> {
@@ -259,19 +328,11 @@ impl<'d, 's: 'd> DesignHost<'d> for StateDesignHost<'s> {
     }
 
     fn number(&self, name: &str, env: &dyn ParamEnv) -> Result<AttributeNumber, DbElementError> {
-        let hash = self.hash_of(name);
-        let explicit_words = self.expression_words(hash);
-        let value = self
-            .state
-            .attr(self.refno, hash)
-            .map_err(|_| self.undecodable(name, hash))?;
-        Ok(attr_formula::evaluate_numeric_attribute(
-            explicit_words.as_deref(),
-            value.as_ref(),
-            env,
-            self.uda,
-            catalogue_pml::evaluate_words,
-        ))
+        self.eval_number(name, env, catalogue_pml::evaluate_words)
+    }
+
+    fn number_full(&self, name: &str, env: &dyn ParamEnv) -> Result<AttributeNumber, DbElementError> {
+        self.eval_number(name, env, catalogue_pml::evaluate_words_full)
     }
 
     fn attribute_names(&self) -> Result<Vec<String>, DbElementError> {
@@ -329,7 +390,6 @@ impl<'d, 's: 'd> DesignHost<'d> for StateDesignHost<'s> {
                 state: self.state,
                 refno,
                 templates: self.templates,
-                shared_templates: self.shared_templates,
                 uda: self.uda,
                 catalogue: self.catalogue,
             }));

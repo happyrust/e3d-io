@@ -295,6 +295,29 @@ fn path_identity(path: &Path) -> String {
     text
 }
 
+/// 文件页 0 自报的库号。
+pub fn database_mark(path: &Path) -> Result<u32, String> {
+    crate::meta::DbDescriptor::read_file(path)
+        .map(|descriptor| descriptor.db_mark)
+        .map_err(|error| error.to_string())
+}
+
+/// 在库目录列表中寻找 `<代号>sys`（文件名不区分大小写）。
+pub fn find_sys_file(dirs: &[PathBuf], code: &str) -> Option<PathBuf> {
+    let wanted = format!("{code}sys");
+    dirs.iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flat_map(|entries| entries.flatten())
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&wanted))
+        })
+}
+
 /// 定位成功：这个项目码（或项目目录）在哪个根、哪个目录。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectLocation {

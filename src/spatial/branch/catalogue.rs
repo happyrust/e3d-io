@@ -99,6 +99,14 @@ impl CatalogueSource {
                 detail: format!("parse the attribute library: {error}"),
             }
         })?;
+        Self::new_with_attlib(schema, Arc::new(attlib))
+    }
+
+    /// A source with no database mounted, sharing a pre-parsed `attlib` and bounded element cache.
+    pub fn new_with_attlib(
+        schema: &SchemaPack,
+        attlib: Arc<e3d_attlib::AttlibData>,
+    ) -> Result<Self, CatalogueMountError> {
         let mut template_dirs: Vec<PathBuf> = Vec::new();
         for candidate in schema.binary_candidates("desvir.dat") {
             if let Some(dir) = candidate.parent() {
@@ -108,12 +116,17 @@ impl CatalogueSource {
             }
         }
         Ok(Self {
-            set: Arc::new(DbSet::new(Arc::new(attlib))),
+            set: Arc::new(DbSet::new(attlib).with_element_cache_limit(65_536)),
             mounts: Vec::new(),
             schema: schema.clone(),
             template_dirs,
             desi_templates: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Shared attribute dictionary retained by this catalogue pool.
+    pub fn attlib(&self) -> &Arc<e3d_attlib::AttlibData> {
+        self.set.attlib()
     }
 
     /// Mount one catalogue database, or return the mount already holding it.
@@ -259,20 +272,59 @@ impl CatalogueSource {
         }
     }
 
-    pub(crate) fn resolve_component_start(&self, start: RefNo) -> Option<DbElement> {
-        let mut cursor = self.get(start)?;
-        for _ in 0..8 {
-            let noun = cursor.element_type().ok()?;
+    /// Follow `SPCO`/`GPART`/`PRTELE` (`CATR`) and `TABITE`/`TABITEM` (`PRTREF`)
+    /// up to 8 hops to reach the component element (`SCOM`), reporting the
+    /// exact breaking link when unreachable.
+    pub(crate) fn resolve_component(
+        &self,
+        from_element: RefNo,
+        first_attr: &'static str,
+        spec: RefNo,
+    ) -> Result<DbElement, super::BranchGeometryError> {
+        const MAX_COMPONENT_HOPS: usize = 8;
+        let mut cursor = self.element(from_element, first_attr, spec)?;
+        for _ in 0..MAX_COMPONENT_HOPS {
+            let noun = cursor
+                .element_type()
+                .map_err(|error| super::BranchGeometryError::Unevaluable {
+                    at: cursor.refno(),
+                    attr: "TYPE".to_string(),
+                    text: error.to_string(),
+                })?;
             let Some(via) = Self::component_hop_attr(noun.as_str()) else {
-                return Some(cursor);
+                return Ok(cursor);
             };
-            let target = cursor.get_ref(via).ok().flatten()?;
-            if !target.is_valid() {
-                return None;
-            }
-            cursor = self.get(target)?;
+            let from = cursor.refno();
+            let target = cursor
+                .get_ref(via)
+                .map_err(|error| super::BranchGeometryError::Unevaluable {
+                    at: from,
+                    attr: via.to_string(),
+                    text: error.to_string(),
+                })?;
+            let Some(target) = target.filter(RefNo::is_valid) else {
+                return Err(super::BranchGeometryError::Catalogue(
+                    super::CatalogueUnreachable {
+                        element: from,
+                        attr: via,
+                        value: RefNo::new(0, 0),
+                        cause: super::CatalogueBreak::BrokenLink { at: from, attr: via },
+                    },
+                ));
+            };
+            cursor = self.element(from, via, target)?;
         }
-        None
+        Err(super::BranchGeometryError::Catalogue(
+            super::CatalogueUnreachable {
+                element: from_element,
+                attr: first_attr,
+                value: RefNo::new(0, 0),
+                cause: super::CatalogueBreak::BrokenLink {
+                    at: from_element,
+                    attr: first_attr,
+                },
+            },
+        ))
     }
 
     /// Look up `target` when its database is mounted and holds the element.

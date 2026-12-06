@@ -45,7 +45,9 @@
 //! its UTF-8 bytes under `FORMAT 1`, the project code page in `&~ … &` runs
 //! under any other, the count word being the stored byte count either way.
 
-use crate::record::descriptor::{descriptor_is_array, DescriptorValue, StorageShape};
+use crate::record::descriptor::{descriptor_is_array, DescriptorValue, StorageShape, UNSET_SENTINELS};
+use crate::record::element::ParsedElement;
+use crate::record::explicit::ExplicitValue;
 use crate::record::hunk;
 use crate::record::template::{NounTemplate, TemplateAttr, WIDE_LAYOUT_FLAG};
 use crate::record::text::{self, TextEncodeError, TextFormat};
@@ -101,6 +103,92 @@ enum Encoded {
     Bit(bool),
     /// An explicit field: type code and data words.
     Explicit(u16, Vec<u32>),
+}
+
+/// `word0`/`word1` 构成有效目标引用时返回 `Some(RefNo)`；全零或命中
+/// [`UNSET_SENTINELS`] 一律返回 `None`。
+fn valid_refno_words(word0: u32, word1: u32) -> Option<RefNo> {
+    if UNSET_SENTINELS.contains(&word0)
+        || UNSET_SENTINELS.contains(&word1)
+        || (word0 == 0 && word1 == 0)
+    {
+        None
+    } else {
+        Some(RefNo::new(word0, word1))
+    }
+}
+
+/// 从 `explicit_words` 数据切片解码单引用。
+pub(crate) fn refno_from_explicit_words(words: &[u32]) -> Option<RefNo> {
+    (words.len() == 2)
+        .then(|| valid_refno_words(words[0], words[1]))
+        .flatten()
+}
+
+/// 按 `template` 描述符从 `draft` 读取单引用属性 `hash`：
+/// 模板将其摆在 wide 隐式槽时先读隐式区（命中 [`UNSET_SENTINELS`] 即判 unset），
+/// 无隐式槽或隐式槽全零时再兜底显式流；不存在、全零或 unset 时返回 `None`。
+pub fn read_reference_attribute(
+    draft: &RecordDraft,
+    template: &NounTemplate,
+    hash: u32,
+) -> Option<RefNo> {
+    let slot = template
+        .attrs
+        .iter()
+        .find(|attr| attr.hash == hash)
+        .map(|attr| attr.wide.location.word_offset() as usize)
+        .filter(|offset| *offset != 0);
+    if let Some(offset) = slot {
+        if let Some(words) = draft.implicit_words_at(offset, 2) {
+            if UNSET_SENTINELS.contains(&words[0]) || UNSET_SENTINELS.contains(&words[1]) {
+                return None;
+            }
+            if let Some(refno) = valid_refno_words(words[0], words[1]) {
+                return Some(refno);
+            }
+        }
+    }
+    draft
+        .explicit_words(hash)
+        .and_then(|(_, words)| refno_from_explicit_words(&words))
+}
+
+/// [`read_reference_attribute`] 的只读解析态版本，直接从 [`ParsedElement`] 读取
+/// （隐式区为大端 32 位字），不构造 [`RecordDraft`]。
+pub(crate) fn read_reference_from_parsed(
+    parsed: &ParsedElement,
+    template: Option<&NounTemplate>,
+    hash: u32,
+) -> Option<RefNo> {
+    let slot = template
+        .and_then(|t| t.attrs.iter().find(|attr| attr.hash == hash))
+        .map(|attr| attr.wide.location.word_offset() as usize)
+        .filter(|offset| *offset != 0);
+    if let Some(offset) = slot {
+        if let Some(start) = offset.checked_mul(4) {
+            if let Some(slice) = parsed.implicit_data.get(start..start + 8) {
+                let w0 = u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]);
+                let w1 = u32::from_be_bytes([slice[4], slice[5], slice[6], slice[7]]);
+                if UNSET_SENTINELS.contains(&w0) || UNSET_SENTINELS.contains(&w1) {
+                    return None;
+                }
+                if let Some(refno) = valid_refno_words(w0, w1) {
+                    return Some(refno);
+                }
+            }
+        }
+    }
+    parsed
+        .explicit_attributes
+        .iter()
+        .rev()
+        .find(|attr| attr.hash == hash)
+        .and_then(|attr| match &attr.value {
+            ExplicitValue::RefNo(target) => valid_refno_words(target.word0, target.word1),
+            ExplicitValue::RawWords(words) => refno_from_explicit_words(words),
+            _ => None,
+        })
 }
 
 /// Set attribute `hash` of `draft` to `value` where `template`'s descriptor
@@ -264,7 +352,7 @@ fn mismatch(attr: &TemplateAttr, shape: &'static str, value: &DescriptorValue) -
     }
 }
 
-fn value_name(value: &DescriptorValue) -> &'static str {
+pub(crate) fn value_name(value: &DescriptorValue) -> &'static str {
     match value {
         DescriptorValue::Unset => "Unset",
         DescriptorValue::Bool(_) => "Bool",
@@ -798,5 +886,78 @@ mod tests {
         assert_eq!(draft.explicit_words(db1_hash("TYPEX")), Some((14 << 10, vec![1, NOUN])));
         draft.set_attribute(&tpl, db1_hash("TYPEX"), &DescriptorValue::RawWords(vec![0]), TextFormat::Utf8).unwrap();
         assert_eq!(draft.explicit_words(db1_hash("TYPEX")), Some((14 << 10, vec![0])));
+    }
+
+    #[test]
+    fn reference_readers_handle_implicit_explicit_and_unset_sentinels() {
+        let mut template = template();
+        template.attrs.push(TemplateAttr {
+            hash: db1_hash("GPREF"),
+            stride: 10,
+            aux: 16,
+            storage_type_code: 16,
+            logical_count: 1,
+            compact: StorageDescriptor {
+                storage_words: 2,
+                location: EncodedLocation { raw: 11 },
+                flags: 0,
+            },
+            wide: StorageDescriptor {
+                storage_words: 2,
+                location: EncodedLocation { raw: 11 },
+                flags: 0,
+            },
+            tail: Vec::new(),
+            authoritative: true,
+        });
+
+        let target = RefNo::new(250209, 42);
+        let mut draft = draft();
+        // 初始隐式槽为 0，读取应为 None
+        assert_eq!(read_reference_attribute(&draft, &template, db1_hash("GPREF")), None);
+
+        // 写入隐式引用后可读出，并与 ParsedElement 读取结果一致
+        draft
+            .set_attribute(&template, db1_hash("GPREF"), &DescriptorValue::RefNo(target), TextFormat::Utf8)
+            .unwrap();
+        assert_eq!(
+            read_reference_attribute(&draft, &template, db1_hash("GPREF")),
+            Some(target)
+        );
+        let placed = draft.encode(1, 0, 0);
+        let parsed = ParsedElement::parse_as(&placed.bytes, TextFormat::Utf8).unwrap();
+        assert_eq!(
+            read_reference_from_parsed(&parsed, Some(&template), db1_hash("GPREF")),
+            Some(target)
+        );
+
+        // 置为 Unset 后写入 UNSET_WORD，两侧均不得误认作有效 RefNo
+        draft
+            .set_attribute(&template, db1_hash("GPREF"), &DescriptorValue::Unset, TextFormat::Utf8)
+            .unwrap();
+        assert_eq!(read_reference_attribute(&draft, &template, db1_hash("GPREF")), None);
+        let unset_placed = draft.encode(1, 0, 0);
+        let unset_parsed = ParsedElement::parse_as(&unset_placed.bytes, TextFormat::Utf8).unwrap();
+        assert_eq!(
+            read_reference_from_parsed(&unset_parsed, Some(&template), db1_hash("GPREF")),
+            None
+        );
+
+        // 显式引用字段（SPRE）读取及哨兵过滤
+        set(&mut draft, "SPRE", DescriptorValue::RefNo(target)).unwrap();
+        assert_eq!(
+            read_reference_attribute(&draft, &template, db1_hash("SPRE")),
+            Some(target)
+        );
+        let explicit_placed = draft.encode(1, 0, 0);
+        let explicit_parsed = ParsedElement::parse_as(&explicit_placed.bytes, TextFormat::Utf8).unwrap();
+        assert_eq!(
+            read_reference_from_parsed(&explicit_parsed, Some(&template), db1_hash("SPRE")),
+            Some(target)
+        );
+
+        // 显式流落入哨兵值或零 refno 均判空
+        draft.set_explicit_refno(db1_hash("SPRE"), RefNo::new(UNSET_SENTINELS[0], 0));
+        assert_eq!(read_reference_attribute(&draft, &template, db1_hash("SPRE")), None);
     }
 }

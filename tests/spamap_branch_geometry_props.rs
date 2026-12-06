@@ -30,7 +30,7 @@ use e3d_io::core_rules::{CandidatePick, RuleId, RuleSet};
 use e3d_io::record::descriptor::DescriptorValue;
 use e3d_io::record::template::TemplateProvider;
 use e3d_io::refno::RefNo;
-use e3d_io::spatial::aabb::{ChainComposer, FrameComposer};
+use e3d_io::spatial::aabb::ChainComposer;
 use e3d_io::spatial::branch::catalogue::CatalogueSource;
 use e3d_io::spatial::branch::geometry::BranchGeometry;
 use e3d_io::spatial::branch::{BranchGeometryError, EntryKind};
@@ -332,17 +332,11 @@ proptest! {
             .copied()
             .filter(|id| confirmed.state(*id) == e3d_io::core_rules::SlotState::Pending)
             .collect();
-        if !expected_pending.is_empty() {
-            let from_confirmed = BranchGeometry::new(confirmed, &source, &composer)
-                .segments(&tree, OWNER)
-                .expect_err("some branch rules are still pending");
-            let candidates = RuleSet::candidates(&pick);
-            let from_candidates = BranchGeometry::new(&candidates, &source, &composer)
-                .segments(&tree, OWNER)
-                .expect_err("default pick leaves pending slots pending");
-            prop_assert_eq!(names(&from_confirmed), names(&from_candidates));
-            prop_assert_eq!(names(&from_confirmed), expected_pending);
-        }
+        prop_assert!(expected_pending.is_empty(), "all segment rules are confirmed");
+        let overridden = RuleSet::override_with(&pick);
+        let from_confirmed = BranchGeometry::new(confirmed, &source, &composer).segments(&tree, OWNER);
+        let from_overridden = BranchGeometry::new(&overridden, &source, &composer).segments(&tree, OWNER);
+        prop_assert_eq!(from_confirmed.is_err(), from_overridden.is_err());
     }
 }
 
@@ -353,7 +347,7 @@ proptest! {
 fn pinned_reader<'r>(
     rules: &'r RuleSet,
     source: &'r CatalogueSource,
-    composer: &'r dyn FrameComposer,
+    composer: &'r ChainComposer<'r>,
     templates: &'r RefCell<TemplateProvider>,
 ) -> BranchGeometry<'r> {
     BranchGeometry::new(rules, source, composer).with_templates(templates)

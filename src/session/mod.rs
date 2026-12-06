@@ -636,6 +636,7 @@ pub struct DbView {
     descriptor: DbDescriptor,
     session: SessionPage,
     sessions_read: u32,
+    chain: SessionChain,
     /// Kept for error messages: a session that is not there is named together
     /// with the file it is not in.
     path: PathBuf,
@@ -686,7 +687,8 @@ impl DbView {
         let mut pages = PageCache::new(PageReader::open(path)?, cache_pages);
 
         let descriptor = DbDescriptor::parse(pages.get_page(DbDescriptor::PAGE_INDEX)?)?;
-        let (session, sessions_read) = resolve(&mut pages, &descriptor, at.into(), path)?;
+        let mut chain = SessionChain::new(&pages, &descriptor);
+        let (session, sessions_read) = chain.resolve(&mut pages, at.into(), path)?;
         crate::read_stats::note_database_open();
 
         Ok(Self {
@@ -694,6 +696,7 @@ impl DbView {
             descriptor,
             session,
             sessions_read,
+            chain,
             path: path.to_path_buf(),
         })
     }
@@ -713,9 +716,9 @@ impl DbView {
         from: impl Into<SessionSelector>,
         to: impl Into<SessionSelector>,
     ) -> Result<SessionDiff, E3dReaderError> {
-        diff::diff_between(
+        diff::diff_between_with_chain(
             &mut self.pages,
-            &self.descriptor,
+            &mut self.chain,
             &self.path,
             from.into(),
             to.into(),
@@ -728,9 +731,9 @@ impl DbView {
         from: impl Into<SessionSelector>,
         to: impl Into<SessionSelector>,
     ) -> Result<Vec<SessionDiff>, E3dReaderError> {
-        diff::diff_steps(
+        diff::diff_steps_with_chain(
             &mut self.pages,
-            &self.descriptor,
+            &mut self.chain,
             &self.path,
             from.into(),
             to.into(),
@@ -795,66 +798,17 @@ impl DbView {
         &mut self.pages
     }
 
-    pub(crate) fn into_parts(self) -> (PageCache, DbDescriptor, SessionPage, u32, PathBuf) {
-        (
-            self.pages,
-            self.descriptor,
-            self.session,
-            self.sessions_read,
-            self.path,
-        )
-    }
-
-    /// Every session, newest first. See [`walk_chain`].
+    /// Every session, newest first, extending [`SessionChain`] in place without re-reading.
     pub fn walk_sessions(&mut self) -> Result<Vec<SessionPage>, E3dReaderError> {
-        walk_chain(&mut self.pages, &self.descriptor).map_err(Into::into)
+        self.chain
+            .all(&mut self.pages)
+            .map(|sessions| sessions.to_vec())
+            .map_err(Into::into)
     }
 }
 
-/// The chain, one session at a time, newest first.
-///
-/// The only chain traversal in the crate: [`walk_chain`], [`resolve`] and
-/// [`resolve_pair`] all drive one of these, so "which pointer does the chain
-/// start from" and "when is a chain broken" each have one answer. It starts
-/// from `latest_ses_pgno` (+0x28). The hand-written walk this replaced started
-/// from +0x30, which is the *oldest* session, and never followed
-/// `last_ses_pgno` — on a 264-session database it returned one entry, for
-/// session 1, and reported success.
-///
-/// A chain cannot be longer than the file has pages, and cannot revisit a
-/// page: `last_ses_pgno` pointing at itself used to spin forever. Both are
-/// errors here, not silent stops.
-///
-/// Costs one page read per session, all of them demand reads, so the price
-/// shows up in `IoStats::pages_read`.
-pub struct ChainWalk<'a> {
-    pages: &'a mut PageCache,
-    cursor: ChainCursor,
-}
-
-impl<'a> ChainWalk<'a> {
-    pub fn new(pages: &'a mut PageCache, descriptor: &DbDescriptor) -> Self {
-        let cursor = ChainCursor::new(pages, descriptor);
-        Self { pages, cursor }
-    }
-
-    /// The next session back, or `None` once the chain head has been passed.
-    pub fn next_session(&mut self) -> Result<Option<SessionPage>, SessionError> {
-        self.cursor.advance(self.pages)
-    }
-
-    /// Session pages read so far.
-    pub fn steps(&self) -> u32 {
-        self.cursor.steps
-    }
-}
-
-/// A chain walk between two steps, holding no page source.
-///
-/// [`ChainWalk`] is this plus the pages it reads through. They are apart so
-/// that a walk can be **paused**: [`SessionChain`] stops at the session it was
-/// asked for and picks the same walk up later from the same place, which a
-/// walk borrowing the cache for its whole life cannot be stored to do.
+/// A resumable walk along the session chain from `latest_ses_pgno`, newest first,
+/// holding no page source so a caller can keep a [`SessionChain`] across calls.
 #[derive(Debug, Clone)]
 struct ChainCursor {
     next: Option<PageId>,
@@ -1612,5 +1566,91 @@ mod tests {
         assert_eq!(SessionSelector::from(264u32), SessionSelector::Exact(264));
         assert_eq!(Option::<u32>::from(SessionSelector::Latest), None);
         assert_eq!(Option::<u32>::from(SessionSelector::Exact(7)), Some(7));
+    }
+
+    #[test]
+    fn db_view_caches_session_chain_across_diff_steps_and_diff_sessions() {
+        fn put_be(page: &mut [u8], word_idx: usize, value: u32) {
+            page[word_idx * 4..word_idx * 4 + 4].copy_from_slice(&value.to_be_bytes());
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chain_cache.db");
+
+        // Build a 6-page 2048B database:
+        // page 0 = descriptor (latest session page 5)
+        // page 1 = empty FileInfo
+        // page 2 = identical B+tree leaf node (page_type = 1, 0 entries)
+        // pages 3..=5 = sessions 1..=3 chaining 5 -> 4 -> 3 -> none
+        let mut bytes = vec![0u8; 6 * 2048];
+        {
+            let p0 = &mut bytes[0..2048];
+            for (word_idx, val) in [
+                (0usize, 0u32),
+                (1, 2),
+                (2, 8000),
+                (3, 1),
+                (4, 1),
+                (5, 0),
+                (6, u32::MAX),
+                (7, 0),
+                (8, 722_578),
+                (9, u32::MAX),
+                (10, 5),
+                (11, 1),
+                (12, 3),
+                (13, 512),
+                (14, 16_192),
+            ] {
+                put_be(p0, word_idx, val);
+            }
+        }
+        {
+            let p1 = &mut bytes[2048..4096];
+            put_be(p1, 0, 1);
+            put_be(p1, 1, u32::MAX);
+            put_be(p1, 2, 2);
+        }
+        {
+            // B+tree leaf header: page_type = 5, noun = DATA_PAGE_INDEX, level = 0,
+            // key_dwords = 2, value_dwords = 2, reserved = 0, free_dwords = 505
+            let p2 = &mut bytes[2 * 2048..3 * 2048];
+            for (word_idx, val) in [
+                (0usize, 5u32),
+                (1, crate::meta::constants::DATA_PAGE_INDEX),
+                (2, 0),
+                (3, 2),
+                (4, 2),
+                (5, 0),
+                (6, 505),
+            ] {
+                put_be(p2, word_idx, val);
+            }
+        }
+        for (sesno, page_no, prev_page) in [(1u32, 3usize, 0u32), (2, 4, 3), (3, 5, 4)] {
+            let mut s = ams8000_latest();
+            put_be(&mut s, 0x01, if prev_page == 0 { u32::MAX } else { prev_page });
+            put_be(&mut s, 0x02, if prev_page == 0 { 0 } else { 1 });
+            put_be(&mut s, 0x03, sesno);
+            put_be(&mut s, 0x07, 2); // index_root page 2
+            put_be(&mut s, 0x08, 1); // index_root ext 1
+            bytes[page_no * 2048..(page_no + 1) * 2048].copy_from_slice(&s);
+        }
+        std::fs::write(&path, &bytes).unwrap();
+
+        let mut view = DbView::open(&path).unwrap();
+        assert_eq!(view.chain.pages_read(), 1);
+        let steps = view.diff_steps(1, 3).unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(view.chain.pages_read(), 3);
+        let reads_after_steps = view.stats().pages_read;
+
+        // Repeating diff_sessions, diff_steps, and walk_sessions reads 0 more session pages.
+        let range = view.diff_sessions(1, 3).unwrap();
+        assert_eq!(range.from.sesno, 1);
+        assert_eq!(range.to.sesno, 3);
+        assert_eq!(view.walk_sessions().unwrap().len(), 3);
+        assert_eq!(view.chain.pages_read(), 3);
+        assert_eq!(view.stats().pages_read, reads_after_steps);
     }
 }
