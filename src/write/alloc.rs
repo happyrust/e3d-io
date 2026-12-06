@@ -1,5 +1,5 @@
 //! Allocation uses a pinned index and the bucket page read when it opens.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::engine::ReadOnlyEngine;
 use crate::meta::bucket::BucketTable;
@@ -43,6 +43,9 @@ pub struct AllocationBasis {
 pub(crate) struct Allocator {
     floors: BTreeMap<u32, u32>,
     next: HashMap<u32, u32>,
+    /// Refnos a caller gives itself (`Transaction::insert_with_refno`): never
+    /// minted.
+    reserved: HashSet<RefNo>,
     pub(crate) basis: AllocationBasis,
 }
 
@@ -51,6 +54,7 @@ impl Allocator {
         let mut allocator = Self {
             floors: BTreeMap::new(),
             next: HashMap::new(),
+            reserved: HashSet::new(),
             basis: AllocationBasis {
                 index_session: engine.session().sesno,
                 index_root: engine.index_root(),
@@ -111,6 +115,7 @@ impl Allocator {
         let mut allocator = Self {
             floors: BTreeMap::new(),
             next: HashMap::new(),
+            reserved: HashSet::new(),
             basis: AllocationBasis {
                 index_session: engine.session().sesno,
                 index_root: engine.index_root(),
@@ -159,10 +164,18 @@ impl Allocator {
             self.seed(word0, max)?;
         }
         let next = self.next.get_mut(&word0).expect("extent seeded");
-        if (*next as i32) < 0 { return Err(TransactionError::RefnoExhausted { word0 }); }
-        let refno = RefNo::new(word0, *next);
-        *next = next.checked_add(1).ok_or(TransactionError::RefnoExhausted { word0 })?;
-        Ok(refno)
+        loop {
+            if (*next as i32) < 0 { return Err(TransactionError::RefnoExhausted { word0 }); }
+            let refno = RefNo::new(word0, *next);
+            *next = next.checked_add(1).ok_or(TransactionError::RefnoExhausted { word0 })?;
+            if !self.reserved.contains(&refno) {
+                return Ok(refno);
+            }
+        }
+    }
+
+    pub(crate) fn reserve(&mut self, refno: RefNo) {
+        self.reserved.insert(refno);
     }
 }
 

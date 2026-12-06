@@ -47,7 +47,7 @@
 //! explain (§3.5), and the carriers the corpus shows contradicting each other
 //! when only a child carrier's `CACHID` moved (§3.4).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use e3d_attlib::db1_hash;
 
@@ -79,7 +79,8 @@ const BORN_RAISED: [&str; 1] = ["SCTN"];
 const MAX_CLIMB: usize = 10_000;
 
 pub(crate) fn is_carrier(noun: u32) -> bool {
-    CARRIER_NOUNS.iter().any(|name| db1_hash(name) == noun)
+    static HASHES: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+    HASHES.get_or_init(|| CARRIER_NOUNS.iter().map(|name| db1_hash(name)).collect()).contains(&noun)
 }
 
 /// How a session wrote an element, as far as `CACHID` is concerned.
@@ -159,6 +160,9 @@ pub(crate) fn carriers_to_raise(
     let known: BTreeMap<(u32, u32), (u32, RefNo)> =
         touched.iter().map(|t| (key(t.refno), (t.noun_hash, t.owner))).collect();
     let mut raised = BTreeMap::new();
+    // Siblings share their climb: a batch of n inserts under one owner reads
+    // the owner chain once, not n times.
+    let mut memo: HashMap<(u32, u32), Option<RefNo>> = HashMap::new();
     for t in touched {
         let carrier = is_carrier(t.noun_hash);
         if t.change == Change::Inserted && BORN_RAISED.iter().any(|name| db1_hash(name) == t.noun_hash) {
@@ -180,7 +184,7 @@ pub(crate) fn carriers_to_raise(
             _ => [None, None],
         };
         for start in starts.into_iter().flatten() {
-            if let Some(found) = nearest_carrier(start, &known, &mut ancestor) {
+            if let Some(found) = nearest_carrier(start, &known, &mut ancestor, &mut memo) {
                 raised.insert(key(found), found);
             }
         }
@@ -227,22 +231,38 @@ fn nearest_carrier(
     start: RefNo,
     known: &BTreeMap<(u32, u32), (u32, RefNo)>,
     ancestor: &mut impl FnMut(RefNo) -> Option<(u32, RefNo)>,
+    memo: &mut HashMap<(u32, u32), Option<RefNo>>,
 ) -> Option<RefNo> {
+    let mut climbed = Vec::new();
     let mut at = start;
+    let mut found = None;
     for _ in 0..MAX_CLIMB {
         if !at.is_valid() {
-            return None;
+            break;
         }
+        if let Some(answer) = memo.get(&key(at)) {
+            found = *answer;
+            break;
+        }
+        climbed.push(key(at));
         let (noun, owner) = match known.get(&key(at)) {
             Some(found) => *found,
-            None => ancestor(at)?,
+            None => match ancestor(at) {
+                Some(found) => found,
+                None => break,
+            },
         };
         if is_carrier(noun) {
-            return Some(at);
+            found = Some(at);
+            break;
         }
         at = owner;
     }
-    None
+    // Every element on the way up has the same nearest carrier.
+    for step in climbed {
+        memo.insert(step, found);
+    }
+    found
 }
 
 /// Raise `draft`'s `CACHID` by one, replacing the field where it stands, or

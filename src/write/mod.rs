@@ -58,6 +58,7 @@ pub mod dictionary;
 pub mod group;
 pub(crate) mod index_cow;
 pub(crate) mod keyed_cow;
+pub mod load;
 pub mod merge;
 pub(crate) mod named_cow;
 pub mod pages;
@@ -101,6 +102,7 @@ pub use merge::{
     stage_merge_session_with, write_merge_session, write_merge_session_with, MergeClash,
     MergeConflict, MergeOptions, OnClash,
 };
+pub use load::{load_stream, ElementStream, LoadError, LoadErrorKind, LoadOptions, Loaded, StreamElement, StreamHeader};
 pub use named_cow::{NamedCowError, NamedEdit, NamedEditKind};
 pub use pages::PageFile;
 pub use record::{

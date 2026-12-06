@@ -137,6 +137,13 @@ pub enum TransactionError {
     OwnerDeleted { owner: RefNo },
     #[error("extent {word0} has no more refnos below the sign bit")]
     RefnoExhausted { word0: u32 },
+    /// [`Transaction::insert_with_refno`] / [`Transaction::reserve_refno`]
+    /// was given a refno an element of the base or of this batch already has.
+    #[error("{refno} is already an element of this database or of this batch")]
+    RefnoTaken { refno: RefNo },
+    /// A given refno whose extent belongs to another database.
+    #[error("{refno} belongs to database {dbno}, not to this one ({this})")]
+    ForeignRefno { refno: RefNo, dbno: u32, this: u32 },
     #[error("{owner} is a reference-list noun: it has no children to move under it (use add_reference_member)")]
     OwnerIsReferenceList { owner: RefNo },
     #[error("{owner} is not a reference-list noun: its members are its children (use move_to)")]
@@ -292,7 +299,7 @@ struct PreparedBatch<'a> {
     base_sesno: u32,
     on_clash: OnClash,
     spatial_policy: SpatialPolicy,
-    spatial_given: std::collections::HashMap<RefNo, WorldAabb>,
+    spatial_given: std::rc::Rc<std::collections::HashMap<RefNo, WorldAabb>>,
     catalogue: Option<std::rc::Rc<CatalogueSource>>,
     templates: &'a mut TemplateProvider,
     elements: Vec<ElementWrite>,
@@ -845,6 +852,60 @@ impl<'a> Transaction<'a> {
         name: Option<&str>,
         build: impl FnOnce(&mut RecordDraft, &NounTemplate) -> Result<(), TransactionError>,
     ) -> Result<RefNo, TransactionError> {
+        let template = self.insert_template(owner, noun)?;
+        let refno = self.allocate(owner.word0)?;
+        self.insert_as(owner, refno, template, name, build)
+    }
+
+    /// [`Transaction::insert`] with the refno given instead of minted: for a
+    /// rewrite or a migration that keeps its numbers. The refno must be in an
+    /// extent of this database and must not be an element of the base or of
+    /// this batch (`ForeignRefno`, `RefnoTaken`). Page 1's counters are
+    /// raised past it at commit like past a minted one, and a later minted
+    /// refno never takes it.
+    pub fn insert_with_refno(
+        &mut self,
+        owner: RefNo,
+        noun: u32,
+        name: Option<&str>,
+        refno: RefNo,
+        build: impl FnOnce(&mut RecordDraft, &NounTemplate) -> Result<(), TransactionError>,
+    ) -> Result<RefNo, TransactionError> {
+        let template = self.insert_template(owner, noun)?;
+        self.reserve_refno(refno)?;
+        self.insert_as(owner, refno, template, name, build)
+    }
+
+    /// Keep `refno` from being minted by this transaction, so that it can be
+    /// given to [`Transaction::insert_with_refno`] later even when minted
+    /// inserts come first. Refused as `insert_with_refno` refuses.
+    pub fn reserve_refno(&mut self, refno: RefNo) -> Result<(), TransactionError> {
+        let this = self.engine.descriptor().db_mark;
+        if refno.dbno() != this {
+            return Err(TransactionError::ForeignRefno { refno, dbno: refno.dbno(), this });
+        }
+        if (refno.word1 as i32) < 0 {
+            return Err(TransactionError::RefnoExhausted { word0: refno.word0 });
+        }
+        if self.is_known_refno(refno)? {
+            return Err(TransactionError::RefnoTaken { refno });
+        }
+        self.allocator.reserve(refno);
+        Ok(())
+    }
+
+    /// The storage shape of attribute `name` on `refno`'s noun, as
+    /// [`Transaction::set`] would read a text for it.
+    pub(crate) fn attribute_shape(
+        &mut self,
+        refno: RefNo,
+        name: &str,
+    ) -> Result<Option<crate::record::descriptor::StorageShape>, TransactionError> {
+        let (_, attr) = self.resolve_attr_for_set(refno, name)?;
+        Ok(crate::record::descriptor::StorageShape::of(attr.storage_type_code))
+    }
+
+    fn insert_template(&mut self, owner: RefNo, noun: u32) -> Result<NounTemplate, TransactionError> {
         let template = self
             .templates
             .template_for(noun)?
@@ -853,7 +914,17 @@ impl<'a> Transaction<'a> {
         if matches!(self.writes.get(&owner), Some(ElementWrite::Delete(_))) {
             return Err(TransactionError::OwnerDeleted { owner });
         }
-        let refno = self.allocate(owner.word0)?;
+        Ok(template)
+    }
+
+    fn insert_as(
+        &mut self,
+        owner: RefNo,
+        refno: RefNo,
+        template: NounTemplate,
+        name: Option<&str>,
+        build: impl FnOnce(&mut RecordDraft, &NounTemplate) -> Result<(), TransactionError>,
+    ) -> Result<RefNo, TransactionError> {
         // The record `4CEIL` starts from: chunk-1 defaults behind the header,
         // the wide flag, the chunk-2 explicit prefix seeded in order and then
         // `TYPEX` (`RecordDraft::from_template`); `build` then sets values on
@@ -1272,9 +1343,12 @@ impl<'a> Transaction<'a> {
         let original_elements = prepared.elements.clone();
         let original_names = prepared.names.clone();
         let mut retried_after_move = false;
+        let mut first = true;
         loop {
-            prepared.elements.clone_from(&original_elements);
-            prepared.names.clone_from(&original_names);
+            if !std::mem::take(&mut first) {
+                prepared.elements.clone_from(&original_elements);
+                prepared.names.clone_from(&original_names);
+            }
             reminted.clear();
             let staged = Self::stage_batch(&mut prepared, request, &mut reminted)?;
             let latest = staged.previous().sesno;
@@ -1332,7 +1406,7 @@ impl<'a> Transaction<'a> {
             base_sesno,
             on_clash,
             spatial_policy,
-            spatial_given,
+            spatial_given: std::rc::Rc::new(spatial_given),
             catalogue,
             templates,
             elements,
@@ -1402,7 +1476,9 @@ impl<'a> Transaction<'a> {
                 error => error.into(),
             })?
         } else {
-            prepared.elements.clone()
+            // Moved, not copied: a retry restores the batch from its own copy
+            // (`commit_observed`), and nothing after this reads it.
+            std::mem::take(&mut prepared.elements)
         };
         let inserted: Vec<RefNo> = rebased
             .iter()

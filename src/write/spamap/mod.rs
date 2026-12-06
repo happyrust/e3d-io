@@ -18,7 +18,9 @@ use crate::spatial::{SpatialPolicy, SpatialReport, WorldAabb};
 #[derive(Debug, Clone)]
 pub(crate) struct SpatialStage {
     pub(crate) policy: SpatialPolicy,
-    pub(crate) given: HashMap<RefNo, WorldAabb>,
+    /// Shared with the batch it came from: a million given boxes are not copied
+    /// per staging.
+    pub(crate) given: Rc<HashMap<RefNo, WorldAabb>>,
     pub(crate) reminted: Vec<(RefNo, RefNo)>,
     pub(crate) base_sesno: u32,
     pub(crate) catalogue: Option<Rc<CatalogueSource>>,
@@ -34,8 +36,8 @@ impl SpatialStage {
         latest_engine: Option<&mut crate::ReadOnlyEngine>,
         base_engine: Option<&mut crate::ReadOnlyEngine>,
     ) -> Result<(SpamapPlan, Vec<super::ElementWrite>), super::WriteError> {
-        let mut elements = elements.to_vec();
         if self.policy == SpatialPolicy::Off {
+            let elements = elements.to_vec();
             return Ok((
                 SpamapPlan {
                     report: self.report(),
@@ -61,16 +63,22 @@ impl SpatialStage {
         } else {
             None
         };
-        let end = EndState::new(&previous, base.as_ref(), &elements);
-        let plan = plan::prepare_stage(self, &end, path, &mut elements, &shared, || {
-            let mut view = previous.view_mut();
-            match crate::index::read_spamap(&mut view)
-                .map_err(crate::spatial::SpatialError::MalformedTable)?
-            {
-                crate::index::SpamapRead::NoTable { .. } => Ok(None),
-                crate::index::SpamapRead::Table { table, .. } => Ok(Some(table.entries().to_vec())),
-            }
-        })?;
+        // The end state copies every draft; it is dropped before the batch is
+        // copied for the patches, so the two copies are never alive together.
+        let (plan, patches) = {
+            let end = EndState::new(&previous, base.as_ref(), elements);
+            plan::plan_with_patches(self, &end, || {
+                let mut view = previous.view_mut();
+                match crate::index::read_spamap(&mut view)
+                    .map_err(crate::spatial::SpatialError::MalformedTable)?
+                {
+                    crate::index::SpamapRead::NoTable { .. } => Ok(None),
+                    crate::index::SpamapRead::Table { table, .. } => Ok(Some(table.entries().to_vec())),
+                }
+            })?
+        };
+        let mut elements = elements.to_vec();
+        plan::apply_record_item_patches(path, &previous, &mut elements, &shared, &patches)?;
         Ok((plan, elements))
     }
 

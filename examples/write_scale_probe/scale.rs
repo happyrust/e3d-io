@@ -62,6 +62,8 @@ pub fn run() -> Result<()> {
     let mut counts = vec![10_000usize, 100_000];
     let mut runs = 3usize;
     let mut policy = SpatialPolicy::Require;
+    let mut load_mode = false;
+    let mut baseline_ms: Option<f64> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let value = args.next().ok_or_else(|| format!("missing value for {arg}"))?;
@@ -70,10 +72,12 @@ pub fn run() -> Result<()> {
             "--n" => counts = value.split(',').map(str::parse).collect::<std::result::Result<_, _>>()?,
             "--runs" => runs = value.parse()?,
             "--spatial" => policy = match value.as_str() { "require" => SpatialPolicy::Require, "off" => SpatialPolicy::Off, _ => return Err("--spatial requires require|off".into()) },
+            "--mode" => load_mode = match value.as_str() { "mixed" => false, "load" => true, _ => return Err("--mode requires mixed|load".into()) },
+            "--baseline-ms" => baseline_ms = Some(value.parse()?),
             _ => return Err(format!("unknown argument {arg}").into()),
         }
     }
-    let source = source.ok_or("usage: write_scale_probe --source DB [--n 10000,100000] [--runs 3] [--spatial require|off]")?;
+    let source = source.ok_or("usage: write_scale_probe --source DB [--n 10000,100000] [--runs 3] [--spatial require|off] [--mode mixed|load] [--baseline-ms MS]")?;
     if runs < 3 || counts.is_empty() || counts.contains(&0) { return Err("require runs >=3 and positive sizes".into()); }
     let before = fs::read(&source)?;
     let source_hash = hash(&before);
@@ -98,6 +102,9 @@ pub fn run() -> Result<()> {
         other => return Err(format!("owner world frame unavailable: {other:?}").into()),
     };
     drop(state);
+    if load_mode {
+        return load_runs(&source, &source_hash, before.len(), &prepared, &mut templates, owner, &base_members, &counts, runs, policy, frame, baseline_ms, dir.path());
+    }
     let mut sizes = Vec::new();
     for n in counts {
         let mut results = Vec::new();
@@ -223,6 +230,114 @@ fn verify(path: &Path, owner: RefNo, expected: &[RefNo], inserted: &[RefNo], fix
     Ok(())
 }
 
+/// One element stream of `n` BOXes under `owner`, in the shape `e3d-descriptor
+/// dump` writes (`docs/dump-format.md`).
+fn box_stream(n: usize, owner: RefNo, policy: SpatialPolicy, frame: WorldFrame) -> String {
+    let mut text = String::with_capacity(n * 140);
+    text.push_str("{\"e3dio_dump\": 1}\n");
+    for i in 0..n {
+        let pos = [1000. + (i % 1000) as f64, 2000. + (i / 1000) as f64, 3000.];
+        text.push_str(&format!(
+            "{{\"id\":\"b{i}\",\"noun\":\"BOX\",\"owner\":\"={owner}\",\"attrs\":{{\"POS\":\"{} {} {}\",\"XLEN\":\"300\",\"YLEN\":\"400\",\"ZLEN\":\"500\"}}",
+            pos[0], pos[1], pos[2]
+        ));
+        if policy == SpatialPolicy::Require {
+            let b = aabb(frame, pos, 300.);
+            text.push_str(&format!(",\"aabb\":[{},{},{},{},{},{}]", b[0], b[1], b[2], b[3], b[4], b[5]));
+        }
+        text.push_str("}\n");
+    }
+    text
+}
+
+/// `--mode load`: the same owner takes `n` BOXes from an element stream through
+/// `write::load`, one session. Timed: parse, load (both passes), stage, commit.
+#[allow(clippy::too_many_arguments)]
+fn load_runs(
+    source: &str,
+    source_hash: &str,
+    source_len: usize,
+    prepared: &Path,
+    templates: &mut TemplateProvider,
+    owner: RefNo,
+    base_members: &[RefNo],
+    counts: &[usize],
+    runs: usize,
+    policy: SpatialPolicy,
+    frame: WorldFrame,
+    baseline_ms: Option<f64>,
+    dir: &Path,
+) -> Result<()> {
+    use e3d_io::write::{load_stream, ElementStream, LoadOptions};
+    let mut sizes = Vec::new();
+    for &n in counts {
+        let mut results = Vec::new();
+        for run in 0..runs {
+            let copy = dir.join(format!("load-{n}-{run}.db"));
+            fs::copy(prepared, &copy)?;
+            let warm = fs::read(&copy)?; std::hint::black_box(&warm); drop(warm);
+            eprintln!("PROBE load n={n} run={}", run + 1);
+            // The text lives only as long as the parse needs it, as in `e3d-write load`.
+            let text = box_stream(n, owner, policy, frame);
+            let start = Instant::now();
+            let stream = ElementStream::parse(&text)?;
+            let parse_ms = elapsed(start);
+            drop(text);
+            let start = Instant::now();
+            let mut tx = Transaction::open(&copy, templates)?.with_spatial(policy);
+            let open_ms = elapsed(start);
+            let start = Instant::now();
+            let loaded = load_stream(&mut tx, &stream, &LoadOptions::default())?;
+            let load_ms = elapsed(start);
+            drop(stream);
+            let start = Instant::now();
+            let staged = tx.stage(&request())?;
+            let stage_ms = elapsed(start);
+            let start = Instant::now();
+            let report = staged.commit()?;
+            let commit_ms = elapsed(start);
+            let peak_rss_bytes = peak_rss()?;
+            let mut expected = base_members.to_vec();
+            expected.extend_from_slice(&loaded.refnos);
+            let mut reader = ReadOnlyEngine::open(&copy)?;
+            let record = reader.find_element(owner)?.ok_or("owner missing after commit")?;
+            if ParsedElement::parse_as(&record.raw_bytes, reader.text_format())?.members != expected {
+                return Err("owner member order differs after load".into());
+            }
+            for &r in loaded.refnos.iter().step_by((n / 1000).max(1)) {
+                let parsed = ParsedElement::parse_as(&reader.find_element(r)?.ok_or("BOX missing")?.raw_bytes, reader.text_format())?;
+                if parsed.owner != owner || parsed.noun_hash != db1_hash("BOX") { return Err("BOX identity/owner differs".into()); }
+            }
+            let len = fs::metadata(&copy)?.len();
+            results.push(json!({"parse_ms":parse_ms,"open_ms":open_ms,"load_ms":load_ms,"stage_ms":stage_ms,"commit_ms":commit_ms,"peak_rss_bytes":peak_rss_bytes,"sesno":report.written.sesno,"len":len,"members_verified":expected.len()}));
+            eprintln!("PROBE load n={n} run={} parse_ms={parse_ms:.1} load_ms={load_ms:.1} stage_ms={stage_ms:.1} commit_ms={commit_ms:.1} peak={peak_rss_bytes}", run + 1);
+            drop(reader);
+            fs::remove_file(&copy)?;
+        }
+        let med = |field: &str| median(results.iter().map(|r| r[field].as_f64().expect("numeric timing")).collect());
+        let combined = median(results.iter().map(|r| r["stage_ms"].as_f64().unwrap() + r["commit_ms"].as_f64().unwrap()).collect());
+        let peak = results.iter().map(|r| r["peak_rss_bytes"].as_u64().unwrap()).max().unwrap();
+        sizes.push(json!({"n":n,"median_ms":{"parse":med("parse_ms"),"open":med("open_ms"),"load":med("load_ms"),"stage":med("stage_ms"),"commit":med("commit_ms"),"stage_commit":combined},"peak_rss_bytes":peak,"runs":results}));
+    }
+    if hash(&fs::read(source)?) != source_hash { return Err("source changed".into()); }
+    let at = |n: usize| sizes.iter().find(|s| s["n"] == n);
+    let stage_commit = |s: &Value| s["median_ms"]["stage_commit"].as_f64().unwrap();
+    let hundred_k = at(100_000);
+    let million = at(1_000_000);
+    let vs_baseline = hundred_k.zip(baseline_ms).map(|(s, b)| stage_commit(s) / b);
+    let million_over = hundred_k.zip(million).map(|(a, b)| stage_commit(b) / stage_commit(a));
+    let million_peak = million.map(|s| s["peak_rss_bytes"].as_u64().unwrap());
+    let gates = json!({
+        "load_100k_over_baseline": vs_baseline, "le_2": vs_baseline.map(|r| r <= 2.),
+        "load_1m_over_100k": million_over, "le_15": million_over.map(|r| r <= 15.),
+        "peak_rss_1m_bytes": million_peak, "le_2gb": million_peak.map(|p| p <= 2 * 1024 * 1024 * 1024),
+    });
+    println!("{}", serde_json::to_string_pretty(&json!({"mode":"load","source":source,"source_sha256":source_hash,"source_len":source_len,"policy":format!("{policy:?}"),"profile":if cfg!(debug_assertions){"debug"}else{"release"},"baseline_ms_100k":baseline_ms,"peak_rss_scope":"process high water including fixture and earlier runs","gates":gates,"sizes":sizes}))?);
+    if vs_baseline.is_some_and(|r| r > 2.) || million_over.is_some_and(|r| r > 15.) || million_peak.is_some_and(|p| p > 2 * 1024 * 1024 * 1024) {
+        return Err("load performance gate failed; measurements retained above".into());
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
