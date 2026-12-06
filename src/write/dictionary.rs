@@ -139,7 +139,7 @@ impl Dictionary {
     /// Whether the export gives the attribute `DCHC` 4. E3D 3.1 raises a
     /// carrier's `CACHID` when such an attribute of the carrier itself
     /// changes (`NUMB`, `DESP`, `CREF`, measured) and not for `DCHC` 0
-    /// (`NAME`, `DESC`, `PURP`, `BUIL`, measured); see [`super::cachid`].
+    /// (`NAME`, `DESC`, `PURP`, `BUIL`, measured); see the `write::cachid` module.
     pub fn changes_geometry(&self, hash: u32) -> bool {
         self.change_class.get(&hash) == Some(&4)
     }
