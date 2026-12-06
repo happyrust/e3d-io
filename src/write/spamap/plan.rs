@@ -709,6 +709,10 @@ fn plan_stage(
     let codec = SpamapCodec::new(RuleSet::confirmed());
     let composer = ChainComposer::new(RuleSet::confirmed());
     let built_in = BuiltInAabb::new(RuleSet::confirmed(), &composer);
+    let design_geometry = stage.catalogue.as_deref().map(|catalogue| {
+        crate::spatial::branch::geometry::BranchGeometry::new(RuleSet::confirmed(), catalogue, &composer)
+            .with_shared_templates(&**end.previous.templates())
+    });
     let mut old_by_refno: HashMap<RefNo, Vec<SpamapEntry>> = HashMap::new();
     for entry in previous_entries.unwrap_or_default() {
         old_by_refno.entry(entry.refno()).or_default().push(entry);
@@ -928,6 +932,7 @@ fn plan_stage(
             && crate::spatial::rules::coverage_by_imap(r, end).map_err(spatial_attr)? != Some(false)
         {
             let invalidated = given.is_some() && end.given_invalidated(r);
+            let mut catalogue_entry = None;
             let box_value = if let Some(aabb) = given.filter(|_| !invalidated) {
                 source = AabbSource::Given;
                 Some(*aabb)
@@ -943,6 +948,43 @@ fn plan_stage(
                         ));
                         None
                     }
+                    AabbOutcome::MissingInput(input) if input == crate::spatial::aabb::CATALOGUE_GEOMETRY => {
+                        // BOXELE box type 24 with a catalogue: MBXCAT, as for a
+                        // branch member, with the element's own OBST bit.
+                        match design_geometry.as_ref() {
+                            None => reasons.push(MissingReason::NoCatalogue),
+                            Some(geometry) => match geometry.design_element_box(end, r) {
+                                Ok(Some((aabb_mm, flags))) => {
+                                    let aabb = WorldAabb::from_mm(aabb_mm)
+                                        .map_err(|_| SpatialError::InvalidAabb { refno: r, axis: crate::spatial::Axis::X })?;
+                                    match codec.encode_box(r, 0, &aabb, flags).map_err(codec_error)? {
+                                        Ok(entry) => {
+                                            source = AabbSource::BuiltIn;
+                                            catalogue_entry = Some(entry);
+                                        }
+                                        Err(rules) => reasons.push(MissingReason::Unconfirmed(
+                                            rules.iter().map(|r| r.name()).collect(),
+                                        )),
+                                    }
+                                }
+                                Ok(None) => reasons.push(MissingReason::MissingInput("the flags of the element's owner chain")),
+                                Err(BranchGeometryError::Undecodable(e)) => return Err(spatial_attr(e)),
+                                Err(BranchGeometryError::Catalogue(u)) => reasons.push(MissingReason::CatalogueUnreachable {
+                                    attr: u.attr,
+                                    value: u.value,
+                                    cause: u.cause,
+                                }),
+                                Err(BranchGeometryError::Unevaluable { at, attr, text }) => {
+                                    reasons.push(MissingReason::Unevaluable { at, attr, text })
+                                }
+                                Err(BranchGeometryError::NeedsUnconfirmed(rules)) => reasons.push(MissingReason::Unconfirmed(
+                                    rules.iter().map(|r| r.name()).collect(),
+                                )),
+                                Err(_) => reasons.push(MissingReason::MissingInput(input)),
+                            },
+                        }
+                        None
+                    }
                     AabbOutcome::MissingInput(input) => {
                         reasons.push(MissingReason::MissingInput(input));
                         None
@@ -954,6 +996,9 @@ fn plan_stage(
                     }
                 }
             };
+            if let Some(entry) = catalogue_entry.take() {
+                target = vec![entry];
+            }
             if invalidated && box_value.is_none() {
                 reasons.insert(0, MissingReason::Invalidated);
             }

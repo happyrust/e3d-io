@@ -440,7 +440,7 @@ impl Method {
 const UNLISTED_MEMBERS: &str = "the element's members";
 const UDET_IMAP: &str = "the IMAP a UDET gives the element or one of its members";
 const UNBUILT_MEMBER: &str = "the box of a member of a noun the built-in AABB does not compute";
-const CATALOGUE_GEOMETRY: &str = "the catalogue geometry MBXCAT boxes an element with a SPRE or CATR by";
+pub(crate) const CATALOGUE_GEOMETRY: &str = "the catalogue geometry MBXCAT boxes an element with a SPRE or CATR by";
 const SECTION_PROFILE: &str = "the catalogue profile MBXSTL sweeps along a SCTN with a SPRE";
 
 impl<'r> BuiltInAabb<'r> {
