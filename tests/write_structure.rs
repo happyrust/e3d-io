@@ -203,3 +203,39 @@ fn reordering_then_moving_or_deleting_clears_stale_reorder_state() {
     assert_eq!(cachid(&copy.path, sube1), raised(sube1_before));
     assert_eq!(cachid(&copy.path, eq1), eq1_before);
 }
+
+#[test]
+fn deleting_grou_or_ancestor_after_reference_edit_commits_and_keeps_target() {
+    let Some(before) = (!common::missing(&[AMS8000, DESVIR])).then(|| DbCopy::of(AMS8000)) else { return };
+    let site = record(&before.path, r(47)).expect("ZONE").owner;
+    let world = record(&before.path, site).expect("SITE").owner;
+    let target = record(&before.path, r(24_776)).expect("EQUI").members()[0];
+
+    let mut gpwl_ancestor = RefNo::new(0, 0);
+    let mut g_old = RefNo::new(0, 0);
+    let mut g_direct = RefNo::new(0, 0);
+    let Some(copy) = session(|tx| {
+        gpwl_ancestor = tx.insert(world, db1_hash("GPWL"), None, |_, _| Ok(())).expect("gpwl_ancestor");
+        g_old = tx.insert(gpwl_ancestor, db1_hash("GROU"), None, |_, _| Ok(())).expect("g_old");
+        let gpwl_direct = tx.insert(world, db1_hash("GPWL"), None, |_, _| Ok(())).expect("gpwl_direct");
+        g_direct = tx.insert(gpwl_direct, db1_hash("GROU"), None, |_, _| Ok(())).expect("g_direct");
+    }) else {
+        return;
+    };
+
+    let mut templates = TemplateProvider::open(DESVIR, Some(0x000B_0692)).expect("desvir");
+    let mut tx = Transaction::open(&copy.path, &mut templates).expect("open").with_spatial(SpatialPolicy::Off);
+    tx.add_reference_member(g_old, target, MemberPosition::Last).expect("ref g_old");
+    let g_new = tx.insert(gpwl_ancestor, db1_hash("GROU"), None, |_, _| Ok(())).expect("g_new");
+    tx.add_reference_member(g_new, target, MemberPosition::Last).expect("ref g_new");
+    tx.delete(gpwl_ancestor).expect("delete ancestor");
+    tx.add_reference_member(g_direct, target, MemberPosition::Last).expect("ref g_direct");
+    tx.delete(g_direct).expect("delete g_direct");
+    tx.commit(&request()).expect("commit");
+
+    assert!(record(&copy.path, gpwl_ancestor).is_none());
+    assert!(record(&copy.path, g_old).is_none());
+    assert!(record(&copy.path, g_new).is_none());
+    assert!(record(&copy.path, g_direct).is_none());
+    assert!(record(&copy.path, target).is_some());
+}

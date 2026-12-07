@@ -473,3 +473,53 @@ fn merging_a_box_edit_after_concurrent_move_raises_the_current_carrier() {
     assert_eq!(cachid_of(e1), e1_after_a, "stale base carrier must not rise again");
     assert_eq!(cachid_of(e2), Some(e2_after_a.map_or(1, |v| v + 1)), "current carrier must rise");
 }
+
+#[test]
+fn reminted_reordered_insert_does_not_raise_other_writers_carrier() {
+    if common::missing(&[AMS8000, DESVIR, ATTLIB]) {
+        return;
+    }
+    let copy = DbCopy::of(AMS8000);
+    let zone = zones(&copy.path, 1)[0];
+    let (e1, e2) = {
+        let mut prov = provider();
+        let mut tx = Transaction::open(&copy.path, &mut prov).expect("open").with_spatial(e3d_io::spatial::SpatialPolicy::Off);
+        let e1 = tx.insert(zone, db1_hash("EQUI"), None, |_, _| Ok(())).expect("e1");
+        let e2 = tx.insert(zone, db1_hash("EQUI"), None, |_, _| Ok(())).expect("e2");
+        tx.commit(&request("seed", "seed two equis")).expect("commit seed");
+        (e1, e2)
+    };
+
+    let cachid_of = |refno: RefNo| -> Option<u32> {
+        let mut engine = ReadOnlyEngine::open(&copy.path).expect("open");
+        let view = engine.find_element(refno).expect("read").expect("element");
+        let draft = e3d_io::write::record::RecordDraft::from_record_bytes(&view.raw_bytes).expect("parse");
+        draft.explicit_words(db1_hash("CACHID")).map(|(_, words)| words[0])
+    };
+
+    // Open B at `s` BEFORE A commits so both allocate the same base refno R.
+    let mut prov_b = provider();
+    let mut b = Transaction::open(&copy.path, &mut prov_b)
+        .expect("open B")
+        .with_spatial(e3d_io::spatial::SpatialPolicy::Off);
+    let box_b = b.insert(e2, db1_hash("BOX"), None, |_, _| Ok(())).expect("box_b");
+    b.reorder(box_b, e3d_io::write::MemberPosition::First).expect("reorder new insert");
+
+    // Writer A commits R (`box_a`) under E1 at S+1.
+    let box_a = {
+        let mut prov_a = provider();
+        let mut a = Transaction::open(&copy.path, &mut prov_a).expect("open A").with_spatial(e3d_io::spatial::SpatialPolicy::Off);
+        let box_a = a.insert(e1, db1_hash("BOX"), None, |_, _| Ok(())).expect("box_a");
+        a.commit(&request("A", "insert box_a")).expect("commit A");
+        box_a
+    };
+    assert_eq!(box_b, box_a, "both concurrent inserts allocate the same base refno");
+    let e1_cachid_after_a = cachid_of(e1);
+    let e2_cachid_after_a = cachid_of(e2);
+
+    // Writer B merges onto S+1, reminting box_b (R -> R').
+    let commit = b.commit_reporting(&request("B", "insert+reorder box_b")).expect("commit B");
+    assert_eq!(commit.reminted.len(), 1, "box_b must be reminted");
+    assert_eq!(cachid_of(e1), e1_cachid_after_a, "reminted reordered insert must not raise Writer A's carrier");
+    assert_eq!(cachid_of(e2), Some(e2_cachid_after_a.map_or(1, |v| v + 1)), "E2 must rise once for its inserted BOX");
+}

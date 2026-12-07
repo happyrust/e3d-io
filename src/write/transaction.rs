@@ -986,7 +986,9 @@ impl<'a> Transaction<'a> {
             at,
             reference: false,
         });
-        if !self.reordered.contains(&refno) {
+        if !matches!(self.writes.get(&refno), Some(ElementWrite::Insert(_)))
+            && !self.reordered.contains(&refno)
+        {
             self.reordered.push(refno);
         }
         Ok(())
@@ -1184,7 +1186,10 @@ impl<'a> Transaction<'a> {
     /// A descendant of an element being deleted: its own owner goes too, so no
     /// member list is edited for it.
     fn delete_descendant(&mut self, refno: RefNo) -> Result<(), TransactionError> {
-        self.member_ops.retain(|op| !matches!(op, MemberOp::Add { member, reference: false, .. } if *member == refno));
+        self.member_ops.retain(|op| {
+            !matches!(op, MemberOp::Add { member, reference: false, .. } if *member == refno)
+                && !matches!(op, MemberOp::Add { owner, .. } | MemberOp::Remove { owner, .. } if *owner == refno)
+        });
         self.reordered.retain(|r| *r != refno);
         self.names.retain(|edit| edit.refno != refno);
         if matches!(self.writes.get(&refno), Some(ElementWrite::Insert(_))) {
@@ -1219,9 +1224,10 @@ impl<'a> Transaction<'a> {
         // that holds it on disk loses it. A reference list keeps its entry —
         // that is the caller's list to edit.
         self.reordered.retain(|r| *r != refno);
-        self.member_ops.retain(
-            |op| !matches!(op, MemberOp::Add { member, reference: false, .. } if *member == refno),
-        );
+        self.member_ops.retain(|op| {
+            !matches!(op, MemberOp::Add { member, reference: false, .. } if *member == refno)
+                && !matches!(op, MemberOp::Add { owner, .. } | MemberOp::Remove { owner, .. } if *owner == refno)
+        });
         self.member_ops.push(MemberOp::Remove {
             owner,
             member: refno,
