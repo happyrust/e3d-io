@@ -1,0 +1,22 @@
+{
+  "comment": "NEW at the owner puts the element first (smoke/new-equi)",
+  "ops": [
+    {
+      "op": "insert",
+      "id": "eq",
+      "owner": "24384/47",
+      "noun": "EQUI",
+      "at": "first",
+      "attrs": {
+        "NAME": "/E3DIO-锅炉设备"
+      }
+    },
+    {
+      "op": "set",
+      "refno": "@eq",
+      "attrs": {
+        "DESC": "锅炉岛设备 e3d-io 写入"
+      }
+    }
+  ]
+}

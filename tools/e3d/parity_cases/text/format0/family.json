@@ -1,0 +1,8 @@
+{
+  "comment": "FORMAT 0 database TES023 (*EQUIB/DESI_COMP, dbno 1035, FINO 23) of the TEST project, served by MDB /COMP; text is the project code page in &~ ... & runs (tools/e3d/format0_gate.ps1).",
+  "project": "TEST",
+  "project_code": "TES",
+  "db": "TES000\\TES023",
+  "mdb": "/COMP",
+  "macro_encoding": "utf8bom"
+}

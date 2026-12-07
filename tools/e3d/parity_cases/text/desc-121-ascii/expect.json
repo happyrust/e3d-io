@@ -1,0 +1,6 @@
+{
+  "refused": {
+    "e3d": "\\(2,9\\)\\s+Too many values given for attribute DESC",
+    "e3dio": "DESC: 121 characters, the dictionary allows 120"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "comment": "E3D counts characters, not UTF-8 bytes: 120 Chinese characters (360 bytes) are accepted (desc-120-cjk), 121 are not.",
+  "refused": {
+    "e3d": "\\(2,9\\)\\s+Too many values given for attribute DESC",
+    "e3dio": "DESC: 121 characters, the dictionary allows 120"
+  }
+}
