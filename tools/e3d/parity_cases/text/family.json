@@ -1,0 +1,4 @@
+{
+  "comment": "FORMAT 1 (UTF-8) database ams8000_0001. E3D reads a macro as UTF-8 only when it starts with a BOM; without one it decodes each byte as a single-byte character (docs/evidence/2026-12-06-a8-text.md).",
+  "macro_encoding": "utf8bom"
+}

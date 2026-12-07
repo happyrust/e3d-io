@@ -439,9 +439,9 @@ impl<'a> DatabaseChecker<'a> {
         let codec = SpamapCodec::new(self.rules);
         let composer = ChainComposer::new(self.rules);
         let built_in = BuiltInAabb::new(self.rules, &composer);
-        let branch_codec = self.catalogue.map(|catalogue| {
-            BranchCodec::new(self.rules, catalogue, &composer).with_templates(state.templates())
-        });
+        let branch_codec = self
+            .catalogue
+            .map(|catalogue| BranchCodec::new(self.rules, catalogue, &composer));
 
         let (checked, coverage) = match &branch_codec {
             Some(branch) => check_all_with_branches(

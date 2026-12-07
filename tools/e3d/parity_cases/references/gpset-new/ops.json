@@ -1,0 +1,5 @@
+{
+  "ops": [
+    {"op": "insert", "owner": "{{SETUP0}}", "noun": "GPSET", "at": "first", "attrs": {"NAME": "/E3DIO-A6-SET"}}
+  ]
+}

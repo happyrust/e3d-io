@@ -39,7 +39,7 @@ fn main() -> Result<(), String> {
             Err(error) => format!("undecodable: {error}"),
         };
         let aabb = built_in.compute(&state, at).map(|o| format!("{o:?}")).unwrap_or_else(|e| e.to_string());
-        let shown: Vec<String> = ["SPRE", "POS", "ORI", "POSS", "POSE", "ZDIS", "NPOS", "OBST"]
+        let shown: Vec<String> = ["SPRE", "CATR", "POS", "ORI", "POSS", "POSE", "ZDIS", "NPOS", "OBST"]
             .iter()
             .map(|name| (name, attr(name)))
             .filter(|(_, value)| value != "-")

@@ -1,0 +1,2 @@
+# the profile SPCO 23274/153185 and its SPRF, GSTR and PSTR
+ams000\ams6890_0001

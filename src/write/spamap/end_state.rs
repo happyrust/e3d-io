@@ -1,9 +1,12 @@
 use super::super::{ElementWrite, RecordDraft, WriteError};
-use crate::record::descriptor::{AttributeExtractionStatus, DescriptorValue, ElementExtraction};
+use crate::record::descriptor::{DescriptorValue, ElementExtraction};
 use crate::record::element::ParsedElement;
 use crate::record::template::TemplateProvider;
 use crate::refno::RefNo;
-use crate::spatial::{SpatialState, UndecodableAttr};
+use crate::spatial::{
+    extraction_attr_value, parsed_explicit_value, parsed_expression_words, SpatialState,
+    UndecodableAttr,
+};
 use crate::ReadOnlyEngine;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -86,9 +89,6 @@ impl<'a> Snapshot<'a> {
         })
     }
 
-    pub(crate) fn templates(&self) -> &Templates<'a> {
-        &self.templates
-    }
     pub(crate) fn record(&self, r: RefNo) -> Result<Option<RecordDraft>, String> {
         self.shared_record(r).map(|d| d.map(|d| (*d).clone()))
     }
@@ -127,23 +127,13 @@ impl<'a> Snapshot<'a> {
         }
         Ok(())
     }
-    fn undecodable_attr(refno: RefNo, hash: u32) -> UndecodableAttr {
+    pub(crate) fn undecodable_attr(refno: RefNo, hash: u32) -> UndecodableAttr {
         UndecodableAttr {
             refno,
             hash,
             name: e3d_attlib::lookup_system_name(hash)
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("{hash:#x}")),
-        }
-    }
-    fn extracted_value(extraction: &ElementExtraction, hash: u32) -> Result<Option<DescriptorValue>, ()> {
-        let Some(row) = extraction.attributes.iter().find(|a| a.hash == hash) else {
-            return Ok(None);
-        };
-        match (&row.value, &row.status) {
-            (Some(v), _) => Ok(Some(v.clone())),
-            (None, AttributeExtractionStatus::NonImplicit) => Ok(None),
-            _ => Err(()),
         }
     }
     fn parsed(&self, draft: &RecordDraft) -> Result<ParsedElement, ()> {
@@ -223,8 +213,14 @@ impl<'a> Snapshot<'a> {
         hashes
             .into_iter()
             .filter(|h| match (
-                old_values.as_ref().map_err(|_| ()).and_then(|e| Self::extracted_value(e, *h)),
-                new_values.as_ref().map_err(|_| ()).and_then(|e| Self::extracted_value(e, *h)),
+                old_values
+                    .as_ref()
+                    .map_err(|_| ())
+                    .and_then(|e| extraction_attr_value(e, new.refno, *h).map_err(|_| ())),
+                new_values
+                    .as_ref()
+                    .map_err(|_| ())
+                    .and_then(|e| extraction_attr_value(e, new.refno, *h).map_err(|_| ())),
             ) {
                 (Ok(a), Ok(b)) => a != b,
                 _ => {
@@ -280,8 +276,8 @@ impl SpatialState for Snapshot<'_> {
         let value = match self.shared_record(r) {
             Ok(Some(d)) => self
                 .committed_extract(&d)
-                .and_then(|extraction| Self::extracted_value(&extraction, hash))
-                .map_err(|_| Self::undecodable_attr(r, hash)),
+                .map_err(|_| Self::undecodable_attr(r, hash))
+                .and_then(|extraction| extraction_attr_value(&extraction, r, hash)),
             Ok(None) => Ok(None),
             Err(_) => Err(UndecodableAttr {
                 refno: r,
@@ -295,20 +291,26 @@ impl SpatialState for Snapshot<'_> {
 
     fn expression_words(&self, r: RefNo, hash: u32) -> Option<Vec<i32>> {
         let record = self.shared_record(r).ok().flatten()?;
-        let (_, words) = record.explicit_words(hash.wrapping_neg())?;
-        Some(words.into_iter().map(|word| word as i32).collect())
+        let parsed = self.committed_parsed(&record).ok()?;
+        parsed_expression_words(&parsed, hash)
     }
 
     fn explicit_value(&self, r: RefNo, hash: u32) -> Option<DescriptorValue> {
         let record = self.shared_record(r).ok().flatten()?;
         let parsed = self.committed_parsed(&record).ok()?;
-        // The first entry for the hash, the way `UdaDefinition::stored_value`
-        // picks it off the same stream.
-        parsed
-            .explicit_attributes
-            .iter()
-            .find(|attribute| attribute.hash == hash)
-            .map(|attribute| crate::uda_catalog::explicit_value(&attribute.value))
+        parsed_explicit_value(&parsed, hash)
+    }
+
+    fn noun_attr_hashes(
+        &self,
+        noun: u32,
+    ) -> Option<Result<Option<Vec<u32>>, crate::record::template::TemplateLoadError>> {
+        Some(
+            self.templates
+                .borrow_mut()
+                .template_for(noun)
+                .map(|opt| opt.map(|template| template.attrs.iter().map(|attr| attr.hash).collect())),
+        )
     }
 }
 
@@ -541,8 +543,8 @@ impl SpatialState for EndState<'_, '_> {
         let value = match draft {
             Some(d) => self
                 .cached_draft_extract(r, d)
-                .and_then(|extraction| Snapshot::extracted_value(&extraction, hash))
-                .map_err(|_| Snapshot::undecodable_attr(r, hash)),
+                .map_err(|_| Snapshot::undecodable_attr(r, hash))
+                .and_then(|extraction| extraction_attr_value(&extraction, r, hash)),
             None => Ok(None),
         };
         let mut values = self.values.borrow_mut();
@@ -554,13 +556,12 @@ impl SpatialState for EndState<'_, '_> {
     }
 
     fn expression_words(&self, r: RefNo, hash: u32) -> Option<Vec<i32>> {
-        let key = hash.wrapping_neg();
         let Some(draft) = self.drafts.get(&r) else {
             return self.previous.expression_words(r, hash);
         };
         let draft = draft.as_ref()?;
-        let (_, words) = draft.explicit_words(key)?;
-        Some(words.into_iter().map(|word| word as i32).collect())
+        let parsed = self.cached_draft_parsed(r, draft).ok()?;
+        parsed_expression_words(&parsed, hash)
     }
 
     fn explicit_value(&self, r: RefNo, hash: u32) -> Option<DescriptorValue> {
@@ -569,11 +570,14 @@ impl SpatialState for EndState<'_, '_> {
         };
         let draft = draft.as_ref()?;
         let parsed = self.cached_draft_parsed(r, draft).ok()?;
-        parsed
-            .explicit_attributes
-            .iter()
-            .find(|attribute| attribute.hash == hash)
-            .map(|attribute| crate::uda_catalog::explicit_value(&attribute.value))
+        parsed_explicit_value(&parsed, hash)
+    }
+
+    fn noun_attr_hashes(
+        &self,
+        noun: u32,
+    ) -> Option<Result<Option<Vec<u32>>, crate::record::template::TemplateLoadError>> {
+        self.previous.noun_attr_hashes(noun)
     }
 }
 
@@ -634,5 +638,43 @@ mod tests {
             snapshot.attr(r, desc).unwrap(),
             Some(DescriptorValue::Text("a committed hunk".into()))
         );
+    }
+
+    #[test]
+    fn end_state_reads_pending_hunk_formulas_and_template_hashes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, _world, base_site) =
+            super::super::super::batch::tests::write_synthetic_world_db(dir.path());
+        let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/e3d31/binaries/desvir.dat");
+        if !schema.exists() {
+            return;
+        }
+        let mut provider = TemplateProvider::open(&schema, Some(0x000B_0692)).unwrap();
+        let engine = ReadOnlyEngine::open(&db).unwrap();
+        let sesno = engine.session().sesno;
+        let snapshot = Snapshot::open(&db, sesno, Rc::new(RefCell::new(&mut provider))).unwrap();
+
+        let refno = base_site;
+        let site_noun = e3d_attlib::db1_hash("SITE");
+        let attr_hash = e3d_attlib::db1_hash("XLEN");
+        let formula_words = vec![101, 202, 303];
+        let mut draft = snapshot.record(refno).unwrap().unwrap();
+        draft
+            .set_hunk_words(
+                attr_hash.wrapping_neg(),
+                20,
+                formula_words.len() as u32,
+                formula_words.iter().map(|&w| w as u32).collect(),
+            )
+            .unwrap();
+
+        let end = EndState::new(&snapshot, None, &[ElementWrite::Update(draft)]);
+        assert_eq!(end.expression_words(refno, attr_hash), Some(formula_words));
+        let hashes = end
+            .noun_attr_hashes(site_noun)
+            .expect("provides hashes")
+            .unwrap()
+            .expect("SITE template exists");
+        assert!(!hashes.is_empty());
     }
 }

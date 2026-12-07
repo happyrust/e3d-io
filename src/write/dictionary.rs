@@ -35,6 +35,12 @@ pub const SET_ONCE: [&str; 1] = ["UUIDIA"];
 /// is refused rather than silently lost).
 pub const PSEUDO: [&str; 1] = ["USRWEI"];
 
+/// Attributes the export does not list that E3D 3.1 nevertheless sets from
+/// PML: `GPREF =<ref>` on a `GPITEM` (parity case
+/// `references/gpitem-gpref`), although `Q GPREF` takes the session down.
+/// The dictionary has no limit of its own for them; the template's applies.
+pub const UNLISTED_WRITABLE: [&str; 1] = ["GPREF"];
+
 /// One attribute's dictionary entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DictionaryEntry {
@@ -70,6 +76,7 @@ pub struct Dictionary {
     entries: HashMap<u32, DictionaryEntry>,
     set_once: HashSet<u32>,
     pseudo: HashSet<u32>,
+    unlisted_writable: HashSet<u32>,
     /// `DCHC` per attribute, where the export gives one.
     change_class: HashMap<u32, u32>,
 }
@@ -108,32 +115,24 @@ impl Dictionary {
                 change_class.insert(hash, class);
             }
         }
-        let mut dictionary = Self { entries, set_once: HashSet::new(), pseudo: HashSet::new(), change_class };
-        for name in SET_ONCE {
-            dictionary.set_once.insert(e3d_attlib::db1_hash(name));
-        }
-        for name in PSEUDO {
-            dictionary.pseudo.insert(e3d_attlib::db1_hash(name));
-        }
+        let mut dictionary = Self { entries, change_class, ..Self::default() };
+        dictionary.seed_exceptions();
         Ok(dictionary)
     }
 
     /// A dictionary built by hand — for a test, or a project whose export is
-    /// not at hand. The exception lists start as [`SET_ONCE`] / [`PSEUDO`].
+    /// not at hand. The exception lists start as [`SET_ONCE`] / [`PSEUDO`] /
+    /// [`UNLISTED_WRITABLE`].
     pub fn from_entries(entries: impl IntoIterator<Item = (u32, DictionaryEntry)>) -> Self {
-        let mut dictionary = Self {
-            entries: entries.into_iter().collect(),
-            set_once: HashSet::new(),
-            pseudo: HashSet::new(),
-            change_class: HashMap::new(),
-        };
-        for name in SET_ONCE {
-            dictionary.set_once.insert(e3d_attlib::db1_hash(name));
-        }
-        for name in PSEUDO {
-            dictionary.pseudo.insert(e3d_attlib::db1_hash(name));
-        }
+        let mut dictionary = Self { entries: entries.into_iter().collect(), ..Self::default() };
+        dictionary.seed_exceptions();
         dictionary
+    }
+
+    fn seed_exceptions(&mut self) {
+        self.set_once.extend(SET_ONCE.map(e3d_attlib::db1_hash));
+        self.pseudo.extend(PSEUDO.map(e3d_attlib::db1_hash));
+        self.unlisted_writable.extend(UNLISTED_WRITABLE.map(e3d_attlib::db1_hash));
     }
 
     /// Whether the export gives the attribute `DCHC` 4. E3D 3.1 raises a
@@ -185,6 +184,9 @@ impl Dictionary {
     pub fn check(&self, hash: u32, name: &str, value: &DescriptorValue, already_set: bool) -> Result<(), DictionaryError> {
         let name = name.to_string();
         let Some(entry) = self.entries.get(&hash) else {
+            if self.unlisted_writable.contains(&hash) {
+                return Ok(());
+            }
             return Err(DictionaryError::NotInDictionary { name });
         };
         if self.pseudo.contains(&hash) {
@@ -287,6 +289,12 @@ mod tests {
         assert_eq!(
             dictionary.check(db1_hash("RATM"), "RATM", &DescriptorValue::Real(1.0), false),
             Err(DictionaryError::NotInDictionary { name: "RATM".into() })
+        );
+        assert!(dictionary.entry(db1_hash("GPREF")).is_none(), "the export does not list GPREF");
+        assert_eq!(
+            dictionary.check(db1_hash("GPREF"), "GPREF", &DescriptorValue::RefNo(crate::refno::RefNo::new(24384, 24776)), false),
+            Ok(()),
+            "E3D sets GPREF from PML all the same"
         );
         assert_eq!(
             dictionary.check(db1_hash("POS"), "POS", &DescriptorValue::RealArray(vec![1.0; 4]), false),
