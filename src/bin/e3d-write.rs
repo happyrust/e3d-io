@@ -30,7 +30,7 @@ use serde_json::{json, Map, Value};
 use e3d_io::page::PageSize;
 use e3d_io::record::template::TemplateProvider;
 use e3d_io::session::{SessionDate, SessionSelector};
-use e3d_io::spatial::{SpatialPolicy, SpatialReport};
+use e3d_io::spatial::{CatalogueMountError, SpatialError, SpatialPolicy, SpatialReport};
 use e3d_io::write::{
     apply_batch_into, attribute_source_ops, create_database, load_stream, AppliedBatch, AppliedOp, AppliedOpDetail,
     BatchParseError, BatchSpec, CreateRequest, Dictionary, ElementStream, LoadOptions, MemberPosition, OnClash, SessionClock, SessionRequest,
@@ -494,38 +494,33 @@ fn mount_catalogues_into_tx(
     if catalogues.is_empty() {
         return Ok(Vec::new());
     }
-    let design_canonical = fs::canonicalize(db).map_err(|e| setup(format!("{}: {e}", db.display())))?;
     let schema_pack = e3d_io::schema::SchemaPack::open(schema)
         .map_err(|e| setup(format!("{}: {e}", schema.display())))?;
-    let mut seen_canonicals: Vec<PathBuf> = Vec::new();
     let mut mounted = Vec::with_capacity(catalogues.len());
     for cat_path in catalogues {
-        if !cat_path.exists() {
-            return Err(setup(format!(
-                "catalogue {}: no such file or directory",
-                cat_path.display()
-            )));
-        }
-        let canon = fs::canonicalize(cat_path)
-            .map_err(|e| setup(format!("catalogue {}: {e}", cat_path.display())))?;
-        if canon == design_canonical {
-            return Err(setup(format!(
-                "duplicate catalogue path {}: points to the same file as --db {}",
-                cat_path.display(),
-                db.display()
-            )));
-        }
-        if seen_canonicals.contains(&canon) {
+        let before_len = tx.catalogues().len();
+        let sesno = match tx.mount_catalogue(cat_path, &schema_pack) {
+            Err(TransactionError::Spatial(SpatialError::Catalogue(
+                CatalogueMountError::SameAsDesign { .. },
+            ))) => {
+                return Err(setup(format!(
+                    "duplicate catalogue path {}: points to the same file as --db {}",
+                    cat_path.display(),
+                    db.display()
+                )));
+            }
+            Err(e) => {
+                return Err(setup(format!("catalogue {}: {e}", cat_path.display())));
+            }
+            Ok(mount) => mount.sesno,
+        };
+        if tx.catalogues().len() == before_len {
             return Err(setup(format!(
                 "duplicate --catalogue path: {}",
                 cat_path.display()
             )));
         }
-        let mount = tx
-            .mount_catalogue(cat_path, &schema_pack)
-            .map_err(|e| setup(format!("catalogue {}: {e}", cat_path.display())))?;
-        seen_canonicals.push(canon);
-        mounted.push((cat_path.clone(), mount.sesno));
+        mounted.push((cat_path.clone(), sesno));
     }
     Ok(mounted)
 }
@@ -930,14 +925,23 @@ fn parse_date(text: &str) -> Option<SessionDate> {
 
 /// `+hh:mm` or `-hh:mm`, in seconds.
 fn parse_utc_offset(text: &str) -> Option<i64> {
-    let sign = match text.as_bytes().first()? {
+    let sign: i64 = match text.as_bytes().first()? {
         b'+' => 1,
         b'-' => -1,
         _ => return None,
     };
     let (hours, minutes) = text[1..].split_once(':')?;
-    let (hours, minutes) = (hours.parse::<i64>().ok()?, minutes.parse::<i64>().ok()?);
-    (hours <= 14 && minutes < 60).then_some(sign * (hours * 3600 + minutes * 60))
+    if hours.is_empty()
+        || minutes.is_empty()
+        || !hours.bytes().all(|b| b.is_ascii_digit())
+        || !minutes.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let hours = hours.parse::<u32>().ok()?;
+    let minutes = minutes.parse::<u32>().ok()?;
+    (hours <= 14 && minutes < 60)
+        .then_some(sign * (i64::from(hours) * 3600 + i64::from(minutes) * 60))
 }
 
 const LOAD_USAGE: &str = "usage: e3d-write load --db <file> --dump <stream.jsonl> [--catalogue <file>...] [--schema <dir>] [--spatial require|skip|off] \
@@ -1224,5 +1228,18 @@ mod spatial_tests {
         ] {
             assert!(serde_json::from_str::<Value>(text).is_err());
         }
+    }
+
+    #[test]
+    fn parse_utc_offset_rejects_internal_signs_and_overflow() {
+        assert_eq!(parse_utc_offset("+08:00"), Some(8 * 3600));
+        assert_eq!(parse_utc_offset("-05:30"), Some(-(5 * 3600 + 30 * 60)));
+        assert_eq!(parse_utc_offset("+14:00"), Some(14 * 3600));
+        assert_eq!(parse_utc_offset("+-100:00"), None);
+        assert_eq!(parse_utc_offset("+08:-30"), None);
+        assert_eq!(parse_utc_offset("+-9999999999999999:00"), None);
+        assert_eq!(parse_utc_offset("+15:00"), None);
+        assert_eq!(parse_utc_offset("+08:60"), None);
+        assert_eq!(parse_utc_offset("+:00"), None);
     }
 }

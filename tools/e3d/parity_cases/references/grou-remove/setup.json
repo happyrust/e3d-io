@@ -1,0 +1,8 @@
+{
+  "ops": [
+    {"op": "insert", "id": "gpwl", "owner": "16192/0", "noun": "GPWL", "attrs": {"NAME": "/E3DIO-A6-GPWL"}},
+    {"op": "insert", "id": "grou", "owner": "@gpwl", "noun": "GROU", "attrs": {"NAME": "/E3DIO-A6-GROU"}},
+    {"op": "reference", "group": "@grou", "member": "24384/24776"},
+    {"op": "reference", "group": "@grou", "member": "24384/24777"}
+  ]
+}
