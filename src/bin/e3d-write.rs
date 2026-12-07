@@ -11,6 +11,10 @@
 //!                 [--no-dictionary]
 //!                 [--user <name>] [--comment <text>]
 //!                 [--report <report.json>]
+//! e3d-write create --db <file> --dbno <n> [--type DESI] [--sub-type 0|1]
+//!                 [--user <name>] [--creation-info <text>] [--utc-offset <+hh:mm>]
+//!                 [--created-local <date> --created-utc <date>]
+//!                 [--initial-local <date> --initial-utc <date>]
 //! ```
 
 use std::fmt::Write as _;
@@ -20,19 +24,20 @@ use std::process::ExitCode;
 
 use serde_json::{json, Map, Value};
 
+use e3d_io::page::PageSize;
 use e3d_io::record::template::TemplateProvider;
-use e3d_io::session::SessionSelector;
+use e3d_io::session::{SessionDate, SessionSelector};
 use e3d_io::spatial::{CatalogueMountError, SpatialError, SpatialPolicy, SpatialReport};
 use e3d_io::write::{
-    apply_batch_into, attribute_source_ops, AppliedBatch, AppliedOp, AppliedOpDetail,
-    BatchParseError, BatchSpec, Dictionary, MemberPosition, OnClash, SessionRequest, Transaction,
-    TransactionError,
+    apply_batch_into, attribute_source_ops, create_database, AppliedBatch, AppliedOp, AppliedOpDetail,
+    BatchParseError, BatchSpec, CreateRequest, Dictionary, MemberPosition, OnClash, SessionClock, SessionRequest,
+    Transaction, TransactionError,
 };
 use e3d_io::{ReadOnlyEngine, RefNo};
 
 const DEFAULT_SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31");
 const DEFAULT_USER: &str = "e3dio";
-const USAGE: &str = "usage: e3d-write apply --db <file> --ops <ops.json> [--catalogue <file>...] [--schema <dir>] [--base <sesno>] \
+const USAGE: &str = "usage: e3d-write create ... (see e3d-write create --help), or e3d-write apply --db <file> --ops <ops.json> [--catalogue <file>...] [--schema <dir>] [--base <sesno>] \
 [--on-clash refuse|writer-wins] [--spatial require|skip|off] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <report.json>]";
 
 #[derive(Debug)]
@@ -751,7 +756,177 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
     Ok(())
 }
 
+const CREATE_USAGE: &str = "usage: e3d-write create --db <file> --dbno <1..7000> [--type DESI] [--sub-type 0|1] [--user <name>] \
+[--creation-info <text>] [--utc-offset <+hh:mm>] [--created-local <date>] [--created-utc <date>] [--initial-local <date>] [--initial-utc <date>]
+  <date> is yyyy-mm-ddThh:mm:ss[.mmm]. A clock not given is now, its local side --utc-offset (default +00:00) east of UTC;
+  the initial-elements clock defaults to the created one. --user defaults to the operating-system user, --creation-info
+  to ADMIN's banner shape with this machine's user and host and \"with e3d-io <version>\".";
+
+/// `e3d-write create`: write a new DESI database through [`create_database`].
+fn create_main(input: impl IntoIterator<Item = String>) -> ExitCode {
+    match run_create(input) {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(failure) => {
+            eprintln!("e3d-write: {}", failure.message());
+            failure.exit_code()
+        }
+    }
+}
+
+fn run_create(input: impl IntoIterator<Item = String>) -> Result<Vec<String>, Failure> {
+    let usage = |message: String| Failure::Usage(format!("{message}\n{CREATE_USAGE}"));
+    let mut args = input.into_iter();
+    let mut db = None;
+    let mut dbno = None;
+    let mut db_type = "DESI".to_string();
+    let mut sub_type = 0;
+    let mut user = None;
+    let mut creation_info = None;
+    let mut utc_offset = 0i64;
+    let mut clocks: [Option<SessionDate>; 4] = [None; 4];
+    while let Some(flag) = args.next() {
+        if matches!(flag.as_str(), "--help" | "-h") {
+            return Err(Failure::Usage(CREATE_USAGE.to_string()));
+        }
+        let value = args.next().ok_or_else(|| usage(format!("{flag} wants a value")))?;
+        let number = |what: &str| value.parse::<u32>().map_err(|_| usage(format!("{flag} {value}: not {what}")));
+        match flag.as_str() {
+            "--db" => db = Some(PathBuf::from(&value)),
+            "--dbno" => dbno = Some(number("a database number")?),
+            "--type" => db_type = value,
+            "--sub-type" => sub_type = number("0 or 1")?,
+            "--user" => user = Some(value),
+            "--creation-info" => creation_info = Some(value),
+            "--utc-offset" => {
+                utc_offset = parse_utc_offset(&value)
+                    .ok_or_else(|| usage(format!("--utc-offset {value}: not +hh:mm or -hh:mm")))?
+            }
+            "--created-local" | "--created-utc" | "--initial-local" | "--initial-utc" => {
+                let slot = ["--created-local", "--created-utc", "--initial-local", "--initial-utc"]
+                    .iter()
+                    .position(|f| *f == flag)
+                    .expect("one of the four");
+                clocks[slot] = Some(
+                    parse_date(&value).ok_or_else(|| usage(format!("{flag} {value}: not yyyy-mm-ddThh:mm:ss[.mmm]")))?,
+                );
+            }
+            other => return Err(usage(format!("unknown flag {other}"))),
+        }
+    }
+    let db = db.ok_or_else(|| usage("--db is required".to_string()))?;
+    let dbno = dbno.ok_or_else(|| usage("--dbno is required".to_string()))?;
+    let pair = |local: Option<SessionDate>, utc: Option<SessionDate>, name: &str| match (local, utc) {
+        (Some(local), Some(utc)) => Ok(Some(SessionClock::fixed(local, utc))),
+        (None, None) => Ok(None),
+        _ => Err(usage(format!("--{name}-local and --{name}-utc go together"))),
+    };
+    let created = pair(clocks[0], clocks[1], "created")?.unwrap_or_else(|| SessionClock::now(utc_offset));
+    let initial_elements = pair(clocks[2], clocks[3], "initial")?.unwrap_or(created);
+    let user = user.unwrap_or_else(|| machine_env(&["USERNAME", "USER"], DEFAULT_USER));
+    let creation_info = creation_info.unwrap_or_else(|| default_creation_info(&user, created.local));
+
+    let request = CreateRequest {
+        db_type: &db_type,
+        dbno,
+        page_size: PageSize::from_header_words(512).expect("512 words is a page size"),
+        format: 1,
+        sub_type,
+        user: &user,
+        creation_info: &creation_info,
+        created,
+        initial_elements,
+    };
+    let made = create_database(&db, &request).map_err(|e| Failure::Setup(e.to_string()))?;
+    Ok(vec![
+        format!("created {}: {db_type} database {dbno}, {} pages, sessions 1 and 2", db.display(), made.pages),
+        format!("  WORL /*         : {}", made.world),
+        format!("  MNUM /**        : {}", made.mnum),
+        format!("  creation info   : {creation_info}"),
+    ])
+}
+
+/// The first of `names` the environment sets, else `fallback`.
+fn machine_env(names: &[&str], fallback: &str) -> String {
+    names
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+/// ADMIN's `CRINFO` shape (`UINFO`), with this program in place of the
+/// Administration banner: `dpc at 02:16:34 on Fri, 28 Aug 2026 using
+/// WINDOWS-NT 0.0 on HOST with e3d-io 0.9.5`.
+fn default_creation_info(user: &str, local: SessionDate) -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let weekday = DAYS[(local.unix_seconds_as_utc().div_euclid(86_400) + 4).rem_euclid(7) as usize];
+    let month = MONTHS[(local.month.clamp(1, 12) - 1) as usize];
+    let os = if cfg!(windows) { "WINDOWS-NT 0.0".to_string() } else { std::env::consts::OS.to_uppercase() };
+    let host = machine_env(&["COMPUTERNAME", "HOSTNAME"], "localhost");
+    format!(
+        "{user} at {:02}:{:02}:{:02} on {weekday}, {:<2} {month} {} using {os} on {host} with e3d-io {}",
+        local.hour,
+        local.minute,
+        local.second,
+        local.day,
+        local.year,
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// `yyyy-mm-ddThh:mm:ss[.mmm]`.
+fn parse_date(text: &str) -> Option<SessionDate> {
+    let (date, time) = text.split_once('T')?;
+    let mut ymd = date.split('-').map(|p| p.parse::<u32>().ok());
+    let (year, month, day) = (ymd.next()??, ymd.next()??, ymd.next()??);
+    let (hms, millisecond) = match time.split_once('.') {
+        Some((hms, ms)) if ms.len() == 3 => (hms, ms.parse::<u32>().ok()?),
+        Some(_) => return None,
+        None => (time, 0),
+    };
+    let mut parts = hms.split(':').map(|p| p.parse::<u32>().ok());
+    let (hour, minute, second) = (parts.next()??, parts.next()??, parts.next()??);
+    let valid = ymd.next().is_none()
+        && parts.next().is_none()
+        && (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+        && hour < 24
+        && minute < 60
+        && second < 60;
+    valid.then_some(SessionDate { year, month, day, hour, minute, second, millisecond })
+}
+
+/// `+hh:mm` or `-hh:mm`, in seconds.
+fn parse_utc_offset(text: &str) -> Option<i64> {
+    let sign: i64 = match text.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let (hours, minutes) = text[1..].split_once(':')?;
+    if hours.is_empty()
+        || minutes.is_empty()
+        || !hours.bytes().all(|b| b.is_ascii_digit())
+        || !minutes.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let hours = hours.parse::<u32>().ok()?;
+    let minutes = minutes.parse::<u32>().ok()?;
+    (hours <= 14 && minutes < 60)
+        .then_some(sign * (i64::from(hours) * 3600 + i64::from(minutes) * 60))
+}
+
 fn main() -> ExitCode {
+    let mut argv = std::env::args().skip(1).peekable();
+    if argv.peek().map(String::as_str) == Some("create") {
+        return create_main(argv.skip(1));
+    }
     let args = match parse_args() {
         Ok(args) => args,
         Err(failure) => {
@@ -920,5 +1095,18 @@ mod spatial_tests {
         ] {
             assert!(serde_json::from_str::<Value>(text).is_err());
         }
+    }
+
+    #[test]
+    fn parse_utc_offset_rejects_internal_signs_and_overflow() {
+        assert_eq!(parse_utc_offset("+08:00"), Some(8 * 3600));
+        assert_eq!(parse_utc_offset("-05:30"), Some(-(5 * 3600 + 30 * 60)));
+        assert_eq!(parse_utc_offset("+14:00"), Some(14 * 3600));
+        assert_eq!(parse_utc_offset("+-100:00"), None);
+        assert_eq!(parse_utc_offset("+08:-30"), None);
+        assert_eq!(parse_utc_offset("+-9999999999999999:00"), None);
+        assert_eq!(parse_utc_offset("+15:00"), None);
+        assert_eq!(parse_utc_offset("+08:60"), None);
+        assert_eq!(parse_utc_offset("+:00"), None);
     }
 }

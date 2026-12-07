@@ -44,6 +44,7 @@ pub(crate) mod alloc;
 pub mod batch;
 pub(crate) mod bucket;
 pub(crate) mod cachid;
+pub mod create;
 pub use alloc::{AllocationBasis, CounterUse, ExtentAllocationBasis};
 // The copy-on-write mechanics of the tree tables and the claim plan are the
 // write path's internals — a caller drives the three steps (open a transaction
@@ -88,6 +89,7 @@ pub use crate::spatial::{
     CatalogueMount, CatalogueMountError, SpatialError, SpatialPolicy, SpatialReport, WorldAabb,
 };
 pub use claim_cow::ClaimCowError;
+pub use create::{create_database, database_image, CreateError, CreateRequest, CreatedDatabase};
 pub use dictionary::{Dictionary, DictionaryEntry, DictionaryError, DictionaryLoadError};
 pub use index_cow::IndexCowError;
 use index_cow::{EditKind, LeafEdit};
