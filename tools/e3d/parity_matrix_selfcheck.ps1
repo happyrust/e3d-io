@@ -18,6 +18,14 @@
      parity_matrix.ps1: a run is valid only when E3D left on its own and wrote a
      reason-15 session after its SAVEWORK session; a killed or timed-out session, one
      with no such session, or one with no driver evidence is a problem.
+  6. Every family.json names a macro encoding the runner knows. The text families
+     (parity_cases/text, FORMAT 1, and parity_cases/text/format0, FORMAT 0 on TES023) run
+     stand-in: each case PASSes, or is REFUSED by e3d-io when its expect.json says E3D
+     refuses it, and every rendered macro starts with a UTF-8 BOM.
+  7. Write-Macro refuses non-ASCII text under -MacroEncoding ascii and writes the BOM and the
+     UTF-8 bytes under utf8bom; Get-LauncherShutdownVerdict, the check for a project run
+     through the launcher, accepts a clean exit 0 without a reason-15 session only on a
+     database whose history has none.
 
 .EXAMPLE
   pwsh -File tools/e3d/parity_matrix_selfcheck.ps1
@@ -40,7 +48,13 @@ foreach ($parameter in $ast.ParamBlock.Parameters) {
 }
 
 $caseRoot = Join-Path $PSScriptRoot 'parity_cases'
-foreach ($case in @(Get-ChildItem -LiteralPath $caseRoot -Directory | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Directory })) {
+function Get-CaseDirs([string]$family) {
+    foreach ($dir in @(Get-ChildItem -LiteralPath $family -Directory)) {
+        # A directory with its own family.json (text\format0) holds cases rather than being one.
+        if (Test-Path -LiteralPath (Join-Path $dir.FullName 'family.json')) { Get-CaseDirs $dir.FullName } else { $dir }
+    }
+}
+foreach ($case in @(Get-ChildItem -LiteralPath $caseRoot -Directory | ForEach-Object { Get-CaseDirs $_.FullName })) {
     Assert (Test-Path -LiteralPath (Join-Path $case.FullName 'e3d.pml')) "$($case.Name) has no e3d.pml"
     $ops = Get-Content -LiteralPath (Join-Path $case.FullName 'ops.json') -Raw | ConvertFrom-Json
     Assert ($null -ne $ops.ops) "$($case.Name)/ops.json has no ops array"
@@ -121,4 +135,54 @@ Assert ((Get-ShutdownVerdict ([pscustomobject]@{ attempts = @(New-Attempt $false
 Assert ((Get-ShutdownVerdict ([pscustomobject]@{ attempts = @(New-Attempt $false $false) }) $noExit 1215 120).problem -match 'no reason-15') 'an exit with no reason-15 session after the SAVEWORK session is invalid'
 Assert ([bool](Get-ShutdownVerdict $null $withExit 1215 120).problem) 'a run with no driver evidence is invalid'
 
+# A family.json names the project and macro encoding its cases run on; the text families run
+# stand-in on both their databases, their refused cases included, and write a BOM'd macro.
+foreach ($familyFile in @(Get-ChildItem -LiteralPath $caseRoot -Recurse -File -Filter 'family.json')) {
+    $family = [IO.File]::ReadAllText($familyFile.FullName) | ConvertFrom-Json
+    Assert ($null -eq $family.macro_encoding -or $family.macro_encoding -in 'ascii', 'utf8', 'utf8bom', 'gbk') "$($familyFile.FullName) macro_encoding is one the runner knows"
+}
+foreach ($family in @('text', 'text\format0')) {
+    $familyScratch = Join-Path $Scratch ($family -replace '\\', '-')
+    $run = Invoke-Matrix (Join-Path $caseRoot $family) $familyScratch
+    Assert ($run.ExitCode -eq 0) ("stand-in $family run exits 0, not $($run.ExitCode):" + [Environment]::NewLine + $run.Output)
+    foreach ($case in @(Get-ChildItem -LiteralPath (Join-Path $caseRoot $family) -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'ops.json') })) {
+        $row = @($run.Results.cases | Where-Object case -eq $case.Name)[0]
+        $expected = if (Test-Path -LiteralPath (Join-Path $case.FullName 'expect.json')) { 'REFUSED' } else { 'PASS' }
+        Assert ($row.result -eq $expected) "stand-in $family/$($case.Name) is $expected, not $($row.result): $($row.error)"
+        $bytes = [IO.File]::ReadAllBytes((Join-Path $familyScratch "$($case.Name)\e3d_macro.mac"))
+        Assert ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) "$family/$($case.Name) macro starts with a UTF-8 BOM"
+    }
+}
+
+# Write-Macro: a macro E3D would read wrong is refused, not written.
+$writeMacroAst = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Write-Macro' }, $true))[0]
+Assert ($null -ne $writeMacroAst) 'parity_matrix.ps1 defines Write-Macro'
+. ([scriptblock]::Create($writeMacroAst.Extent.Text))
+$utf8 = [Text.UTF8Encoding]::new($false)
+New-Item -ItemType Directory -Force $Scratch | Out-Null
+$macroProbe = Join-Path $Scratch 'write-macro.mac'
+$MacroEncoding = 'ascii'
+$asciiRefused = $false
+try { Write-Macro $macroProbe "DESC '$([char]0x53CD)'" } catch { $asciiRefused = $_.Exception.Message -match 'non-ASCII' }
+Assert $asciiRefused 'an ascii macro with Chinese in it is refused'
+$MacroEncoding = 'utf8bom'
+Write-Macro $macroProbe "DESC '$([char]0x53CD)'"
+$probeBytes = [IO.File]::ReadAllBytes($macroProbe)
+Assert ((($probeBytes[0..2] | ForEach-Object { '{0:X2}' -f $_ }) -join '') -eq 'EFBBBF' -and (($probeBytes[9..11] | ForEach-Object { '{0:X2}' -f $_ }) -join '') -eq 'E58F8D') 'utf8bom writes the BOM, then the UTF-8 bytes'
+
+# The launcher's shutdown verdict.
+$launcherAst = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-LauncherShutdownVerdict' }, $true))[0]
+Assert ($null -ne $launcherAst) 'parity_matrix.ps1 defines Get-LauncherShutdownVerdict'
+. ([scriptblock]::Create($launcherAst.Extent.Text))
+$TimeoutSeconds = 300
+function New-Launch([int]$code, [bool]$alive, [bool]$done) { [pscustomobject]@{ exit_code = $code; alive = $alive; done = $done } }
+$tes = @((New-Session 110 0 2), (New-Session 109 0 4))
+$plain = Get-LauncherShutdownVerdict (New-Launch 0 $true $true) $tes 110 109
+Assert ($null -eq $plain.problem -and -not $plain.writes_exit_session) "a clean exit 0 on a database that never takes a reason-15 session is valid: $($plain.problem)"
+Assert ((Get-LauncherShutdownVerdict (New-Launch 0 $true $true) $noExit 1215 1214).problem -match 'no reason-15') 'a database whose history has a reason-15 session needs one after the SAVEWORK session'
+Assert ($null -eq (Get-LauncherShutdownVerdict (New-Launch 0 $true $true) (@(New-Session 1216 15 9) + $noExit) 1215 1214).problem) 'and is valid with it'
+Assert ((Get-LauncherShutdownVerdict (New-Launch 124 $true $true) $tes 110 109).problem -match 'killed') 'a launcher timeout is invalid'
+Assert ((Get-LauncherShutdownVerdict (New-Launch 1 $true $true) $tes 110 109).problem -match 'non-zero') 'a non-zero des.exe exit is invalid'
+Assert ((Get-LauncherShutdownVerdict (New-Launch 0 $true $false) $tes 110 109).problem -match 'L3-DONE') 'a macro not run through is invalid'
+Assert ((Get-LauncherShutdownVerdict (New-Launch 0 $false $false) $tes 110 109).problem -match 'L3-ALIVE') 'a session that never reached its command loop is invalid'
 Write-Output "PASS parity-matrix offline ($count assertions)"
