@@ -7,8 +7,8 @@
 --   ZONE {{ZONE}} (was /10HDE) renamed in Chinese and given a Chinese DESC
 --   EQUI {{EQUI}} inserted under it, Chinese NAME and DESC
 --   the session commented in Chinese
--- A macro cannot carry Chinese (E3D reads it in a single-byte code page), so every element
--- is reached by refno and every Chinese string in these logs came out of E3D.
+-- This macro carries no Chinese (without a BOM E3D decodes a macro byte by byte), so every
+-- element is reached by refno and every Chinese string in these logs came out of E3D.
 --
 -- One ALPHA LOG block per question: a block's log is written only at ALPHA LOG END, so an
 -- unhandled error loses that block's log and no other. Every navigation and every risky Q

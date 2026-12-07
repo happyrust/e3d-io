@@ -937,7 +937,7 @@ pub fn attribute_source_ops(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::record::template::TemplateProvider;
     use crate::spatial::SpatialPolicy;
@@ -1092,7 +1092,7 @@ mod tests {
         );
     }
 
-    fn write_synthetic_world_db(dir: &Path) -> (PathBuf, RefNo, RefNo) {
+    pub(crate) fn write_synthetic_world_db(dir: &Path) -> (PathBuf, RefNo, RefNo) {
         const WORDS_PER_PAGE: u32 = 512;
         const PAGE_BYTES: usize = WORDS_PER_PAGE as usize * 4;
         const INDEX_NOUN: u32 = 13_387_743;

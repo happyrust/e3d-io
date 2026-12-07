@@ -11,6 +11,7 @@ use std::path::Path;
 use common::write_fixture::{DbCopy, AMS8000};
 use common::DESVIR;
 use e3d_attlib::db1_hash;
+use e3d_io::record::descriptor::DescriptorValue;
 use e3d_io::record::template::TemplateProvider;
 use e3d_io::session::SessionDate;
 use e3d_io::spatial::SpatialPolicy;
@@ -80,4 +81,36 @@ fn a_desp_given_with_units_is_refused() {
     let mut tx = Transaction::open(&copy.path, &mut templates).expect("open");
     let refused = tx.set(EQUI, "DESP", "10mm 20 30");
     assert!(matches!(refused, Err(TransactionError::Value { .. })), "{refused:?}");
+}
+
+#[test]
+fn unsetting_or_emptying_desp_clears_unipar() {
+    let Some(copy) = session(|tx| tx.set(EQUI, "DESP", "10 20 30").expect("DESP")) else { return };
+    assert!(record(&copy.path, EQUI).explicit_words(db1_hash("UNIPAR")).is_some());
+
+    let mut templates = TemplateProvider::open(DESVIR, Some(0x000B_0692)).expect("desvir");
+    {
+        let mut tx = Transaction::open(&copy.path, &mut templates).expect("open").with_spatial(SpatialPolicy::Off);
+        tx.set(EQUI, "DESP", "unset").expect("unset DESP");
+        tx.commit(&request()).expect("commit unset");
+    }
+    let after_unset = record(&copy.path, EQUI);
+    assert_eq!(after_unset.explicit_words(db1_hash("DESP")), None);
+    assert_eq!(after_unset.explicit_words(db1_hash("UNIPAR")), None);
+
+    {
+        let mut tx = Transaction::open(&copy.path, &mut templates).expect("open").with_spatial(SpatialPolicy::Off);
+        tx.set(EQUI, "DESP", "5 6").expect("set DESP again");
+        tx.commit(&request()).expect("commit set");
+    }
+    assert!(record(&copy.path, EQUI).explicit_words(db1_hash("UNIPAR")).is_some());
+
+    {
+        let mut tx = Transaction::open(&copy.path, &mut templates).expect("open").with_spatial(SpatialPolicy::Off);
+        tx.set_value(EQUI, "DESP", &DescriptorValue::RealArray(Vec::new())).expect("empty DESP");
+        tx.commit(&request()).expect("commit empty");
+    }
+    let after_empty = record(&copy.path, EQUI);
+    assert_eq!(after_empty.explicit_words(db1_hash("DESP")), None);
+    assert_eq!(after_empty.explicit_words(db1_hash("UNIPAR")), None);
 }

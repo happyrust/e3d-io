@@ -1,0 +1,996 @@
+{
+  "schema": "e3dio-parity-matrix/v1",
+  "mode": "live",
+  "cases_dir": "D:/work/plant-code/old/vendor/e3d-io-int/tools/e3d/parity_cases/references",
+  "source": "D:\\work\\plant-code\\e3d-io-samples\\AvevaMarineSample\\ams000\\ams8000_0001",
+  "source_sha256_before": "B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56",
+  "source_sha256_after": "B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56",
+  "finished_at": "2026-12-06T23:01:56.9334300+08:00",
+  "cases": [
+    {
+      "case": "gpitem-gpref",
+      "result": "PASS",
+      "seconds": 14.1,
+      "e3d_session": 1216,
+      "e3dio_session": 1216,
+      "e3d_shutdown": {
+        "exit_session": 1217,
+        "exit_runum": 4,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 9,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 4,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX",
+        "table_root_page: session word 225 roots GPREF"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\gpitem-gpref\\diff.json",
+      "error": null
+    },
+    {
+      "case": "gpitem-sitem",
+      "result": "PASS",
+      "seconds": 11.4,
+      "e3d_session": 1216,
+      "e3dio_session": 1216,
+      "e3d_shutdown": {
+        "exit_session": 1217,
+        "exit_runum": 5,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 9,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 4,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX",
+        "table_root_page: session word 225 roots GPREF"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\gpitem-sitem\\diff.json",
+      "error": null
+    },
+    {
+      "case": "gpref-change",
+      "result": "PASS",
+      "seconds": 11.2,
+      "e3d_session": 1216,
+      "e3dio_session": 1216,
+      "e3d_shutdown": {
+        "exit_session": 1217,
+        "exit_runum": 6,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 9,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 3,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX",
+        "table_root_page: session word 225 roots GPREF"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\gpref-change\\diff.json",
+      "error": null
+    },
+    {
+      "case": "gpref-delete-target",
+      "result": "PASS",
+      "seconds": 12.1,
+      "e3d_session": 1216,
+      "e3dio_session": 1216,
+      "e3d_shutdown": {
+        "exit_session": 1217,
+        "exit_runum": 7,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 10,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX",
+        "table_root_page: session word 207 roots SPAMAP",
+        "table_root_page: session word 225 roots GPREF"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\gpref-delete-target\\diff.json",
+      "error": null
+    },
+    {
+      "case": "gprfty-clear",
+      "result": "PASS",
+      "seconds": 11.1,
+      "e3d_session": 1216,
+      "e3dio_session": 1216,
+      "e3d_shutdown": {
+        "exit_session": 1217,
+        "exit_runum": 8,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 9,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 3,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX",
+        "table_root_page: session word 225 roots GPREF"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\gprfty-clear\\diff.json",
+      "error": null
+    },
+    {
+      "case": "gprfty-tubi",
+      "result": "PASS",
+      "seconds": 11.3,
+      "e3d_session": 1216,
+      "e3dio_session": 1216,
+      "e3d_shutdown": {
+        "exit_session": 1217,
+        "exit_runum": 9,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 9,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 4,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX",
+        "table_root_page: session word 225 roots GPREF"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\gprfty-tubi\\diff.json",
+      "error": null
+    },
+    {
+      "case": "gpset-new",
+      "result": "PASS",
+      "seconds": 10.9,
+      "e3d_session": 1216,
+      "e3dio_session": 1216,
+      "e3d_shutdown": {
+        "exit_session": 1217,
+        "exit_runum": 10,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 7,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 4,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\gpset-new\\diff.json",
+      "error": null
+    },
+    {
+      "case": "gpwl-new",
+      "result": "PASS",
+      "seconds": 10.6,
+      "e3d_session": 1215,
+      "e3dio_session": 1215,
+      "e3d_shutdown": {
+        "exit_session": 1216,
+        "exit_runum": 11,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 7,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 4,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\gpwl-new\\diff.json",
+      "error": null
+    },
+    {
+      "case": "grou-add",
+      "result": "PASS",
+      "seconds": 11.0,
+      "e3d_session": 1216,
+      "e3dio_session": 1216,
+      "e3d_shutdown": {
+        "exit_session": 1217,
+        "exit_runum": 13,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 8,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 3,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\grou-add\\diff.json",
+      "error": null
+    },
+    {
+      "case": "grou-delete-member",
+      "result": "PASS",
+      "seconds": 11.0,
+      "e3d_session": 1216,
+      "e3dio_session": 1216,
+      "e3d_shutdown": {
+        "exit_session": 1217,
+        "exit_runum": 14,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 9,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 3,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX",
+        "table_root_page: session word 207 roots SPAMAP"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\grou-delete-member\\diff.json",
+      "error": null
+    },
+    {
+      "case": "grou-new",
+      "result": "PASS",
+      "seconds": 11.8,
+      "e3d_session": 1216,
+      "e3dio_session": 1216,
+      "e3d_shutdown": {
+        "exit_session": 1217,
+        "exit_runum": 15,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 10,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 4,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX",
+        "table_root_page: session word 201 roots NAME",
+        "table_root_page: session word 204 roots TYPEX"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\grou-new\\diff.json",
+      "error": null
+    },
+    {
+      "case": "grou-remove",
+      "result": "PASS",
+      "seconds": 12.1,
+      "e3d_session": 1216,
+      "e3dio_session": 1216,
+      "e3d_shutdown": {
+        "exit_session": 1217,
+        "exit_runum": 16,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 8,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 3,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\grou-remove\\diff.json",
+      "error": null
+    },
+    {
+      "case": "ispe-populated-zone",
+      "result": "PASS",
+      "seconds": 12.7,
+      "e3d_session": 1215,
+      "e3dio_session": 1215,
+      "e3d_shutdown": {
+        "exit_session": 1216,
+        "exit_runum": 17,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 9,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 3,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "base_writer_claim: page 27226 last_page (word 5 27229/27228)",
+        "base_writer_claim: page 27227 claim_link (word 9 27229/5158)",
+        "table_root_page: session word 7 roots INDEX",
+        "table_root_page: session word 222 roots ISPE"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\ispe-populated-zone\\diff.json",
+      "error": null
+    },
+    {
+      "case": "ref16-change-delete",
+      "result": "PASS",
+      "seconds": 12.0,
+      "e3d_session": 1216,
+      "e3dio_session": 1216,
+      "e3d_shutdown": {
+        "exit_session": 1217,
+        "exit_runum": 18,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 10,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 3,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX",
+        "table_root_page: session word 207 roots SPAMAP",
+        "table_root_page: session word 225 roots GPREF"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\ref16-change-delete\\diff.json",
+      "error": null
+    },
+    {
+      "case": "ref16-set",
+      "result": "PASS",
+      "seconds": 12.0,
+      "e3d_session": 1216,
+      "e3dio_session": 1216,
+      "e3d_shutdown": {
+        "exit_session": 1217,
+        "exit_runum": 19,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 9,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 3,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX",
+        "table_root_page: session word 222 roots ISPE"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\ref16-set\\diff.json",
+      "error": null
+    },
+    {
+      "case": "ref16-unset",
+      "result": "PASS",
+      "seconds": 11.1,
+      "e3d_session": 1216,
+      "e3dio_session": 1216,
+      "e3d_shutdown": {
+        "exit_session": 1217,
+        "exit_runum": 20,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 9,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 3,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX",
+        "table_root_page: session word 222 roots ISPE"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\ref16-unset\\diff.json",
+      "error": null
+    },
+    {
+      "case": "ref17-add-slot",
+      "result": "PASS",
+      "seconds": 12.2,
+      "e3d_session": 1216,
+      "e3dio_session": 1216,
+      "e3d_shutdown": {
+        "exit_session": 1217,
+        "exit_runum": 21,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 9,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 3,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX",
+        "table_root_page: session word 225 roots MDSYSF"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\ref17-add-slot\\diff.json",
+      "error": null
+    },
+    {
+      "case": "ref17-remove-slot",
+      "result": "PASS",
+      "seconds": 11.1,
+      "e3d_session": 1216,
+      "e3dio_session": 1216,
+      "e3d_shutdown": {
+        "exit_session": 1217,
+        "exit_runum": 22,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 9,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 3,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX",
+        "table_root_page: session word 225 roots MDSYSF"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\ref17-remove-slot\\diff.json",
+      "error": null
+    },
+    {
+      "case": "ref17-set",
+      "result": "PASS",
+      "seconds": 10.9,
+      "e3d_session": 1216,
+      "e3dio_session": 1216,
+      "e3d_shutdown": {
+        "exit_session": 1217,
+        "exit_runum": 23,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 9,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 3,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "table_root_page: session word 7 roots INDEX",
+        "table_root_page: session word 225 roots MDSYSF"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\references\\ref17-set\\diff.json",
+      "error": null
+    }
+  ]
+}

@@ -191,11 +191,14 @@ pub fn set_reference_array(draft: &mut RecordDraft, template: &NounTemplate, has
     } else if targets.is_empty() {
         draft.remove_explicit(hash);
     } else {
-        let mut data = Vec::with_capacity(1 + 2 * targets.len());
-        data.push(targets.len() as u32);
-        for target in targets {
-            data.push(target.word0);
-            data.push(target.word1);
+        // At the descriptor's full width, the unused pairs zero, as E3D 3.1
+        // stores it (AF-23; `attr::set_attribute` does the same).
+        let width = (attr.wide.storage_words as usize).max(1 + 2 * targets.len());
+        let mut data = vec![0u32; width];
+        data[0] = targets.len() as u32;
+        for (i, target) in targets.iter().enumerate() {
+            data[1 + 2 * i] = target.word0;
+            data[2 + 2 * i] = target.word1;
         }
         draft.set_explicit_words(hash, REFERENCE_ARRAY_TYPE_CODE, data);
     }
@@ -441,13 +444,13 @@ mod tests {
         assert_eq!(reference_array(&draft, &template, deslnk), None, "count 0, not set");
         assert!(table_keys(&draft, &template).is_empty());
 
-        // Explicit: `[count][pairs]` under `17 << 10`, one key per entry.
+        // Explicit: `[count][pairs]` under `17 << 10` at the descriptor's
+        // full width, the unused pairs zero, one key per entry.
         let (t1, t2) = (RefNo::new(2_013_287_686, 75), RefNo::new(2_013_287_686, 87));
         assert!(set_reference_array(&mut draft, &template, hcref, &[t1, t2]));
-        assert_eq!(
-            draft.explicit_words(hcref),
-            Some((REFERENCE_ARRAY_TYPE_CODE, vec![2, t1.word0, t1.word1, t2.word0, t2.word1]))
-        );
+        let mut stored = vec![0; 201];
+        stored[..5].copy_from_slice(&[2, t1.word0, t1.word1, t2.word0, t2.word1]);
+        assert_eq!(draft.explicit_words(hcref), Some((REFERENCE_ARRAY_TYPE_CODE, stored)));
         assert_eq!(reference_array(&draft, &template, hcref), Some(vec![t1, t2]));
 
         // Implicit: the count word then the pairs, the rest of the slot zeroed.
@@ -492,6 +495,25 @@ mod tests {
         assert!(set_reference_array(&mut draft, &template, deslnk, &[]));
         assert_eq!(draft.implicit()[30..37], [0; 7]);
         assert!(table_keys(&draft, &template).is_empty());
+    }
+
+    /// The field E3D 3.1 wrote for `MDSYSF =<SYS1>` on EQUI 24384/24776
+    /// (parity case `references/ref17-set`): count 1, one pair, nine zero
+    /// pairs — 21 words, the descriptor's `storage_words`.
+    #[test]
+    fn a_reference_array_is_written_as_e3d_wrote_mdsysf() {
+        use crate::write::record::REFERENCE_ARRAY_TYPE_CODE;
+        let mdsysf = db1_hash("MDSYSF");
+        let mut template = NounTemplate::new(db1_hash("EQUI"));
+        template.attrs = vec![array_attr(mdsysf, 0, 21)];
+        let mut implicit = vec![0u32; 40];
+        implicit[10] = 0x2000_0000;
+        let mut draft = RecordDraft::new(RefNo::new(24_384, 24_776), db1_hash("EQUI"), RefNo::new(24_384, 47), implicit, vec![], vec![]).unwrap();
+        let sys1 = RefNo::new(24_384, 26_733);
+        assert!(set_reference_array(&mut draft, &template, mdsysf, &[sys1]));
+        let mut e3d = vec![0u32; 21];
+        e3d[..3].copy_from_slice(&[1, 24_384, 26_733]);
+        assert_eq!(draft.explicit_words(mdsysf), Some((REFERENCE_ARRAY_TYPE_CODE, e3d)));
     }
 
     #[test]

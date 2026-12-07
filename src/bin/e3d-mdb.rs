@@ -19,8 +19,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use e3d_io::mdb::{
-    database_mark, find_sys_file, locate_code, locate_project_folder, scan_roots, MdbBinding,
-    MdbDeclaration, DEFAULT_ROOT_SCAN_TIMEOUT,
+    find_sys_file, locate_code, locate_project_folder, scan_roots, MdbBinding, MdbDeclaration,
+    DEFAULT_ROOT_SCAN_TIMEOUT,
 };
 use e3d_io::SchemaPack;
 use serde_json::{json, Value};
@@ -326,12 +326,7 @@ fn bind(args: Args) -> ExitCode {
         .databases
         .iter()
         .map(|bound| {
-            let header = bound.path.as_deref().map(|path| {
-                binding
-                    .cached_database_mark(path)
-                    .map(Ok)
-                    .unwrap_or_else(|| database_mark(path))
-            });
+            let header = bound.path.as_deref().map(|path| binding.database_mark_of(path));
             let matches = match &header {
                 Some(Ok(dbno)) => Some(*dbno == bound.declared.dbno),
                 _ => None,
@@ -359,7 +354,7 @@ fn bind(args: Args) -> ExitCode {
     let check_ms = millis(started);
     let (resolver, resolver_problems) = binding.resolver(&pack);
     let resolver_pins = resolver.dbnos().count();
-    let opened = binding.open_db_set(&pack).map(|(set, _)| set);
+    let opened = binding.open_db_set_with_resolver(&pack, resolver);
 
     let started = Instant::now();
     let names: Vec<Value> = args
