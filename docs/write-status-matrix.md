@@ -11,7 +11,7 @@
 |---|---|---|
 | 读 | e3d-io 读侧能解码这一项 | 证据里的读侧测试或语料测试 |
 | 写 | e3d-io 写侧（`write::Transaction`、`e3d-write apply`）能写出这一项 | 证据里的写侧测试 |
-| E3D 读回 | 真机 E3D 3.1 的 TTY 会话读回 e3d-io 写出的库，打印出写进去的值 | `tools/e3d/write_gate.ps1`、`tools/e3d/group_gate.ps1`、`tools/e3d/alternate_write_gate.ps1`、`tools/e3d/format0_gate.ps1` 的存档运行，本表没有重跑 |
+| E3D 读回 | 真机 E3D 3.1 的 TTY 会话读回 e3d-io 写出的库，打印出写进去的值 | `tools/e3d/write_gate.ps1`、`tools/e3d/group_gate.ps1`、`tools/e3d/alternate_write_gate.ps1`、`tools/e3d/format0_gate.ps1`、`tools/e3d/create_gate.ps1`、`tools/e3d/load_gate.ps1`、`tools/e3d/rewrite_gate.ps1` |
 | E3D 对拍 | E3D 与 e3d-io 在同一份库副本上做同一个操作，两边写出的会话逐字比较（`tools/e3d/parity_matrix.ps1`） | 由 `status-matrix.ps1` 从 `results.json` 生成，不手填 |
 | 证据 | 测试（`tests/<文件>.rs::<函数>`）、场景目录、证据文档 | `status-matrix.ps1` 逐个核对存在 |
 
@@ -26,7 +26,7 @@
 「E3D 对拍」一列的生成规则：行里引用的场景有一个 FAIL 即「有差异」；全部 REFUSED（两边都拒绝）即「拒写」；否则（PASS，或 PASS 与 REFUSED 混合）为「支持」。行里没有引用场景时，「写」为拒写或不写就沿用它，否则为「无样本」。引用的场景缺结果，或结果是 ERROR、INVALID，校验失败。`tools/e3d/parity_cases/` 下每个场景都必须有结果、都必须被某一行引用。
 
 <!-- parity:begin -->
-对拍来源：91 个场景（PASS 88，REFUSED 3），结果文件 `docs/evidence/2026-12-06-stage-a-integration/attrs.json`、`docs/evidence/2026-12-06-stage-a-integration/branch.json`、`docs/evidence/2026-12-06-stage-a-integration/create.json`、`docs/evidence/2026-12-06-stage-a-integration/references.json`、`docs/evidence/2026-12-06-stage-a-integration/smoke.json`、`docs/evidence/2026-12-06-stage-a-integration/structure.json`、`docs/evidence/2026-12-06-stage-a-integration/text-format0.json`、`docs/evidence/2026-12-06-stage-a-integration/text.json`。
+对拍来源：93 个场景（PASS 90，REFUSED 3），结果文件 `docs/evidence/2026-12-07-stage-ab-integration/attrs.json`、`docs/evidence/2026-12-07-stage-ab-integration/branch.json`、`docs/evidence/2026-12-07-stage-ab-integration/create.json`、`docs/evidence/2026-12-07-stage-ab-integration/references.json`、`docs/evidence/2026-12-07-stage-ab-integration/smoke.json`、`docs/evidence/2026-12-07-stage-ab-integration/structure.json`、`docs/evidence/2026-12-07-stage-ab-integration/text-format0.json`、`docs/evidence/2026-12-07-stage-ab-integration/text.json`。
 <!-- parity:end -->
 
 ## 矩阵
@@ -86,10 +86,10 @@
 | TB-02 | `TYPEX` 表 | 支持 | 支持 | 无样本 | 支持 | `tests/write_stage2_tables.rs::a_new_zone_files_its_typex_key_and_its_reference_edges_and_builds_a_missing_table`；`tools/e3d/parity_cases/smoke/new-box` |
 | TB-03 | 类型 16 反向引用表（`SPRE`、`GPREF` 等，缺表时新建） | 支持 | 支持 | 无样本 | 支持 | `tests/reference_table_real.rs::the_spre_table_names_this_databases_own_elements`、`tests/write_stage2_tables.rs::changing_a_reference_moves_its_edge_and_deleting_the_element_withdraws_all_its_keys`；`tools/e3d/parity_cases/references/gpref-change`、`tools/e3d/parity_cases/references/ref16-change-delete` |
 | TB-04 | 类型 17 反向引用表（`MDSYSF` 等） | 支持 | 支持 | 无样本 | 支持 | `tests/write_stage2_tables.rs::a_reference_array_moves_one_edge_per_entry_and_a_deleted_referrer_withdraws_them_all`；`tools/e3d/parity_cases/references/ref17-add-slot`、`tools/e3d/parity_cases/references/ref17-remove-slot` |
-| TB-05 | 主元素会话索引 `CLAIM` | 支持 | 支持 | 无样本 | 支持 | `tests/write_stage2_claim.rs::a_new_primary_is_claimed_a_child_is_not_and_a_delete_withdraws_it`、`tests/write_claim_members_only.rs::moving_a_primary_bumps_it_and_neither_owner`；`tools/e3d/parity_cases/smoke/new-equi`、`tools/e3d/parity_cases/structure/move-primary`；`docs/evidence/2026-12-03-af2-claim-refresh.md` |
+| TB-05 | 主元素会话索引 `CLAIM` | 支持 | 支持 | 无样本 | 支持 | `tests/write_stage2_claim.rs::a_new_primary_is_claimed_a_child_is_not_and_a_delete_withdraws_it`、`tests/write_claim_members_only.rs::moving_a_primary_bumps_it_and_neither_owner`；`tools/e3d/parity_cases/smoke/new-equi`、`tools/e3d/parity_cases/structure/move-primary`、`tools/e3d/parity_cases/create/atta-under-bran-same-extent`、`tools/e3d/parity_cases/create/atta-under-bran-other-extent`；`docs/evidence/2026-12-03-af2-claim-refresh.md`、`docs/evidence/2026-12-07-b4-af66-claim.md` |
 | TB-06 | `SPAMAP` 空间表（`SpatialPolicy::Require`） | 支持 | 支持 | 无样本 | 支持 | `tests/write_stage8_spamap_pages.rs::every_corpus_table_is_encoded_back_to_the_same_entries`、`tests/write_stage8_spamap_examples.rs::requirement_6_17_box_registers_its_exact_world_bounds`；`tools/e3d/parity_cases/create/cyli`、`tools/e3d/parity_cases/branch/mid-pos`、`tools/e3d/parity_cases/structure/move-stru`；`docs/evidence/2026-12-06-a7-primitive-aabb.md` |
 | TB-07 | 载体 `CACHID`（新建、移动、重排、`DCHC` 4 属性） | 支持 | 支持 | 无样本 | 支持 | `tests/write_cachid.rs::a_new_box_raises_its_equi`、`tests/write_structure.rs::a_reordered_carrier_raises_itself`；`tools/e3d/parity_cases/structure/reorder-stru`、`tools/e3d/parity_cases/branch/mid-reorder`；`docs/evidence/2026-12-04-cachid.md` |
-| TB-08 | 页 1 的 extent 计数器（原地抬高） | 支持 | 支持 | 支持 | 支持 | `tests/write_stage10_bucket.rs::the_third_word_claim_is_kept_as_found`、`tests/write_stage9_alloc.rs::historical_base_and_remint_use_their_pinned_index_and_current_bucket`；`tools/e3d/parity_cases/create/site`；读回 `tools/e3d/write_gate.ps1` Q14、`tools/e3d/alternate_write_gate.ps1` Q15；`docs/adr/0003-page-1-in-place-bucket-write.md` |
+| TB-08 | 页 1 的 extent 计数器（原地抬高与会话桶） | 支持 | 支持 | 支持 | 支持 | `tests/write_stage10_bucket.rs::the_third_word_claim_is_kept_as_found`、`tests/write_stage9_alloc.rs::historical_base_and_remint_use_their_pinned_index_and_current_bucket`、`tests/write_stage12_new_extent.rs::an_element_under_an_owner_in_extent_3_is_numbered_in_the_claimed_bucket`；`tools/e3d/parity_cases/create/site`、`tools/e3d/parity_cases/create/atta-under-bran-same-extent`、`tools/e3d/parity_cases/create/atta-under-bran-other-extent`；读回 `tools/e3d/write_gate.ps1` Q14、`tools/e3d/alternate_write_gate.ps1` Q15；`docs/adr/0003-page-1-in-place-bucket-write.md`、`docs/evidence/2026-12-07-b3-new-extent.md`、`docs/evidence/2026-12-07-b4-af61-live.md` |
 | TB-09 | 反向引用数组按整宽写（`reverse::set_reference_array`，与 AF-23 一致） | 支持 | 支持 | 无样本 | 无样本 | `src/write/reverse.rs::a_reference_array_is_written_as_e3d_wrote_mdsysf`、`tests/write_stage2_tables.rs::a_reference_array_moves_one_edge_per_entry_and_a_deleted_referrer_withdraws_them_all`；`docs/evidence/2026-12-06-a6-references.md` |
 | TB-10 | UDA 表（`UDATAB` / `UDAFTB` / `UUIDAR`）、extract 模型（属性 17） | 支持 | 不写 | 无样本 | 不写 | `README.md` |
 | FL-01 | 会话页与页 0 提交（会话尾、计数字） | 支持 | 支持 | 支持 | 支持 | `tests/write_commit_parity.rs::commit_writes_session_tail_zeroes`、`tests/write_stage1_empty_session.rs::commit_refuses_when_page_0_moved_under_it`；`tools/e3d/parity_cases/smoke/`；读回 `tools/e3d/write_gate.ps1` Q7 |
@@ -100,12 +100,12 @@
 | FL-06 | 格式字的块数饱和在 `0x3FFF` | 支持 | 支持 | 支持 | 无样本 | `tests/write_stage2_crosspage.rs::a_member_list_past_the_format_words_reach_saturates_the_count_and_reads_back_whole`、`tests/write_stage2_crosspage.rs::a_saturated_explicit_stream_is_refused_when_it_ends_in_zero_and_written_otherwise`；读回 `tools/e3d/write_gate.ps1` Q10 |
 | FL-07 | `FORMAT` 0 里没有转义形式的字符（`–`、BMP 以外） | 支持 | 拒写 | 无样本 | 拒写 | `tests/text_format_real.rs::format_0_database_restores_escaped_chinese_and_reads_raw_gbk`；`tools/e3d/parity_cases/text/format0/desc-unmappable`；`docs/evidence/2026-09-22-core-dll-text-charset-write.md` |
 | FL-08 | 写模式锁（`core.dll` 的哨兵字节锁） | 支持 | 支持 | 无样本 | 无样本 | `tests/write_stage7_lock.rs::a_write_is_refused_while_the_file_is_in_write_mode_and_succeeds_once_it_is_free` |
-| DB-01 | 从零建库（`CREATE DB` 的初始元素与页） | 支持 | 不写 | 无样本 | 不写 | `docs/plans/2026-12-03-full-database-write-out-plan.md` |
-| DB-02 | 整库写出（从读出的元素重写一份库） | 支持 | 不写 | 无样本 | 不写 | `docs/plans/2026-12-03-full-database-write-out-plan.md` |
+| DB-01 | 从零建库（`CREATE DB` 的初始元素与页） | 支持 | 支持 | 支持 | 无样本 | `tests/write_stage12_create.rs::ams0001_is_written_word_for_word_but_for_e3d_ios_own_words`、`tests/write_stage12_create.rs::a_new_database_opens_with_its_two_sessions_and_takes_a_transaction`、`tests/write_stage12_new_extent.rs::the_first_insert_in_an_empty_database_opens_extent_2`；读回 `tools/e3d/create_gate.ps1`；`docs/evidence/2026-12-06-core-dll-db-create.md`、`docs/evidence/2026-12-06-b3-create-gate.md`、`docs/evidence/2026-12-07-stage-ab-integration.md` |
+| DB-02 | 整库写出（从读出的元素与 `SPAMAP` 重写一份库） | 支持 | 支持 | 支持 | 无样本 | `tests/write_stage12_load.rs::a_random_tree_loads_and_dumps_back_as_the_stream_said`、`tests/write_stage12_load.rs::a_real_database_dumps_loads_and_dumps_the_same_stream`、`tests/rewrite_roundtrip_real.rs::real_roundtrip_ams8000`、`tests/rewrite_spamap_real.rs::real_spamap_roundtrip_ams8000_with_catalogues`；读回 `tools/e3d/load_gate.ps1`、`tools/e3d/rewrite_gate.ps1`；`docs/evidence/2026-12-07-rewrite-roundtrip.md`、`docs/evidence/2026-12-07-rewrite-spamap.md`、`docs/evidence/2026-12-07-stage-ab-integration.md` |
 <!-- matrix:end -->
 
 ## 维护
 
 - 加了场景族或重跑之后：把每族的 `results.json` 放进 `docs/evidence/<日期>-<名字>/`（或用 `-Results` 指定），跑 `pwsh -NoProfile -File tools/mission/status-matrix.ps1 -Update`，再不带参数跑一遍，退出码 0。
 - 新场景必须被某一行引用，否则校验失败。改「读」「写」「E3D 读回」时同步改证据。
-- 阶段 B 的项（建库、整库写出）落地后，把 DB 行的「写」改掉并补证据。
+- 阶段 A+B 集成验证已于 `wp/stage-ab-integration` 将 DB-01、DB-02 更新为支持并补齐全部 `parity_cases/` 引用。
