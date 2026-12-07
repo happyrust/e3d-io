@@ -337,7 +337,7 @@ pub struct SpecInputs<'s> {
     pub state: &'s dyn super::SpatialState,
     pub design_element: RefNo,
     pub catalogue: Option<&'s catalogue::CatalogueSource>,
-    pub(crate) templates: Option<&'s dyn design_host::TemplateAccess>,
+    pub(crate) templates: Option<&'s std::cell::RefCell<crate::record::template::TemplateProvider>>,
     pub(crate) resolved_scom: Option<&'s crate::db_element::DbElement>,
 }
 
