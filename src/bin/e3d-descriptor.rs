@@ -1327,6 +1327,22 @@ fn compare_db_command(mut args: impl Iterator<Item = String>) -> Result<(), Stri
             "b": d.b,
         })
     };
+    let spatial_diff_json = |d: &TableDifference| {
+        let entry = (d.key.len() == 4).then(|| {
+            json!({
+                "key0": d.key[0],
+                "refno": RefNo::new(d.key[1], d.key[2]).to_string(),
+                "k": d.key[3],
+            })
+        });
+        json!({
+            "kind": d.kind.name(),
+            "key": d.key,
+            "entry": entry,
+            "a": d.a,
+            "b": d.b,
+        })
+    };
 
     let element_diffs_json: Vec<Value> = report
         .element_diffs
@@ -1397,6 +1413,9 @@ fn compare_db_command(mut args: impl Iterator<Item = String>) -> Result<(), Stri
             "entries_b": t.entries_b,
             "differences": t.differences.iter().map(table_diff_json).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
+        "spatial_entries_a": report.spatial_entries_a,
+        "spatial_entries_b": report.spatial_entries_b,
+        "spatial_table_diffs": report.spatial_table_diffs.iter().take(limit).map(spatial_diff_json).collect::<Vec<_>>(),
         "total_diffs": total_diffs,
         "pass": total_diffs == 0,
     });
@@ -1961,7 +1980,12 @@ fn spamap_check_command(mut args: impl Iterator<Item = String>) -> Result<(), St
     let mut sessions: BTreeMap<PathBuf, u32> = BTreeMap::new();
     let mut catalogues: Vec<PathBuf> = Vec::new();
     let mut options: HashMap<String, String> = HashMap::new();
+    let mut all_authors = false;
     while let Some(flag) = args.next() {
+        if flag == "--all-authors" {
+            all_authors = true;
+            continue;
+        }
         let value = args.next().ok_or_else(|| format!("missing value for {flag}"))?;
         match flag.as_str() {
             "--input" => inputs.push(PathBuf::from(value)),
@@ -2025,6 +2049,7 @@ fn spamap_check_command(mut args: impl Iterator<Item = String>) -> Result<(), St
             session: sessions.get(path).copied(),
             only,
             excluded: Some(&excluded),
+            all_authors,
         };
         match checker.check_database(path, &options) {
             Ok(report) => reports.push(render_database_check_report(path, only, report)),
@@ -3392,7 +3417,7 @@ fn parse_rules_flag(
 }
 
 fn usage() -> String {
-    "usage:\n  any command below takes [--schema PACK_DIR | --schema-root DIR --e3d-version ID]\n  in place of --desvir/--attlib/--dicvir/--catalog-layout/--catalog-fields; automatic\n  schema selection is disabled until a durable database release field is proven.\n  An explicit file flag still wins. See schema/README.md.\n\n  e3d-descriptor sessions --db PATH\n  e3d-descriptor dump --db PATH [--session N] [--schema PACK_DIR] [--out FILE]\n  e3d-descriptor compare-db A B [--schema PACK_DIR] [--session-a N] [--session-b N] [--include-spatial] [--limit N]\n  e3d-descriptor page-words --db PATH --page N|latest\n  e3d-descriptor session-tail-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...]\n  e3d-descriptor session-diff --input-a PATH --input-b PATH [--session-a N] [--session-b M] [--page0] [--content [--base N]] --exempt-file TSV\n  e3d-descriptor next-word1 --db PATH --extent WORD0 [--session N]\n  e3d-descriptor spamap --db PATH [--session N] [--refno WORD0/WORD1]\n  e3d-descriptor spamap-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--branch-flags on|off]\n  e3d-descriptor spamap-check --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--catalogue PATH ...] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates] [--exclude FILE] [--refno WORD0/WORD1]\n  e3d-descriptor world-frame --db PATH --refno WORD0/WORD1 [--session N] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates]
+    "usage:\n  any command below takes [--schema PACK_DIR | --schema-root DIR --e3d-version ID]\n  in place of --desvir/--attlib/--dicvir/--catalog-layout/--catalog-fields; automatic\n  schema selection is disabled until a durable database release field is proven.\n  An explicit file flag still wins. See schema/README.md.\n\n  e3d-descriptor sessions --db PATH\n  e3d-descriptor dump --db PATH [--session N] [--schema PACK_DIR] [--out FILE]\n  e3d-descriptor compare-db A B [--schema PACK_DIR] [--session-a N] [--session-b N] [--include-spatial] [--limit N]\n  e3d-descriptor page-words --db PATH --page N|latest\n  e3d-descriptor session-tail-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...]\n  e3d-descriptor session-diff --input-a PATH --input-b PATH [--session-a N] [--session-b M] [--page0] [--content [--base N]] --exempt-file TSV\n  e3d-descriptor next-word1 --db PATH --extent WORD0 [--session N]\n  e3d-descriptor spamap --db PATH [--session N] [--refno WORD0/WORD1]\n  e3d-descriptor spamap-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--branch-flags on|off]\n  e3d-descriptor spamap-check --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--catalogue PATH ...] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates] [--all-authors] [--exclude FILE] [--refno WORD0/WORD1]\n  e3d-descriptor world-frame --db PATH --refno WORD0/WORD1 [--session N] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates]
   e3d-descriptor branch-geometry --db PATH [--session N] --refno WORD0/WORD1 --catalogue PATH [--catalogue ...] [--schema PACK_DIR | --desvir PATH --attlib PATH] [--rules confirmed|candidates]\n  e3d-descriptor project-dab-tags --project-root PATH\n  e3d-descriptor diff --db PATH --from N [--to N] [--at-or-before on] [--steps on] [--content on] [--limit N] [--desvir PATH --attlib PATH [--template-type TYPE]]\n  e3d-descriptor describe --desvir PATH --attlib PATH --noun NOUN [--template-type TYPE] [--catalog-layout PATH --catalog-fields PATH]\n  e3d-descriptor extract --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor extract-complete --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 --tty-log PATH [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--reference-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor list-uda --db PATH [--desvir DICVIR --attlib PATH] --template-type DICT [--noun NOUN]\n  e3d-descriptor compile-metadata --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH\n  e3d-descriptor emit-attr-info --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH [--legacy-attr-info PATH] [--flat-winner DESI] [--compat-output PATH]\n  e3d-descriptor emit-uda-table --attlib PATH --dicvir PATH --output PATH (--dictionary-db PATH | --dictionary-db-list PATH1;PATH2)"
         .into()
 }

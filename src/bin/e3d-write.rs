@@ -11,7 +11,8 @@
 //!                 [--no-dictionary]
 //!                 [--user <name>] [--comment <text>]
 //!                 [--report <report.json>]
-//! e3d-write load --db <file> --dump <stream.jsonl> [--schema <dir>] [--spatial require|skip|off]
+//! e3d-write load --db <file> --dump <stream.jsonl> [--catalogue <file>...]
+//!                 [--schema <dir>] [--spatial require|skip|off]
 //!                 [--renumber] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>]
 //! e3d-write create --db <file> --dbno <n> [--type DESI] [--sub-type 0|1]
 //!                 [--user <name>] [--creation-info <text>] [--utc-offset <+hh:mm>]
@@ -21,7 +22,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde_json::{json, Map, Value};
@@ -483,6 +484,52 @@ fn read_ops_spec(args: &Args) -> Result<BatchSpec, Failure> {
     })
 }
 
+fn mount_catalogues_into_tx(
+    tx: &mut Transaction<'_>,
+    db: &Path,
+    schema: &Path,
+    catalogues: &[PathBuf],
+    setup: &dyn Fn(String) -> Failure,
+) -> Result<Vec<(PathBuf, u32)>, Failure> {
+    if catalogues.is_empty() {
+        return Ok(Vec::new());
+    }
+    let design_canonical = fs::canonicalize(db).map_err(|e| setup(format!("{}: {e}", db.display())))?;
+    let schema_pack = e3d_io::schema::SchemaPack::open(schema)
+        .map_err(|e| setup(format!("{}: {e}", schema.display())))?;
+    let mut seen_canonicals: Vec<PathBuf> = Vec::new();
+    let mut mounted = Vec::with_capacity(catalogues.len());
+    for cat_path in catalogues {
+        if !cat_path.exists() {
+            return Err(setup(format!(
+                "catalogue {}: no such file or directory",
+                cat_path.display()
+            )));
+        }
+        let canon = fs::canonicalize(cat_path)
+            .map_err(|e| setup(format!("catalogue {}: {e}", cat_path.display())))?;
+        if canon == design_canonical {
+            return Err(setup(format!(
+                "duplicate catalogue path {}: points to the same file as --db {}",
+                cat_path.display(),
+                db.display()
+            )));
+        }
+        if seen_canonicals.contains(&canon) {
+            return Err(setup(format!(
+                "duplicate --catalogue path: {}",
+                cat_path.display()
+            )));
+        }
+        let mount = tx
+            .mount_catalogue(cat_path, &schema_pack)
+            .map_err(|e| setup(format!("catalogue {}: {e}", cat_path.display())))?;
+        seen_canonicals.push(canon);
+        mounted.push((cat_path.clone(), mount.sesno));
+    }
+    Ok(mounted)
+}
+
 fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
     let setup = |message: String| Failure::Setup(message);
     let db = args.db.to_string_lossy().into_owned();
@@ -546,41 +593,13 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
         .map_or_else(|| tx.base_sesno(), |engine| engine.session().sesno);
 
     if !args.catalogues.is_empty() {
-        let design_canonical = fs::canonicalize(&args.db)
-            .map_err(|e| setup(format!("{db}: {e}")))?;
-        let schema_pack = e3d_io::schema::SchemaPack::open(&args.schema)
-            .map_err(|e| setup(format!("{}: {e}", args.schema.display())))?;
-        let mut seen_canonicals: Vec<PathBuf> = Vec::new();
-        for cat_path in &args.catalogues {
-            if !cat_path.exists() {
-                return Err(setup(format!(
-                    "catalogue {}: no such file or directory",
-                    cat_path.display()
-                )));
-            }
-            let canon = fs::canonicalize(cat_path)
-                .map_err(|e| setup(format!("catalogue {}: {e}", cat_path.display())))?;
-            if canon == design_canonical {
-                return Err(setup(format!(
-                    "duplicate catalogue path {}: points to the same file as --db {}",
-                    cat_path.display(),
-                    args.db.display()
-                )));
-            }
-            if seen_canonicals.contains(&canon) {
-                return Err(setup(format!(
-                    "duplicate --catalogue path: {}",
-                    cat_path.display()
-                )));
-            }
-            let mount = tx
-                .mount_catalogue(cat_path, &schema_pack)
-                .map_err(|e| setup(format!("catalogue {}: {e}", cat_path.display())))?;
-            seen_canonicals.push(canon);
+        for (cat_path, sesno) in
+            mount_catalogues_into_tx(&mut tx, &args.db, &args.schema, &args.catalogues, &setup)?
+        {
             out.say(format!(
                 "  catalogue        : {} (sesno {})",
                 cat_path.display(),
-                mount.sesno
+                sesno
             ));
         }
         out.report.insert(
@@ -921,7 +940,7 @@ fn parse_utc_offset(text: &str) -> Option<i64> {
     (hours <= 14 && minutes < 60).then_some(sign * (hours * 3600 + minutes * 60))
 }
 
-const LOAD_USAGE: &str = "usage: e3d-write load --db <file> --dump <stream.jsonl> [--schema <dir>] [--spatial require|skip|off] \
+const LOAD_USAGE: &str = "usage: e3d-write load --db <file> --dump <stream.jsonl> [--catalogue <file>...] [--schema <dir>] [--spatial require|skip|off] \
 [--renumber] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>]
   Loads an element stream (docs/dump-format.md) as one session. Any refused line leaves the database as it was.";
 
@@ -945,6 +964,7 @@ fn run_load(input: impl IntoIterator<Item = String>) -> Result<Vec<String>, Fail
     let usage = |message: String| Failure::Usage(format!("{message}\n{LOAD_USAGE}"));
     let mut args = input.into_iter();
     let (mut db, mut dump, mut schema) = (None, None, PathBuf::from(DEFAULT_SCHEMA));
+    let mut catalogues: Vec<PathBuf> = Vec::new();
     let (mut spatial, mut renumber, mut dry_run, mut use_dictionary) = (SpatialPolicy::Require, false, false, true);
     let (mut user, mut comment) = (None, None);
     while let Some(flag) = args.next() {
@@ -953,6 +973,7 @@ fn run_load(input: impl IntoIterator<Item = String>) -> Result<Vec<String>, Fail
             "--help" | "-h" => return Err(Failure::Usage(LOAD_USAGE.to_string())),
             "--db" => db = Some(PathBuf::from(value("a database file")?)),
             "--dump" => dump = Some(PathBuf::from(value("a stream file")?)),
+            "--catalogue" => catalogues.push(PathBuf::from(value("a catalogue database file")?)),
             "--schema" => schema = PathBuf::from(value("a schema directory")?),
             "--spatial" => {
                 spatial = match value("require, skip or off")?.as_str() {
@@ -996,6 +1017,7 @@ fn run_load(input: impl IntoIterator<Item = String>) -> Result<Vec<String>, Fail
     let mut tx = Transaction::open(&db, &mut provider)
         .map_err(|e| setup(format!("{}: opening a transaction: {e}", db.display())))?
         .with_spatial(spatial);
+    let _ = mount_catalogues_into_tx(&mut tx, &db, &schema, &catalogues, &setup)?;
     if let Some(dictionary) = &dictionary {
         tx = tx.with_dictionary(dictionary);
     }

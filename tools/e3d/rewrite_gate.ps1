@@ -1,10 +1,12 @@
 ﻿<#
 .SYNOPSIS
-  B5 rewrite gate (docs/plans/2026-12-03-full-database-write-out-plan.md §4 B5): dump
-  ams8000_0001, rewrite it with `e3d-write create` + `e3d-write load --spatial off` keeping
-  refnos, verify `e3d-descriptor compare-db` reports 0 diffs, replace ams8000_0001 in a copy
-  of AvevaMarineSample, and compare E3D 3.1 Design `Q ATT` line-by-line across 200 elements
-  stratified by noun against the original database.
+  B5/B6 rewrite gate (`docs/plans/2026-12-03-full-database-write-out-plan.md` §4 B5/B6):
+  dump ams8000_0001, rewrite it with `e3d-write create` + `e3d-write load` keeping
+  refnos (with project catalogues mounted and `--spatial require` by default), verify
+  `compare-db --include-spatial` reports 0 diffs and `spamap-check --rules confirmed`
+  agrees with the original, replace ams8000_0001 in a copy of AvevaMarineSample, and
+  compare E3D 3.1 Design `Q ATT` (200 stratified elements) plus Q13 & Q16 `WITHIN VOLUME`
+  probes against the original database.
 
 .EXAMPLE
   pwsh -NoProfile -File tools/e3d/rewrite_gate.ps1
@@ -13,13 +15,15 @@
 param(
     [string]$Project = 'D:\work\plant-code\e3d-io-samples\AvevaMarineSample',
     [string]$ProjectCode = 'AMS',
-    [string]$Scratch = 'D:\e3dio-b5',
+    [string]$Scratch = 'D:\e3dio-b6',
     [string]$GenModel = 'D:\work\plant-code\old\gen-model',
     [string]$InstallDir = 'E:\reverse\e3d\shadow_e3d31_gen_model_test',
     [string]$L3Exe = 'D:\Rust\target\debug\l3_suite.exe',
     [int]$Dbno = 8000,
     [string]$Mdb = '/ALL',
     [int]$SubType = 1,
+    [ValidateSet('require', 'skip', 'off')]
+    [string]$Spatial = 'require',
     [int]$Sampled = 200,
     [int]$QuitGraceSeconds = 30,
     [switch]$Keep
@@ -35,14 +39,17 @@ $outDir = Join-Path $Scratch 'out'
 $forward = { param([string]$p) $p.Replace('\', '/') }
 $verdict = [ordered]@{
     mdb = $null
+    spatial = $Spatial
     replaced = $null
     dumped = $null
     loaded = $null
     compare_db = $null
+    spamap_check = $null
     sampled_count = 0
     sampled_nouns = 0
     qatt_lines_compared = 0
     qatt_diffs = @()
+    volume_probes = @()
     driver_exit_original = $null
     driver_exit_rewritten = $null
     problems = @()
@@ -56,7 +63,7 @@ function Invoke-SampleGuard([string]$when) {
     Write-Output "frozen samples unchanged $when"
 }
 
-function New-QAttMacro([string]$macroPath, [string]$logPath, [object[]]$elements) {
+function New-QAttMacro([string]$macroPath, [string]$logPath, [object[]]$elements, [object[]]$volumeProbes) {
     $macro = [Text.StringBuilder]::new()
     [void]$macro.AppendLine("ALPHA LOG `"$(& $forward $logPath)`" OVER")
     [void]$macro.AppendLine('$P B5-DESIGN-BEGIN')
@@ -73,6 +80,25 @@ function New-QAttMacro([string]$macroPath, [string]$logPath, [object[]]$elements
         [void]$macro.AppendLine('  endhandle')
         [void]$macro.AppendLine("  `$P B5-QATT-END $ref")
         [void]$macro.AppendLine('endhandle')
+    }
+    foreach ($vp in $volumeProbes) {
+        $tag = $vp.tag
+        $filter = $vp.filter
+        $vol = $vp.volume
+        $clr = $vp.clearance
+        [void]$macro.AppendLine("`$P [B6-VOL-$tag-BEGIN]")
+        [void]$macro.AppendLine("VAR !b6vol EVALUATE (REF) FOR ALL $filter WITHIN VOLUME =$vol $clr")
+        [void]$macro.AppendLine('handle any')
+        [void]$macro.AppendLine("  `$P B6-VOL-ERROR $tag `$!!error.text")
+        [void]$macro.AppendLine('elsehandle none')
+        [void]$macro.AppendLine("  `$P [B6-VOL-$tag-RESULT-BEGIN]")
+        [void]$macro.AppendLine('  Q VAR !b6vol')
+        [void]$macro.AppendLine('  handle any')
+        [void]$macro.AppendLine("    `$P B6-VOL-ERROR $tag `$!!error.text")
+        [void]$macro.AppendLine('  endhandle')
+        [void]$macro.AppendLine("  `$P [B6-VOL-$tag-RESULT-END]")
+        [void]$macro.AppendLine('endhandle')
+        [void]$macro.AppendLine("`$P [B6-VOL-$tag-END]")
     }
     [void]$macro.AppendLine('$P B5-DESIGN-END')
     [void]$macro.AppendLine('ALPHA LOG END')
@@ -112,7 +138,9 @@ if (-not (Test-Path -LiteralPath $L3Exe)) {
         'D:\Rust\target-l3\debug\l3_suite.exe',
         'D:\Rust\target\release\l3_suite.exe',
         (Join-Path $GenModel 'target\debug\l3_suite.exe'),
-        (Join-Path $GenModel 'target\release\l3_suite.exe')
+        (Join-Path $GenModel 'target\release\l3_suite.exe'),
+        (Join-Path $GenModel 'target\pbs-acc\release\l3_suite.exe'),
+        (Join-Path $GenModel '_deploy\e3d-tty-pkg\e3d-tty\l3_suite.exe')
     ) | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $fallback) { throw "missing: $L3Exe" }
     Write-Output "l3_suite not at $L3Exe; using $fallback"
@@ -157,13 +185,14 @@ try {
     if (-not (Test-Path -LiteralPath $target)) { throw "$Mdb lists $($entry.name) (DBNO $Dbno) but $target is not in the copy" }
     Write-Output "target DB $($entry.name), DBNO $Dbno, $dbFile"
 
-    # 2. Dump, create, load (--spatial off, keep refnos), and compare-db.
+    # 2. Dump, create, load (keeping refnos, catalogues mounted), and compare-db / spamap-check.
     $original = Join-Path $outDir "original\$dbFile"
     New-Item -ItemType Directory -Force (Split-Path $original) | Out-Null
     Copy-Item -LiteralPath $target $original
 
+    $schemaDir = Join-Path $crate 'schema\e3d31'
     $stream = Join-Path $outDir "$dbFile.jsonl"
-    $dumped = & $descExe dump --db $original --out $stream 2>&1 | Out-String
+    $dumped = & $descExe dump --db $original --schema $schemaDir --out $stream 2>&1 | Out-String
     if ($LASTEXITCODE) { throw "e3d-descriptor dump failed:`n$dumped" }
     $verdict.dumped = $dumped.Trim()
     Write-Output $verdict.dumped
@@ -172,12 +201,19 @@ try {
     New-Item -ItemType Directory -Force (Split-Path $standIn) | Out-Null
     $made = & $writeExe create --db $standIn --dbno $Dbno --sub-type $SubType 2>&1 | Out-String
     if ($LASTEXITCODE) { throw "e3d-write create failed:`n$made" }
-    $loaded = & $writeExe load --db $standIn --dump $stream --spatial off 2>&1 | Out-String
+    $marineCats = @('ams5052_0001', 'ams5053_0001', 'ams5054_0001', 'ams6890_0001', 'ams7000_0001', 'ams7351_0001') |
+        ForEach-Object { Join-Path $db000 $_ } |
+        Where-Object { Test-Path -LiteralPath $_ }
+    $loadArgs = @('load', '--db', $standIn, '--dump', $stream, '--schema', $schemaDir, '--spatial', $Spatial)
+    foreach ($cat in $marineCats) { $loadArgs += @('--catalogue', $cat) }
+    $loaded = & $writeExe @loadArgs 2>&1 | Out-String
     if ($LASTEXITCODE) { throw "e3d-write load failed:`n$loaded" }
     $verdict.loaded = $loaded.Trim()
     Write-Output $verdict.loaded
 
-    $cmpRaw = & $descExe compare-db $original $standIn --schema (Join-Path $crate 'schema\e3d31') 2>&1 | Out-String
+    $cmpArgs = @('compare-db', $original, $standIn, '--schema', $schemaDir)
+    if ($Spatial -eq 'require') { $cmpArgs += '--include-spatial' }
+    $cmpRaw = & $descExe @cmpArgs 2>&1 | Out-String
     if ($LASTEXITCODE) { throw "compare-db found diffs:`n$cmpRaw" }
     $cmp = $cmpRaw | ConvertFrom-Json
     $verdict.compare_db = [ordered]@{
@@ -187,7 +223,43 @@ try {
         reverse_tables_compared = $cmp.reverse_tables_compared
         reverse_edges_a = $cmp.reverse_edges_a
         reverse_edges_b = $cmp.reverse_edges_b
+        spatial_entries_a = $cmp.spatial_entries_a
+        spatial_entries_b = $cmp.spatial_entries_b
         total_diffs = $cmp.total_diffs
+    }
+    if ($Spatial -eq 'require') {
+        if ($cmp.spatial_entries_a -le 0 -or $cmp.spatial_entries_a -ne $cmp.spatial_entries_b) {
+            throw "compare-db spatial_entries mismatch: $($cmp.spatial_entries_a) vs $($cmp.spatial_entries_b)"
+        }
+        $chkArgs = @('spamap-check', '--input', $original, '--input', $standIn, '--schema', $schemaDir, '--rules', 'confirmed', '--all-authors')
+        foreach ($cat in $marineCats) { $chkArgs += @('--catalogue', $cat) }
+        $chkRaw = & $descExe @chkArgs 2>&1 | Out-String
+        if ($LASTEXITCODE) { throw "spamap-check failed:`n$chkRaw" }
+        $chk = $chkRaw | ConvertFrom-Json
+        $dbOrig = $chk.databases[0]
+        $dbRewr = $chk.databases[1]
+        foreach ($item in @('key0', 'entries_k', 'flags', 'built_in_aabb')) {
+            $a = $dbOrig.$item; $b = $dbRewr.$item
+            $ca = $a.total - $a.agree - $a.waiting; $cb = $b.total - $b.agree - $b.waiting
+            if ($ca -ne 0 -or $cb -ne 0 -or $a.agree -ne $b.agree -or $a.total -ne $b.total) {
+                throw "spamap-check $item mismatch: orig=$($a.agree)/$($a.total)(ce=$ca) rewr=$($b.agree)/$($b.total)(ce=$cb)"
+            }
+        }
+        foreach ($item in @('entries_k', 'head', 'tube', 'member_built_in')) {
+            $a = $dbOrig.branch.$item; $b = $dbRewr.branch.$item
+            if ($a.counterexamples -ne 0 -or $b.counterexamples -ne 0 -or $a.agree -ne $b.agree -or $a.total -ne $b.total) {
+                throw "spamap-check branch.$item mismatch: orig=$($a.agree)/$($a.total)(ce=$($a.counterexamples)) rewr=$($b.agree)/$($b.total)(ce=$($b.counterexamples))"
+            }
+        }
+        $verdict.spamap_check = [ordered]@{
+            entries = $dbRewr.entries
+            key0 = "$($dbRewr.key0.agree)/$($dbRewr.key0.total)"
+            entries_k = "$($dbRewr.entries_k.agree)/$($dbRewr.entries_k.total)"
+            head = "$($dbRewr.branch.head.agree)/$($dbRewr.branch.head.total)"
+            tube = "$($dbRewr.branch.tube.agree)/$($dbRewr.branch.tube.total)"
+            member_built_in = "$($dbRewr.branch.member_built_in.agree)/$($dbRewr.branch.member_built_in.total)"
+        }
+        Write-Output ("spamap-check parity: entries=$($dbRewr.entries) entries_k=$($verdict.spamap_check.entries_k) head=$($verdict.spamap_check.head) tube=$($verdict.spamap_check.tube) mbi=$($verdict.spamap_check.member_built_in)")
     }
     $verdict.replaced = [ordered]@{
         name = [string]$entry.name
@@ -196,8 +268,9 @@ try {
         e3d_io = [ordered]@{ bytes = (Get-Item -LiteralPath $standIn).Length; sha256 = (Get-FileHash -LiteralPath $standIn).Hash }
     }
 
-    # 3. Stratified sample across nouns (deterministic round-robin over sorted noun buckets).
+    # 3. Stratified sample across nouns and deterministic Q13 / Q16 volume probes.
     $byNoun = @{}
+    $spatialByNoun = @{}
     $first = $true
     foreach ($line in [IO.File]::ReadLines($stream, $utf8)) {
         if ($first) { $first = $false; continue }
@@ -208,6 +281,33 @@ try {
             $byNoun[$n] = [System.Collections.Generic.List[object]]::new()
         }
         $byNoun[$n].Add([pscustomobject]@{ refno = [string]$obj.refno; noun = $n })
+        if ($null -ne $obj.spamap -and $obj.spamap.Count -gt 0 -and -not $spatialByNoun.ContainsKey($n)) {
+            $spatialByNoun[$n] = [string]$obj.refno
+        }
+    }
+    $volumeProbes = [System.Collections.Generic.List[object]]::new()
+    if ($spatialByNoun.ContainsKey('BOX')) {
+        $volumeProbes.Add([pscustomobject]@{ tag = 'Q13_BOX'; family = 'Q13'; filter = 'BOX'; volume = $spatialByNoun['BOX']; clearance = 5000 })
+    }
+    if ($spatialByNoun.ContainsKey('CYLI')) {
+        $volumeProbes.Add([pscustomobject]@{ tag = 'Q13_CYLI'; family = 'Q13'; filter = 'CYLI'; volume = $spatialByNoun['CYLI']; clearance = 5000 })
+    }
+    if ($spatialByNoun.ContainsKey('SCTN')) {
+        $volumeProbes.Add([pscustomobject]@{ tag = 'Q13_SCTN'; family = 'Q13'; filter = 'SCTN'; volume = $spatialByNoun['SCTN']; clearance = 5000 })
+    }
+    if ($spatialByNoun.ContainsKey('BRAN')) {
+        $volumeProbes.Add([pscustomobject]@{ tag = 'Q16_BRAN_BRAN'; family = 'Q16'; filter = 'BRAN'; volume = $spatialByNoun['BRAN']; clearance = 500 })
+        $volumeProbes.Add([pscustomobject]@{ tag = 'Q16_BRAN_FTUB'; family = 'Q16'; filter = 'FTUB'; volume = $spatialByNoun['BRAN']; clearance = 500 })
+    }
+    if ($spatialByNoun.ContainsKey('ELBO')) {
+        $volumeProbes.Add([pscustomobject]@{ tag = 'Q16_ELBO_ELBO'; family = 'Q16'; filter = 'ELBO'; volume = $spatialByNoun['ELBO']; clearance = 500 })
+        $volumeProbes.Add([pscustomobject]@{ tag = 'Q16_ELBO_FTUB'; family = 'Q16'; filter = 'FTUB'; volume = $spatialByNoun['ELBO']; clearance = 500 })
+    }
+    if ($spatialByNoun.ContainsKey('VALV')) {
+        $volumeProbes.Add([pscustomobject]@{ tag = 'Q16_VALV_FTUB'; family = 'Q16'; filter = 'FTUB'; volume = $spatialByNoun['VALV']; clearance = 500 })
+    }
+    if ($volumeProbes.Count -lt 6) {
+        throw "insufficient spatial volume probe candidates in $dbFile (found $($volumeProbes.Count))"
     }
     $nounNames = @($byNoun.Keys | Sort-Object)
     $picked = [System.Collections.Generic.List[object]]::new()
@@ -227,14 +327,14 @@ try {
     }
     $verdict.sampled_count = $picked.Count
     $verdict.sampled_nouns = @($picked | Select-Object -ExpandProperty noun -Unique).Count
-    Write-Output "stratified sample: $($verdict.sampled_count) elements across $($verdict.sampled_nouns) nouns"
+    Write-Output "stratified sample: $($verdict.sampled_count) elements across $($verdict.sampled_nouns) nouns; $($volumeProbes.Count) volume probes"
 
-    # 4. Run Design Q ATT on the original copy, then on the rewritten DB copy.
+    # 4. Run Design Q ATT + Q13/Q16 volume probes on the original copy, then on the rewritten DB copy.
     $designOrig = Join-Path $outDir 'design_original'
     New-Item -ItemType Directory -Force $designOrig | Out-Null
     $origLog = Join-Path $designOrig 'qatt_original.pml.log'
     $origMac = Join-Path $designOrig 'qatt_original.mac'
-    New-QAttMacro $origMac $origLog $picked
+    New-QAttMacro $origMac $origLog $picked $volumeProbes
     $verdict.driver_exit_original = Invoke-DesignMacro $origMac $designOrig $copy
 
     # Re-sync project copy so Run 2 starts clean, then replace DBNO 8000 with rewritten file.
@@ -246,7 +346,7 @@ try {
     New-Item -ItemType Directory -Force $designRewr | Out-Null
     $rewrLog = Join-Path $designRewr 'qatt_rewritten.pml.log'
     $rewrMac = Join-Path $designRewr 'qatt_rewritten.mac'
-    New-QAttMacro $rewrMac $rewrLog $picked
+    New-QAttMacro $rewrMac $rewrLog $picked $volumeProbes
     $verdict.driver_exit_rewritten = Invoke-DesignMacro $rewrMac $designRewr $copy
 
     # 5. Compare every element's Q ATT output line-by-line.
@@ -261,7 +361,7 @@ try {
         if ($raw -notmatch 'B5-DESIGN-BEGIN' -or $raw -notmatch 'B5-DESIGN-END') {
             $script:problems += "$side Design log incomplete"
         }
-        $errHits = [regex]::Matches($raw, '(?m)^.*B5-ERROR.*$')
+        $errHits = [regex]::Matches($raw, '(?m)^.*(?:B5-ERROR|B6-VOL-ERROR).*$')
         foreach ($m in $errHits) { $script:problems += "$side`: $($m.Value.Trim())" }
         $map = @{}
         foreach ($m in [regex]::Matches($raw, '(?s)B5-QATT-BEGIN\s+(\S+)\r?\n(.*?)B5-QATT-END\s+\1\r?\n')) {
@@ -275,8 +375,88 @@ try {
         return $map
     }
 
+    $parseVolumeProbes = {
+        param([string]$path, [string]$side, [object[]]$probes)
+        $out = @{}
+        if (-not (Test-Path -LiteralPath $path)) { return $out }
+        $raw = [IO.File]::ReadAllText($path)
+        foreach ($vp in $probes) {
+            $tag = $vp.tag
+            $patBlock = "(?s)\[B6-VOL-$([regex]::Escape($tag))-BEGIN\]\r?\n(.*?)\[B6-VOL-$([regex]::Escape($tag))-END\]"
+            $bm = [regex]::Matches($raw, $patBlock)
+            if ($bm.Count -ne 1) {
+                $script:problems += "$side volume probe $tag missing/duplicate outer block (count=$($bm.Count))"
+                continue
+            }
+            $blk = $bm[0].Groups[1].Value
+            if ($blk -match '\(\d+,\s*\d+\)|ERROR') {
+                $script:problems += "$side volume probe $tag hit E3D/PML error"
+                continue
+            }
+            $patRes = "(?s)\[B6-VOL-$([regex]::Escape($tag))-RESULT-BEGIN\]\r?\n(.*?)\[B6-VOL-$([regex]::Escape($tag))-RESULT-END\]"
+            $rm = [regex]::Matches($blk, $patRes)
+            if ($rm.Count -ne 1) {
+                $script:problems += "$side volume probe $tag missing result block"
+                continue
+            }
+            $ans = $rm[0].Groups[1].Value
+            $ansLines = @($ans -split "\r?\n")
+            if ($ans -notmatch '(?m)^\s*<ARRAY>(?: - Unset and Empty)?\s*$') {
+                $script:problems += "$side volume probe $tag missing <ARRAY> header"
+                continue
+            }
+            $refsList = [System.Collections.Generic.List[string]]::new()
+            foreach ($line in $ansLines) {
+                $trimmed = $line.Trim()
+                if ($trimmed -eq '' -or $trimmed -match '^<ARRAY>(?: - Unset and Empty)?$') { continue }
+                if ($trimmed -match "^\[\d+\]\s+<STRING>\s+'=?([^']+)'$") {
+                    $refsList.Add($Matches[1])
+                } else {
+                    $script:problems += "$side volume probe $tag unparseable array line: $trimmed"
+                }
+            }
+            $out[$tag] = @($refsList | Sort-Object)
+        }
+        return $out
+    }
+
     $origBlocks = & $parseBlocks $origLog 'original'
     $rewrBlocks = & $parseBlocks $rewrLog 'rewritten'
+    $origVol = & $parseVolumeProbes $origLog 'original' $volumeProbes
+    $rewrVol = & $parseVolumeProbes $rewrLog 'rewritten' $volumeProbes
+    $q13Hits = 0
+    $q16FtubHits = 0
+    $volSummary = [System.Collections.Generic.List[object]]::new()
+    foreach ($vp in $volumeProbes) {
+        $tag = $vp.tag
+        if (-not $origVol.ContainsKey($tag) -or -not $rewrVol.ContainsKey($tag)) { continue }
+        $oa = @($origVol[$tag])
+        $rb = @($rewrVol[$tag])
+        $onlyOrig = @($oa | Where-Object { $rb -notcontains $_ })
+        $onlyRewr = @($rb | Where-Object { $oa -notcontains $_ })
+        $match = ($onlyOrig.Count -eq 0 -and $onlyRewr.Count -eq 0 -and $oa.Count -eq $rb.Count)
+        if (-not $match) {
+            $problems += "volume probe $tag diff: orig=$($oa.Count) rewr=$($rb.Count) onlyOrig=$($onlyOrig -join ',') onlyRewr=$($onlyRewr -join ',')"
+        }
+        if ($vp.family -eq 'Q13' -and $oa.Count -gt 0) { $q13Hits += $oa.Count }
+        if ($vp.filter -eq 'FTUB' -and $oa.Count -gt 0) { $q16FtubHits += $oa.Count }
+        $volSummary.Add([ordered]@{
+            tag = $tag
+            family = $vp.family
+            filter = $vp.filter
+            volume = $vp.volume
+            clearance = $vp.clearance
+            orig_count = $oa.Count
+            rewr_count = $rb.Count
+            match = $match
+            only_orig = $onlyOrig
+            only_rewr = $onlyRewr
+        })
+        Write-Output ("  volume probe {0} ({1} within ={2} {3}): orig={4} rewr={5} match={6}" -f $tag, $vp.filter, $vp.volume, $vp.clearance, $oa.Count, $rb.Count, $match)
+    }
+    if ($q13Hits -le 0) { $problems += "Q13 volume probes returned 0 total matches" }
+    if ($q16FtubHits -le 0) { $problems += "Q16 FTUB volume probes returned 0 total matches" }
+    $verdict.volume_probes = @($volSummary)
     $totalLines = 0
     $diffs = [System.Collections.Generic.List[object]]::new()
 
@@ -344,6 +524,6 @@ try {
     Invoke-SampleGuard 'after the gate'
 }
 
-$pass = $verdict.mdb -eq 'ok' -and $verdict.replaced -and $verdict.compare_db.total_diffs -eq 0 -and $verdict.driver_exit_original -eq 0 -and $verdict.driver_exit_rewritten -eq 0 -and -not $verdict.problems -and -not $verdict.errors
-Write-Output $(if ($pass) { "PASS rewrite gate: $($verdict.sampled_count) elements across $($verdict.sampled_nouns) nouns, $($verdict.qatt_lines_compared) Q ATT lines matched 0 diffs" } else { 'FAIL rewrite gate; see results.json' })
+$pass = $verdict.mdb -eq 'ok' -and $verdict.replaced -and $verdict.compare_db.total_diffs -eq 0 -and ($Spatial -ne 'require' -or $null -ne $verdict.spamap_check) -and $verdict.volume_probes.Count -ge 6 -and $verdict.qatt_lines_compared -gt 0 -and $verdict.driver_exit_original -eq 0 -and $verdict.driver_exit_rewritten -eq 0 -and -not $verdict.problems -and -not $verdict.errors
+Write-Output $(if ($pass) { "PASS rewrite gate: $($verdict.sampled_count) elements across $($verdict.sampled_nouns) nouns, $($verdict.qatt_lines_compared) Q ATT lines and $($verdict.volume_probes.Count) volume probes matched 0 diffs" } else { 'FAIL rewrite gate; see results.json' })
 exit $(if ($pass) { 0 } else { 1 })

@@ -102,7 +102,10 @@ pub use merge::{
     stage_merge_session_with, write_merge_session, write_merge_session_with, MergeClash,
     MergeConflict, MergeOptions, OnClash,
 };
-pub use load::{load_stream, ElementStream, LoadError, LoadErrorKind, LoadOptions, Loaded, StreamElement, StreamHeader};
+pub use load::{
+    load_stream, ElementStream, LoadError, LoadErrorKind, LoadOptions, Loaded, StreamElement,
+    StreamHeader, StreamSpamapEntry, StreamUda, StreamUdaValue,
+};
 pub use named_cow::{NamedCowError, NamedEdit, NamedEditKind};
 pub use pages::PageFile;
 pub use record::{
@@ -119,6 +122,7 @@ pub use batch::{
     AppliedOpDetail, AttrInput, BatchApplyError, BatchOp, BatchParseError, BatchPosition,
     BatchSpec, ElementRef,
 };
+pub use spamap::SpamapFallback;
 pub use transaction::{MemberPosition, Transaction, TransactionCommit, TransactionError};
 pub use value::{parse_value, ValueParseError};
 

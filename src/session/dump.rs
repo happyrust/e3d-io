@@ -16,13 +16,16 @@ use std::io::Write;
 use e3d_attlib::{db1_dehash, AttlibData};
 use serde_json::Value;
 
+use crate::core_rules::RuleSet;
 use crate::engine::ReadOnlyEngine;
+use crate::index::{read_spamap, SpamapRead};
 use crate::record::descriptor::{stored_expression_words, AttributeExtractionStatus, DescriptorValue, StorageShape};
 use crate::record::element::ParsedElement;
 use crate::record::explicit::ExplicitValue;
 use crate::record::hunk::is_hunk_type;
 use crate::record::template::{MemberListKind, TemplateProvider};
 use crate::refno::RefNo;
+use crate::spatial::codec::SpamapCodec;
 use crate::write::load::{RESERVED_ATTRIBUTES, STREAM_VERSION};
 use crate::write::reverse::REFERENCE_ARRAY_STORAGE_TYPE;
 use crate::write::RecordDraft;
@@ -91,6 +94,13 @@ pub fn dump_session(
     });
     writeln!(out, "{}", ordered(&header, &["e3dio_dump", "db_type", "dbno", "session", "source"]))?;
 
+    let spamap_table = match read_spamap(engine.view_mut())
+        .map_err(|e| read(world)(e.to_string()))?
+    {
+        SpamapRead::NoTable { .. } => None,
+        SpamapRead::Table { table, .. } => Some(table),
+    };
+    let spamap_codec = SpamapCodec::new(RuleSet::confirmed());
     let format = engine.text_format();
     let members_of = |engine: &mut ReadOnlyEngine, refno: RefNo| -> Result<Vec<RefNo>, DumpError> {
         let view = engine.find_element(refno).map_err(|e| read(refno)(e.to_string()))?.ok_or_else(|| read(refno)("not indexed".into()))?;
@@ -98,11 +108,11 @@ pub fn dump_session(
     };
     let mut summary = DumpSummary::default();
     let mut visited: HashSet<RefNo> = HashSet::from([world]);
-    let mut stack: Vec<(RefNo, RefNo)> = members_of(engine, world)?.into_iter().rev().map(|m| (m, world)).collect();
+    let mut stack: Vec<(RefNo, RefNo, bool)> = members_of(engine, world)?.into_iter().rev().map(|m| (m, world, false)).collect();
     let name_hash = e3d_attlib::db1_hash("NAME");
     // What a new element of each noun reads as, attribute by attribute.
     let mut default_texts: std::collections::HashMap<u32, std::collections::HashMap<u32, String>> = std::collections::HashMap::new();
-    while let Some((refno, owner)) = stack.pop() {
+    while let Some((refno, owner, owner_is_branch)) = stack.pop() {
         if !visited.insert(refno) {
             continue;
         }
@@ -291,13 +301,50 @@ pub fn dump_session(
             let body: Vec<String> = udas.iter().map(Value::to_string).collect();
             line.push_str(&format!(",\"udas\":[{}]", body.join(",")));
         }
+        if let Some(table) = &spamap_table {
+            let mut entries: Vec<_> = table.for_refno(refno).copied().collect();
+            entries.sort_by_key(|entry| entry.k());
+            if !entries.is_empty() {
+                let mut items = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    let words = spamap_codec
+                        .decode_words(&entry.aabb_words())
+                        .map_err(|rules| {
+                            read(refno)(format!("decoding SPAMAP words waiting on {rules:?}"))
+                        })?;
+                    let aabb = [
+                        words[0] as f64 / 10.0,
+                        words[1] as f64 / 10.0,
+                        words[2] as f64 / 10.0,
+                        words[3] as f64 / 10.0,
+                        words[4] as f64 / 10.0,
+                        words[5] as f64 / 10.0,
+                    ];
+                    items.push(
+                        serde_json::json!({
+                            "k": entry.k(),
+                            "aabb": aabb,
+                            "flags": entry.flags(),
+                        })
+                        .to_string(),
+                    );
+                }
+                line.push_str(&format!(",\"spamap\":[{}]", items.join(",")));
+            } else if matches!(crate::spatial::rules::imap_of(parsed.noun_hash), 1 | 5 | 7)
+                || crate::spatial::rules::records_its_members(parsed.noun_hash)
+                || owner_is_branch
+            {
+                line.push_str(",\"spamap\":[]");
+            }
+        }
+        let is_branch_owner = crate::spatial::rules::records_its_members(parsed.noun_hash);
         if template.member_list_kind == MemberListKind::Referenced {
             if !parsed.members.is_empty() {
                 let items: Vec<String> = parsed.members.iter().map(|m| json_str(&format!("={m}"))).collect();
                 line.push_str(&format!(",\"references\":[{}]", items.join(",")));
             }
         } else {
-            stack.extend(parsed.members.iter().rev().map(|m| (*m, refno)));
+            stack.extend(parsed.members.iter().rev().map(|m| (*m, refno, is_branch_owner)));
         }
         line.push('}');
         writeln!(out, "{line}")?;

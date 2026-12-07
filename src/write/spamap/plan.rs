@@ -646,12 +646,28 @@ pub(crate) fn apply_record_item_patches(
         let Some(attr) = template.attrs.iter().find(|a| a.hash == hash) else {
             continue;
         };
+        let k = patch.k as usize;
+        let max_slots = if attr.wide.location.word_offset() != 0 {
+            attr.wide.storage_words as usize
+        } else if attr.logical_count != 0 {
+            attr.logical_count as usize
+        } else {
+            1024
+        };
+        if k >= max_slots {
+            return Err(SpatialError::UndecodableAttr {
+                refno: patch.refno,
+                name: format!("SPAMAP k={} exceeds slot capacity ({max_slots})", patch.k),
+                hash,
+            }
+            .into());
+        }
         let mut slots = draft.read_word_array(attr);
         slots.resize(
-            slots.len().max(patch.k as usize + 1),
+            slots.len().max(k + 1),
             super::super::attr::UNSET_WORD,
         );
-        slots[patch.k as usize] = patch.key0;
+        slots[k] = patch.key0;
         super::super::attr::set_attribute(
             draft,
             template,
@@ -666,6 +682,69 @@ pub(crate) fn apply_record_item_patches(
         })?;
     }
     Ok(())
+}
+
+fn encode_fallback_entries(
+    codec: &SpamapCodec<'_>,
+    r: RefNo,
+    entries: &[super::SpamapFallback],
+) -> Result<Result<Vec<SpamapEntry>, MissingReason>, SpatialError> {
+    let mut encoded = Vec::with_capacity(entries.len());
+    for fb in entries {
+        match codec.encode_box(r, fb.k, &fb.aabb, fb.flags).map_err(codec_error)? {
+            Ok(entry) => encoded.push(entry),
+            Err(rules) => {
+                return Ok(Err(MissingReason::Unconfirmed(
+                    rules.into_iter().map(|id| id.name()).collect(),
+                )));
+            }
+        }
+    }
+    encoded.sort_unstable();
+    Ok(Ok(encoded))
+}
+
+fn emit_spamap_diffs(
+    r: RefNo,
+    exists: bool,
+    is_branch: bool,
+    old: &[SpamapEntry],
+    target: &[SpamapEntry],
+    result: &mut SpamapPlan,
+    record_items: &mut Vec<RecordItemPatch>,
+) {
+    // A same-key changed value must be withdrawn before insertion (529 preserves an existing value).
+    if old.len() != target.len() || old.iter().any(|e| !target.contains(e)) {
+        for e in old {
+            result.edits.deletes.insert(e.key);
+        }
+        for e in target {
+            result.edits.inserts.insert(e.key, e.value);
+        }
+    }
+    for e in target {
+        if !old
+            .iter()
+            .any(|o| o.key[3] == e.key[3] && o.key[0] == e.key[0])
+        {
+            record_items.push(RecordItemPatch {
+                refno: r,
+                key0: e.key[0],
+                k: e.key[3],
+            });
+        }
+    }
+    for e in old {
+        if !target.iter().any(|new| new.key[3] == e.key[3])
+            && (!target.is_empty() || (exists && (is_branch || e.key[3] >= 1)))
+        {
+            record_items.push(RecordItemPatch {
+                refno: r,
+                key0: crate::write::attr::UNSET_WORD,
+                k: e.key[3],
+            });
+        }
+    }
 }
 
 fn plan_stage(
@@ -683,7 +762,7 @@ fn plan_stage(
         return Ok((result, record_items));
     }
     let recompute = collect_recompute(end, core_rules::branch_recompute_row);
-    let previous_entries = if recompute.targets.is_empty() {
+    let previous_entries = if recompute.targets.is_empty() && stage.fallback.is_empty() {
         None
     } else {
         read_old_spamap()?
@@ -759,12 +838,25 @@ fn plan_stage(
                     let given_key = remint_rev.get(&member).copied().unwrap_or(member);
                     stage.given.get(&given_key).copied()
                 };
+                let fallback_fn = |member: RefNo| -> Option<WorldAabb> {
+                    if end.given_invalidated(member) {
+                        return None;
+                    }
+                    let given_key = remint_rev.get(&member).copied().unwrap_or(member);
+                    stage
+                        .fallback
+                        .get(&given_key)?
+                        .iter()
+                        .find(|entry| entry.k == 0)
+                        .map(|entry| entry.aabb)
+                };
                 match branch_codec.encode_tree_with(
                     end,
                     owner,
                     crate::spatial::branch::codec::MemberBoxPolicy::ForTargets {
                         needs_k0: &needs_k0,
                         given: &given_fn,
+                        fallback: Some(&fallback_fn),
                     },
                 ) {
                     Ok(encoded) => {
@@ -812,10 +904,18 @@ fn plan_stage(
     }
 
     let mut missing = Vec::new();
+    let mut handled_fallback: HashSet<RefNo> = HashSet::new();
     for (r, target_entry) in recompute.targets {
         let causes = target_entry.causes;
         let given_as = remint_rev.get(&r).copied();
-        let given = stage.given.get(&given_as.unwrap_or(r));
+        let lookup_key = given_as.unwrap_or(r);
+        let given = stage.given.get(&lookup_key);
+        let fallback_raw = stage.fallback.get(&lookup_key);
+        let fallback_invalidated = fallback_raw.is_some() && end.given_invalidated(r);
+        let fallback = fallback_raw.filter(|_| !fallback_invalidated);
+        if fallback_raw.is_some() {
+            handled_fallback.insert(r);
+        }
         let old = old_by_refno.remove(&r).unwrap_or_default();
         let mut target = Vec::new();
         let mut source = AabbSource::None;
@@ -919,6 +1019,25 @@ fn plan_stage(
                     }
                 }
             }
+            if !reasons.is_empty() {
+                if let Some(fb_entries) = fallback {
+                    reasons.clear();
+                    target.clear();
+                    match encode_fallback_entries(&codec, r, fb_entries)? {
+                        Ok(entries) => {
+                            source = if entries.is_empty() {
+                                AabbSource::None
+                            } else {
+                                AabbSource::Given
+                            };
+                            target = entries;
+                        }
+                        Err(reason) => reasons.push(reason),
+                    }
+                } else if fallback_invalidated && !reasons.contains(&MissingReason::Invalidated) {
+                    reasons.insert(0, MissingReason::Invalidated);
+                }
+            }
         } else if exists
             && end.noun(r).is_some_and(geometric)
             // `spamap.coverage`: a box type 1 element whose SPRE gives no
@@ -966,6 +1085,57 @@ fn plan_stage(
                     }
                 }
             }
+            if !reasons.is_empty() && given.is_none() {
+                if let Some(fb_entries) = fallback {
+                    let flags_name = crate::core_rules::RuleId::SpamapFlags.name();
+                    let only_flags = matches!(
+                        reasons.as_slice(),
+                        [MissingReason::Unconfirmed(u)] if u.as_slice() == [flags_name]
+                    );
+                    if let (Some(computed), true) = (box_value, only_flags && fb_entries.len() == 1 && fb_entries[0].k == 0) {
+                        reasons.clear();
+                        match codec
+                            .encode_box(r, 0, &computed, fb_entries[0].flags)
+                            .map_err(codec_error)?
+                        {
+                            Ok(entry) => {
+                                source = AabbSource::BuiltIn;
+                                target = vec![entry];
+                            }
+                            Err(rules) => reasons.push(MissingReason::Unconfirmed(
+                                rules.into_iter().map(|id| id.name()).collect(),
+                            )),
+                        }
+                    } else {
+                        reasons.clear();
+                        match encode_fallback_entries(&codec, r, fb_entries)? {
+                            Ok(entries) => {
+                                source = if entries.is_empty() {
+                                    AabbSource::None
+                                } else {
+                                    AabbSource::Given
+                                };
+                                target = entries;
+                            }
+                            Err(reason) => reasons.push(reason),
+                        }
+                    }
+                } else if fallback_invalidated && !reasons.contains(&MissingReason::Invalidated) {
+                    reasons.insert(0, MissingReason::Invalidated);
+                }
+            }
+        } else if exists {
+            if fallback_invalidated {
+                reasons.push(MissingReason::Invalidated);
+            } else if let Some(fb_entries) = fallback.filter(|entries| !entries.is_empty()) {
+                match encode_fallback_entries(&codec, r, fb_entries)? {
+                    Ok(entries) => {
+                        source = AabbSource::Given;
+                        target = entries;
+                    }
+                    Err(reason) => reasons.push(reason),
+                }
+            }
         }
         if !reasons.is_empty() {
             missing.push(MissingAabb {
@@ -974,38 +1144,15 @@ fn plan_stage(
                 reasons,
             });
         }
-        // A same-key changed value must be withdrawn before insertion (529 preserves an existing value).
-        if old.len() != target.len() || old.iter().any(|e| !target.contains(e)) {
-            for e in &old {
-                result.edits.deletes.insert(e.key);
-            }
-            for e in &target {
-                result.edits.inserts.insert(e.key, e.value);
-            }
-        }
-        for e in &target {
-            if !old
-                .iter()
-                .any(|o| o.key[3] == e.key[3] && o.key[0] == e.key[0])
-            {
-                record_items.push(RecordItemPatch {
-                    refno: r,
-                    key0: e.key[0],
-                    k: e.key[3],
-                });
-            }
-        }
-        for e in &old {
-            if !target.iter().any(|new| new.key[3] == e.key[3])
-                && (!target.is_empty() || (exists && (is_surviving_branch || e.key[3] >= 1)))
-            {
-                record_items.push(RecordItemPatch {
-                    refno: r,
-                    key0: crate::write::attr::UNSET_WORD,
-                    k: e.key[3],
-                });
-            }
-        }
+        emit_spamap_diffs(
+            r,
+            exists,
+            is_surviving_branch,
+            &old,
+            &target,
+            &mut result,
+            &mut record_items,
+        );
         let is_in_transition = is_branch_element_in_transition_kind(
             end,
             r,
@@ -1014,6 +1161,83 @@ fn plan_stage(
         if is_in_transition {
             result.report.branch_elements.insert(r);
         }
+        result.report.elements.insert(
+            r,
+            ElementSpatial {
+                given_as,
+                causes,
+                aabb: source,
+                registered: target
+                    .iter()
+                    .filter(|e| !old.contains(e))
+                    .copied()
+                    .collect(),
+                removed: old
+                    .iter()
+                    .filter(|e| !target.contains(e))
+                    .copied()
+                    .collect(),
+            },
+        );
+    }
+    let mut extra_fallbacks: Vec<(RefNo, Option<RefNo>, &[super::SpamapFallback])> = stage
+        .fallback
+        .iter()
+        .filter_map(|(&given_ref, entries)| {
+            let written = *remint.get(&given_ref).unwrap_or(&given_ref);
+            if entries.is_empty()
+                || handled_fallback.contains(&written)
+                || end.noun(written).is_none()
+                || end.blocking_ancestor(written).is_some()
+            {
+                return None;
+            }
+            let given_as = remint_rev.get(&written).copied();
+            Some((written, given_as, entries.as_slice()))
+        })
+        .collect();
+    extra_fallbacks.sort_by_key(|(r, _, _)| (r.word0, r.word1));
+    for (r, given_as, fb_entries) in extra_fallbacks {
+        let old = old_by_refno.remove(&r).unwrap_or_default();
+        let mut target = Vec::new();
+        let mut source = AabbSource::None;
+        let mut reasons = Vec::new();
+        if end.given_invalidated(r) {
+            reasons.push(MissingReason::Invalidated);
+        } else {
+            match encode_fallback_entries(&codec, r, fb_entries)? {
+                Ok(entries) => {
+                    if !entries.is_empty() {
+                        source = AabbSource::Given;
+                    }
+                    target = entries;
+                }
+                Err(reason) => reasons.push(reason),
+            }
+        }
+        if !reasons.is_empty() {
+            missing.push(MissingAabb {
+                refno: r,
+                given_as,
+                reasons,
+            });
+        }
+        let is_branch = is_branch_owner(end, r)
+            || end.owner(r).is_some_and(|o| is_branch_owner(end, o));
+        emit_spamap_diffs(
+            r,
+            true,
+            is_branch,
+            &old,
+            &target,
+            &mut result,
+            &mut record_items,
+        );
+        let causes = if end.inserted(r) {
+            vec![RecomputeCause::Inserted]
+        } else {
+            vec![RecomputeCause::OwnAttrs(Vec::new())]
+        };
         result.report.elements.insert(
             r,
             ElementSpatial {

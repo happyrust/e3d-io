@@ -34,7 +34,8 @@
 | `name` | 否 | `"/NAME"` | 元素的 `NAME`。全流唯一，也不能与目标库已有的名字重 |
 | `attrs` | 否 | 对象：属性名 → 文本 | 与 `e3d-write apply` 同一套解析（`write::value`）。值也可以是 `{"value": "…", "hunk": true}`，存成记录外的 hunk；传 `"unset"` 可显式去掉新建元素时的缺省显式字段 |
 | `udas` | 否 | 对象数组 | 内联显式 UDA：每项为 `{"hash": u32, "type": u16, "text": "…"}`（类型 `0x3C00`/`0x2800`）或 `{"hash": u32, "type": u16, "words": [u32, …]}` |
-| `aabb` | 否 | 六个数 `[xmin, ymin, zmin, xmax, ymax, zmax]` | 世界坐标毫米，与 `apply` 相同 |
+| `aabb` | 否 | 六个数 `[xmin, ymin, zmin, xmax, ymax, zmax]` | 世界坐标毫米，与 `apply` 相同（强制覆盖） |
+| `spamap` | 否 | 对象数组 `[{"k": u32, "aabb": [f64; 6], "flags": u32}, …]` | 源库 `SPAMAP` 兜底框：已坐实规则能自算的照旧自算，其余按 `MAPKEY` 编码流里的兜底框；空数组 `[]` 表示源库该元素确实无 `SPAMAP` 条目 |
 | `references` | 否 | 元素指称的数组 | 只用于成员是引用的名词（`GROU`）：按数组顺序成为它的引用成员 |
 
 别的字段拒读。`attrs` 里不能有 `NAME`（用 `name`）、`TYPEX`、`CACHID`、`SPAMAP`（写侧自己维护）。`UNIPAR` 可选：有 `DESP` 时若未单给 `UNIPAR`，写侧自动写成等长 `NONE`。
@@ -62,9 +63,9 @@
 - 一次 `load` 写一个会话。整个流要么全写进去，要么一个字节都不写：任何一行出错，库文件字节不变，报告指出第几行和原因。
 - 先通读整个流做检查，再分两遍写：
   1. 第一遍按行序插入每个元素（名词、属主、名字），给每个元素定下 refno；
-  2. 第二遍设每个元素的 `attrs`、`aabb`、`references`。所以引用可以指后出现的元素。
+  2. 第二遍设每个元素的 `attrs`、`udas`、`aabb`、`spamap`、`references`。所以引用可以指后出现的元素。
 - 拒读拒写的流（举例）：成员先于属主；`id`、`refno` 或 `name` 在流内重复，或 `name` 与目标库已有的名字重；`refno` 与目标库已有的元素撞号，或不属于目标库（`dbno` 不同）；未知名词、未知属性、属性值解析不了；JSON 坏了；未知字段。
-- `SPAMAP`、页 1 计数器、`NAME` / `TYPEX` / 反向引用表、`CACHID` 都由写侧照常维护，与 `apply` 一样。`--spatial require|skip|off` 与 `apply` 同义，缺省 `require`。
+- `SPAMAP`、页 1 计数器、`NAME` / `TYPEX` / 反向引用表、`CACHID` 都由写侧照常维护，与 `apply` 一样。`--spatial require|skip|off` 与 `apply` 同义，缺省 `require`；挂载目录库请传可重复的 `--catalogue <file>`。
 
 ### refno
 
@@ -81,7 +82,7 @@
 - `attrs`：值与新建同名词元素时的缺省值不同的属性，文本用读侧的 `Display`（与 `write::value` 互逆，`tests/value_text_round_trip.rs` 证过；类型 17 引用数组按引用展开成 `=w0/w1 …`）；若新元素的 chunk-2 显式缺省字段在源记录里并不存在（E3D 读作 `unset`），则导出为 `"unset"`。不写 `NAME`、`TYPEX`、`CACHID`、`SPAMAP`，以及可通过 `DESP` 自动推导的全 `NONE` `UNIPAR`。hunk 写成 `{"value": …, "hunk": true}`。
 - `udas`：记录显式流里的内联 UDA（哈希大于 `0x171FAD39`）。
 - `GROU` 的引用成员写成 `references`，不当作子元素走。
-- 不写 `aabb`：`load` 在 `require` 下按规则重算 `SPAMAP`。
+- `spamap`：源库含 `SPAMAP` 表时导出各元素的 `{k, aabb, flags}` 条目（无条目但属空间或分支成员的元素写 `"spamap": []`）；灌入在 `require` 下优先按已坐实规则（及挂载目录库）自算，未覆盖或待定条目再回退到流里的 `spamap` 兜底框。
 - 写不出文本的值让 `dump` 拒绝并指出元素与属性：例如存的是公式的值或以 hunk 存放的 UDA。
 
 ## 不在流里的

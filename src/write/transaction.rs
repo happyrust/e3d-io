@@ -304,6 +304,7 @@ pub struct Transaction<'a> {
     on_clash: OnClash,
     spatial_policy: SpatialPolicy,
     spatial_given: std::collections::HashMap<RefNo, WorldAabb>,
+    spatial_fallback: std::collections::HashMap<RefNo, Vec<super::spamap::SpamapFallback>>,
     catalogue: Option<std::rc::Rc<CatalogueSource>>,
 }
 
@@ -313,6 +314,7 @@ struct PreparedBatch<'a> {
     on_clash: OnClash,
     spatial_policy: SpatialPolicy,
     spatial_given: std::rc::Rc<std::collections::HashMap<RefNo, WorldAabb>>,
+    spatial_fallback: std::rc::Rc<std::collections::HashMap<RefNo, Vec<super::spamap::SpamapFallback>>>,
     catalogue: Option<std::rc::Rc<CatalogueSource>>,
     templates: &'a mut TemplateProvider,
     elements: Vec<ElementWrite>,
@@ -370,6 +372,7 @@ impl<'a> Transaction<'a> {
             on_clash: OnClash::Refuse,
             spatial_policy: SpatialPolicy::Require,
             spatial_given: std::collections::HashMap::new(),
+            spatial_fallback: std::collections::HashMap::new(),
             catalogue: None,
         })
     }
@@ -563,6 +566,56 @@ impl<'a> Transaction<'a> {
             return Err(SpatialError::NotGeometric { refno, noun }.into());
         }
         self.spatial_given.insert(refno, aabb);
+        Ok(())
+    }
+
+    /// Supply fallback SPAMAP entries from a dumped element stream for `refno`.
+    ///
+    /// Confirmed spatial rules still run first during planning; entries passed
+    /// here are encoded via confirmed `MAPKEY` rules only where confirmed rules
+    /// cannot compute the element or entry on their own.
+    pub fn set_spamap_fallback(
+        &mut self,
+        refno: RefNo,
+        entries: Vec<(u32, [f64; 6], u32)>,
+    ) -> Result<(), TransactionError> {
+        let noun = self.draft_noun(refno, "set SPAMAP fallback")?;
+        let spamap_hash = crate::index::SPAMAP_NAME_HASH;
+        let max_slots = self
+            .templates
+            .template_for(noun)?
+            .and_then(|t| t.attrs.iter().find(|a| a.hash == spamap_hash))
+            .map_or(1024usize, |attr| {
+                if attr.wide.location.word_offset() != 0 {
+                    attr.wide.storage_words as usize
+                } else if attr.logical_count != 0 {
+                    attr.logical_count as usize
+                } else {
+                    1024
+                }
+            });
+        let mut parsed = Vec::with_capacity(entries.len());
+        for (k, aabb_mm, flags) in entries {
+            if k as usize >= max_slots {
+                return Err(SpatialError::UndecodableAttr {
+                    refno,
+                    name: format!("SPAMAP k={k} exceeds slot capacity ({max_slots})"),
+                    hash: spamap_hash,
+                }
+                .into());
+            }
+            let aabb = WorldAabb::from_mm(aabb_mm).map_err(|error| {
+                let axis = match error {
+                    crate::spatial::InvalidAabb::NotFinite { axis }
+                    | crate::spatial::InvalidAabb::MinAboveMax { axis, .. } => axis,
+                };
+                SpatialError::InvalidAabb { refno, axis }
+            })?;
+            parsed.push(super::spamap::SpamapFallback { k, aabb, flags });
+        }
+        parsed.sort_by_key(|entry| entry.k);
+        parsed.dedup_by_key(|entry| entry.k);
+        self.spatial_fallback.insert(refno, parsed);
         Ok(())
     }
 
@@ -1495,6 +1548,7 @@ impl<'a> Transaction<'a> {
             on_clash,
             spatial_policy,
             spatial_given,
+            spatial_fallback,
             catalogue,
             dictionary,
             reordered,
@@ -1515,6 +1569,7 @@ impl<'a> Transaction<'a> {
             on_clash,
             spatial_policy,
             spatial_given: std::rc::Rc::new(spatial_given),
+            spatial_fallback: std::rc::Rc::new(spatial_fallback),
             catalogue,
             templates,
             elements,
@@ -1626,6 +1681,7 @@ impl<'a> Transaction<'a> {
         let spatial_stage = super::spamap::SpatialStage {
             policy: prepared.spatial_policy,
             given: prepared.spatial_given.clone(),
+            fallback: prepared.spatial_fallback.clone(),
             reminted: reminted.clone(),
             base_sesno: prepared.base_sesno,
             catalogue: prepared.catalogue.clone(),

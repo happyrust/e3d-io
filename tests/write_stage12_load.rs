@@ -407,7 +407,7 @@ fn a_real_database_dumps_loads_and_dumps_the_same_stream() {
     let copy = dir.path().join("tes1035_0001");
     let made = Command::new(WRITE_EXE).args(["create", "--db"]).arg(&copy).args(["--dbno", "1035"]).output().unwrap();
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
-    let loaded = Command::new(WRITE_EXE).args(["load", "--db"]).arg(&copy).arg("--dump").arg(&first).args(["--spatial", "off"]).output().unwrap();
+    let loaded = Command::new(WRITE_EXE).args(["load", "--db"]).arg(&copy).arg("--dump").arg(&first).args(["--spatial", "require"]).output().unwrap();
     assert!(loaded.status.success(), "{}", String::from_utf8_lossy(&loaded.stderr));
     eprintln!("{}", String::from_utf8_lossy(&loaded.stdout).trim());
 
