@@ -1,0 +1,34 @@
+-- B1 create probe, run B (tools/e3d/create_probe.ps1): V1 of run A again, same
+-- command, on a fresh copy of the same project, so only the clock (and whatever
+-- else is unique per creation) can differ.
+--   V5 DESI  B1PROBE/DESIA  DBNO 6901  ACCESS Multiwrite CLAIM IMPLICIT
+ALPHA LOG "{{LOG}}" OVER
+$P B1-ALIVE run-b
+CREATE TEAM B1PROBE
+handle any
+  $P B1-INFO team $!!error.text
+endhandle
+CREATE DB B1PROBE/DESIA DESI ACCESS Multiwrite CLAIM IMPLICIT DBNO 6901
+handle any
+  $P B1-ERROR create DESIA $!!error.text
+elsehandle none
+  $P B1-CREATED DESIA 6901
+endhandle
+CREATE MDB /B1PROBE DESCRIPTION |e3d-io B1 create probe|
+handle any
+  $P B1-ERROR create MDB $!!error.text
+endhandle
+SET MDB /B1PROBE
+handle any
+  $P B1-ERROR set MDB $!!error.text
+endhandle
+ADD B1PROBE/DESIA
+handle any
+  $P B1-ERROR add DESIA $!!error.text
+endhandle
+CURRENT B1PROBE/DESIA 1
+handle any
+  $P B1-ERROR current DESIA $!!error.text
+endhandle
+$P B1-DONE run-b
+ALPHA LOG END
