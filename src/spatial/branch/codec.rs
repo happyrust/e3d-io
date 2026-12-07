@@ -209,14 +209,6 @@ impl<'r> BranchCodec<'r> {
         self
     }
 
-    pub(crate) fn with_shared_templates(
-        mut self,
-        templates: &'r dyn super::design_host::TemplateAccess,
-    ) -> Self {
-        self.geometry = self.geometry.with_shared_templates(templates);
-        self
-    }
-
     /// Whether `owner`'s `Head_Entry` (`k = 1`) holds, for [`crate::spatial::rules::coverage_with_branches`].
     ///
     /// Unlike [`Self::encode_tree`], this asks only whether the head segment

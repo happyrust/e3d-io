@@ -124,3 +124,47 @@ fn a_gpitem_inserted_in_the_same_batch_is_not_inserted() {
     assert!(members(&copy.path, other).is_empty());
     assert!(!exists(&copy.path, held.item));
 }
+
+#[test]
+fn deleting_ancestor_of_inserted_child_in_grou_succeeds_without_touching_grou() {
+    if common::missing(&[AMS8000, DESVIR, ATTLIB]) {
+        return;
+    }
+    let copy = DbCopy::of(AMS8000);
+    let mut prov = provider();
+    let held = holders(&copy.path, &mut prov);
+
+    let mut tx = Transaction::open(&copy.path, &mut prov)
+        .expect("open tx")
+        .with_spatial(e3d_io::spatial::SpatialPolicy::Off);
+    let fresh_box = tx.insert(EQUI, db1_hash("BOX"), None, |_, _| Ok(())).expect("fresh box");
+    tx.add_reference_member(held.grou, fresh_box, MemberPosition::Last).expect("add fresh box to GROU");
+    tx.delete(EQUI).expect("delete EQUI");
+    tx.commit(&request()).expect("commit");
+
+    assert!(!exists(&copy.path, EQUI));
+    assert!(!exists(&copy.path, fresh_box));
+    assert!(exists(&copy.path, held.grou));
+    assert!(!members(&copy.path, held.grou).contains(&fresh_box));
+}
+
+#[test]
+fn removing_readding_and_deleting_grou_member_clears_it_from_grou() {
+    if common::missing(&[AMS8000, DESVIR, ATTLIB]) {
+        return;
+    }
+    let copy = DbCopy::of(AMS8000);
+    let mut prov = provider();
+    let held = holders(&copy.path, &mut prov);
+
+    let mut tx = Transaction::open(&copy.path, &mut prov)
+        .expect("open tx")
+        .with_spatial(e3d_io::spatial::SpatialPolicy::Off);
+    tx.remove_reference_member(held.grou, BOX).expect("remove BOX");
+    tx.add_reference_member(held.grou, BOX, MemberPosition::Last).expect("re-add BOX");
+    tx.delete(BOX).expect("delete BOX");
+    tx.commit(&request()).expect("commit");
+
+    assert!(!exists(&copy.path, BOX));
+    assert_eq!(members(&copy.path, held.grou), vec![EQUI]);
+}

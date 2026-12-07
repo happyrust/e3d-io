@@ -931,16 +931,22 @@ impl<'a> Transaction<'a> {
         value: &DescriptorValue,
         raw_input: Option<&str>,
     ) -> Result<Option<(u32, DescriptorValue)>, TransactionError> {
-        let DescriptorValue::RealArray(values) = value else {
-            return Ok(None);
-        };
         let unipar = e3d_attlib::db1_hash("UNIPAR");
-        if attr.hash != e3d_attlib::db1_hash("DESP")
-            || values.is_empty()
-            || !template.attrs.iter().any(|a| a.hash == unipar)
-        {
+        let has_unipar = template
+            .attrs
+            .iter()
+            .any(|a| a.hash == unipar && a.authoritative);
+        if attr.hash != e3d_attlib::db1_hash("DESP") || !has_unipar {
             return Ok(None);
         }
+        let values = match value {
+            DescriptorValue::Unset => return Ok(Some((unipar, DescriptorValue::Unset))),
+            DescriptorValue::RealArray(values) if values.is_empty() => {
+                return Ok(Some((unipar, DescriptorValue::Unset)));
+            }
+            DescriptorValue::RealArray(values) => values,
+            _ => return Ok(None),
+        };
         if let Some(input) = raw_input {
             let with_unit = input
                 .split(|c: char| c.is_whitespace() || c == ',')
@@ -1202,6 +1208,7 @@ impl<'a> Transaction<'a> {
                 .map(|view| view.header().owner),
         };
         self.draft_mut(refno, "moved")?.owner = new_owner;
+        self.reordered.retain(|r| *r != refno);
         // A queued addition to the old owner (the insert's own, or an earlier
         // move / reorder) is withdrawn rather than applied and undone, so an
         // owner the element only passed through in this transaction is not
@@ -1251,7 +1258,9 @@ impl<'a> Transaction<'a> {
             at,
             reference: false,
         });
-        if !self.reordered.contains(&refno) {
+        if !matches!(self.writes.get(&refno), Some(ElementWrite::Insert(_)))
+            && !self.reordered.contains(&refno)
+        {
             self.reordered.push(refno);
         }
         Ok(())
@@ -1487,10 +1496,9 @@ impl<'a> Transaction<'a> {
                 continue;
             }
             for member in self.members_after_batch(list)? {
-                let removed = self.member_ops.iter().any(|op| {
-                    matches!(op, MemberOp::Remove { owner, member: m, reference: true } if *owner == list && *m == member)
-                });
-                if gone.contains(&member) && !removed {
+                if gone.contains(&member)
+                    && !matches!(self.writes.get(&member), Some(ElementWrite::Insert(_)))
+                {
                     listed.push((list, member));
                 }
             }
@@ -1533,7 +1541,8 @@ impl<'a> Transaction<'a> {
         Ok(self.secondary.as_ref().expect("just built"))
     }
     /// Everything beneath `refno`, parents before their members, not
-    /// descending into a reference list.
+    /// descending into a reference list. Sees pending additions and removals
+    /// queued in `self.member_ops`, and skips nodes already marked deleted.
     fn descendants_of(&mut self, refno: RefNo) -> Result<Vec<RefNo>, TransactionError> {
         let mut found = Vec::new();
         let mut stack = vec![refno];
@@ -1542,9 +1551,12 @@ impl<'a> Transaction<'a> {
             if self.member_list_is_referenced(noun)? {
                 continue;
             }
-            let members = self.members_of(at)?;
+            let members = self.members_after_batch(at)?;
             for member in members.iter().rev() {
-                if !found.contains(member) && *member != refno {
+                if *member != refno
+                    && !matches!(self.writes.get(member), Some(ElementWrite::Delete(_)))
+                    && !found.contains(member)
+                {
                     found.push(*member);
                     stack.push(*member);
                 }
@@ -1556,10 +1568,14 @@ impl<'a> Transaction<'a> {
     /// A descendant of an element being deleted: its own owner goes too, so no
     /// member list is edited for it.
     fn delete_descendant(&mut self, refno: RefNo) -> Result<(), TransactionError> {
-        self.member_ops.retain(|op| !matches!(op, MemberOp::Add { member, reference: false, .. } if *member == refno));
+        self.member_ops.retain(|op| {
+            !matches!(op, MemberOp::Add { member, reference: false, .. } if *member == refno)
+                && !matches!(op, MemberOp::Add { owner, .. } | MemberOp::Remove { owner, .. } if *owner == refno)
+        });
         self.reordered.retain(|r| *r != refno);
         self.names.retain(|edit| edit.refno != refno);
         if matches!(self.writes.get(&refno), Some(ElementWrite::Insert(_))) {
+            self.member_ops.retain(|op| !matches!(op, MemberOp::Add { member, .. } if *member == refno));
             self.writes.remove(&refno);
             self.order.retain(|r| *r != refno);
             return Ok(());
@@ -1589,9 +1605,11 @@ impl<'a> Transaction<'a> {
         // move or reorder earlier in this transaction) is withdrawn; the list
         // that holds it on disk loses it. A reference list keeps its entry —
         // that is the caller's list to edit.
-        self.member_ops.retain(
-            |op| !matches!(op, MemberOp::Add { member, reference: false, .. } if *member == refno),
-        );
+        self.reordered.retain(|r| *r != refno);
+        self.member_ops.retain(|op| {
+            !matches!(op, MemberOp::Add { member, reference: false, .. } if *member == refno)
+                && !matches!(op, MemberOp::Add { owner, .. } | MemberOp::Remove { owner, .. } if *owner == refno)
+        });
         self.member_ops.push(MemberOp::Remove {
             owner,
             member: refno,
@@ -1767,13 +1785,6 @@ impl<'a> Transaction<'a> {
                 reminted,
             )?;
         }
-        let raised = Self::cachid_carriers(
-            &mut prepared.base_engine,
-            prepared.templates,
-            prepared.dictionary,
-            &prepared.elements,
-            &prepared.reordered,
-        )?;
         let mut rebased = if latest != prepared.base_sesno {
             let mut options = MergeOptions {
                 templates: Some(&mut *prepared.templates),
@@ -1811,6 +1822,13 @@ impl<'a> Transaction<'a> {
             Some(latest_engine) => latest_engine,
             None => &mut prepared.base_engine,
         };
+        let raised = Self::cachid_carriers(
+            pinned_engine,
+            prepared.templates,
+            prepared.dictionary,
+            &rebased,
+            &prepared.reordered,
+        )?;
         Self::raise_cachid(pinned_engine, &mut rebased, &raised)?;
         // A bucket the session opened, and the extents of given refnos page 1
         // does not list, get their entries; NXTBKT moves past the highest
@@ -1863,7 +1881,7 @@ impl<'a> Transaction<'a> {
     }
 
     /// The carriers whose `CACHID` this batch raises ([`cachid`]), judged
-    /// against the base the transaction was opened at.
+    /// against the committed state the batch lands on (`pinned`).
     fn cachid_carriers(
         base: &mut ReadOnlyEngine,
         templates: &mut TemplateProvider,
@@ -2320,23 +2338,24 @@ impl<'a> Transaction<'a> {
     }
 
     /// `owner`'s members as they will stand after this batch: the member list
-    /// the drafts and the base carry, plus the additions still queued in
-    /// `member_ops` (an element inserted in this batch reaches its owner only
-    /// through that queue, never through a draft's `members`).
-    ///
-    /// A group writer needs this to answer "is this target already in the set"
-    /// within one transaction — [`Self::members_of`] alone would miss the
-    /// `GPITEM` the same batch just created.
+    /// the drafts and the base carry, replayed against pending `Add` and
+    /// `Remove` ops in `member_ops`.
     pub(crate) fn members_after_batch(
         &mut self,
         owner: RefNo,
     ) -> Result<Vec<RefNo>, TransactionError> {
         let mut members = self.members_of(owner)?;
         for op in &self.member_ops {
-            if let MemberOp::Add { owner: at, member, .. } = op {
-                if *at == owner && !members.contains(member) {
-                    members.push(*member);
+            match op {
+                MemberOp::Add { owner: at, member, .. } if *at == owner => {
+                    if !members.contains(member) {
+                        members.push(*member);
+                    }
                 }
+                MemberOp::Remove { owner: at, member, .. } if *at == owner => {
+                    members.retain(|m| m != member);
+                }
+                _ => {}
             }
         }
         Ok(members)

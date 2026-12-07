@@ -125,6 +125,97 @@ pub struct DeclaredDb {
     pub access: DbAccess,
 }
 
+/// SYS 库里登记的一只库：一只 `DB` 元素。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredDb {
+    /// `DBNO`。读不出（没有这个属性，或者存的不是数）是 `None`，登记表因此不完整。
+    pub dbno: Option<u32>,
+    /// 外项目代号（`PROJ`）；主项目自己的库是 `None`。
+    pub project: Option<String>,
+    /// 库名（`*SAMPLE/PPROJCATA`），只进说明。
+    pub name: String,
+}
+
+/// 一份 SYS 库的库登记表：项目里有哪些库。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SysDbRegistry {
+    /// 全部 `DB` 元素，扫描序。
+    pub dbs: Vec<RegisteredDb>,
+    /// 扫到了却读不出类型的元素数：它们当中可能有 `DB`，登记表因此不完整。
+    pub unreadable: usize,
+}
+
+impl SysDbRegistry {
+    /// 登记过的库号全集。只有登记表完整时才返回 `Some`。
+    pub fn numbers(&self) -> Option<BTreeSet<u32>> {
+        if self.unreadable > 0 {
+            return None;
+        }
+        self.dbs.iter().map(|db| db.dbno).collect()
+    }
+}
+
+/// 扫描一份 SYS 库里登记的全部 `DB` 元素（库号、`PROJ`、库名），复用与 `MdbDeclaration` 相同的解码规则。
+pub fn read_sys_db_registry(
+    sys_file: &Path,
+    attlib: Arc<e3d_attlib::AttlibData>,
+    template_dir: &Path,
+) -> Result<SysDbRegistry, String> {
+    let set = Arc::new(DbSet::new(attlib));
+    let template =
+        template_file_for(template_dir, "SYST").map_err(|error| format!("SYST 模板: {error}"))?;
+    let dbno = set
+        .add_db(DbFilePin {
+            file: sys_file.to_path_buf(),
+            template,
+            db_type: Some("SYST".into()),
+            sesno: None,
+        })
+        .map_err(|error| format!("开库: {error}"))?;
+    let mut engine = match set.pinned_sesno(dbno) {
+        Some(sesno) => crate::ReadOnlyEngine::open_at(sys_file, sesno),
+        None => crate::ReadOnlyEngine::open(sys_file),
+    }
+    .map_err(|error| format!("开库: {error}"))?;
+    let mut registry = SysDbRegistry::default();
+    for scanned in engine
+        .scan_elements(crate::engine::ScanTier::Header)
+        .map_err(|error| format!("扫元素: {error}"))?
+    {
+        let scanned = scanned.map_err(|error| format!("扫元素: {error}"))?;
+        let element = set.element(scanned.refno);
+        match element.element_type() {
+            Ok(noun) if noun == "DB" => {}
+            Ok(_) => continue,
+            Err(_) => {
+                registry.unreadable += 1;
+                continue;
+            }
+        }
+        let project = element
+            .attribute("PROJ")
+            .ok()
+            .flatten()
+            .as_ref()
+            .and_then(|proj| decode_project_code(Some(proj)).ok().flatten());
+        let dbno = element
+            .attribute("DBNO")
+            .ok()
+            .flatten()
+            .as_ref()
+            .and_then(integer)
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|dbno| *dbno != 0);
+        let name = element.stored_name().ok().flatten().unwrap_or_default();
+        registry.dbs.push(RegisteredDb {
+            dbno,
+            project,
+            name,
+        });
+    }
+    Ok(registry)
+}
+
 /// 一个 MDB 的声明：它在 SYS 里的元素、`CURD` 展开后的库，以及读的时候碰到的问题。
 #[derive(Debug, Clone)]
 pub struct MdbDeclaration {
@@ -398,7 +489,7 @@ impl SysDb {
         let not_a_database = || DeclarationError::NotADatabase {
             path: sys.to_path_buf(),
         };
-        let descriptor = probe_descriptor(sys)
+        let descriptor = DbDescriptor::probe_file(sys)
             .map_err(|source| DeclarationError::Header {
                 path: sys.to_path_buf(),
                 source,
@@ -557,28 +648,46 @@ fn value_kind(value: &DescriptorValue) -> &'static str {
 /// `PROJ` 的字符向量 → 大写项目代号。core.dll `DB_DB::setFromDbele`（`0x5912440`）把它当字符向量交给
 /// `CHFRAN`，不是数字标志。空或 unset = 声明它的项目自己的库。
 fn decode_project_code(value: Option<&DescriptorValue>) -> Result<Option<String>, String> {
-    let words: Vec<u32> = match value {
-        None | Some(DescriptorValue::Unset) => return Ok(None),
-        Some(DescriptorValue::RawWords(words) | DescriptorValue::WordArray(words)) => words.clone(),
-        Some(DescriptorValue::IntArray(words)) => words.iter().map(|word| *word as u32).collect(),
-        Some(other) => return Err(format!("不是字符向量：{}", value_kind(other))),
-    };
-    if words.is_empty() {
-        return Ok(None);
+    match value {
+        None | Some(DescriptorValue::Unset) => Ok(None),
+        Some(DescriptorValue::Text(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            let valid =
+                trimmed.len() == 3 && trimmed.bytes().all(|byte| byte.is_ascii_alphabetic());
+            if !valid {
+                return Err(format!("不是三个字母：{trimmed:?}"));
+            }
+            Ok(Some(trimmed.to_ascii_uppercase()))
+        }
+        Some(other) => {
+            let words: Vec<u32> = match other {
+                DescriptorValue::RawWords(words) | DescriptorValue::WordArray(words) => {
+                    words.clone()
+                }
+                DescriptorValue::IntArray(words) => words.iter().map(|word| *word as u32).collect(),
+                other => return Err(format!("不是字符向量：{}", value_kind(other))),
+            };
+            if words.is_empty() {
+                return Ok(None);
+            }
+            let letters = words.len() == 3
+                && words
+                    .iter()
+                    .all(|word| *word <= 127 && (*word as u8).is_ascii_alphabetic());
+            if !letters {
+                return Err(format!("不是三个字母：{words:?}"));
+            }
+            Ok(Some(
+                words
+                    .iter()
+                    .map(|word| (*word as u8 as char).to_ascii_uppercase())
+                    .collect(),
+            ))
+        }
     }
-    let letters = words.len() == 3
-        && words
-            .iter()
-            .all(|word| *word <= 127 && (*word as u8).is_ascii_alphabetic());
-    if !letters {
-        return Err(format!("不是三个字母：{words:?}"));
-    }
-    Ok(Some(
-        words
-            .iter()
-            .map(|word| (*word as u8 as char).to_ascii_uppercase())
-            .collect(),
-    ))
 }
 
 /// 展开 DBSET 要问 SYS 的几件事；单测用假的元素表顺着同一套走。
@@ -767,28 +876,25 @@ impl SiblingResolver {
             .parent()
             .filter(|dir| !dir.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let entries = std::fs::read_dir(dir).map_err(|source| DeclarationError::Directory {
+        let paths = super::io_pool::read_dir_files_with_timeout(
+            dir,
+            super::binding::DIR_SCAN_TIMEOUT,
+            "mdb-sibling-scan",
+        )
+        .map_err(|error| DeclarationError::Directory {
             dir: dir.to_path_buf(),
-            source,
+            source: std::io::Error::other(error),
         })?;
         let mut by_dbno: BTreeMap<u32, DbFilePin> = BTreeMap::new();
-        for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    problems.push(format!("{} 下有一项读不出: {error}", dir.display()));
-                    continue;
-                }
-            };
-            let path = entry.path();
+        for path in paths {
             let runtime_name = path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(is_runtime_db_file_name);
-            if !runtime_name || !path.is_file() {
+            if !runtime_name {
                 continue;
             }
-            let descriptor = match probe_descriptor(&path) {
+            let descriptor = match DbDescriptor::probe_file(&path) {
                 Ok(Some(descriptor)) => descriptor,
                 Ok(None) => {
                     problems.push(format!(
@@ -863,12 +969,6 @@ fn is_runtime_db_file_name(name: &str) -> bool {
             name[3..].to_ascii_lowercase().as_str(),
             "sys" | "com" | "mis" | "glb"
         )
-}
-
-/// 读头两页判断是不是 dabacon 库：页 0 解得成描述符，页 1 的签名字是 `FileInfo::SIGNATURE`。
-/// `Ok(None)`：不是库文件；`Err`：文件本身读不了（锁住、没有权限）。
-fn probe_descriptor(path: &Path) -> std::io::Result<Option<DbDescriptor>> {
-    DbDescriptor::probe_file(path)
 }
 
 #[cfg(test)]
@@ -981,6 +1081,15 @@ mod tests {
             decode_project_code(Some(&words(&[97, 99, 112]))),
             Ok(Some("ACP".to_string()))
         );
+        assert_eq!(
+            decode_project_code(Some(&DescriptorValue::Text(" ACP ".into()))),
+            Ok(Some("ACP".to_string()))
+        );
+        assert_eq!(
+            decode_project_code(Some(&DescriptorValue::Text("   ".into()))),
+            Ok(None)
+        );
+        assert!(decode_project_code(Some(&DescriptorValue::Text("AB".into()))).is_err());
         assert_eq!(decode_project_code(Some(&words(&[]))), Ok(None));
         assert_eq!(decode_project_code(Some(&DescriptorValue::Unset)), Ok(None));
         assert_eq!(decode_project_code(None), Ok(None));

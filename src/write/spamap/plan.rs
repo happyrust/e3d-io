@@ -788,7 +788,6 @@ fn plan_stage(
     let built_in = BuiltInAabb::new(RuleSet::confirmed(), &composer);
     let design_geometry = stage.catalogue.as_deref().map(|catalogue| {
         crate::spatial::branch::geometry::BranchGeometry::new(RuleSet::confirmed(), catalogue, &composer)
-            .with_shared_templates(&**end.previous.templates())
     });
     let mut old_by_refno: HashMap<RefNo, Vec<SpamapEntry>> = HashMap::new();
     for entry in previous_entries.unwrap_or_default() {
@@ -826,8 +825,7 @@ fn plan_stage(
     let mut tree_level_missing: BTreeMap<RefNo, MissingReason> = BTreeMap::new();
     if !trees_to_encode.is_empty() {
         if let Some(catalogue) = stage.catalogue.as_deref() {
-            let branch_codec = BranchCodec::new(RuleSet::confirmed(), catalogue, &composer)
-                .with_shared_templates(&**end.previous.templates());
+            let branch_codec = BranchCodec::new(RuleSet::confirmed(), catalogue, &composer);
             for (&owner, tree_targets) in &trees_to_encode {
                 let needs_k0 = |member: RefNo| -> bool {
                     !is_branch_owner(end, member)
