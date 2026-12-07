@@ -983,7 +983,50 @@ fn plan_stage(
                         }
                         None
                     }
-                    AabbOutcome::MissingInput(input) => {
+                    AabbOutcome::MissingInput(input) if input == crate::spatial::aabb::SECTION_PROFILE => {
+                        // BOXELE box type 1 with a catalogue profile: MBXSTL
+                        // sweeps the SPRO outlines, members merged as usual.
+                        match design_geometry.as_ref() {
+                            None => reasons.push(MissingReason::NoCatalogue),
+                            Some(geometry) => match geometry.design_section_box(end, r, &built_in) {
+                                Ok((AabbOutcome::Aabb(aabb), Some(flags))) => {
+                                    match codec.encode_box(r, 0, &aabb, flags).map_err(codec_error)? {
+                                        Ok(entry) => {
+                                            source = AabbSource::BuiltIn;
+                                            catalogue_entry = Some(entry);
+                                        }
+                                        Err(rules) => reasons.push(MissingReason::Unconfirmed(
+                                            rules.iter().map(|r| r.name()).collect(),
+                                        )),
+                                    }
+                                }
+                                Ok((AabbOutcome::Aabb(_), None)) => {
+                                    reasons.push(MissingReason::MissingInput("the flags of the element's owner chain or members"))
+                                }
+                                Ok((AabbOutcome::NeedsUnconfirmed(rules), _)) => reasons.push(MissingReason::Unconfirmed(
+                                    rules.iter().map(|r| r.name()).collect(),
+                                )),
+                                Ok((AabbOutcome::MissingInput(missing), _)) => reasons.push(MissingReason::MissingInput(missing)),
+                                Ok((AabbOutcome::NoWorld, _)) => {}
+                                Ok((AabbOutcome::NotBuiltIn, _)) => reasons.push(MissingReason::NoValue),
+                                Err(BranchGeometryError::Undecodable(e)) => return Err(spatial_attr(e)),
+                                Err(BranchGeometryError::Catalogue(u)) => reasons.push(MissingReason::CatalogueUnreachable {
+                                    attr: u.attr,
+                                    value: u.value,
+                                    cause: u.cause,
+                                }),
+                                Err(BranchGeometryError::Unevaluable { at, attr, text }) => {
+                                    reasons.push(MissingReason::Unevaluable { at, attr, text })
+                                }
+                                Err(BranchGeometryError::NeedsUnconfirmed(rules)) => reasons.push(MissingReason::Unconfirmed(
+                                    rules.iter().map(|r| r.name()).collect(),
+                                )),
+                                Err(BranchGeometryError::NoWorld { .. }) => {}
+                                Err(_) => reasons.push(MissingReason::MissingInput(input)),
+                            },
+                        }
+                        None
+                    }                    AabbOutcome::MissingInput(input) => {
                         reasons.push(MissingReason::MissingInput(input));
                         None
                     }

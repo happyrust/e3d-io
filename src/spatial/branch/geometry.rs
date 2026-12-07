@@ -89,7 +89,7 @@ const MEMBER_END_RULES: &[RuleId] = &[
 /// arithmetic rather than two that could drift.
 pub struct BranchGeometry<'r> {
     rules: &'r RuleSet,
-    catalogue: &'r CatalogueSource,
+    pub(super) catalogue: &'r CatalogueSource,
     composer: &'r ChainComposer<'r>,
     /// The template provider the state's own records were decoded with.
     ///
@@ -486,7 +486,7 @@ impl<'r> BranchGeometry<'r> {
     }
 
     /// The member's world frame, by the phase-3 composer.
-    fn member_frame(
+    pub(super) fn member_frame(
         &self,
         state: &dyn SpatialState,
         member: RefNo,

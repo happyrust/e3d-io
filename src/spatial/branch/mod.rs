@@ -11,6 +11,7 @@
 //! session instead of the batch's end state.
 
 pub(crate) mod cat_box;
+pub(crate) mod section_box;
 pub mod catalogue;
 pub mod check;
 pub mod codec;

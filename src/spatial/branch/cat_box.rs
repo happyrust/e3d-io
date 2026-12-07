@@ -657,7 +657,7 @@ fn read_words(el: &DbElement, attr: &str) -> Option<Vec<u32>> {
 
 /// Core3D `pplib/YPARAM` (`0x103B8834`) -> `pplib/YPARUN` (`0x103C453C`):
 /// returns the stored or evaluated number, or `0.0` when absent or unevaluable.
-fn yparam(el: &DbElement, attr: &str, env: &DesignHostParamEnv<'_>) -> f64 {
+pub(crate) fn yparam(el: &DbElement, attr: &str, env: &DesignHostParamEnv<'_>) -> f64 {
     match el.get_number(attr, env) {
         Ok(AttributeNumber::Stored(v) | AttributeNumber::Evaluated { value: v, .. }) => v,
         _ => 0.0,
