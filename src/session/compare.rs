@@ -125,6 +125,9 @@ pub struct DbCompareReport {
     pub world_members: Vec<MemberDiff>,
     pub element_diffs: Vec<ElementCompareDiff>,
     pub reverse_table_diffs: Vec<ReverseTableDiff>,
+    pub spatial_entries_a: usize,
+    pub spatial_entries_b: usize,
+    pub spatial_table_diffs: Vec<TableDifference>,
 }
 
 impl DbCompareReport {
@@ -156,7 +159,7 @@ impl DbCompareReport {
             .iter()
             .map(|table| table.differences.len())
             .sum();
-        self.world_members.len() + element_count + table_count
+        self.world_members.len() + element_count + table_count + self.spatial_table_diffs.len()
     }
 
     pub fn is_same(&self) -> bool {
@@ -327,6 +330,16 @@ pub fn compare_databases(
             &unreachable_set_a,
             &unreachable_set_b,
         )?;
+    let (spatial_entries_a, spatial_entries_b, spatial_table_diffs) = if options.include_spatial {
+        compare_spamap_table(
+            &mut engine_a,
+            &mut engine_b,
+            &unreachable_set_a,
+            &unreachable_set_b,
+        )?
+    } else {
+        (0, 0, Vec::new())
+    };
 
     Ok(DbCompareReport {
         db_a: path_a.to_path_buf(),
@@ -344,6 +357,9 @@ pub fn compare_databases(
         world_members,
         element_diffs,
         reverse_table_diffs,
+        spatial_entries_a,
+        spatial_entries_b,
+        spatial_table_diffs,
     })
 }
 
@@ -827,4 +843,59 @@ fn compare_reverse_tables(
     }
 
     Ok((hashes.len(), edges_a, edges_b, diffs))
+}
+
+fn collect_spamap_table(
+    engine: &mut ReadOnlyEngine,
+    side: &'static str,
+    unreachable: &HashSet<RefNo>,
+) -> Result<Table, CompareError> {
+    let root = engine
+        .session()
+        .tables
+        .iter()
+        .find(|t| t.name_hash == crate::index::SPAMAP_NAME_HASH)
+        .map(|t| t.root);
+    let Some(root) = root else {
+        return Ok(Table {
+            key_dwords: 4,
+            value_dwords: 7,
+            entries: Vec::new(),
+        });
+    };
+    let (mut table, _) = walk_table(engine.pages_mut(), root).map_err(|detail| {
+        CompareError::Table {
+            side,
+            table: "SPAMAP".to_string(),
+            detail,
+        }
+    })?;
+    if (table.key_dwords, table.value_dwords) != (4, 7) {
+        return Err(CompareError::Table {
+            side,
+            table: "SPAMAP".to_string(),
+            detail: format!(
+                "expected 4-dword key and 7-dword value, got ({}, {})",
+                table.key_dwords, table.value_dwords
+            ),
+        });
+    }
+    if !unreachable.is_empty() {
+        table.entries.retain(|(key, _)| {
+            !unreachable.contains(&RefNo::new(key[1], key[2]))
+        });
+    }
+    Ok(table)
+}
+
+fn compare_spamap_table(
+    engine_a: &mut ReadOnlyEngine,
+    engine_b: &mut ReadOnlyEngine,
+    unreachable_a: &HashSet<RefNo>,
+    unreachable_b: &HashSet<RefNo>,
+) -> Result<(usize, usize, Vec<TableDifference>), CompareError> {
+    let ta = collect_spamap_table(engine_a, "side A", unreachable_a)?;
+    let tb = collect_spamap_table(engine_b, "side B", unreachable_b)?;
+    let diffs = compare_entries(&ta, &tb);
+    Ok((ta.entries.len(), tb.entries.len(), diffs))
 }

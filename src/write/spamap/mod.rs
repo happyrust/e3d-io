@@ -14,6 +14,15 @@ use crate::refno::RefNo;
 use crate::spatial::branch::catalogue::CatalogueSource;
 use crate::spatial::{SpatialPolicy, SpatialReport, WorldAabb};
 
+/// One fallback SPAMAP entry supplied by a stream dump when confirmed rules
+/// cannot compute an element's entries on their own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpamapFallback {
+    pub k: u32,
+    pub aabb: WorldAabb,
+    pub flags: u32,
+}
+
 /// Input-only spatial state carried by a Transaction between edits and stage.
 #[derive(Debug, Clone)]
 pub(crate) struct SpatialStage {
@@ -21,6 +30,9 @@ pub(crate) struct SpatialStage {
     /// Shared with the batch it came from: a million given boxes are not copied
     /// per staging.
     pub(crate) given: Rc<HashMap<RefNo, WorldAabb>>,
+    /// Fallback SPAMAP entries per element from a stream dump; consulted only
+    /// when confirmed rules cannot compute an element or entry.
+    pub(crate) fallback: Rc<HashMap<RefNo, Vec<SpamapFallback>>>,
     pub(crate) reminted: Vec<(RefNo, RefNo)>,
     pub(crate) base_sesno: u32,
     pub(crate) catalogue: Option<Rc<CatalogueSource>>,

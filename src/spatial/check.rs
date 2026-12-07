@@ -330,6 +330,9 @@ pub struct DatabaseCheckOptions<'a> {
     pub session: Option<u32>,
     pub only: Option<RefNo>,
     pub excluded: Option<ExcludePred<'a>>,
+    /// Include elements written in sessions whose `USER` is `e3dio`
+    /// (for checking rewritten databases produced by `e3d-write load`).
+    pub all_authors: bool,
 }
 
 /// Structured outcome of checking one database's SPAMAP table.
@@ -427,7 +430,8 @@ impl<'a> DatabaseChecker<'a> {
             None => table.entries().to_vec(),
         };
         let authored = |refno: RefNo| {
-            authors.e3d_wrote(&state, refno)
+            options.all_authors
+                || authors.e3d_wrote(&state, refno)
                 || target_refs.as_ref().is_some_and(|refs| refs.contains(&refno))
         };
         let excluded = |refno: RefNo| options.excluded.is_some_and(|f| f(path, refno));

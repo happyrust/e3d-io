@@ -55,6 +55,14 @@ pub enum StreamUdaValue {
     RawWords(Vec<u32>),
 }
 
+/// One fallback SPAMAP entry carried by a dumped element line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StreamSpamapEntry {
+    pub k: u32,
+    pub aabb: [f64; 6],
+    pub flags: u32,
+}
+
 /// One element line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamElement {
@@ -69,6 +77,7 @@ pub struct StreamElement {
     pub attrs: Vec<AttrInput>,
     pub udas: Vec<StreamUda>,
     pub aabb: Option<[f64; 6]>,
+    pub spamap: Option<Vec<StreamSpamapEntry>>,
     pub references: Vec<ElementRef>,
 }
 
@@ -281,6 +290,7 @@ fn parse_element(line: usize, object: &mut Map<String, Value>) -> Result<StreamE
         }
     }
     let aabb = take_aabb(object)?;
+    let spamap = take_spamap(object)?;
     let udas = take_udas(object)?;
     let references = match object.remove("references") {
         None | Some(Value::Null) => Vec::new(),
@@ -297,7 +307,43 @@ fn parse_element(line: usize, object: &mut Map<String, Value>) -> Result<StreamE
     if let Some(stray) = object.keys().next() {
         return Err(format!("unknown field {stray:?}"));
     }
-    Ok(StreamElement { line, id, refno, noun, owner, name, attrs, udas, aabb, references })
+    Ok(StreamElement { line, id, refno, noun, owner, name, attrs, udas, aabb, spamap, references })
+}
+
+fn take_spamap(object: &mut Map<String, Value>) -> Result<Option<Vec<StreamSpamapEntry>>, String> {
+    let items = match object.remove("spamap") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Array(items)) => items,
+        Some(other) => return Err(format!("\"spamap\" must be an array, not {other}")),
+    };
+    let mut out = Vec::with_capacity(items.len());
+    let mut seen_k = HashSet::with_capacity(items.len());
+    for (i, item) in items.into_iter().enumerate() {
+        let Value::Object(mut obj) = item else {
+            return Err(format!("spamap[{i}] must be an object"));
+        };
+        let k = obj
+            .remove("k")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| format!("spamap[{i}].k must be a u32"))?;
+        if !seen_k.insert(k) {
+            return Err(format!("spamap[{i}]: duplicate k={k}"));
+        }
+        let Some(aabb) = take_aabb(&mut obj).map_err(|e| format!("spamap[{i}].{e}"))? else {
+            return Err(format!("spamap[{i}].aabb is required"));
+        };
+        let flags = obj
+            .remove("flags")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| format!("spamap[{i}].flags must be a u32"))?;
+        if let Some(stray) = obj.keys().next() {
+            return Err(format!("spamap[{i}]: unknown field {stray:?}"));
+        }
+        out.push(StreamSpamapEntry { k, aabb, flags });
+    }
+    Ok(Some(out))
 }
 
 fn take_udas(object: &mut Map<String, Value>) -> Result<Vec<StreamUda>, String> {
@@ -521,6 +567,11 @@ pub fn load_stream(tx: &mut Transaction<'_>, stream: &ElementStream, options: &L
         if let Some(aabb) = element.aabb {
             tx.set_aabb(refno, aabb).map_err(|e| refused(element.line, "aabb".into(), e))?;
         }
+        if let Some(spamap) = &element.spamap {
+            let entries = spamap.iter().map(|entry| (entry.k, entry.aabb, entry.flags)).collect();
+            tx.set_spamap_fallback(refno, entries)
+                .map_err(|e| refused(element.line, "spamap".into(), e))?;
+        }
         for target in &element.references {
             let member = resolve(element, target, tx)?;
             tx.add_reference_member(refno, member, MemberPosition::Last)
@@ -570,6 +621,12 @@ mod tests {
         assert_eq!((err.line, err.kind), (2, LoadErrorKind::Duplicate));
         assert_eq!(kind("{\"refno\": \"1/2\", \"noun\": \"SITE\", \"owner\": \"/*\"}\n{\"refno\": \"=1/2\", \"noun\": \"SITE\", \"owner\": \"/*\"}"), LoadErrorKind::Duplicate);
         assert_eq!(kind("{\"id\": \"a\", \"noun\": \"SITE\", \"owner\": \"/*\", \"name\": \"/S\"}\n{\"id\": \"b\", \"noun\": \"SITE\", \"owner\": \"/*\", \"name\": \"/S\"}"), LoadErrorKind::Duplicate);
+        assert_eq!(kind("{\"id\": \"a\", \"noun\": \"BOX\", \"owner\": \"/*\", \"spamap\": 1}"), LoadErrorKind::Field);
+        assert_eq!(kind("{\"id\": \"a\", \"noun\": \"BOX\", \"owner\": \"/*\", \"spamap\": [{\"k\": 0, \"aabb\": [0,0,0,1,1,1], \"flags\": 2}, {\"k\": 0, \"aabb\": [0,0,0,2,2,2], \"flags\": 2}]}"), LoadErrorKind::Field);
+        assert_eq!(kind("{\"id\": \"a\", \"noun\": \"BOX\", \"owner\": \"/*\", \"spamap\": [{\"k\": 0, \"aabb\": [10,0,0,1,1,1], \"flags\": 2}]}"), LoadErrorKind::Field);
+        assert_eq!(kind("{\"id\": \"a\", \"noun\": \"BOX\", \"owner\": \"/*\", \"spamap\": [{\"k\": 0, \"aabb\": [0,0,0,1,1,1], \"flags\": 2, \"extra\": 1}]}"), LoadErrorKind::Field);
+        let empty = ElementStream::parse("{\"id\": \"a\", \"noun\": \"BOX\", \"owner\": \"/*\", \"spamap\": []}").unwrap();
+        assert_eq!(empty.elements[0].spamap.as_deref(), Some(&[][..]));
     }
 
     #[test]
