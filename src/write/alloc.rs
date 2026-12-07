@@ -140,6 +140,11 @@ impl Allocator {
         Ok(())
     }
 
+    /// The first extent page 1 keeps a counter for, in extent order.
+    pub(crate) fn first_growing_extent(&self) -> Option<u32> {
+        self.floors.keys().next().copied()
+    }
+
     pub(crate) fn allocate(&mut self, engine: &mut ReadOnlyEngine, word0: u32) -> Result<RefNo, TransactionError> {
         if !self.next.contains_key(&word0) {
             let max = if self.basis.open_fast_path {

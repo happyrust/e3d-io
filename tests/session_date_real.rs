@@ -130,12 +130,37 @@ fn e3d_2_1_states_local_dates_only() {
         return;
     }
     let chain = retained_sessions(E3D21_AMS8000);
-    let (with_utc, offsets, inversions) = assert_date_invariants(E3D21_AMS8000, &chain);
+    let (_, offsets, inversions) = assert_date_invariants(E3D21_AMS8000, &chain);
+
+    // The file is live: a 3.1 engine has saved onto it (sessions 20 and 21,
+    // 2026-12-01, DAB tag `2_35_23o`, each with a `UDATE`). What 2.1 writes is
+    // asked of the sessions a 2.1 engine wrote, which their tag names.
+    let by_21: Vec<&SessionPage> = chain
+        .iter()
+        .filter(|session| {
+            session
+                .dabacon_version_tag
+                .as_deref()
+                .is_some_and(|tag| tag.starts_with("2_28_"))
+        })
+        .collect();
+    assert!(
+        !by_21.is_empty(),
+        "{E3D21_AMS8000}: no retained session carries a 2.1 engine tag"
+    );
+    let with_utc = by_21
+        .iter()
+        .filter(|session| session.utc_date.is_some())
+        .count();
     assert_eq!(with_utc, 0, "{E3D21_AMS8000}: E3D 2.1 writes no UDATE");
-    assert!(offsets.is_empty());
+    assert!(
+        offsets.len() <= 1,
+        "{E3D21_AMS8000}: one zone offset for the file, got {offsets:?}"
+    );
     eprintln!(
-        "{E3D21_AMS8000}: {} retained sessions, {} → {}, {inversions} chronology inversions",
+        "{E3D21_AMS8000}: {} retained sessions, {} by a 2.1 engine, {} → {}, {inversions} chronology inversions",
         chain.len(),
+        by_21.len(),
         chain.last().expect("non-empty").date.expect("checked"),
         chain[0].date.expect("checked"),
     );

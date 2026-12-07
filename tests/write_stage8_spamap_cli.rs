@@ -109,7 +109,7 @@ fn default_require_dry_run_and_commit_have_the_same_spatial_plan() {
 fn missing_boxes_refuse_with_sources_and_skip_removes_old_entries() {
     let (copy, zone) = fixture();
     let before = identity(&copy.path);
-    let ops = json!([{"op":"insert","owner":zone.to_string(),"noun":"PYRA"}]);
+    let ops = json!([{"op":"insert","owner":zone.to_string(),"noun":"EXTR"}]);
     for flags in [
         vec!["--spatial", "require"],
         vec!["--spatial", "require", "--dry-run"],
@@ -123,7 +123,7 @@ fn missing_boxes_refuse_with_sources_and_skip_removes_old_entries() {
     }
     let (code, seed, error) = apply(
         &copy.path,
-        json!([{"op":"insert","owner":zone.to_string(),"noun":"PYRA","aabb":[0,0,0,10,20,30]}]),
+        json!([{"op":"insert","owner":zone.to_string(),"noun":"EXTR","aabb":[0,0,0,10,20,30]}]),
         &[],
     );
     assert_eq!(code, 0, "{error}");
@@ -203,7 +203,7 @@ fn off_keeps_the_table_and_no_dictionary_keeps_compatibility() {
     let old = table(&copy.path);
     let (code, report, error) = apply(
         &copy.path,
-        json!([{"op":"insert","owner":zone.to_string(),"noun":"PYRA"}]),
+        json!([{"op":"insert","owner":zone.to_string(),"noun":"EXTR"}]),
         &["--spatial", "off", "--no-dictionary"],
     );
     assert_eq!(code, 0, "{error}");
@@ -214,7 +214,9 @@ fn off_keeps_the_table_and_no_dictionary_keeps_compatibility() {
 }
 
 #[test]
-fn reminted_reports_use_final_refnos_and_keep_given_identity() {
+fn a_second_writer_on_the_old_base_takes_the_next_page_1_number() {
+    // The fixture's ZONE sits in extent 24384, whose page-1 counter both
+    // writers read, so the second insert needs no re-mint.
     let (copy, zone) = fixture();
     let base = ReadOnlyEngine::open(&copy.path)
         .unwrap()
@@ -233,12 +235,9 @@ fn reminted_reports_use_final_refnos_and_keep_given_identity() {
     let (code, second, error) = apply(&copy.path, ops, &["--base", &base]);
     assert_eq!(code, 0, "{error}");
     let written = refno(&second["ops"][0]["refno"]);
-    assert_ne!(written, occupied);
+    assert_eq!(written, RefNo::new(occupied.word0, occupied.word1 + 1));
     assert_eq!(refno(&second["ops"][1]["refno"]), written);
-    assert_eq!(
-        second["spatial"]["elements"][written.to_string()]["given"],
-        occupied.to_string()
-    );
+    assert_eq!(second["commit"]["reminted"], json!([]));
     assert_eq!(entries(&copy.path, occupied), original);
     assert_diff(&copy.path, &second, &old);
 }
@@ -261,7 +260,7 @@ proptest::proptest! {
 }
 
 #[test]
-fn deleted_ancestor_is_reported_after_merging_the_original_base() {
+fn an_edit_below_a_deleted_ancestor_is_refused_after_merging_the_original_base() {
     let (copy, zone) = fixture();
     let mut p = provider();
     let mut tx = e3d_io::write::Transaction::open(&copy.path, &mut p).unwrap();
@@ -276,17 +275,15 @@ fn deleted_ancestor_is_reported_after_merging_the_original_base() {
     tx.delete(zone).unwrap();
     tx.commit(&request()).unwrap();
     let old = table(&copy.path);
-    let (code, report, error) = apply(
+    let (code, _, error) = apply(
         &copy.path,
         json!([{"op":"set","refno":r.to_string(),"attrs":{"XLEN":"302"}}]),
         &["--base", &base],
     );
-    assert_eq!(code, 0, "{error}");
-    assert_eq!(
-        report["spatial"]["unreachable"],
-        json!([{"refno":r.to_string(),"ancestor":zone.to_string()}])
-    );
-    assert_diff(&copy.path, &report, &old);
+    // The delete took the BOX with its ZONE, as E3D's DELETE does.
+    assert_eq!(code, 1, "{error}");
+    assert!(error.contains("562"), "{error}");
+    assert_eq!(table(&copy.path), old, "a refused merge writes nothing");
 }
 
 #[test]
@@ -333,7 +330,7 @@ fn ancestor_refusal_reports_the_instruction_that_forced_descendant_recompute() {
     let (copy, zone) = fixture();
     let (code, _, error) = apply(
         &copy.path,
-        json!([{"op":"insert","owner":zone.to_string(),"noun":"PYRA","aabb":[0,0,0,10,20,30]}]),
+        json!([{"op":"insert","owner":zone.to_string(),"noun":"EXTR","aabb":[0,0,0,10,20,30]}]),
         &[],
     );
     assert_eq!(code, 0, "{error}");

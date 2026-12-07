@@ -1,0 +1,6 @@
+{
+  "ops": [
+    {"op": "insert", "owner": "{{SETUP1}}", "noun": "BEND", "at": {"after": "{{SETUP3}}"},
+     "attrs": {"POS": "52500 50000 50000", "POSI": "true", "SPRE": "=13245/634173", "LSTU": "=13244/108774", "ARRI": "1", "LEAV": "2"}}
+  ]
+}

@@ -145,7 +145,8 @@ fn alternative(change: impl FnOnce(&mut CandidatePick)) -> CandidatePick {
 }
 
 /// `aabb.members` takes a member's pose from `GETRAM` only for a noun whose
-/// FRMC (`IFCOMP`) is 0, as every member noun the built-in AABB boxes has.
+/// FRMC (`IFCOMP`) is 0, as every member noun the built-in AABB boxes has
+/// but the SNOD, which is boxed in its SCTN's frame.
 #[test]
 fn the_member_nouns_have_a_frmc_of_0() {
     if common::missing(&[ATTLIB]) {
@@ -154,7 +155,28 @@ fn the_member_nouns_have_a_frmc_of_0() {
     let fields = NounFields::parse_file(ATTLIB).expect("attlib.dat");
     for noun in BUILT_IN_MEMBER_NOUNS {
         let frmc = fields.field(db1_hash(noun), db1_hash("FRMC")).map(|value| value.word());
-        assert_eq!(frmc, Some(0), "{noun}");
+        if *noun == "SNOD" {
+            // An SNOD is boxed in its SCTN's frame without a pose of its own.
+            assert_ne!(frmc, Some(0), "{noun}");
+        } else {
+            assert_eq!(frmc, Some(0), "{noun}");
+        }
+    }
+}
+
+/// `DB_Model::getBoxType` reaches box type 24 for a NOZZ: it is in none of
+/// the noun lists, and neither `nounlib/IPCOMP` (field PIPC, box type 18) nor
+/// `nounlib/IHCOMP` (field HNGC, box type 19) reads as set for it, so the
+/// next test is `desgetattlib/ISCATA` on its SPRE.
+#[test]
+fn the_nozzle_is_neither_a_piping_nor_a_hanger_component() {
+    if common::missing(&[ATTLIB]) {
+        return;
+    }
+    let fields = NounFields::parse_file(ATTLIB).expect("attlib.dat");
+    for field in ["PIPC", "HNGC"] {
+        let value = fields.field(db1_hash("NOZZ"), db1_hash(field)).map(|value| value.word());
+        assert_eq!(value, Some(0), "NOZZ {field}");
     }
 }
 

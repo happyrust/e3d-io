@@ -1,0 +1,59 @@
+{
+  "user": "e3dio",
+  "comment": "e3d-io SPAMAP branch probe setup: two 3-member BRANs under /1RX03-MSUP",
+  "ops": [
+    {"op": "insert", "id": "pipe", "owner": "/1RX03-MSUP", "noun": "PIPE"},
+    {
+      "op": "insert",
+      "id": "branA",
+      "owner": "@pipe",
+      "noun": "BRAN",
+      "attrs": {
+        "HPOS": "50000 50000 50000", "HDIR": "1 0 0", "HBOR": "50", "LHEA": "true",
+        "TPOS": "54000 50000 50000", "TDIR": "-1 0 0", "TBOR": "50", "LTAI": "true",
+        "HSTU": "=13244/108774"
+      }
+    },
+    {
+      "op": "insert", "id": "a1", "owner": "@branA", "noun": "FTUB",
+      "attrs": { "POS": "51000 50000 50000", "ORI": "0 0 0", "POSI": "true", "ORIL": "true", "HEIG": "200", "SPRE": "=13244/108794", "LSTU": "=13244/108774", "ARRI": "1", "LEAV": "2" },
+      "aabb": [51000, 49970, 49970, 51200, 50030, 50030]
+    },
+    {
+      "op": "insert", "id": "a2", "owner": "@branA", "noun": "FTUB",
+      "attrs": { "POS": "52500 50000 50000", "ORI": "0 0 0", "POSI": "true", "ORIL": "true", "HEIG": "200", "SPRE": "=13244/108794", "LSTU": "=13244/108774", "ARRI": "1", "LEAV": "2" },
+      "aabb": [52500, 49970, 49970, 52700, 50030, 50030]
+    },
+    {
+      "op": "insert", "id": "a3", "owner": "@branA", "noun": "FTUB",
+      "attrs": { "POS": "53000 50000 50000", "ORI": "0 0 0", "POSI": "true", "ORIL": "true", "HEIG": "200", "SPRE": "=13244/108794", "LSTU": "=13244/108774", "ARRI": "1", "LEAV": "2" },
+      "aabb": [53000, 49970, 49970, 53200, 50030, 50030]
+    },
+    {
+      "op": "insert",
+      "id": "branB",
+      "owner": "@pipe",
+      "noun": "BRAN",
+      "attrs": {
+        "HPOS": "50000 50000 50000", "HDIR": "1 0 0", "HBOR": "50", "LHEA": "true",
+        "TPOS": "54200 50000 50000", "TDIR": "-1 0 0", "TBOR": "50", "LTAI": "true",
+        "HSTU": "=13244/108774"
+      }
+    },
+    {
+      "op": "insert", "id": "b1", "owner": "@branB", "noun": "FTUB",
+      "attrs": { "POS": "51000 50000 50000", "ORI": "0 0 0", "POSI": "true", "ORIL": "true", "HEIG": "200", "SPRE": "=13244/108794", "LSTU": "=13244/108774", "ARRI": "1", "LEAV": "2" },
+      "aabb": [51000, 49970, 49970, 51200, 50030, 50030]
+    },
+    {
+      "op": "insert", "id": "b2", "owner": "@branB", "noun": "FTUB",
+      "attrs": { "POS": "52000 50000 50000", "ORI": "0 0 0", "POSI": "true", "ORIL": "true", "HEIG": "200", "SPRE": "=13244/108794", "LSTU": "=13244/108774", "ARRI": "1", "LEAV": "2" },
+      "aabb": [52000, 49970, 49970, 52200, 50030, 50030]
+    },
+    {
+      "op": "insert", "id": "b3", "owner": "@branB", "noun": "FTUB",
+      "attrs": { "POS": "53200 50000 50000", "ORI": "0 0 0", "POSI": "true", "ORIL": "true", "HEIG": "200", "SPRE": "=13244/108794", "LSTU": "=13244/108774", "ARRI": "1", "LEAV": "2" },
+      "aabb": [53200, 49970, 49970, 53400, 50030, 50030]
+    }
+  ]
+}

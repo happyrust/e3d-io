@@ -1,0 +1,3 @@
+-- create: NEW PYRA /E3DIO-A3-PYRA under EQUI 24384/24776, nothing else set.
+=24384/24776
+NEW PYRA /E3DIO-A3-PYRA

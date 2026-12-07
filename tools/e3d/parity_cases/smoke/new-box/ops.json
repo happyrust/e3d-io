@@ -1,0 +1,6 @@
+{
+  "comment": "NEW at the owner puts the BOX at the head of the EQUI's member list, as NEW EQUI does at the ZONE",
+  "ops": [
+    {"op": "insert", "owner": "24384/24776", "noun": "BOX", "at": "first", "attrs": {"POS": "1000 2000 3000", "XLEN": "300"}}
+  ]
+}

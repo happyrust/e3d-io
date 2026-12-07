@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use crate::refno::RefNo;
 
 use super::super::record::{
-    rebuild_explicit_stream, RecordDraft, RecordEncodeError, HEADER_WORDS, SET_TYPE_CODE,
+    order_like_committed, rebuild_explicit_stream, RecordDraft, RecordEncodeError, HEADER_WORDS, SET_TYPE_CODE,
 };
 
 /// Result of a single-pass three-way record merge: either the rebased draft
@@ -423,6 +423,8 @@ where
         return Ok(ThreeWayOutcome::Clashes(clashes));
     }
 
+    // The committed record a merged write replaces is latest's.
+    order_like_committed(&latest.committed, &mut merged_fields);
     let explicit_stream = rebuild_explicit_stream(&merged_fields);
     let members = match member_merge {
         MemberMerge::MemberByMember => {
@@ -462,6 +464,7 @@ where
         members,
         explicit_stream,
     )?;
+    merged.committed = latest.committed.clone();
     for (source, fields) in [(working, &working_fields), (latest, &latest_fields)] {
         for pending in &source.hunks {
             let taken = value_of(&merged_fields, pending.hash) == value_of(fields, pending.hash);

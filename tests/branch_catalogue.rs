@@ -22,9 +22,11 @@ use e3d_io::spatial::branch::CatalogueBreak;
 use e3d_io::ReadOnlyEngine;
 use sha2::{Digest, Sha256};
 
-const PINNED_DIR: &str = r"D:\e3dio-fixtures\phase3";
-const DESI_DB: &str = r"D:\e3dio-fixtures\phase3\ams251142_0001";
-const DICT_DB: &str = r"D:\e3dio-fixtures\phase3\ams5100_0001";
+mod common;
+
+const PINNED_DIR: &str = common::sample_roots::PINNED_DIR;
+const DESI_DB: &str = common::pinned!("ams251142_0001");
+const DICT_DB: &str = common::pinned!("ams5100_0001");
 
 fn schema() -> SchemaPack {
     SchemaPack::open_version(bundled_schema_root(), "e3d31").expect("the shipped pack opens")

@@ -30,7 +30,7 @@ use e3d_io::record::descriptor::{
 };
 use e3d_io::record::element::ParsedElement;
 use e3d_io::record::hunk::is_hunk_type;
-use e3d_io::record::template::TemplateProvider;
+use e3d_io::record::template::{TemplateAttr, TemplateProvider};
 use e3d_io::write::{parse_value, RecordDraft};
 use e3d_io::{ReadOnlyEngine, RefNo};
 
@@ -60,6 +60,27 @@ fn is_empty_array(value: &DescriptorValue) -> bool {
     }
 }
 
+fn is_4scea_omitted_explicit_zero(attr: &TemplateAttr, value: &DescriptorValue) -> bool {
+    if attr.wide.location.word_offset() != 0 || (attr.compact.flags & 2) != 0 {
+        return false;
+    }
+    match value {
+        DescriptorValue::Bool(set) => !set,
+        DescriptorValue::Int(int) => *int == 0,
+        DescriptorValue::Real(real) => *real == 0.0,
+        DescriptorValue::Text(text) => text.is_empty(),
+        DescriptorValue::RefNo(refno) => refno.word0 == 0 && refno.word1 == 0,
+        DescriptorValue::Word { raw, .. } => *raw == 0,
+        DescriptorValue::IntArray(items) => items.is_empty(),
+        DescriptorValue::RealArray(items) => items.is_empty(),
+        DescriptorValue::RefNoArray(items) => items.is_empty(),
+        DescriptorValue::WordArray(items) => items.is_empty(),
+        DescriptorValue::BoolArray(items) => items.is_empty(),
+        DescriptorValue::TextList(items) => items.is_empty(),
+        DescriptorValue::Unset | DescriptorValue::RawWords(_) => false,
+    }
+}
+
 /// Counts of rows by what happened to them.
 #[derive(Default)]
 struct Tally {
@@ -68,6 +89,7 @@ struct Tally {
     hunks: u64,
     empty_arrays: u64,
     stored_reference_words: u64,
+    omitted_explicit_zeros: u64,
 }
 
 fn round_trip(path: &str, attlib: &AttlibData) -> Tally {
@@ -147,6 +169,28 @@ fn round_trip(path: &str, attlib: &AttlibData) -> Tally {
                     continue;
                 }
             };
+            if is_4scea_omitted_explicit_zero(attr, &reread) {
+                let mut check = original.clone();
+                if let Err(error) = check.set_attribute(template, row.hash, &reread, text_format) {
+                    if refused.len() < 20 {
+                        refused.push(format!(
+                            "{} {refno} {} (type {}): {text:?} read back as {reread:?}, not set: {error}",
+                            name(parsed.noun_hash),
+                            row.name,
+                            row.storage_type_code
+                        ));
+                    }
+                } else {
+                    assert!(
+                        check.explicit_words(row.hash).is_none(),
+                        "{} {refno} {} should be deleted by 4SCEA Rule 1",
+                        name(parsed.noun_hash),
+                        row.name
+                    );
+                    tally.omitted_explicit_zeros += 1;
+                }
+                continue;
+            }
             match copy.set_attribute(template, row.hash, &reread, text_format) {
                 Ok(()) => *tally.set.entry(row.storage_type_code).or_default() += 1,
                 Err(error) => {
@@ -192,8 +236,13 @@ fn round_trip(path: &str, attlib: &AttlibData) -> Tally {
     let total: u64 = tally.set.values().sum();
     eprintln!(
         "{path}: {total} decoded rows went through their text and back ({} formulas, {} hunks, {} empty arrays, \
-         {} reference arrays as stored words skipped); by storage type: {:?}",
-        tally.formulas, tally.hunks, tally.empty_arrays, tally.stored_reference_words, tally.set
+         {} reference arrays as stored words skipped, {} 4CEIL-seeded explicit zeros verified deleted by 4SCEA); by storage type: {:?}",
+        tally.formulas,
+        tally.hunks,
+        tally.empty_arrays,
+        tally.stored_reference_words,
+        tally.omitted_explicit_zeros,
+        tally.set
     );
     assert!(
         refused.is_empty(),

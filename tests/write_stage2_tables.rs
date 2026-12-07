@@ -133,7 +133,8 @@ fn assert_bytes(before: &[u8], copy: &DbCopy, report: &e3d_io::write::CommitRepo
 
 /// A new ZONE under the first SITE, with `ISPE` (type 16, implicit-resident)
 /// and `SPCREF` (type 16, explicit-resident, no table in the sample yet) set:
-/// the write gives it `TYPEX`, files its key, files both edges — building the
+/// it carries the `TYPEX` `RecordDraft::from_template` gives it, and the write
+/// files that key and both edges — building the
 /// `SPCREF` table and listing it behind the eight the sample has — and every
 /// other table, page for page, stays.
 #[test]
@@ -173,16 +174,16 @@ fn a_new_zone_files_its_typex_key_and_its_reference_edges_and_builds_a_missing_t
     let mut engine = ReadOnlyEngine::open(&copy.path).expect("open");
     let (site, max_word1, count_before) = survey(&mut engine, "SITE");
     let zone = RefNo::new(site.word0, max_word1 + 3000);
-    let mut zone_draft = {
-        let mut implicit = vec![0u32; 11];
-        implicit.extend_from_slice(&zone_template.defaults.implicit);
-        RecordDraft::new(zone, zone_hash, site, implicit, vec![], vec![]).expect("zone draft")
-    };
+    let mut zone_draft = RecordDraft::from_template(zone, site, &zone_template).expect("zone draft");
     assert!(set_reference(&mut zone_draft, &zone_template, ispe, ispe_target));
     assert!(set_reference(&mut zone_draft, &zone_template, spcref, spcref_target));
     assert_eq!(reference_value(&zone_draft, &zone_template, ispe), Some(ispe_target));
     assert_eq!(reference_value(&zone_draft, &zone_template, spcref), Some(spcref_target));
-    assert!(zone_draft.explicit_words(typex_table_hash()).is_none(), "the caller did not add TYPEX");
+    assert_eq!(
+        zone_draft.explicit_words(typex_table_hash()),
+        Some((KEYED_TYPE_CODE, vec![1, zone_hash])),
+        "from_template gave it TYPEX"
+    );
     let mut site_draft = draft_of(&mut engine, site);
     site_draft.push_member(zone);
     drop(engine);
@@ -245,14 +246,14 @@ fn a_new_zone_files_its_typex_key_and_its_reference_edges_and_builds_a_missing_t
     assert!(referrers.contains(&zone), "the zone is among {ispe_target}'s ISPE referrers");
     drop(view);
 
-    // --- the record: TYPEX appended after what the caller set (the way
-    // `4SCEA` lands it — E3D 3.1's own ZONE reads `[DUNIO NAME FUNC TYPEX]`),
-    // the two references where set ---
+    // --- the record: TYPEX first, as ZONE seeds no prefix, then SPCREF — the
+    // order E3D 3.1 lays out the elements it creates in
+    // (`examples/typex_position_census.rs`); the two references where set ---
     let mut engine = ReadOnlyEngine::open(&copy.path).expect("open written");
     let record = engine.find_element(zone).expect("lookup").expect("indexed");
     let parsed = ParsedElement::parse_as(&record.raw_bytes, engine.text_format()).expect("parse");
-    let typex_field = parsed.explicit_attributes.last().expect("the stream is not empty");
-    assert_eq!(typex_field.hash, typex_table_hash(), "TYPEX closes the explicit stream");
+    let typex_field = parsed.explicit_attributes.first().expect("the stream is not empty");
+    assert_eq!(typex_field.hash, typex_table_hash(), "TYPEX opens the explicit stream");
     assert_eq!(typex_field.type_code, KEYED_TYPE_CODE);
     assert_eq!(typex_field.value, ExplicitValue::RawWords(vec![1, zone_hash]));
     assert_eq!(parsed.explicit_attributes.iter().filter(|a| a.hash == typex_table_hash()).count(), 1);
@@ -654,6 +655,6 @@ fn a_noun_without_typex_gets_no_key_and_a_write_without_templates_moves_no_table
     let parsed = ParsedElement::parse_as(&record.raw_bytes, engine.text_format()).unwrap();
     assert!(
         !parsed.explicit_attributes.iter().any(|a| a.hash == typex_table_hash()),
-        "without templates the writer does not know ZONE lists TYPEX"
+        "a draft not made from the template carries no TYPEX, and nothing adds one"
     );
 }

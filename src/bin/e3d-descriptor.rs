@@ -11,6 +11,7 @@ use e3d_io::record::element::ParsedElement;
 use e3d_io::record::template::{NounTemplate, StorageLayout, TemplateProvider};
 use e3d_io::refno::RefNo;
 use e3d_io::schema::SchemaPack;
+use e3d_io::session::content_diff::{self, ContentDiff, Side, TableRootWord, Treatment};
 use e3d_io::schema_compile::{
     attribute_name, compile_attr_info_document, compile_metadata_document,
     compile_uda_table_document, descriptor_value_json as value_json, slot_json, write_output,
@@ -840,18 +841,29 @@ fn session_tail_report(path: &Path, session: Option<u32>) -> Result<Value, Strin
 }
 
 /// `session-diff --input-a PATH --input-b PATH [--session-a N] [--session-b M]
-/// [--page0] --exempt-file TSV`: word-by-word diff of two session pages (and
-/// optionally page 0). Exit 0 when every differing word is exempted.
+/// [--page0] [--content [--base N]] --exempt-file TSV`: word-by-word diff of
+/// two session pages (and optionally page 0). With `--content`, also what the
+/// two sessions hold, each read as a change to the newest session the two
+/// files share or to `--base`: the elements changed, their records, every
+/// table and page 1 (`e3d_io::session::content_diff`). The report ends with a
+/// `summary` that counts, scope by scope, the differences and the ones the
+/// exemption table does not accept. Exit 0 when it accepts all of them.
 fn session_diff_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut input_a = None;
     let mut input_b = None;
     let mut session_a = None;
     let mut session_b = None;
     let mut with_page0 = false;
+    let mut with_content = false;
+    let mut base = None;
     let mut exempt_file = None;
     while let Some(flag) = args.next() {
         if flag == "--page0" {
             with_page0 = true;
+            continue;
+        }
+        if flag == "--content" {
+            with_content = true;
             continue;
         }
         let value = args
@@ -874,10 +886,17 @@ fn session_diff_command(mut args: impl Iterator<Item = String>) -> Result<(), St
                         .map_err(|e| format!("--session-b {value}: {e}"))?,
                 )
             }
+            "--base" => {
+                base = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|e| format!("--base {value}: {e}"))?,
+                )
+            }
             "--exempt-file" => exempt_file = Some(value),
             other => {
                 return Err(format!(
-                    "session-diff takes --input-a/--input-b/--session-a/--session-b/--page0/--exempt-file, got {other}"
+                    "session-diff takes --input-a/--input-b/--session-a/--session-b/--page0/--content/--base/--exempt-file, got {other}"
                 ))
             }
         }
@@ -886,10 +905,26 @@ fn session_diff_command(mut args: impl Iterator<Item = String>) -> Result<(), St
     let input_b = input_b.ok_or("session-diff needs --input-b")?;
     let exempt_file = exempt_file.ok_or("session-diff needs --exempt-file")?;
     let exempt = read_exempt_file(Path::new(&exempt_file))?;
+    if base.is_some() && !with_content {
+        return Err("--base names the session --content compares against; give --content too".into());
+    }
 
     let (ses_a, page_a, words_a) = session_page_words(Path::new(&input_a), session_a)?;
     let (ses_b, page_b, words_b) = session_page_words(Path::new(&input_b), session_b)?;
-    let session_report = diff_report(&words_a, &words_b, exempt.get("session"))?;
+    let content = if with_content {
+        Some(
+            content_diff::compare(&Side::at(&input_a, ses_a), &Side::at(&input_b, ses_b), base)
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
+    let mut session_report = diff_report(&words_a, &words_b, exempt.words("session"))?;
+    if let Some(diff) = &content {
+        set_aside_table_roots(&mut session_report, &diff.table_roots);
+    }
+    let mut scopes = serde_json::Map::new();
+    scopes.insert("session".into(), scope_counts(&session_report));
     let mut unexempted = !session_report["unexempted"].as_array().unwrap().is_empty();
     let mut summary = json!({
         "input_a": input_a,
@@ -905,10 +940,27 @@ fn session_diff_command(mut args: impl Iterator<Item = String>) -> Result<(), St
         let mut view_b = DbView::open(&input_b).map_err(|e| format!("open {input_b}: {e}"))?;
         let words_a = page_words(&mut view_a, 0)?;
         let words_b = page_words(&mut view_b, 0)?;
-        let page0_report = diff_report(&words_a, &words_b, exempt.get("page0"))?;
+        let page0_report = diff_report(&words_a, &words_b, exempt.words("page0"))?;
         unexempted |= !page0_report["unexempted"].as_array().unwrap().is_empty();
+        scopes.insert("page0".into(), scope_counts(&page0_report));
         summary["page0"] = page0_report;
     }
+    if let Some(diff) = &content {
+        let report = content_report(diff, &exempt);
+        for scope in CONTENT_SCOPES {
+            let mut counts = json!({
+                "diffs": report[scope]["diff_count"],
+                "unexempted": report[scope]["unexempted_count"],
+            });
+            if let Some(claims) = report[scope].get("base_writer_claim") {
+                counts["base_writer_claim"] = claims.clone();
+            }
+            unexempted |= counts["unexempted"].as_u64() != Some(0);
+            scopes.insert(scope.into(), counts);
+        }
+        summary["content"] = report;
+    }
+    summary["summary"] = json!({ "scopes": scopes, "pass": !unexempted });
     println!(
         "{}",
         serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?
@@ -930,38 +982,307 @@ fn session_page_words(path: &Path, session: Option<u32>) -> Result<(u32, u32, Ve
     Ok((sesno, page_no, words))
 }
 
-/// `scope<TAB>word<TAB>reason` rows; `#` starts a comment; scope is `session`
-/// or `page0`.
-fn read_exempt_file(path: &Path) -> Result<BTreeMap<String, HashSet<u32>>, String> {
+/// The differences of one word-by-word report ([`diff_report`]), counted.
+fn scope_counts(report: &Value) -> Value {
+    let mut counts = json!({
+        "diffs": report["diffs"].as_array().map_or(0, Vec::len),
+        "unexempted": report["unexempted"].as_array().map_or(0, Vec::len),
+    });
+    if let Some(rooted) = report["table_root_page"].as_array() {
+        counts["table_root_page"] = json!(rooted.len());
+    }
+    counts
+}
+
+/// Move the unexempted words of a session-page report that root a table both
+/// sessions hold alike ([`TableRootWord`]) out of `unexempted` and into
+/// `table_root_page`. A word the exemption table accepts stays where it is.
+fn set_aside_table_roots(report: &mut Value, roots: &[TableRootWord]) {
+    let root_of = |word: u64| roots.iter().find(|root| root.word as u64 == word);
+    let words: Vec<u64> = report["unexempted"]
+        .as_array()
+        .map_or_else(Vec::new, |words| words.iter().filter_map(Value::as_u64).collect());
+    let (rooted, unexempted): (Vec<u64>, Vec<u64>) =
+        words.into_iter().partition(|&word| root_of(word).is_some());
+    report["table_root_page"] = rooted
+        .into_iter()
+        .map(|word| json!({ "word": word, "table": root_of(word).map(|root| root.table.as_str()) }))
+        .collect();
+    report["unexempted"] = json!(unexempted);
+}
+
+/// What a parity run accepts as differing ([`read_exempt_file`]).
+#[derive(Default)]
+struct Exemptions {
+    /// `session`, `page0`, `page1`: word indices of that page.
+    words: BTreeMap<String, HashSet<u32>>,
+    /// `record`, `table`: the keys differences name themselves by.
+    keys: BTreeMap<String, HashSet<String>>,
+}
+
+impl Exemptions {
+    fn words(&self, scope: &str) -> Option<&HashSet<u32>> {
+        self.words.get(scope)
+    }
+
+    fn keys(&self, scope: &str) -> Option<&HashSet<String>> {
+        self.keys.get(scope)
+    }
+}
+
+/// `scope<TAB>key<TAB>reason` rows; `#` starts a comment. For the scopes
+/// `session`, `page0` and `page1` the key is a word index of that page. For
+/// `record` it is the key of a record difference (`header:10`, `implicit:14`,
+/// `members:order`, `explicit:NAME`, …), alone or behind `NOUN/` to hold for
+/// one noun only. For `table` it is `TABLE:value:N`, word `N` of an entry's
+/// value, alone or followed by `@NOUN` to hold only for entries of the claim
+/// tree whose element is of that noun. Nothing else can be exempted: not an
+/// element one session changed and the other did not, not a table entry only
+/// one of them holds, not a page of the common base.
+fn read_exempt_file(path: &Path) -> Result<Exemptions, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let mut map: BTreeMap<String, HashSet<u32>> = BTreeMap::new();
+    let mut out = Exemptions::default();
     for (line_no, line) in text.lines().enumerate() {
         let line = line.trim_end();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
+        let at = || format!("{}:{}", path.display(), line_no + 1);
         let mut cols = line.split('\t');
         let scope = cols.next().unwrap_or("");
-        let fail = || {
-            format!(
-                "{}:{}: expected scope<TAB>word<TAB>reason",
-                path.display(),
-                line_no + 1
-            )
+        let (Some(key), Some(_reason)) = (cols.next(), cols.next()) else {
+            return Err(format!("{}: expected scope<TAB>key<TAB>reason", at()));
         };
-        let word = cols.next().ok_or_else(fail)?;
-        if cols.next().is_none() {
-            return Err(fail());
+        match scope {
+            "session" | "page0" | "page1" => {
+                let word: u32 = key
+                    .parse()
+                    .map_err(|e| format!("{}: word {key}: {e}", at()))?;
+                out.words.entry(scope.to_string()).or_default().insert(word);
+            }
+            "record" => {
+                let part = key.split_once('/').map_or(key, |(_, part)| part);
+                let known = ["header:", "implicit:", "members:", "explicit:"]
+                    .iter()
+                    .any(|prefix| part.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty()));
+                if !known {
+                    return Err(format!(
+                        "{}: record key {key}: expected [NOUN/]header:N, implicit:N, members:N or explicit:NAME",
+                        at()
+                    ));
+                }
+                out.keys.entry(scope.to_string()).or_default().insert(key.to_string());
+            }
+            "table" => {
+                let mut parts = key.split(':');
+                let well_formed = matches!(
+                    (parts.next(), parts.next(), parts.next(), parts.next()),
+                    (Some(table), Some("value"), Some(word), None)
+                        if !table.is_empty() && {
+                            let (word, noun) = word.split_once('@').map_or((word, None), |(word, noun)| (word, Some(noun)));
+                            word.parse::<u32>().is_ok() && noun.is_none_or(|noun| !noun.is_empty())
+                        }
+                );
+                if !well_formed {
+                    return Err(format!("{}: table key {key}: expected TABLE:value:N or TABLE:value:N@NOUN", at()));
+                }
+                out.keys.entry(scope.to_string()).or_default().insert(key.to_string());
+            }
+            other => {
+                return Err(format!(
+                    "{}: scope {other}: expected session, page0, page1, record or table",
+                    at()
+                ))
+            }
         }
-        if scope != "session" && scope != "page0" {
-            return Err(format!("{}:{}", path.display(), line_no + 1));
-        }
-        let word: u32 = word
-            .parse()
-            .map_err(|e| format!("{}:{}: word {word}: {e}", path.display(), line_no + 1))?;
-        map.entry(scope.to_string()).or_default().insert(word);
     }
-    Ok(map)
+    Ok(out)
+}
+
+/// The scopes of a `--content` report, in the order the summary lists them.
+/// `record`, `table` and `page1` are exemption scopes too; nothing of `base`
+/// or `elements` can be exempted. A page of `base` that is E3D claiming the
+/// primaries its session changed is counted apart as `base_writer_claim`
+/// (`content_diff::WriterClaimPage`), not as unexempted.
+const CONTENT_SCOPES: [&str; 5] = ["base", "elements", "record", "table", "page1"];
+
+/// How many differences of one scope a `--content` report lists in full. The
+/// counts are of all of them.
+const CONTENT_LISTED: usize = 100;
+
+/// The `content` part of a `session-diff` report: one object per scope of
+/// [`CONTENT_SCOPES`], each with `diff_count`, `unexempted_count` and the
+/// first [`CONTENT_LISTED`] differences.
+fn content_report(diff: &ContentDiff, exempt: &Exemptions) -> Value {
+    let elements: Vec<Value> = diff
+        .elements
+        .iter()
+        .take(CONTENT_LISTED)
+        .map(|element| {
+            json!({
+                "refno": element.refno.to_string(),
+                "a": element.a.map(Treatment::name),
+                "b": element.b.map(Treatment::name),
+            })
+        })
+        .collect();
+
+    let accepted = exempt.keys("record");
+    let (mut record_count, mut record_unexempted, mut records) = (0usize, 0usize, Vec::new());
+    for record in &diff.records {
+        let noun = record.noun();
+        for difference in &record.differences {
+            let exempted = accepted.is_some_and(|keys| {
+                keys.contains(&difference.key) || keys.contains(&format!("{noun}/{}", difference.key))
+            });
+            record_count += 1;
+            record_unexempted += usize::from(!exempted);
+            if records.len() < CONTENT_LISTED {
+                let mut listed = json!({
+                    "refno": record.refno.to_string(),
+                    "noun": noun,
+                    "key": difference.key,
+                    "a": difference.a,
+                    "b": difference.b,
+                    "detail": difference.detail,
+                    "exempt": exempted,
+                });
+                // An order is a list of attribute hashes: say which they are.
+                if difference.key == "explicit:order" {
+                    let named = |hashes: &Option<Vec<u32>>| -> Vec<String> {
+                        hashes
+                            .iter()
+                            .flatten()
+                            .map(|&hash| db1_dehash(hash).unwrap_or_else(|| format!("#{hash}")))
+                            .collect()
+                    };
+                    listed["a_names"] = json!(named(&difference.a));
+                    listed["b_names"] = json!(named(&difference.b));
+                }
+                records.push(listed);
+            }
+        }
+    }
+
+    let accepted = exempt.keys("table");
+    let (mut table_count, mut table_unexempted, mut table_diffs) = (0usize, 0usize, Vec::new());
+    let (mut compared, mut untouched) = (Vec::new(), 0usize);
+    for table in &diff.tables {
+        if table.untouched {
+            untouched += 1;
+            continue;
+        }
+        let mut unexempted_here = 0usize;
+        for difference in &table.differences {
+            let keys = difference.value_keys(&table.name);
+            let noun = difference.element_noun_name();
+            let exempted = !keys.is_empty()
+                && accepted.is_some_and(|accepted| {
+                    keys.iter().all(|key| {
+                        accepted.contains(key)
+                            || noun.as_ref().is_some_and(|noun| accepted.contains(&format!("{key}@{noun}")))
+                    })
+                });
+            table_count += 1;
+            unexempted_here += usize::from(!exempted);
+            if table_diffs.len() < CONTENT_LISTED {
+                table_diffs.push(json!({
+                    "table": table.name,
+                    "kind": difference.kind.name(),
+                    "key": difference.key,
+                    "key_text": key_text(&difference.key),
+                    "element_noun": noun,
+                    "a": difference.a,
+                    "b": difference.b,
+                    "exempt": exempted,
+                }));
+            }
+        }
+        table_unexempted += unexempted_here;
+        compared.push(json!({
+            "table": table.name,
+            "entries_a": table.entries_a,
+            "entries_b": table.entries_b,
+            "diffs": table.differences.len(),
+            "unexempted": unexempted_here,
+        }));
+    }
+
+    let accepted = exempt.words("page1");
+    let page1_unexempted: Vec<usize> = diff
+        .page1
+        .iter()
+        .map(|difference| difference.word)
+        .filter(|&word| !accepted.is_some_and(|words| words.contains(&(word as u32))))
+        .collect();
+    let page1: Vec<Value> = diff
+        .page1
+        .iter()
+        .map(|difference| json!({ "word": difference.word, "a": difference.a, "b": difference.b }))
+        .collect();
+    let writer_claims: Vec<Value> = diff
+        .base
+        .writer_claims
+        .iter()
+        .take(CONTENT_LISTED)
+        .map(|claim| {
+            json!({
+                "page": claim.page,
+                "kind": claim.kind.name(),
+                "words": claim.words.iter().map(|word| json!({ "word": word.word, "a": word.a, "b": word.b })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+
+    json!({
+        "base_session": diff.base_session,
+        "base": {
+            "pages_compared": diff.base.pages_compared,
+            "diff_count": diff.base.differing,
+            "unexempted_count": diff.base.unexplained,
+            "first_unexempted_pages": diff.base.first_unexplained,
+            "base_writer_claim": diff.base.writer_claims.len(),
+            "writer_claims": writer_claims,
+        },
+        "elements": {
+            "changed_a": diff.changed_a,
+            "changed_b": diff.changed_b,
+            "diff_count": diff.elements.len(),
+            "unexempted_count": diff.elements.len(),
+            "diffs": elements,
+        },
+        "record": {
+            "compared": diff.records_compared,
+            "diff_count": record_count,
+            "unexempted_count": record_unexempted,
+            "diffs": records,
+        },
+        "table": {
+            "compared": compared,
+            "untouched": untouched,
+            "diff_count": table_count,
+            "unexempted_count": table_unexempted,
+            "diffs": table_diffs,
+        },
+        "page1": {
+            "diff_count": diff.page1.len(),
+            "unexempted_count": page1_unexempted.len(),
+            "diffs": page1,
+            "unexempted": page1_unexempted,
+        },
+    })
+}
+
+/// A table key as text when that is what it is: the bytes of its words, the
+/// NUL padding dropped, when they are UTF-8 without a control character. A
+/// key of RefNo words is not.
+fn key_text(key: &[u32]) -> Option<String> {
+    let mut bytes: Vec<u8> = key.iter().flat_map(|word| word.to_be_bytes()).collect();
+    while bytes.last() == Some(&0) {
+        bytes.pop();
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    (!text.is_empty() && !text.chars().any(char::is_control)).then_some(text)
 }
 
 /// Word-by-word diff of two same-length pages.
@@ -2428,7 +2749,7 @@ fn parse_rules_flag(
 }
 
 fn usage() -> String {
-    "usage:\n  any command below takes [--schema PACK_DIR | --schema-root DIR --e3d-version ID]\n  in place of --desvir/--attlib/--dicvir/--catalog-layout/--catalog-fields; automatic\n  schema selection is disabled until a durable database release field is proven.\n  An explicit file flag still wins. See schema/README.md.\n\n  e3d-descriptor sessions --db PATH\n  e3d-descriptor page-words --db PATH --page N|latest\n  e3d-descriptor session-tail-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...]\n  e3d-descriptor session-diff --input-a PATH --input-b PATH [--session-a N] [--session-b M] [--page0] --exempt-file TSV\n  e3d-descriptor next-word1 --db PATH --extent WORD0 [--session N]\n  e3d-descriptor spamap --db PATH [--session N] [--refno WORD0/WORD1]\n  e3d-descriptor spamap-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--branch-flags on|off]\n  e3d-descriptor spamap-check --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--catalogue PATH ...] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates] [--exclude FILE] [--refno WORD0/WORD1]\n  e3d-descriptor world-frame --db PATH --refno WORD0/WORD1 [--session N] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates]
+    "usage:\n  any command below takes [--schema PACK_DIR | --schema-root DIR --e3d-version ID]\n  in place of --desvir/--attlib/--dicvir/--catalog-layout/--catalog-fields; automatic\n  schema selection is disabled until a durable database release field is proven.\n  An explicit file flag still wins. See schema/README.md.\n\n  e3d-descriptor sessions --db PATH\n  e3d-descriptor page-words --db PATH --page N|latest\n  e3d-descriptor session-tail-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...]\n  e3d-descriptor session-diff --input-a PATH --input-b PATH [--session-a N] [--session-b M] [--page0] [--content [--base N]] --exempt-file TSV\n  e3d-descriptor next-word1 --db PATH --extent WORD0 [--session N]\n  e3d-descriptor spamap --db PATH [--session N] [--refno WORD0/WORD1]\n  e3d-descriptor spamap-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--branch-flags on|off]\n  e3d-descriptor spamap-check --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--catalogue PATH ...] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates] [--exclude FILE] [--refno WORD0/WORD1]\n  e3d-descriptor world-frame --db PATH --refno WORD0/WORD1 [--session N] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates]
   e3d-descriptor branch-geometry --db PATH [--session N] --refno WORD0/WORD1 --catalogue PATH [--catalogue ...] [--schema PACK_DIR | --desvir PATH --attlib PATH] [--rules confirmed|candidates]\n  e3d-descriptor project-dab-tags --project-root PATH\n  e3d-descriptor diff --db PATH --from N [--to N] [--at-or-before on] [--steps on] [--content on] [--limit N] [--desvir PATH --attlib PATH [--template-type TYPE]]\n  e3d-descriptor describe --desvir PATH --attlib PATH --noun NOUN [--template-type TYPE] [--catalog-layout PATH --catalog-fields PATH]\n  e3d-descriptor extract --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor extract-complete --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 --tty-log PATH [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--reference-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor list-uda --db PATH [--desvir DICVIR --attlib PATH] --template-type DICT [--noun NOUN]\n  e3d-descriptor compile-metadata --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH\n  e3d-descriptor emit-attr-info --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH [--legacy-attr-info PATH] [--flat-winner DESI] [--compat-output PATH]\n  e3d-descriptor emit-uda-table --attlib PATH --dicvir PATH --output PATH (--dictionary-db PATH | --dictionary-db-list PATH1;PATH2)"
         .into()
 }

@@ -1,0 +1,6 @@
+{
+  "ops": [
+    {"op": "rename", "refno": "24384/47", "name": "/AF4-ZONE-RNDESC"},
+    {"op": "set", "refno": "24384/47", "attrs": {"DESC": "AF4 probe rename then desc longer"}}
+  ]
+}

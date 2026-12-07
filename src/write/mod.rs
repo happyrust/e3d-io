@@ -31,7 +31,7 @@
 //! batch, and `commit` hands it here.
 //!
 //! Entering write mode takes `core.dll`'s sentinel lock — an exclusive
-//! `LockFileEx` on one byte at `0x7FFFFFF6FFFFFFFF` (A9),
+//! `LockFileEx` on one byte at `0x7FFFFFF2FFFFFFFF` (`FHSWIT` `QXMO`, `0x5B90720`),
 //! [`PageFile::lock_for_write`] — so a file a real E3D (or another instance of
 //! this crate) is writing is refused at once with [`WriteError::Locked`],
 //! nothing written; the lock is held until the [`StagedSession`] commits or
@@ -43,6 +43,7 @@ pub mod attr;
 pub(crate) mod alloc;
 pub mod batch;
 pub(crate) mod bucket;
+pub(crate) mod cachid;
 pub use alloc::{AllocationBasis, CounterUse, ExtentAllocationBasis};
 // The copy-on-write mechanics of the tree tables and the claim plan are the
 // write path's internals — a caller drives the three steps (open a transaction
@@ -245,8 +246,8 @@ pub enum WriteError {
 /// What an element write may consult beyond the file itself.
 ///
 /// With the schema's templates at hand the write keeps the keyed tables the
-/// way `core.dll` does ([`reverse`]): a new element of a noun whose template
-/// lists `TYPEX` gets its `TYPEX` field and key, and every type-16 reference
+/// way `core.dll` does ([`reverse`]): a new element's `TYPEX` field (which
+/// [`RecordDraft::from_template`] gives it) is filed as its key, and every type-16 reference
 /// attribute set, changed, cleared or deleted with its element files or
 /// withdraws its edge in the table named after the attribute — creating the
 /// table when the directory has none. Without templates the tables are
@@ -550,12 +551,10 @@ pub fn stage_element_session_with(
     )
 }
 
-/// The side-table work of one staging: the element list as it will be written
-/// (a new element given its `TYPEX`), the per-table keyed edits the writes
+/// The side-table work of one staging: the per-table keyed edits the writes
 /// imply ([`reverse`]), and the claim-tree edits ([`claim`]) for the primaries
 /// they touch.
 struct SideTableWork {
-    elements: Vec<ElementWrite>,
     keyed: reverse::TableEdits,
     claims: Vec<claim_cow::ClaimEdit>,
 }
@@ -578,6 +577,7 @@ fn plan_side_tables(
     elements: &[ElementWrite],
     templates: &mut TemplateProvider,
     latest_engine: Option<&mut crate::ReadOnlyEngine>,
+    claim_kept: &[RefNo],
 ) -> Result<SideTableWork, WriteError> {
     // The session this write becomes, for the claim sessions filed below.
     let new_sesno = latest + 1;
@@ -614,16 +614,11 @@ fn plan_side_tables(
     }
     let none = std::collections::BTreeSet::new();
     let mut keyed = reverse::TableEdits::default();
-    let mut prepared = Vec::with_capacity(elements.len());
     let mut touched: Vec<claim::Touched> = Vec::with_capacity(elements.len());
     for element in elements {
         match element {
             ElementWrite::Insert(draft) => {
-                let mut draft = draft.clone();
-                if let Some(template) = templates.template_for(draft.noun_hash)? {
-                    reverse::ensure_typex(&mut draft, template);
-                }
-                let after = keys_of(templates, &draft)?;
+                let after = keys_of(templates, draft)?;
                 keyed.transition(&none, &after);
                 touched.push(claim::Touched {
                     refno: draft.refno,
@@ -631,7 +626,6 @@ fn plan_side_tables(
                     owner: draft.owner,
                     kind: claim::TouchKind::Insert,
                 });
-                prepared.push(ElementWrite::Insert(draft));
             }
             ElementWrite::Update(draft) => {
                 let before = match old.get(&draft.refno) {
@@ -640,13 +634,18 @@ fn plan_side_tables(
                 };
                 let after = keys_of(templates, draft)?;
                 keyed.transition(&before, &after);
+                let own_unchanged = claim_kept.contains(&draft.refno)
+                    || old.get(&draft.refno).is_some_and(|previous| previous.own_content_eq(draft));
                 touched.push(claim::Touched {
                     refno: draft.refno,
                     noun_hash: draft.noun_hash,
                     owner: draft.owner,
-                    kind: claim::TouchKind::Update,
+                    kind: if own_unchanged {
+                        claim::TouchKind::MembersOnly
+                    } else {
+                        claim::TouchKind::Update
+                    },
                 });
-                prepared.push(element.clone());
             }
             ElementWrite::Delete(refno) => {
                 if let Some(previous) = old.get(refno) {
@@ -659,7 +658,6 @@ fn plan_side_tables(
                         kind: claim::TouchKind::Delete,
                     });
                 }
-                prepared.push(element.clone());
             }
         }
     }
@@ -697,7 +695,6 @@ fn plan_side_tables(
     }
 
     Ok(SideTableWork {
-        elements: prepared,
         keyed,
         claims,
     })
@@ -933,6 +930,15 @@ impl BlockCursor<'_> {
             let capacity = self.page_words - self.working.2 - header_words;
             let take = remaining.len().min(capacity);
             let continues = take < remaining.len();
+            // E3D 3.1 writes no tail block shorter than 7 words (1 285 050 blocks
+            // of the AvevaMarineSample, examples/record_continuation_probe.rs):
+            // a continuation left with one word gets a zero behind it (AF-13).
+            let is_continuation = remaining.len() < payload.len();
+            let pad = if is_continuation && !continues && header_extra.is_empty() && take < 2 {
+                (2 - take).min(capacity - take)
+            } else {
+                0
+            };
             // The continuation page is drawn now so the segment header can name it.
             let cont = if continues {
                 let cont_page = *self.next;
@@ -943,7 +949,7 @@ impl BlockCursor<'_> {
             put_word(
                 &mut self.working.1,
                 seg_off,
-                (kind_word << 16) | (header_words + take) as u32,
+                (kind_word << 16) | (header_words + take + pad) as u32,
             );
             put_word(&mut self.working.1, seg_off + 1, owner.word0);
             put_word(&mut self.working.1, seg_off + 2, owner.word1);
@@ -955,7 +961,10 @@ impl BlockCursor<'_> {
             for (index, word) in remaining[..take].iter().enumerate() {
                 put_word(&mut self.working.1, seg_off + header_words + index, *word);
             }
-            self.working.2 += header_words + take;
+            for index in take..take + pad {
+                put_word(&mut self.working.1, seg_off + header_words + index, 0);
+            }
+            self.working.2 += header_words + take + pad;
             if !continues {
                 return first_addr.expect("a non-empty block set its first address");
             }
@@ -1003,6 +1012,7 @@ pub(crate) fn stage_session_with_base(
         file,
         expected: None,
         page1: None,
+        claim_kept: &[],
     })
 }
 
@@ -1018,6 +1028,9 @@ pub(crate) struct StageContext<'a> {
     pub file: PageFile,
     pub expected: Option<u32>,
     pub page1: Option<Vec<u8>>,
+    /// Elements rewritten only to raise their `CACHID` under a relocated
+    /// ancestor (AF-12): E3D 3.1 keeps their claim session.
+    pub claim_kept: &'a [RefNo],
 }
 
 struct CowStage<'a> {
@@ -1071,6 +1084,7 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
         mut file,
         expected,
         page1,
+        claim_kept,
     } = ctx;
     let path = file.path().to_path_buf();
     let (mut page0, descriptor, previous_bytes, previous) = read_base(&mut file)?;
@@ -1099,12 +1113,10 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
             elements,
             templates,
             latest_engine,
+            claim_kept,
         )?),
         None => None,
     };
-    let elements: &[ElementWrite] = side
-        .as_ref()
-        .map_or(elements, |work| work.elements.as_slice());
     // CLCCNT lands this session's dispatched claims ops — one per element
     // added or removed (the owner's member-list update dispatches none), so
     // count the writes that are not updates.

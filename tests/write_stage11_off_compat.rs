@@ -3,8 +3,8 @@
 //!
 //! Recorded with `tools/golden/record.ps1` on `db448d8` (0.5.0 behaviour, no
 //! `Transaction::mount_catalogue` yet), fixed `SessionRequest.clock`, on the
-//! pinned `D:\e3dio-fixtures\phase3` samples. Each test is one configuration
-//! of requirement 6.2 / 6.9 / 7.7 / 8.7 / 10.8:
+//! pinned samples (`common::sample_roots::PINNED_DIR`). Each test is one
+//! configuration of requirement 6.2 / 6.9 / 7.7 / 8.7 / 10.8:
 //!
 //! - Spatial_Policy Off, a batch that writes Branch_Elements (a BRAN and its
 //!   members): the file must stay byte-for-byte 0.5.0's.

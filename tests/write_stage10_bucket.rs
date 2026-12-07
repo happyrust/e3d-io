@@ -168,11 +168,13 @@ proptest! {
         prop_assert_eq!(insert(&mut tx, owner, None).word1, after);
     }
 
-    /// Property 27 on the four Corpus databases. Inserts into a listed extent
-    /// raise its counter one past the last `word1` issued; inserts into the
-    /// primary extent, which page 1 does not list, and a batch of renames,
-    /// value edits and deletes raise nothing and leave page 1 byte-for-byte —
-    /// as every batch does on the dictionary, whose page 1 lists no extent.
+    /// Property 27 on the four Corpus databases. Each listed extent's counter
+    /// ends one past the last `word1` issued in it. An element made under the
+    /// primary extent (the WORLD), which page 1 does not list, goes into the
+    /// first listed extent, as E3D 3.1 numbers it (parity case create/site);
+    /// on the dictionary, whose page 1 lists no extent, it stays in the
+    /// primary one and page 1 is left byte-for-byte. A batch of renames, value
+    /// edits and deletes raises nothing.
     // Feature: write-path-phase-3, Property 27: 页 1 桶表写侧（仅当需求 13 第 3 条成立）
     #[test]
     fn property_27_holds_on_the_four_corpus_databases(
@@ -196,12 +198,13 @@ proptest! {
         for _ in 0..primary { issued.push(tx.insert(world, primary_noun, None, |_, _| Ok(())).unwrap()); }
         tx.commit(&request()).unwrap();
         assert_property_27(&copy, &before, &issued);
-        match listed_zone.filter(|_| listed > 0) {
-            Some(zone) => {
-                let was = BucketTable::parse(&before).unwrap().next_word1(zone.word0).unwrap();
-                assert_eq!(counter_of(&copy, zone.word0), was + listed as u32, "{path}: one past the last EQUI");
-            }
-            None => assert_eq!(page1(&copy), before, "{path}: nothing issued in a listed extent, page 1 as found"),
+        let table = BucketTable::parse(&before).unwrap();
+        for entry in &table.entries {
+            let issued_here = issued.iter().filter(|r| r.word0 == entry.extent_word0).count() as u32;
+            assert_eq!(counter_of(&copy, entry.extent_word0), entry.next_word1 + issued_here, "{path}: extent {}", entry.extent_word0);
+        }
+        if issued.iter().all(|r| table.next_word1(r.word0).is_none()) {
+            assert_eq!(page1(&copy), before, "{path}: nothing issued in a listed extent, page 1 as found");
         }
 
         if edits && !issued.is_empty() {

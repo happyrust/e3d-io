@@ -261,14 +261,16 @@ pub fn set_reference(draft: &mut RecordDraft, template: &NounTemplate, hash: u32
     true
 }
 
-/// Give a new element the `TYPEX` its noun's template lists, the way
-/// `core.dll` does at creation: `[1, noun]` **appended** to the explicit
-/// stream through the ordinary `4SCEA` path — after the chunk-2 prefix
-/// `RecordDraft::from_template` seeds and after whatever the caller set
-/// before staging, which is where E3D 3.1 itself puts it (`TES023`: `EQUI
-/// [NAME TYPEX]`, `ZONE [DUNIO NAME FUNC TYPEX]`; 3 251 of `ams8000_0001`'s
-/// 5 941 `TYPEX` records open with the seeded `ISOH`, not `TYPEX` —
-/// `docs/evidence/2026-09-22-core-dll-record-draft-data-flow.md` ①). Returns
+/// Give a new element the `TYPEX` its noun's template lists: `[1, noun]`
+/// appended to the explicit stream. [`RecordDraft::from_template`] calls it
+/// right after seeding the chunk-2 prefix, before anything else is set,
+/// because that is where E3D 3.1 puts it on the elements it creates:
+/// `examples/typex_position_census.rs` finds `TYPEX` straight after the
+/// prefix in every element a `2_35_23o` or `2_35_22o` session created
+/// (`EQUI [TYPEX NAME CACHID]`, `BRAN [ISOH DELDSG SLOREF AEXCES LEXCES LOOS
+/// TYPEX LCHKDA]`). `TYPEX` comes last only on elements of untagged older
+/// sessions (`TES023`'s `EQUI [NAME TYPEX]`) and of one `2_33_33o` batch.
+/// The write path does not add it to a draft built any other way. Returns
 /// whether the field was added; a template without `TYPEX` (`BOX`, `WORL`, …)
 /// or a record that already carries it changes nothing.
 pub fn ensure_typex(draft: &mut RecordDraft, template: &NounTemplate) -> bool {

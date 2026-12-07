@@ -1,0 +1,3 @@
+-- create: NEW SUBE /E3DIO-A3-SUBE under EQUI 24384/24776, nothing else set.
+=24384/24776
+NEW SUBE /E3DIO-A3-SUBE

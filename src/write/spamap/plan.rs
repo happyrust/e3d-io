@@ -920,7 +920,12 @@ fn plan_stage(
                     }
                 }
             }
-        } else if exists && end.noun(r).is_some_and(geometric) {
+        } else if exists
+            && end.noun(r).is_some_and(geometric)
+            // `spamap.coverage`: a box type 1 element whose SPRE gives no
+            // geometry set has no box in E3D either; MBXGO only removes its entries.
+            && crate::spatial::rules::coverage_by_imap(r, end).map_err(spatial_attr)? != Some(false)
+        {
             let invalidated = given.is_some() && end.given_invalidated(r);
             let box_value = if let Some(aabb) = given.filter(|_| !invalidated) {
                 source = AabbSource::Given;

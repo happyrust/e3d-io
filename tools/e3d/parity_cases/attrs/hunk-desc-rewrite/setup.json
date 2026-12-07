@@ -1,0 +1,6 @@
+{
+  "ops": [
+    {"op": "insert", "id": "eq", "owner": "24384/47", "noun": "EQUI", "attrs": {"DESC": {"hunk": true, "value": "initial hunk description stored out of record for order probe 0123456789"}}},
+    {"op": "set", "refno": "@eq", "attrs": {"FUNC": "anchor"}}
+  ]
+}

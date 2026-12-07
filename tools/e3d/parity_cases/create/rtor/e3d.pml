@@ -1,0 +1,3 @@
+-- create: NEW RTOR /E3DIO-A3-RTOR under EQUI 24384/24776, nothing else set.
+=24384/24776
+NEW RTOR /E3DIO-A3-RTOR

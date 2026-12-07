@@ -68,13 +68,12 @@
 //!   withdrawn first, so a rename is one net change.
 //! - **the default record** — an insert starts from what `4CEIL` starts from:
 //!   the noun's chunk-1 implicit defaults and the chunk-2 explicit prefix
-//!   ([`RecordDraft::from_template`]), so a new `BRAN` opens its stream with
-//!   `[ISOH DELDSG SLOREF AEXCES LEXCES LOOS]` as E3D's own does; `build` sets
-//!   values on top of that.
-//! - **`TYPEX`, the reverse-reference tables and the claim tree** follow every
-//!   write through [`super::stage_element_session_with`], because the transaction
-//!   always carries the schema; `TYPEX` is appended after what `build` set,
-//!   where E3D 3.1 puts it.
+//!   followed by `TYPEX` ([`RecordDraft::from_template`]), so a new `BRAN`
+//!   opens its stream with `[ISOH DELDSG SLOREF AEXCES LEXCES LOOS TYPEX]` as
+//!   E3D 3.1's own does; `build` sets values on top of that.
+//! - **the `TYPEX` key, the reverse-reference tables and the claim tree**
+//!   follow every write through [`super::stage_element_session_with`], because
+//!   the transaction always carries the schema.
 //!
 //! A caller who wants the merge's tie-breaking without the facade uses
 //! [`write_merge_session_with`](crate::write::write_merge_session_with) directly.
@@ -90,6 +89,7 @@ use crate::session::SessionSelector;
 use crate::ReadOnlyEngine;
 
 use super::attr::AttributeWriteError;
+use super::cachid;
 use super::dictionary::{Dictionary, DictionaryError};
 use super::merge::{MergeClash, MergeConflict, MergeOptions, OnClash};
 use super::named_cow::{NamedEdit, NamedEditKind};
@@ -272,6 +272,8 @@ pub struct Transaction<'a> {
     /// writes in, which keeps a new element's tail blocks (and hunks) where a
     /// hand-written batch would put them.
     member_ops: Vec<MemberOp>,
+    /// Elements [`Transaction::reorder`] moved within their owner's list.
+    reordered: Vec<RefNo>,
     /// Per-extent (`word0`) next `word1` to hand out; seeded from the base.
     allocator: super::alloc::Allocator,
     /// E3D's dictionary limits, applied by [`Transaction::set`] when given.
@@ -296,6 +298,8 @@ struct PreparedBatch<'a> {
     elements: Vec<ElementWrite>,
     names: Vec<NamedEdit>,
     base_engine: ReadOnlyEngine,
+    dictionary: Option<&'a Dictionary>,
+    reordered: Vec<RefNo>,
 }
 
 impl<'a> Transaction<'a> {
@@ -335,6 +339,7 @@ impl<'a> Transaction<'a> {
             writes: HashMap::new(),
             names: Vec::new(),
             member_ops: Vec::new(),
+            reordered: Vec::new(),
             allocator,
             dictionary: None,
             base_sesno,
@@ -700,10 +705,65 @@ impl<'a> Transaction<'a> {
                 },
             };
         }
+        let units = self.design_parameter_units(name, template, attr, value, raw_input)?;
         let format = self.text_format;
         let draft = self.draft_mut(refno, "set")?;
+        if let Some((unipar, units)) = units {
+            super::attr::set_attribute(draft, template, unipar, &units, format)?;
+        }
         super::attr::set_attribute(draft, template, attr.hash, value, format)?;
         Ok(())
+    }
+
+    /// The `UNIPAR` E3D 3.1 writes along with a `DESP` of n values: one unit
+    /// word per value, `NONE` for a number given without a unit, set just
+    /// before `DESP` so that a record gaining both carries `UNIPAR DESP`
+    /// (AF-6, parity case `attrs/desp-real-array`). Across the installed
+    /// corpus every record holding both has as many units as parameters. A
+    /// value typed with a unit is refused: the corpus stores dimension words
+    /// (`DIST`, `ANGL`, ...) there, and how E3D maps a unit to one is not
+    /// measured.
+    fn design_parameter_units(
+        &self,
+        name: &str,
+        template: &NounTemplate,
+        attr: &TemplateAttr,
+        value: &DescriptorValue,
+        raw_input: Option<&str>,
+    ) -> Result<Option<(u32, DescriptorValue)>, TransactionError> {
+        let unipar = e3d_attlib::db1_hash("UNIPAR");
+        let has_unipar = template
+            .attrs
+            .iter()
+            .any(|a| a.hash == unipar && a.authoritative);
+        if attr.hash != e3d_attlib::db1_hash("DESP") || !has_unipar {
+            return Ok(None);
+        }
+        let values = match value {
+            DescriptorValue::Unset => return Ok(Some((unipar, DescriptorValue::Unset))),
+            DescriptorValue::RealArray(values) if values.is_empty() => {
+                return Ok(Some((unipar, DescriptorValue::Unset)));
+            }
+            DescriptorValue::RealArray(values) => values,
+            _ => return Ok(None),
+        };
+        if let Some(input) = raw_input {
+            let with_unit = input
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .find(|item| item.ends_with("mm") || item.ends_with("deg"));
+            if let Some(token) = with_unit {
+                return Err(TransactionError::Value {
+                    name: name.to_string(),
+                    input: input.to_string(),
+                    source: ValueParseError::Token {
+                        token: token.to_string(),
+                        expected: "a design parameter without a unit",
+                    },
+                });
+            }
+        }
+        let none = e3d_attlib::db1_hash("NONE");
+        Ok(Some((unipar, DescriptorValue::WordArray(vec![none; values.len()]))))
     }
 
     /// Place a parsed value as a hunk ([`Transaction::set_hunk`]): the shape
@@ -765,6 +825,14 @@ impl<'a> Transaction<'a> {
     /// A fresh `word1` in `word0`'s extent, past every one seen at open and
     /// every one handed out since.
     fn allocate(&mut self, word0: u32) -> Result<RefNo, TransactionError> {
+        // The primary extent holds only the bootstrap WORLD and MNUM and never
+        // grows; E3D puts an element made under the WORLD in a growing extent
+        // (parity case create/site: 24384, the first in page 1's table).
+        let word0 = if word0 == self.engine.descriptor().primary_extent_ref {
+            self.allocator.first_growing_extent().unwrap_or(word0)
+        } else {
+            word0
+        };
         self.allocator.allocate(&mut self.engine, word0)
     }
 
@@ -793,9 +861,9 @@ impl<'a> Transaction<'a> {
         }
         let refno = self.allocate(owner.word0)?;
         // The record `4CEIL` starts from: chunk-1 defaults behind the header,
-        // the wide flag, and the chunk-2 explicit prefix seeded in order
-        // (`RecordDraft::from_template`); `build` then sets values on top, and
-        // `TYPEX` is appended at staging — the order E3D 3.1 itself writes.
+        // the wide flag, the chunk-2 explicit prefix seeded in order and then
+        // `TYPEX` (`RecordDraft::from_template`); `build` then sets values on
+        // top — the order E3D 3.1 itself writes.
         let mut draft = RecordDraft::from_template(refno, owner, &template)?;
         build(&mut draft, &template)?;
         if let Some(name) = name {
@@ -868,6 +936,7 @@ impl<'a> Transaction<'a> {
                 .map(|view| view.header().owner),
         };
         self.draft_mut(refno, "moved")?.owner = new_owner;
+        self.reordered.retain(|r| *r != refno);
         // A queued addition to the old owner (the insert's own, or an earlier
         // move / reorder) is withdrawn rather than applied and undone, so an
         // owner the element only passed through in this transaction is not
@@ -892,8 +961,9 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
-    /// Move an element within its owner's member list — E3D's `REORDER`. Only
-    /// the owner is rewritten; the element's record is untouched.
+    /// Move an element within its owner's member list — E3D's `REORDER`. The
+    /// owner is rewritten; the element's own record only when it is a carrier,
+    /// whose `CACHID` E3D raises (the `write::cachid` module).
     pub fn reorder(&mut self, refno: RefNo, at: MemberPosition) -> Result<(), TransactionError> {
         self.draft_noun(refno, "reordered")?;
         let owner = self
@@ -916,6 +986,11 @@ impl<'a> Transaction<'a> {
             at,
             reference: false,
         });
+        if !matches!(self.writes.get(&refno), Some(ElementWrite::Insert(_)))
+            && !self.reordered.contains(&refno)
+        {
+            self.reordered.push(refno);
+        }
         Ok(())
     }
 
@@ -1068,9 +1143,71 @@ impl<'a> Transaction<'a> {
         Ok(draft.is_attribute_set(attr))
     }
 
-    /// Delete an element: drop its key, and take it out of its owner's member
-    /// list and out of the `NAME` table.
+    /// Delete an element and everything beneath it, as E3D's `DELETE` does
+    /// (parity case `structure/delete-with-members`): every descendant loses
+    /// its key and its `NAME` entry, and the element leaves its owner's member
+    /// list. The members of a reference-list noun (`GROU`) are references, not
+    /// descendants, and stay. A descendant inserted in this transaction is
+    /// simply not inserted.
     pub fn delete(&mut self, refno: RefNo) -> Result<(), TransactionError> {
+        let descendants = self.descendants_of(refno)?;
+        self.delete_one(refno)?;
+        for descendant in descendants {
+            self.delete_descendant(descendant)?;
+        }
+        Ok(())
+    }
+
+    /// Everything beneath `refno`, parents before their members, not
+    /// descending into a reference list. Sees pending additions and removals
+    /// queued in `self.member_ops`, and skips nodes already marked deleted.
+    fn descendants_of(&mut self, refno: RefNo) -> Result<Vec<RefNo>, TransactionError> {
+        let mut found = Vec::new();
+        let mut stack = vec![refno];
+        while let Some(at) = stack.pop() {
+            let noun = self.draft_noun(at, "deleted")?;
+            if self.member_list_is_referenced(noun)? {
+                continue;
+            }
+            let members = self.members_after_batch(at)?;
+            for member in members.iter().rev() {
+                if *member != refno
+                    && !matches!(self.writes.get(member), Some(ElementWrite::Delete(_)))
+                    && !found.contains(member)
+                {
+                    found.push(*member);
+                    stack.push(*member);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// A descendant of an element being deleted: its own owner goes too, so no
+    /// member list is edited for it.
+    fn delete_descendant(&mut self, refno: RefNo) -> Result<(), TransactionError> {
+        self.member_ops.retain(|op| {
+            !matches!(op, MemberOp::Add { member, reference: false, .. } if *member == refno)
+                && !matches!(op, MemberOp::Add { owner, .. } | MemberOp::Remove { owner, .. } if *owner == refno)
+        });
+        self.reordered.retain(|r| *r != refno);
+        self.names.retain(|edit| edit.refno != refno);
+        if matches!(self.writes.get(&refno), Some(ElementWrite::Insert(_))) {
+            self.member_ops.retain(|op| !matches!(op, MemberOp::Add { member, .. } if *member == refno));
+            self.writes.remove(&refno);
+            self.order.retain(|r| *r != refno);
+            return Ok(());
+        }
+        let view = self.engine.find_element(refno)?.ok_or(TransactionError::NotFound { refno })?;
+        let parsed = crate::record::element::ParsedElement::parse_as(&view.raw_bytes, self.text_format)
+            .map_err(|detail| TransactionError::Parse { refno, detail })?;
+        let old = crate::element_name::stored_name(&parsed);
+        self.register(ElementWrite::Delete(refno));
+        Self::file_name_edits(&mut self.names, refno, self.text_format, old.as_deref(), None)?;
+        Ok(())
+    }
+
+    fn delete_one(&mut self, refno: RefNo) -> Result<(), TransactionError> {
         // Read the base for its owner and name before it is gone.
         let view = self
             .engine
@@ -1086,9 +1223,11 @@ impl<'a> Transaction<'a> {
         // move or reorder earlier in this transaction) is withdrawn; the list
         // that holds it on disk loses it. A reference list keeps its entry —
         // that is the caller's list to edit.
-        self.member_ops.retain(
-            |op| !matches!(op, MemberOp::Add { member, reference: false, .. } if *member == refno),
-        );
+        self.reordered.retain(|r| *r != refno);
+        self.member_ops.retain(|op| {
+            !matches!(op, MemberOp::Add { member, reference: false, .. } if *member == refno)
+                && !matches!(op, MemberOp::Add { owner, .. } | MemberOp::Remove { owner, .. } if *owner == refno)
+        });
         self.member_ops.push(MemberOp::Remove {
             owner,
             member: refno,
@@ -1195,6 +1334,8 @@ impl<'a> Transaction<'a> {
             spatial_policy,
             spatial_given,
             catalogue,
+            dictionary,
+            reordered,
             ..
         } = self;
         let elements = order
@@ -1216,6 +1357,8 @@ impl<'a> Transaction<'a> {
             elements,
             names,
             base_engine: engine,
+            dictionary,
+            reordered,
         })
     }
 
@@ -1249,7 +1392,7 @@ impl<'a> Transaction<'a> {
                 reminted,
             )?;
         }
-        let rebased = if latest != prepared.base_sesno {
+        let mut rebased = if latest != prepared.base_sesno {
             let mut options = MergeOptions {
                 templates: Some(&mut *prepared.templates),
                 extract_flush: false,
@@ -1284,6 +1427,14 @@ impl<'a> Transaction<'a> {
             Some(latest_engine) => latest_engine,
             None => &mut prepared.base_engine,
         };
+        let (raised, claim_kept) = Self::cachid_carriers(
+            pinned_engine,
+            prepared.templates,
+            prepared.dictionary,
+            &rebased,
+            &prepared.reordered,
+        )?;
+        Self::raise_cachid(pinned_engine, &mut rebased, &raised)?;
         let page1 = match page1 {
             Some(page) => super::bucket::raised_page1(pinned_engine, &page, &inserted)?,
             None => None,
@@ -1311,7 +1462,110 @@ impl<'a> Transaction<'a> {
             file,
             expected: Some(pinned.page.page),
             page1,
+            claim_kept: &claim_kept,
         })?)
+    }
+
+    /// The carriers whose `CACHID` this batch raises ([`cachid`]), judged
+    /// against the committed state the batch lands on (`pinned`), and those of
+    /// them the batch writes only for that raise beneath a relocated ancestor,
+    /// whose claim E3D 3.1 leaves alone.
+    fn cachid_carriers(
+        base: &mut ReadOnlyEngine,
+        templates: &mut TemplateProvider,
+        dictionary: Option<&Dictionary>,
+        elements: &[ElementWrite],
+        reordered: &[RefNo],
+    ) -> Result<(Vec<RefNo>, Vec<RefNo>), TransactionError> {
+        let changes_geometry = |hash: u32| dictionary.is_some_and(|d| d.changes_geometry(hash));
+        let mut touched = Vec::with_capacity(elements.len());
+        for element in elements {
+            let (refno, noun_hash, owner, change) = match element {
+                ElementWrite::Insert(draft) => (draft.refno, draft.noun_hash, draft.owner, cachid::Change::Inserted),
+                ElementWrite::Delete(refno) => {
+                    let Some(view) = base.find_element(*refno)? else { continue };
+                    let header = view.header();
+                    (*refno, header.noun_hash, header.owner, cachid::Change::Deleted)
+                }
+                ElementWrite::Update(draft) => {
+                    let Some(view) = base.find_element(draft.refno)? else { continue };
+                    let stored = RecordDraft::from_record_bytes(&view.raw_bytes)?;
+                    let template = templates.template_for(draft.noun_hash)?;
+                    (draft.refno, draft.noun_hash, draft.owner, cachid::updated(template, changes_geometry, &stored, draft))
+                }
+            };
+            touched.push(cachid::Touched { refno, noun_hash, owner, change });
+        }
+        for &refno in reordered {
+            let Some(view) = base.find_element(refno)? else { continue };
+            let header = view.header();
+            touched.push(cachid::Touched { refno, noun_hash: header.noun_hash, owner: header.owner, change: cachid::Change::Reordered });
+        }
+        let mut read_error = None;
+        let mut raised = cachid::carriers_to_raise(&touched, |refno| match base.find_element(refno) {
+            Ok(found) => found.map(|view| (view.header().noun_hash, view.header().owner)),
+            Err(error) => {
+                read_error.get_or_insert(error);
+                None
+            }
+        });
+        if let Some(error) = read_error {
+            return Err(error.into());
+        }
+        let mut walk_error: Option<TransactionError> = None;
+        let below = cachid::relocated_subtree_carriers(&touched, |refno| {
+            let found = (|| -> Result<Option<(u32, Vec<RefNo>)>, TransactionError> {
+                let Some(view) = base.find_element(refno)? else { return Ok(None) };
+                let stored = RecordDraft::from_record_bytes(&view.raw_bytes)?;
+                let noun = view.header().noun_hash;
+                let referenced = templates
+                    .template_for(noun)?
+                    .is_some_and(|template| template.member_list_kind == MemberListKind::Referenced);
+                Ok(Some((noun, if referenced { Vec::new() } else { stored.members().to_vec() })))
+            })();
+            found.unwrap_or_else(|error| {
+                walk_error.get_or_insert(error);
+                None
+            })
+        });
+        if let Some(error) = walk_error {
+            return Err(error);
+        }
+        let claim_kept: Vec<RefNo> = below
+            .iter()
+            .copied()
+            .filter(|refno| !raised.contains(refno) && !touched.iter().any(|t| t.refno == *refno))
+            .collect();
+        raised.extend(below);
+        raised.sort_unstable_by_key(|refno| (refno.word0, refno.word1));
+        raised.dedup();
+        Ok((raised, claim_kept))
+    }
+
+    /// Raise each of `carriers` in the staged batch: in its draft when the
+    /// batch writes it, else as a new update of the record `pinned` holds.
+    fn raise_cachid(
+        pinned: &mut ReadOnlyEngine,
+        batch: &mut Vec<ElementWrite>,
+        carriers: &[RefNo],
+    ) -> Result<(), TransactionError> {
+        for &carrier in carriers {
+            let written = batch.iter_mut().find(|element| match element {
+                ElementWrite::Insert(draft) | ElementWrite::Update(draft) => draft.refno == carrier,
+                ElementWrite::Delete(refno) => *refno == carrier,
+            });
+            match written {
+                Some(ElementWrite::Insert(draft) | ElementWrite::Update(draft)) => cachid::raise(draft),
+                Some(ElementWrite::Delete(_)) => {}
+                None => {
+                    let Some(view) = pinned.find_element(carrier)? else { continue };
+                    let mut draft = RecordDraft::from_record_bytes(&view.raw_bytes)?;
+                    cachid::raise(&mut draft);
+                    batch.push(ElementWrite::Update(draft));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Give every insert whose refno the newest session already indexes a
@@ -1670,23 +1924,24 @@ impl<'a> Transaction<'a> {
     }
 
     /// `owner`'s members as they will stand after this batch: the member list
-    /// the drafts and the base carry, plus the additions still queued in
-    /// `member_ops` (an element inserted in this batch reaches its owner only
-    /// through that queue, never through a draft's `members`).
-    ///
-    /// A group writer needs this to answer "is this target already in the set"
-    /// within one transaction — [`Self::members_of`] alone would miss the
-    /// `GPITEM` the same batch just created.
+    /// the drafts and the base carry, replayed against pending `Add` and
+    /// `Remove` ops in `member_ops`.
     pub(crate) fn members_after_batch(
         &mut self,
         owner: RefNo,
     ) -> Result<Vec<RefNo>, TransactionError> {
         let mut members = self.members_of(owner)?;
         for op in &self.member_ops {
-            if let MemberOp::Add { owner: at, member, .. } = op {
-                if *at == owner && !members.contains(member) {
-                    members.push(*member);
+            match op {
+                MemberOp::Add { owner: at, member, .. } if *at == owner => {
+                    if !members.contains(member) {
+                        members.push(*member);
+                    }
                 }
+                MemberOp::Remove { owner: at, member, .. } if *at == owner => {
+                    members.retain(|m| m != member);
+                }
+                _ => {}
             }
         }
         Ok(members)

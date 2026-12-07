@@ -3,9 +3,10 @@
   Commit-parity gate (spec .kiro/specs/write-path-commit-parity, T5): a real E3D 3.1
   Design TTY session inserts EQUI /E3DIO-PARITY under /1RX03-MSUP and SAVEWORKs on a
   scratch copy of ams8000_0001 while e3d-write commits the same insert on a
-  byte-identical second copy; then `e3d-descriptor session-diff` compares the two
-  session pages (and page 0) word-by-word. Every differing word must be in
-  tools/e3d/parity_exempt.tsv.
+  byte-identical second copy; then `e3d-descriptor session-diff --page0 --content`
+  compares the two session pages and page 0 word by word, and what the two sessions
+  hold: the elements each changed, their records, every table and page 1. Every
+  difference must be in tools/e3d/parity_exempt.tsv.
 
 .DESCRIPTION
   1. Copies the sample project (minus amspic/amsdrg) to $Scratch\AvevaMarineSample and
@@ -18,21 +19,28 @@
      and that session's USER/comment feed the e3d-write call.
   3. `e3d-write apply` commits the same insert (tools/e3d/parity_ops.json) on the
      e3d-io copy.
-  4. session-diff on the two sessions + page 0. Exit 0 iff every differing word is
-     exempted — the exemption table covers timestamps, the DBVRSN engine tag, RUNUM,
-     the session-page pointers whose absolute page numbers differ by allocation order
-     (LASTSP/CLAIM), and the page-0 words E3D's exit meta-session moves after the
-     measured SAVEWORK (LSPGNO/CLCCNT/HCCNT).
+  4. session-diff on the two sessions, page 0 and the sessions' content. Exit 0 iff
+     every difference is exempted — the exemption table covers timestamps, the DBVRSN
+     engine tag, RUNUM, the session-page pointers whose absolute page numbers differ by
+     allocation order (LASTSP/CLAIM), the page-0 words E3D's exit meta-session moves
+     after the measured SAVEWORK (LSPGNO/CLCCNT/HCCNT), and the claim E3D holds on its
+     own meta-data elements while its session is open. The whole report is written to
+     $Scratch\parity.diff.json and its per-scope counts are printed.
 
   Other E3D sessions may be running: L3_ALLOW_EXISTING_E3D_SESSION=1 is set for the
   driver call, same as write_gate.ps1.
+
+  $Project is only read. It defaults to the frozen copy of the sample project
+  (tools/mission/sample-freeze.json) when this machine has one, so that two runs
+  start from the same bytes; $Scratch is where everything is written, and it is
+  not where the frozen copy lives.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File tools/e3d/parity_gate.ps1
 #>
 [CmdletBinding()]
 param(
-    [string]$Project = 'D:\AVEVA\Projects\E3D3.1\AvevaMarineSample',
+    [string]$Project = $(if (Test-Path -LiteralPath 'D:\work\plant-code\e3d-io-samples\AvevaMarineSample\ams000') { 'D:\work\plant-code\e3d-io-samples\AvevaMarineSample' } else { 'D:\AVEVA\Projects\E3D3.1\AvevaMarineSample' }),
     [string]$Scratch = 'D:\e3dio-parity',
     [string]$GenModel = 'D:\work\plant-code\old\gen-model',
     [string]$L3Exe = 'D:\Rust\target\debug\l3_suite.exe',
@@ -45,8 +53,18 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# cmd.exe expands no variable longer than 8191 characters, and E3D's launcher batch
+# then cannot find powershell (measured: exit 9009 with an 8443-character PATH).
+$seen = @{}
+$env:PATH = (@($env:PATH -split ';') | Where-Object { $_ -and -not $seen.ContainsKey($_.TrimEnd('\').ToLowerInvariant()) -and (Test-Path -LiteralPath $_) } | ForEach-Object { $seen[$_.TrimEnd('\').ToLowerInvariant()] = $true; $_ }) -join ';'
+if ($env:PATH.Length -gt 7000) { throw ('PATH is still ' + $env:PATH.Length + ' characters after de-duplication; cmd.exe in the E3D launcher would see it empty') }
 if (-not (Test-Path $L3Exe)) {
-    $fallback = @('D:\Rust\target-l3\debug\l3_suite.exe', 'D:\Rust\target\release\l3_suite.exe') | Where-Object { Test-Path $_ } | Select-Object -First 1
+    $fallback = @(
+        'D:\Rust\target-l3\debug\l3_suite.exe',
+        'D:\Rust\target\release\l3_suite.exe',
+        (Join-Path $GenModel 'target\debug\l3_suite.exe'),
+        (Join-Path $GenModel 'target\release\l3_suite.exe')
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
     if ($fallback) { Write-Output "l3_suite not at $L3Exe; using $fallback"; $L3Exe = $fallback }
 }
 if (-not $env:L3_E3D_INSTALL_DIR) { $env:L3_E3D_INSTALL_DIR = $InstallDir }
@@ -83,6 +101,7 @@ if (-not (Test-Path (Join-Path $copy 'ams000\amssys'))) {
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed with $LASTEXITCODE" }
     Write-Output "project copied to $copy"
 }
+Write-Output "parity source: $sourceDb"
 Copy-Item $sourceDb $e3dDb -Force
 New-Item -ItemType Directory -Force (Split-Path $e3dioDb) | Out-Null
 Copy-Item $sourceDb $e3dioDb -Force
@@ -146,11 +165,31 @@ if ($run.ExitCode) { throw "e3d-write apply failed:`n$($run.Output)" }
 $e3dioSes = (& $descriptor sessions --db $e3dioDb | ConvertFrom-Json).sessions[0].sesno
 Write-Output "e3d-io committed session $e3dioSes"
 
-# 5. The diff.
-$diff = Invoke-Native { & $descriptor session-diff --input-a $e3dDb --session-a $e3dSes.sesno --input-b $e3dioDb --session-b $e3dioSes --page0 --exempt-file $exemptFile }
-Write-Output $diff.Output
+# 5. The diff: the two session pages and page 0 word by word, and what the two
+# sessions hold. Exit code 1 is an unexempted difference; 2 is a comparison that
+# could not be made, which is not a verdict on the content.
+$diff = Invoke-Native { & $descriptor session-diff --input-a $e3dDb --session-a $e3dSes.sesno --input-b $e3dioDb --session-b $e3dioSes --page0 --content --exempt-file $exemptFile }
+$diffFile = Join-Path $Scratch 'parity.diff.json'
+Set-Content -Path $diffFile -Value $diff.Output -Encoding UTF8
+if ($diff.ExitCode -notin 0, 1) { throw "session-diff could not compare the two sessions (exit $($diff.ExitCode)):`n$($diff.Output)" }
+$report = $diff.Output | ConvertFrom-Json
+foreach ($scope in @('session', 'page0', 'base', 'elements', 'record', 'table', 'page1')) {
+    $counts = $report.summary.scopes.$scope
+    Write-Output ('{0,-9} diffs={1,-5} unexempted={2}' -f $scope, $counts.diffs, $counts.unexempted)
+}
+foreach ($scope in @('elements', 'record', 'table')) {
+    foreach ($difference in @($report.content.$scope.diffs | Where-Object { -not $_.exempt })) {
+        Write-Output ('  {0}: {1}' -f $scope, ($difference | ConvertTo-Json -Depth 5 -Compress))
+    }
+}
+foreach ($scope in @('session', 'page0')) {
+    foreach ($word in @($report.$scope.unexempted)) { Write-Output "  ${scope}: word $word" }
+}
+foreach ($word in @($report.content.page1.unexempted)) { Write-Output "  page1: word $word" }
+if ($report.content.base.unexempted_count) { Write-Output "  base: pages $($report.content.base.first_unexempted_pages -join ', ') differ between the two copies" }
+Write-Output "report: $diffFile"
 if ($diff.ExitCode) {
-    Write-Output "FAIL parity — unexempted word differences above"
+    Write-Output "FAIL parity — the unexempted differences between E3D's session $($e3dSes.sesno) and e3d-io's $e3dioSes are listed above"
     exit 1
 }
-Write-Output "PASS parity — every differing word between E3D's session $($e3dSes.sesno) and e3d-io's $e3dioSes (and page 0) is exempted"
+Write-Output "PASS parity — every difference between E3D's session $($e3dSes.sesno) and e3d-io's $e3dioSes (session page, page 0 and content) is exempted"
