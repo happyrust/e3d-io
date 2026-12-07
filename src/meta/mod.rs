@@ -2,15 +2,66 @@ pub mod bucket;
 pub mod constants;
 pub mod descriptor;
 
+use std::sync::Arc;
+
 use crate::error::E3dReaderError;
 
 use nom::number::complete::be_u32;
 use nom::IResult;
 
+/// Why a [`DbDescriptor`] or a [`bucket::BucketTable`] could not be written
+/// back as a page.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MetaPageError {
+    /// The value was parsed from fewer bytes than a page (a header prefix
+    /// probe), so the words it never saw cannot be carried back.
+    #[error("page {page_no}: parsed from {have} bytes, a whole page is {need}; the rest of the page is unknown")]
+    Incomplete { page_no: u32, have: usize, need: usize },
+    /// A field holds a value the page cannot state, or that the parser would
+    /// refuse or read back differently.
+    #[error("page {page_no}: {detail}")]
+    Unwritable { page_no: u32, detail: String },
+}
+
+/// The bytes of a page its parser did not read, at their own offsets, with
+/// every byte the parser did read set to zero.
+///
+/// Writing a page starts from these and lays the parsed fields over them, so a
+/// word nobody has identified yet goes back exactly as it was found. Zeroing
+/// the parsed words keeps two values that state the same fields equal.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct Unparsed(Arc<[u8]>);
+
+impl Unparsed {
+    pub(crate) fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes.into())
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Unparsed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let nonzero = self.0.chunks(4).filter(|word| word.iter().any(|b| *b != 0)).count();
+        f.debug_struct("Unparsed").field("bytes", &self.0.len()).field("nonzero_words", &nonzero).finish()
+    }
+}
+
+pub(crate) fn put_be_u32(page: &mut [u8], at: usize, value: u32) {
+    page[at..at + 4].copy_from_slice(&value.to_be_bytes());
+}
+
+pub(crate) fn be_u32_at(page: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(page.get(at..at.checked_add(4)?)?.try_into().ok()?))
+}
+
 /// Database descriptor parsed from page 0.
 ///
-/// Field offsets and the evidence for each are in [`DbDescriptor::parse`].
-#[derive(Debug, Clone)]
+/// Field offsets and the evidence for each are in [`DbDescriptor::parse`];
+/// [`DbDescriptor::to_page`] is its inverse.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DbDescriptor {
     /// Page size in **bytes**. Derived, not stored: the header counts words.
     pub page_size: u32,
@@ -62,6 +113,8 @@ pub struct DbDescriptor {
     /// project) and 192 say 0 (`ams1112_0001`, the `TES000` project). It is
     /// not an E3D product release.
     pub header_format: Option<u32>,
+    /// Everything on the page this struct has no field for.
+    pub(crate) unparsed: Unparsed,
 }
 
 /// One extent allocation recorded on page 1.
