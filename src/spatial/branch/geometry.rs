@@ -98,7 +98,7 @@ pub struct BranchGeometry<'r> {
     /// attribute lookup that goes through a selector is an error rather than an
     /// answer, so a caller that has one passes it with
     /// [`BranchGeometry::with_templates`].
-    templates: Option<&'r dyn super::design_host::TemplateAccess>,
+    templates: Option<&'r std::cell::RefCell<TemplateProvider>>,
 }
 
 impl std::fmt::Debug for BranchGeometry<'_> {
@@ -130,14 +130,6 @@ impl<'r> BranchGeometry<'r> {
     /// design fixes, and a reader without templates still answers every P point
     /// whose formula does not go through a catalogue selector.
     pub fn with_templates(mut self, templates: &'r std::cell::RefCell<TemplateProvider>) -> Self {
-        self.templates = Some(templates);
-        self
-    }
-
-    pub(crate) fn with_shared_templates(
-        mut self,
-        templates: &'r dyn super::design_host::TemplateAccess,
-    ) -> Self {
         self.templates = Some(templates);
         self
     }
