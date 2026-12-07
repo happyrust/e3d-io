@@ -111,3 +111,95 @@ fn a_reordered_box_raises_its_equi() {
     assert_eq!(cachid(&copy.path, r(24_776)), raised(mid), "a reordered BOX raises its EQUI");
     assert_eq!(cachid(&copy.path, first), None, "and gets no CACHID itself");
 }
+
+#[test]
+fn moving_a_member_out_then_deleting_its_former_owner_preserves_the_member() {
+    let Some(before) = (!common::missing(&[AMS8000, DESVIR])).then(|| DbCopy::of(AMS8000)) else { return };
+    let child = record(&before.path, r(24_776)).expect("EQUI").members()[0];
+    let Some(copy) = session(|tx| {
+        tx.move_to(child, r(24_780), MemberPosition::Last).expect("move out");
+        tx.delete(r(24_776)).expect("delete former owner");
+    }) else {
+        return;
+    };
+    assert!(record(&copy.path, r(24_776)).is_none(), "former owner deleted");
+    assert!(record(&copy.path, child).is_some(), "moved member survives");
+    assert!(record(&copy.path, r(24_780)).expect("new owner").members().contains(&child));
+}
+
+#[test]
+fn inserting_a_member_then_deleting_its_owner_cancels_the_insert() {
+    let mut inserted = RefNo::new(0, 0);
+    let Some(copy) = session(|tx| {
+        inserted = tx.insert(r(24_776), db1_hash("BOX"), Some("/E3DIO-H1-CANCEL"), |_, _| Ok(())).expect("insert");
+        tx.delete(r(24_776)).expect("delete owner");
+    }) else {
+        return;
+    };
+    assert!(record(&copy.path, r(24_776)).is_none());
+    assert!(record(&copy.path, inserted).is_none());
+    let mut engine = ReadOnlyEngine::open(&copy.path).expect("open");
+    assert_eq!(engine.find_by_name("/E3DIO-H1-CANCEL").expect("name lookup"), None);
+}
+
+#[test]
+fn deleting_a_member_then_deleting_its_owner_succeeds() {
+    let Some(before) = (!common::missing(&[AMS8000, DESVIR])).then(|| DbCopy::of(AMS8000)) else { return };
+    let child = record(&before.path, r(24_776)).expect("EQUI").members()[0];
+    let Some(copy) = session(|tx| {
+        tx.delete(child).expect("delete child");
+        tx.delete(r(24_776)).expect("delete owner");
+    }) else {
+        return;
+    };
+    assert!(record(&copy.path, child).is_none());
+    assert!(record(&copy.path, r(24_776)).is_none());
+}
+
+#[test]
+fn moving_a_member_into_an_owner_then_deleting_that_owner_deletes_both() {
+    let Some(before) = (!common::missing(&[AMS8000, DESVIR])).then(|| DbCopy::of(AMS8000)) else { return };
+    let child = record(&before.path, r(24_776)).expect("EQUI").members()[0];
+    let Some(copy) = session(|tx| {
+        tx.move_to(child, r(24_780), MemberPosition::Last).expect("move in");
+        tx.delete(r(24_780)).expect("delete destination owner");
+    }) else {
+        return;
+    };
+    assert!(record(&copy.path, r(24_780)).is_none());
+    assert!(record(&copy.path, child).is_none());
+    assert!(!record(&copy.path, r(24_776)).expect("former owner").members().contains(&child));
+}
+
+#[test]
+fn reordering_then_moving_or_deleting_clears_stale_reorder_state() {
+    let Some(copy) = session(|tx| {
+        let eq1 = tx.insert(r(47), db1_hash("EQUI"), None, |_, _| Ok(())).expect("eq1");
+        let eq2 = tx.insert(r(47), db1_hash("EQUI"), None, |_, _| Ok(())).expect("eq2");
+        let sube1 = tx.insert(eq1, db1_hash("SUBE"), None, |_, _| Ok(())).expect("sube1");
+        let sube2 = tx.insert(eq2, db1_hash("SUBE"), None, |_, _| Ok(())).expect("sube2");
+        let _b1 = tx.insert(sube1, db1_hash("BOX"), None, |_, _| Ok(())).expect("b1");
+        let _b2 = tx.insert(sube2, db1_hash("BOX"), None, |_, _| Ok(())).expect("b2");
+    }) else {
+        return;
+    };
+    let zone_members = record(&copy.path, r(47)).expect("ZONE").members().to_vec();
+    let eq2 = zone_members[zone_members.len() - 1];
+    let eq1 = zone_members[zone_members.len() - 2];
+    let sube1 = record(&copy.path, eq1).expect("eq1").members()[0];
+    let sube1_before = cachid(&copy.path, sube1);
+    let eq1_before = cachid(&copy.path, eq1);
+
+    let mut templates = TemplateProvider::open(DESVIR, Some(0x000B_0692)).expect("desvir");
+    let mut tx = Transaction::open(&copy.path, &mut templates).expect("open").with_spatial(SpatialPolicy::Off);
+    tx.reorder(sube1, MemberPosition::First).expect("reorder sube1");
+    tx.move_to(sube1, eq2, MemberPosition::Last).expect("move sube1 to eq2");
+    tx.reorder(r(24_780), MemberPosition::First).expect("reorder eq24780");
+    tx.delete(r(24_780)).expect("delete eq24780");
+    tx.commit(&request()).expect("commit");
+
+    assert!(record(&copy.path, r(24_780)).is_none());
+    assert_eq!(record(&copy.path, sube1).expect("sube1").owner, eq2);
+    assert_eq!(cachid(&copy.path, sube1), raised(sube1_before));
+    assert_eq!(cachid(&copy.path, eq1), eq1_before);
+}

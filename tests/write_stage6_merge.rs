@@ -424,3 +424,52 @@ fn a_writer_that_commits_between_staging_and_page_0_is_merged_over_once() {
     assert_eq!(text(&copy.path, zone_b, "DESC").as_deref(), Some("B was here"));
     assert_eq!(tally(&copy.path, s, s + 2), (0, 2, 2));
 }
+
+#[test]
+fn merging_a_box_edit_after_concurrent_move_raises_the_current_carrier() {
+    if common::missing(&[AMS8000, DESVIR, ATTLIB]) {
+        return;
+    }
+    let copy = DbCopy::of(AMS8000);
+    let zone = zones(&copy.path, 1)[0];
+    let (e1, e2, the_box) = {
+        let mut prov = provider();
+        let mut tx = Transaction::open(&copy.path, &mut prov).expect("open").with_spatial(e3d_io::spatial::SpatialPolicy::Off);
+        let e1 = tx.insert(zone, db1_hash("EQUI"), None, |_, _| Ok(())).expect("e1");
+        let e2 = tx.insert(zone, db1_hash("EQUI"), None, |_, _| Ok(())).expect("e2");
+        let the_box = tx.insert(e1, db1_hash("BOX"), None, |_, _| Ok(())).expect("box");
+        tx.commit(&request("seed", "seed carriers")).expect("commit seed");
+        (e1, e2, the_box)
+    };
+    let s = latest(&copy.path);
+
+    let cachid_of = |refno: RefNo| -> Option<u32> {
+        let mut engine = ReadOnlyEngine::open(&copy.path).expect("open");
+        let view = engine.find_element(refno).expect("read").expect("element");
+        let draft = e3d_io::write::record::RecordDraft::from_record_bytes(&view.raw_bytes).expect("parse");
+        draft.explicit_words(db1_hash("CACHID")).map(|(_, words)| words[0])
+    };
+
+    // Concurrent writer A moves `the_box` from `e1` to `e2`.
+    {
+        let mut prov = provider();
+        let mut a = Transaction::open(&copy.path, &mut prov).expect("open A").with_spatial(e3d_io::spatial::SpatialPolicy::Off);
+        a.move_to(the_box, e2, e3d_io::write::MemberPosition::Last).expect("move box");
+        a.commit(&request("A", "move box to e2")).expect("commit A");
+    }
+    let e1_after_a = cachid_of(e1);
+    let e2_after_a = cachid_of(e2);
+
+    // Writer B opened at `s` edits `the_box`'s geometry (`XLEN`): on merge onto `s+1`,
+    // `e2` (current owner) must rise while `e1` (stale base owner) stays unchanged.
+    {
+        let mut prov = provider();
+        let mut b = Transaction::open_at(&copy.path, SessionSelector::Exact(s), &mut prov)
+            .expect("open B")
+            .with_spatial(e3d_io::spatial::SpatialPolicy::Off);
+        b.set(the_box, "XLEN", "150").expect("set xlen");
+        b.commit(&request("B", "edit box xlen")).expect("commit B");
+    }
+    assert_eq!(cachid_of(e1), e1_after_a, "stale base carrier must not rise again");
+    assert_eq!(cachid_of(e2), Some(e2_after_a.map_or(1, |v| v + 1)), "current carrier must rise");
+}

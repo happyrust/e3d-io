@@ -1,7 +1,5 @@
 # Changelog
 
-# Changelog
-
 ## Unreleased
 
 ### Added
