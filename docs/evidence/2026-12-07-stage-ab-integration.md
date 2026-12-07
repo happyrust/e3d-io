@@ -14,8 +14,8 @@
 
 持 `D:/work/plant-code/cargo-test.lock`，在 `E:\Rust\.forge\bin\forge.exe` 默认 worktree 环境下执行：
 
-- `forge.exe test --no-fail-fast -- --test-threads=4`：**176 个测试套件，1 301 通过 / 0 失败 / 35 忽略**。阶段 A 的目录件 / 引用表 / 文本测试与阶段 B 的 `write_stage12_create`、`write_stage12_new_extent`、`write_stage12_load`、`rewrite_roundtrip_real`、`rewrite_spamap_real`（四本固定样本含 6 目录库自算）在同一代码树下全部通过。
-- `cargo +stable clippy --all-targets`（配合 `CARGO_ENCODED_RUSTFLAGS=-C\x1flink-arg=/DEBUG:NONE` 绕过夜间版 `-Z threads=8` 配置）：**退出码 0**。
+- `forge.exe test --no-fail-fast -- --test-threads=4`：**176 个测试套件，1 303 通过 / 0 失败 / 35 忽略**（初轮 `1 301` 通过，独立审查修复后补增 `a_cachid_only_non_primary_carrier_never_refreshes_its_primary_owner` 与 `invalidated_given_box_for_catalogued_nozz_and_sctn_recomputes_not_invalidated` 共 `1 303` 通过）。阶段 A 的目录件 / 引用表 / 文本测试与阶段 B 的 `write_stage12_create`、`write_stage12_new_extent`、`write_stage12_load`、`rewrite_roundtrip_real`、`rewrite_spamap_real`（四本固定样本含 6 目录库自算）在同一代码树下全部通过。
+- `cargo +stable clippy --lib --tests --bins`（配合 `CARGO_ENCODED_RUSTFLAGS=-C\x1flink-arg=/DEBUG:NONE` 绕过夜间版 `-Z threads=8` 配置）：**退出码 0**（全部改动文件 0 警告）。
 
 ## 真机 E3D 3.1 联合验证
 
@@ -58,3 +58,10 @@
 - `e3d-sdk-ffi`（`d0f0c16`）：`forge.exe test`（`tests/abi_real.rs`）**8 通过 / 0 失败**；`forge.exe build --release` 重编 `e3d_sdk_ffi.dll`（10 521 600 B）成功。
 - `e3d-sdk-bindings` C#（`b0f40bd`）：`dotnet test ... --filter "DisplayName!~S03&DisplayName!~S04"` **16 通过 / 0 失败 / 0 跳过**（含 6 项非金样与 10 项含 S12 的金样一致性测试）。
 - `e3d-sdk-bindings` Python（`b0f40bd`）：`maturin.exe develop --release` 重编后，`test_type_stubs` + `test_geometry_offline` + `test_real_gate` **16 通过 / 0 失败**，`test_conformance.py -k "not S03 and not S04"` **11 通过 / 0 失败**。
+
+## 独立审阅与修复（`thermo-nuclear-review`）
+
+- 针对首轮审阅发现的三项边界问题：
+  1. `src/write/spamap/plan.rs`：目录化 `NOZZ`（`CATALOGUE_GEOMETRY`）与 `SCTN`（`SECTION_PROFILE`）在调用方 `given` 盒被并发移动作废后重新自算成功时不再误插 `MissingReason::Invalidated`，并统一处理 `NoWorld` 分支；新增回归测试 `tests/write_stage8_spamap_merge.rs::invalidated_given_box_for_catalogued_nozz_and_sctn_recomputes_not_invalidated`。
+  2. `src/write/claim.rs`、`src/write/mod.rs`：新增 `TouchKind::CachidOnly`（严格限定 `!own_content_eq` 且成员列表未变），防止子树重定位或设计修改抬升非主载体（`GENPRI`、`TREAD`、`TRNCUR`）`CACHID` 时误刷其主属主 `CLAIM`，同时保留 `GROU` `MembersOnly` 的正常上爬行为。
+  3. 同步收口 `CHANGELOG.md`、`README.md` 与 `docs/plans/2026-12-03-full-database-write-out-plan.md` 中并入时遗留的中期状态表述。

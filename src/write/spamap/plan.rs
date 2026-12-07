@@ -1097,6 +1097,7 @@ fn plan_stage(
                                 Err(BranchGeometryError::NeedsUnconfirmed(rules)) => reasons.push(MissingReason::Unconfirmed(
                                     rules.iter().map(|r| r.name()).collect(),
                                 )),
+                                Err(BranchGeometryError::NoWorld { .. }) => {}
                                 Err(_) => reasons.push(MissingReason::MissingInput(input)),
                             },
                         }
@@ -1157,10 +1158,11 @@ fn plan_stage(
                     }
                 }
             };
+            let catalogue_recomputed = catalogue_entry.is_some();
             if let Some(entry) = catalogue_entry.take() {
                 target = vec![entry];
             }
-            if invalidated && box_value.is_none() {
+            if invalidated && box_value.is_none() && !catalogue_recomputed {
                 reasons.insert(0, MissingReason::Invalidated);
             }
             if let Some(aabb) = box_value {
