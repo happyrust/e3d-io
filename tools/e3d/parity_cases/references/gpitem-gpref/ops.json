@@ -1,0 +1,5 @@
+{
+  "ops": [
+    {"op": "insert", "owner": "{{SETUP1}}", "noun": "GPITEM", "at": "first", "attrs": {"GPREF": "=24384/24776"}}
+  ]
+}
