@@ -1,0 +1,5 @@
+{
+  "ops": [
+    {"op": "unreference", "group": "{{SETUP1}}", "member": "24384/24776"}
+  ]
+}

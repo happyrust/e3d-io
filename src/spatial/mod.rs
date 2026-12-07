@@ -21,7 +21,10 @@ pub mod state;
 
 use crate::core_rules::{Implementation, RuleId, Slot};
 use crate::index::{SpamapEntry, SpamapReadError};
-use crate::record::descriptor::DescriptorValue;
+use crate::record::descriptor::{
+    stored_expression_words, AttributeExtractionStatus, DescriptorValue, ElementExtraction,
+};
+use crate::record::element::ParsedElement;
 use crate::refno::RefNo;
 
 pub use branch::catalogue::{CatalogueMount, CatalogueMountError};
@@ -278,6 +281,52 @@ pub trait SpatialState {
     /// lets the Dictionary default answer instead.
     fn explicit_value(&self, _refno: RefNo, _hash: u32) -> Option<DescriptorValue> {
         None
+    }
+    /// The attribute hashes declared by `noun` in the schema templates backing this state,
+    /// or `None` when this state carries no template metadata.
+    fn noun_attr_hashes(
+        &self,
+        _noun: u32,
+    ) -> Option<Result<Option<Vec<u32>>, crate::record::template::TemplateLoadError>> {
+        None
+    }
+}
+
+/// Decodes a stored formula entry (`-hash`) off an already-hunk-resolved [`ParsedElement`].
+pub(crate) fn parsed_expression_words(parsed: &ParsedElement, hash: u32) -> Option<Vec<i32>> {
+    stored_expression_words(parsed, hash).map(<[i32]>::to_vec)
+}
+
+/// Decodes the first explicit entry stored under `hash` (UDA `UKEY` / `OLDKEY`) off a [`ParsedElement`].
+pub(crate) fn parsed_explicit_value(
+    parsed: &ParsedElement,
+    hash: u32,
+) -> Option<DescriptorValue> {
+    parsed
+        .explicit_attributes
+        .iter()
+        .find(|attribute| attribute.hash == hash)
+        .map(|attribute| crate::uda_catalog::explicit_value(&attribute.value))
+}
+
+/// Projects a single decoded attribute row out of an [`ElementExtraction`], preserving the
+/// `NonImplicit` unset rule and mapping missing/undecodable statuses consistently across states.
+pub(crate) fn extraction_attr_value(
+    extraction: &ElementExtraction,
+    refno: RefNo,
+    hash: u32,
+) -> Result<Option<DescriptorValue>, UndecodableAttr> {
+    let Some(row) = extraction.attributes.iter().find(|row| row.hash == hash) else {
+        return Ok(None);
+    };
+    match (&row.value, &row.status) {
+        (Some(value), _) => Ok(Some(value.clone())),
+        (None, AttributeExtractionStatus::NonImplicit) => Ok(None),
+        (None, _) => Err(UndecodableAttr {
+            refno,
+            name: row.name.clone(),
+            hash,
+        }),
     }
 }
 
