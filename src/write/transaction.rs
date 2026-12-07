@@ -164,6 +164,11 @@ pub enum TransactionError {
         expected: &'static str,
         found: String,
     },
+    /// A `GPITEM`'s `SITEM` was given as `ILEA TUBE OF <component>` and no
+    /// implied tube can be shown to leave the component; E3D refuses a tube
+    /// shorter than 1 mm ([`Transaction::set`] on `SITEM`).
+    #[error("no implied tube leaves {component}: {reason}")]
+    NoImpliedTube { component: RefNo, reason: &'static str },
     #[error("moving {refno} under {owner} would make it its own ancestor")]
     WouldOwnItself { refno: RefNo, owner: RefNo },
     #[error("{anchor} is not a member of {owner}, so nothing can be placed next to it")]
@@ -306,6 +311,17 @@ pub struct Transaction<'a> {
     spatial_given: std::collections::HashMap<RefNo, WorldAabb>,
     spatial_fallback: std::collections::HashMap<RefNo, Vec<super::spamap::SpamapFallback>>,
     catalogue: Option<std::rc::Rc<CatalogueSource>>,
+    /// Read on the first [`Transaction::delete`].
+    secondary: Option<SecondaryIndex>,
+}
+
+/// What in the base session holds an element by reference without owning it:
+/// the `GPITEM`s of each `GPREF` target, and the elements whose member list
+/// is a reference list (`GROU`).
+#[derive(Default)]
+struct SecondaryIndex {
+    gpref: HashMap<RefNo, Vec<RefNo>>,
+    lists: Vec<RefNo>,
 }
 
 struct PreparedBatch<'a> {
@@ -374,6 +390,7 @@ impl<'a> Transaction<'a> {
             spatial_given: std::collections::HashMap::new(),
             spatial_fallback: std::collections::HashMap::new(),
             catalogue: None,
+            secondary: None,
         })
     }
 
@@ -696,13 +713,41 @@ impl<'a> Transaction<'a> {
         value: &str,
         hunk: bool,
     ) -> Result<(), TransactionError> {
+        if !hunk
+            && name.eq_ignore_ascii_case("SITEM")
+            && self.draft_noun(refno, "set")? == e3d_attlib::db1_hash("GPITEM")
+        {
+            return self.set_sitem(refno, value);
+        }
         let (template, attr) = self.resolve_attr_for_set(refno, name)?;
-        let parsed = {
+        let parsed = self.parse_for(&attr, name, value)?;
+        self.apply_resolved_value(refno, name, &template, &attr, &parsed, hunk, Some(value))
+    }
+
+    /// The value `value` reads as for attribute `name` of `refno`, as
+    /// [`Transaction::set`] reads it, without setting anything.
+    pub(crate) fn parse_attr_value(
+        &mut self,
+        refno: RefNo,
+        name: &str,
+        value: &str,
+    ) -> Result<DescriptorValue, TransactionError> {
+        let (_, attr) = self.resolve_attr_for_set(refno, name)?;
+        self.parse_for(&attr, name, value)
+    }
+
+    fn parse_for(
+        &mut self,
+        attr: &TemplateAttr,
+        name: &str,
+        value: &str,
+    ) -> Result<DescriptorValue, TransactionError> {
+        {
             let engine = &mut self.engine;
             let text_format = self.text_format;
             let names = &self.names;
             let writes = &self.writes;
-            parse_value(&attr, value, &mut |named: &str| {
+            parse_value(attr, value, &mut |named: &str| {
                 Self::resolve_name_in(engine, text_format, names, writes, named)
                     .map_err(|e| e.to_string())
             })
@@ -711,8 +756,7 @@ impl<'a> Transaction<'a> {
             name: name.to_string(),
             input: value.to_string(),
             source,
-        })?;
-        self.apply_resolved_value(refno, name, &template, &attr, &parsed, hunk, Some(value))
+        })
     }
 
     /// Sets `UNIPAR` dimension units during a stream `load`, bypassing the
@@ -1368,15 +1412,126 @@ impl<'a> Transaction<'a> {
     /// list. The members of a reference-list noun (`GROU`) are references, not
     /// descendants, and stay. A descendant inserted in this transaction is
     /// simply not inserted.
+    ///
+    /// What holds a deleted element by reference in this file goes with it, as
+    /// E3D 3.1 does (parity cases `references/gpref-delete-target`,
+    /// `grou-delete-member`): a `GPITEM` whose `GPREF` is a deleted element is
+    /// deleted, and a deleted element leaves every `GROU` list that holds it.
+    /// Holders in other databases are E3D's to change in their own files.
     pub fn delete(&mut self, refno: RefNo) -> Result<(), TransactionError> {
         let descendants = self.descendants_of(refno)?;
+        let gone: HashSet<RefNo> = std::iter::once(refno).chain(descendants.iter().copied()).collect();
+        let (items, listed) = self.held_by_reference(&gone)?;
         self.delete_one(refno)?;
         for descendant in descendants {
             self.delete_descendant(descendant)?;
         }
+        for (group, member) in listed {
+            self.remove_reference_member(group, member)?;
+        }
+        for item in items {
+            match self.writes.get(&item) {
+                Some(ElementWrite::Delete(_)) => {}
+                Some(ElementWrite::Insert(_)) => self.delete_descendant(item)?,
+                _ => self.delete(item)?,
+            }
+        }
         Ok(())
     }
 
+    /// The `GPITEM`s whose `GPREF` is one of `gone`, and the `(list, member)`
+    /// pairs of reference lists that hold one of `gone` — as the batch stands,
+    /// leaving out holders that are themselves in `gone`.
+    #[allow(clippy::type_complexity)]
+    fn held_by_reference(
+        &mut self,
+        gone: &HashSet<RefNo>,
+    ) -> Result<(Vec<RefNo>, Vec<(RefNo, RefNo)>), TransactionError> {
+        let gpitem = e3d_attlib::db1_hash("GPITEM");
+        let gpref = e3d_attlib::db1_hash("GPREF");
+        let index = self.secondary_index()?;
+        let mut holders: Vec<RefNo> = gone
+            .iter()
+            .flat_map(|target| index.gpref.get(target).into_iter().flatten().copied())
+            .collect();
+        let mut lists = index.lists.clone();
+        for write in self.writes.values() {
+            if let ElementWrite::Insert(draft) | ElementWrite::Update(draft) = write {
+                if draft.noun_hash == gpitem {
+                    holders.push(draft.refno);
+                }
+                lists.push(draft.refno);
+            }
+        }
+        holders.sort_unstable();
+        holders.dedup();
+        lists.sort_unstable();
+        lists.dedup();
+
+        let mut items = Vec::new();
+        for item in holders {
+            if gone.contains(&item) || matches!(self.writes.get(&item), Some(ElementWrite::Delete(_))) {
+                continue;
+            }
+            if self.read_reference_attr(item, gpref)?.is_some_and(|target| gone.contains(&target)) {
+                items.push(item);
+            }
+        }
+        let mut listed = Vec::new();
+        for list in lists {
+            if gone.contains(&list) || matches!(self.writes.get(&list), Some(ElementWrite::Delete(_))) {
+                continue;
+            }
+            let noun = self.draft_noun(list, "read")?;
+            if !self.member_list_is_referenced(noun)? {
+                continue;
+            }
+            for member in self.members_after_batch(list)? {
+                let removed = self.member_ops.iter().any(|op| {
+                    matches!(op, MemberOp::Remove { owner, member: m, reference: true } if *owner == list && *m == member)
+                });
+                if gone.contains(&member) && !removed {
+                    listed.push((list, member));
+                }
+            }
+        }
+        Ok((items, listed))
+    }
+
+    /// The base session's `GPREF` edges and reference-list elements, read once.
+    fn secondary_index(&mut self) -> Result<&SecondaryIndex, TransactionError> {
+        if self.secondary.is_none() {
+            let mut index = SecondaryIndex::default();
+            let mut view = crate::session::DbView::open_at(&self.path, SessionSelector::Exact(self.base_sesno))?;
+            if let Ok(mut table) = crate::index::ReferenceTable::open(&mut view, e3d_attlib::db1_hash("GPREF")) {
+                for entry in table.iter() {
+                    let entry = entry.map_err(|e| TransactionError::Parse { refno: RefNo::new(0, 0), detail: format!("GPREF table: {e}") })?;
+                    index.gpref.entry(entry.target).or_default().push(entry.referrer);
+                }
+            }
+            let mut nouns: HashMap<u32, bool> = HashMap::new();
+            let scanned: Vec<(RefNo, u32)> = self
+                .engine
+                .scan_elements(crate::engine::ScanTier::Header)?
+                .map(|element| element.map(|element| (element.refno, element.noun_hash)))
+                .collect::<Result<_, _>>()?;
+            for (refno, noun) in scanned {
+                let referenced = match nouns.get(&noun) {
+                    Some(referenced) => *referenced,
+                    None => {
+                        let referenced = self.member_list_is_referenced(noun)?;
+                        nouns.insert(noun, referenced);
+                        referenced
+                    }
+                };
+                if referenced {
+                    index.lists.push(refno);
+                }
+            }
+            self.secondary = Some(index);
+        }
+        Ok(self.secondary.as_ref().expect("just built"))
+    }
     /// Everything beneath `refno`, parents before their members, not
     /// descending into a reference list.
     fn descendants_of(&mut self, refno: RefNo) -> Result<Vec<RefNo>, TransactionError> {
@@ -2189,7 +2344,7 @@ impl<'a> Transaction<'a> {
 
     /// The owner an element has right now: the pending draft's, else the base
     /// record's. `None` when the element is nowhere.
-    fn owner_of(&mut self, refno: RefNo) -> Result<Option<RefNo>, TransactionError> {
+    pub(crate) fn owner_of(&mut self, refno: RefNo) -> Result<Option<RefNo>, TransactionError> {
         match self.writes.get(&refno) {
             Some(ElementWrite::Insert(draft) | ElementWrite::Update(draft)) => {
                 Ok(Some(draft.owner))
@@ -2222,6 +2377,21 @@ impl<'a> Transaction<'a> {
                 Ok(parsed.members)
             }
         }
+    }
+
+    /// Whether this transaction writes, inserts or deletes `refno`.
+    pub(crate) fn has_pending_write(&self, refno: RefNo) -> bool {
+        self.writes.contains_key(&refno)
+    }
+
+    /// The database file the transaction writes.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The session the transaction is relative to.
+    pub(crate) fn base_session(&self) -> u32 {
+        self.base_sesno
     }
 
     /// The noun hash an element has right now, pending or stored — what a
