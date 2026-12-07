@@ -50,6 +50,9 @@ pub enum TouchKind {
     /// its member list differs (a child added, removed, moved in or out, or
     /// reordered).
     MembersOnly,
+    /// An existing element rewritten solely to raise its `CACHID`: neither its
+    /// claim-relevant own attributes nor its member list changed.
+    CachidOnly,
     Delete,
 }
 
@@ -128,8 +131,13 @@ pub fn plan_claim_edits(
                 TouchKind::Insert => record(t.refno, Op::Create),
                 TouchKind::Delete => record(t.refno, Op::Remove),
                 TouchKind::Update => record(t.refno, Op::Refresh),
-                TouchKind::MembersOnly => {}
+                TouchKind::MembersOnly | TouchKind::CachidOnly => {}
             }
+            continue;
+        }
+        // A CACHID-only raise on a relocated/redesigned non-primary carrier
+        // never bumps its primary ancestor's claim (AF-12 / AF-24).
+        if t.kind == TouchKind::CachidOnly {
             continue;
         }
         // A non-primary element bumps the session of its nearest primary
@@ -320,5 +328,20 @@ mod tests {
         ];
         let edits = plan_claim_edits(&touched, 3, is_primary, |_| None, 16);
         assert_eq!(edits, vec![ClaimEdit { refno: r(10), kind: ClaimEditKind::Refresh { session: 3 } }]);
+    }
+
+    #[test]
+    fn a_cachid_only_non_primary_carrier_never_refreshes_its_primary_owner() {
+        const TREAD: u32 = 0x0028_E8CF;
+        const STRFLT: u32 = 0x1018_8200;
+        let is_primary_with_strflt = |noun: u32| is_primary(noun) || noun == STRFLT;
+        let tread = Touched { refno: r(12), noun_hash: TREAD, owner: r(10), old_owner: None, kind: TouchKind::CachidOnly };
+        let file: HashMap<(u32, u32), (u32, RefNo)> = HashMap::from([((100, 10), (STRFLT, r(1)))]);
+        let edits = plan_claim_edits(&[tread], 9, is_primary_with_strflt, |ref_| file.get(&(ref_.word0, ref_.word1)).copied(), 16);
+        assert!(edits.is_empty());
+        // A non-primary MembersOnly write (e.g. GROU reference-list edit) still refreshes its primary.
+        let grou = Touched { refno: r(13), noun_hash: GROU, owner: r(10), old_owner: None, kind: TouchKind::MembersOnly };
+        let edits = plan_claim_edits(&[grou], 9, is_primary_with_strflt, |ref_| file.get(&(ref_.word0, ref_.word1)).copied(), 16);
+        assert_eq!(edits, vec![ClaimEdit { refno: r(10), kind: ClaimEditKind::Refresh { session: 9 } }]);
     }
 }

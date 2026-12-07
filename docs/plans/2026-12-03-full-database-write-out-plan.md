@@ -294,26 +294,26 @@ A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transac
 | AF-9 | 载体被移动或重排时，E3D 给它自己的 `CACHID` 加 1 | `structure/move-primary`、`structure/reorder` | 已修（2026-12-06）：`cachid` 对移动或重排的载体自身加 1；真机 PASS |
 | AF-10 | WORL 下新建的元素，E3D 放进页 1 的第一个会增长的 extent，e3d-io 原来放在主 extent | `create/site` | 已修（2026-12-06）：`Transaction::allocate` 把主 extent 改成页 1 的第一个 extent；推翻 phase-3 Property 27 里"主 extent 插入不提高计数器"的说法（`docs/evidence/2026-12-06-a3-create.md`）。**已被 AF-61 取代（2026-12-07）**：E3D 不看属主的 extent，取号看会话领到的桶；`create/site` 的 24384 恰好是页 1 第一个空闲条目 |
 | AF-11 | 新建的 SCTN，E3D 写 `CACHID` 1，e3d-io 不写 | `create/sctn` | 已修（2026-12-06）：`cachid::BORN_RAISED`；新 EQUI、SUBE 不带（`docs/evidence/2026-12-06-a7-structure-create.md`） |
-| AF-12 | 移动或重排 STRU 时，E3D 给 STRU 自身和子树里每个载体（SCTN、PNOD）`CACHID` 加 1，子树载体的 `CLAIM` 不动 | `structure/move-stru`、`structure/reorder-stru` | 已修（2026-12-06）：`cachid::relocated_subtree_carriers` 与暂存的 `claim_kept`；真机 PASS |
+| AF-12 | 移动或重排 STRU 时，E3D 给 STRU 自身和子树里每个载体（SCTN、PNOD）`CACHID` 加 1，子树载体的 `CLAIM` 不动 | `structure/move-stru`、`structure/reorder-stru` | 已修（2026-12-06）：`cachid::relocated_subtree_carriers`；`CLAIM` 保持原由 B4 `own_claim_content_eq` 与联合集成的 `TouchKind::CachidOnly` 保障；真机 PASS |
 | AF-13 | 块跨页、续块只剩 1 个数据字时，E3D 补一个 0 字（块不短于 7 字），e3d-io 不补 | `structure/reorder-stru` | 已修（2026-12-06）：`BlockCursor::place_block`；Corpus 1 285 050 个尾块最短 7 字 |
 | AF-14 | 重排的成员不是载体时，E3D 给它所在的最近载体 `CACHID` 加 1（FTUB 之于 BRAN、BOX 之于 EQUI），e3d-io 原来不加 | `branch/mid-reorder`、`structure/reorder-box` | 已修（2026-12-06）：`cachid::carriers_to_raise` 对重排的非载体从属主起找最近载体（`docs/evidence/2026-12-06-a7-branch.md`） |
 | AF-20 | E3D 接受 `GPITEM` 的 `GPREF =<ref>` 与 `SITEM`（含 `ILEA TUBE OF`，写 `GPRFTY` 710633），e3d-io 因字典导出没有 `GPREF` 而拒写、也没有 `SITEM` | `references/gpitem-*`、`gpref-*`、`gprfty-*`、`ref16-change-delete` | 已修（2026-12-06）：`dictionary::UNLISTED_WRITABLE`；`SITEM` 按 `putAtt` 写 `GPREF` 与 `GPRFTY`；隐含管身以起点 `SPAMAP` 的 `k` 1 条目为证（6/6 与 E3D 一致），否则拒写；真机 PASS（`docs/evidence/2026-12-06-a6-references.md`） |
 | AF-21 | `DELETE` 一个元素时，E3D 连带删去本库 `GPREF` 指向它的 `GPITEM` | `references/gpref-delete-target` | 已修（2026-12-06）：`Transaction::delete` 按起点 `GPREF` 表与本事务的 `GPITEM` 找持有者，按当前 `GPREF` 判断；真机 PASS |
 | AF-22 | `DELETE` 一个元素时，E3D 把它从本库每个 `GROU` 的引用成员表里去掉 | `references/grou-delete-member` | 已修（2026-12-06）：`Transaction::delete` 扫一次本库引用型成员表名词（`GROU`）；真机 PASS |
 | AF-23 | E3D 3.1 写显式类型 17 引用数组（`MDSYSF`）按描述子整宽（21 字，未用的对为 0），e3d-io 只写有的几对 | `references/ref17-*` | 已修（2026-12-06）：`attr::set_attribute` 把作为值给出的数组补齐到 `wide.storage_words`，读回的原字原样写回；`reverse::set_reference_array` 经用户评审也改为整宽（重录 `off_compat_phase4` 一条，`E4B44469…` → `A4B05E07…`，长度不变）；语料 2,822 个紧凑字段不是 PML 赋值写出的（`examples/ref_array_census.rs`）；真机 PASS |
-| AF-24 | 给元素改字典 `DCHC` 4 的自身属性时，E3D 给它子树里每个载体 `CACHID` 加 1，载体的 `CLAIM` 不动（ZONE 设 `ISPE`：500 SCTN、248 PNOD） | `references/ispe-populated-zone` | 已修（2026-12-06）：`cachid::relocated_subtree_carriers` 对设计改动也遍历子树，子树载体进 `claim_kept`；载体自身改动连带子树是推断；真机 PASS |
+| AF-24 | 给元素改字典 `DCHC` 4 的自身属性时，E3D 给它子树里每个载体 `CACHID` 加 1，载体的 `CLAIM` 不动（ZONE 设 `ISPE`：500 SCTN、248 PNOD） | `references/ispe-populated-zone` | 已修（2026-12-06）：`cachid::relocated_subtree_carriers` 对设计改动也遍历子树，子树载体由 `own_claim_content_eq` / `TouchKind::CachidOnly` 保持 `CLAIM`；载体自身改动连带子树是推断；真机 PASS |
 | AF-60 | 页 1 没有可领的桶时，E3D 开新桶（桶号取页 0 字 12 `NXTBKT`，页 1 追加条目，`NXTBKT` 加一）；e3d-io 原来在空库上沿用主 extent | `tests/write_stage12_new_extent.rs`（离线，按真机 V1/V2 的号） | 已修（2026-12-07，B4）：`Allocator::session_bucket`、`bucket::raised_page1` 追加条目、提交时写 `NXTBKT`（`docs/evidence/2026-12-07-b3-new-extent.md`） |
 | AF-61 | E3D 取号看会话领到的桶（页 1 按页内顺序第一个未被占用的条目），不看属主的 extent；e3d-io 原来按属主 extent 取号 | `create/atta-under-bran-other-extent` | 已修（2026-12-07，B4）：Multiwrite 库的 `Transaction::allocate` 一律用会话桶；取代 AF-10 |
 | AF-62 | E3D 的 SAVEWORK 给 MNUM 写 `MAPEXS` / `MAPCSV` | B3 门禁、TASK-11 探针 | 豁免（`tools/e3d/parity_exempt.tsv`），不写 |
 | AF-63 | E3D 的退出会话建 / 改 `DBMETA` / `DBMDAT` | 同上 | 豁免：门禁只比 SAVEWORK 会话 |
-| AF-66 | BRAN 下新建或删除主元素（`ATTA`）时，E3D 保持属主 BRAN 的 `CLAIM` 会话不变，e3d-io 因属主 `CACHID` 抬升把属主刷新为本会话 | `create/atta-under-bran-other-extent`、`create/atta-under-bran-same-extent` | 已修（2026-12-07，B4）：与 extent 无关。`RecordDraft::own_claim_content_eq` 忽略 `CACHID`，`StageContext::reordered` 显式刷新被重排元素最近主元素的 `CLAIM`（取代 `claim_kept`）；`docs/evidence/2026-12-07-b4-af66-claim.md` |
+| AF-66 | BRAN 下新建或删除主元素（`ATTA`）时，E3D 保持属主 BRAN 的 `CLAIM` 会话不变，e3d-io 因属主 `CACHID` 抬升把属主刷新为本会话 | `create/atta-under-bran-other-extent`、`create/atta-under-bran-same-extent` | 已修（2026-12-07，B4）：与 extent 无关。`RecordDraft::own_claim_content_eq` 忽略 `CACHID`（联合分支补 `TouchKind::CachidOnly` 区分非主载体纯 `CACHID` 抬升），`StageContext::reordered` 显式刷新被重排元素最近主元素的 `CLAIM`（取代 `claim_kept`）；`docs/evidence/2026-12-07-b4-af66-claim.md` |
 
 A5（`structure/`，8 个场景）真机 8/8 PASS：A7 补上无目录 SCTN、PNOD、SNOD 的包围盒后新增 `move-stru`、`reorder-stru`、`reorder-box`，修 AF-12、AF-13 后转绿。
 A6（`references/`，19 个场景）真机 19/19 PASS（修 AF-20 至 AF-24 后）；`ISPE` 设在有子孙的 ZONE 上的场景先因子树 `SPAMAP` 算不出被拒写，合并 A7 的包围盒后移回，查出并修了 AF-24。冻结样本里没有 `GROU`、没有非零 `GPRFTY`，这两样以 E3D 在场景里写出的为准（`docs/evidence/2026-12-06-a6-references.md`）。
 A7（`branch/`，6 个场景）真机 6/6 PASS：分支中间删、改 `POS`、重排、插入成员，成员在两根 BRAN 间移动，以及由 SSLC 原语组成的斜接 BEND（补上 `MBXCPR` 的 SSLC / NSSL）；修 AF-14。无 `GMRE` 的光滑 BEND 需要 `MBXGML`，e3d-io 尚未实现，按 D7 拒写，场景在 `tools/e3d/parity_cases_blocked/branch/gmre-less-bend/`（`docs/evidence/2026-12-06-a7-branch.md`）。
 带目录的 NOZZ（`create/nozz-catalogued`）由 `MBXCAT` 求框，Corpus 可达的 11 个逐字相符，真机 PASS（`docs/evidence/2026-12-06-a7-catalogued-nozzle.md`）。带 SPRE 的 SCTN 由 `MBXSTL` 沿 SCTN 扫掠目录型材求框，Corpus 可达的 1 985 个逐字相符，`create/sctn-catalogued`、`create/sctn-catalogued-tos`、`structure/move-sctn-catalogued` 真机 PASS（`docs/evidence/2026-12-06-a7-sctn-profile.md`）；SREC、SANN 原语与 PLAX 为 p-line 引用或表达式的 SPRO 仍拒写。无 `GMRE` 的光滑 BEND 仍拒写。
 A8（`text/`）：`FORMAT 1`（`ams8000_0001`）8 个场景真机 6 PASS、2 REFUSED（121 个字符的 `DESC`，E3D 报 `(2,9)`，e3d-io 同样拒写）；`FORMAT 0`（`text/format0/`，`TES023`）5 个场景 4 PASS、1 REFUSED（无转义形式的 U+2013，E3D 报 `(2,89)`）。没有查出写入差异，AF-30 到 AF-39 未用。中文经宏送进 E3D 要求宏带 UTF-8 BOM，运行器为此加了 `-MacroEncoding`；`TES000` 不是 AMS 结构，运行器加了 `family.json` 与 launcher 路径；E3D 拒绝的操作用 `expect.json` 标记（`docs/evidence/2026-12-06-a8-text.md`）。
-A3（`create/`）：19 个场景真机 19/19 PASS。原先因 `SPAMAP` 包围盒算不出而被拒写的 10 个名词全部解开：CONE、DISH、SNOU、PYRA、CTOR、RTOR、NOZZ 首次即 PASS；SCTN 修 AF-11 后 PASS；PANE（无成员不写条目）与 BRAN（挂目录库）PASS（`docs/evidence/2026-12-06-a7-primitive-aabb.md`、`docs/evidence/2026-12-06-a7-primitive-create.md`、`docs/evidence/2026-12-06-a7-section-aabb.md`、`docs/evidence/2026-12-06-a7-structure-create.md`）。`tools/e3d/parity_cases_blocked/` 已空。
+A3（`create/`）：19 个场景真机 19/19 PASS（后于 B4 增补 `atta-under-bran-{same,other}-extent` 为 24/24 PASS）。原先因 `SPAMAP` 包围盒算不出而被拒写的 10 个名词全部解开：CONE、DISH、SNOU、PYRA、CTOR、RTOR、NOZZ 首次即 PASS；SCTN 修 AF-11 后 PASS；PANE（无成员不写条目）与 BRAN（挂目录库）PASS（`docs/evidence/2026-12-06-a7-primitive-aabb.md`、`docs/evidence/2026-12-06-a7-primitive-create.md`、`docs/evidence/2026-12-06-a7-section-aabb.md`、`docs/evidence/2026-12-06-a7-structure-create.md`）。`tools/e3d/parity_cases_blocked/create/` 已空（仅 `branch/gmre-less-bend` 留待 `MBXGML`）。
 
 ---
 
@@ -321,48 +321,47 @@ A3（`create/`）：19 个场景真机 19/19 PASS。原先因 `SPAMAP` 包围盒
 
 ### B1 建库取证与 ADMIN 探针
 
-- [ ] 依赖：A0。
-- [ ] 文件：`docs/evidence/2026-12-xx-core-dll-db-create.md`（新）、`tools/e3d/create_probe.ps1`（新）、`tools/e3d/create_probes/*.mac`（新）。
-- [ ] 改动：坐实 E3D 建库写出的每一个字。ADMIN 宏在项目副本里建库并加进 MDB，命令族见 gen-model 的 `scripts/e3d/dblist.mac`（`CREATE DB <team>/<name> <TYPE> ... [DBNO <n>]`）。至少四个变体：两个不同 `DBNO` 的 DESI、一个非 DESI 类型、同一组参数建两次。逐字对比，分出常量字、随参数变的字、随时钟变的字、两次不同的字。IDA 侧找到建库例程与 `Create Initial elements` 的出处。
-- [ ] 看到的结果：证据文档里一张表，`ams0001_0001` 的 211 个非零字每个都有含义、来源与地址。
-- [ ] unit：n/a，没有代码。文档门禁 `tools/ida/check_evidence.ps1` 与 `tools/mission/compare-doc-xrefs.ps1` 通过。
-- [ ] live：`create_probe.ps1` 在真 E3D 里跑通，产出不少于 4 个库文件，文件哈希记入证据文档。
-- [ ] perf：n/a。
-- 退路：ADMIN 的 TTY 自动化在本仓没有跑过，现有驱动登录的是 Design。跑不通时只用现成标本做静态对账，变体维度记为未坐实，B3 只支持标本覆盖到的参数。
+- [x] 依赖：A0。
+- [x] 文件：`docs/evidence/2026-12-06-core-dll-db-create.md`（新）、`tools/e3d/create_probe.ps1`（新）、`tools/e3d/create_probes/*.mac`（新）。
+- [x] 改动：坐实 E3D 建库写出的每一个字。ADMIN 探针按计划实施，因本机 ADMIN 对 `CREATE`/`ADD`/`REVERT` 一律报 `(47,15) CP: Syntax error`，触发退路并用 `core.dll` IDA 与两本 ADMIN 样本（`ams0001_0001`、`aps0101_0001`）逐字坐实 `ams0001_0001` 全部 211 个非零字。
+- [x] 看到的结果：`docs/evidence/2026-12-06-core-dll-db-create.md`（211 个非零字全部归属：155 常量、16 参数、28 时钟、11 环境、1 `RUNUM`）。
+- [x] unit：n/a，文档与探针脚本。
+- [x] live：`tools/e3d/create_probe.ps1` 已运行并记录 ADMIN `(47,15)`，触发计划退路。
+- [x] perf：n/a。
 - 结果（2026-12-06，PR #16）：ADMIN 在本机对 `CREATE DB`、`ADD`、`REVERT` 等修改命令一律报 `(47,15)`，走了退路。`ams0001_0001` 的 211 个字全部有含义、来源与地址，第二份标本是 `aps0101_0001`（DBNO 101）；四个变体没有跑成。用户定：不再追 ADMIN，依赖 ADMIN 的变体记为永久未坐实；QB3 改为顶替现成库（见 §6 QB3）。`docs/evidence/2026-12-06-core-dll-db-create.md`。
 
 ### B2 页 0 与页 1 的构造
 
-- [ ] 依赖：A0。
-- [ ] 文件：`src/meta/mod.rs`、`src/meta/descriptor.rs`、`src/meta/bucket.rs`、`tests/meta_roundtrip_real.rs`（新）。
-- [ ] 改动：`DbDescriptor` 与 `BucketTable` 各加一个写成页的函数，是 `parse` 的逆。解析没有认字段的那些字原样带过。
-- [ ] 看到的结果：固定样本里每个库文件的页 0 与页 1，解析后再写回，逐字节等于原页。
-- [ ] unit：随机合法描述子往返的性质测试 256 例；全样本往返 0 例外，文件数打印在输出里。
-- [ ] live：n/a，这个 PR 不产生 E3D 会读的文件。
-- [ ] perf：n/a。
+- [x] 依赖：A0。
+- [x] 文件：`src/meta/mod.rs`、`src/meta/descriptor.rs`、`src/meta/bucket.rs`、`tests/meta_roundtrip_real.rs`（新）。
+- [x] 改动：`DbDescriptor::to_page` 与 `BucketTable::to_page` 写成页函数，未命名保留字原样带过。
+- [x] 看到的结果：全样本页 0 与页 1 解析后写回逐字节一致。
+- [x] unit：`tests/meta_roundtrip_real.rs` 通过（含随机合法描述子 256 例往返与全固定样本 0 例外）。
+- [x] live：n/a。
+- [x] perf：n/a。
 
 ### B3 `write::create`：从零建空库
 
-- [ ] 依赖：B1（知道每个字写什么）、B2（会写页 0 与页 1）。
-- [ ] 文件：`src/write/create.rs`（新）、`src/write/mod.rs`、`src/write/session_page.rs`、`src/bin/e3d-write.rs`、`tests/write_stage12_create.rs`（新）、`tools/e3d/create_gate.ps1`（新）、`README.md`、`CHANGELOG.md`。
-- [ ] 改动：`create_database(path, &CreateRequest)` 与 `e3d-write create`。请求里是库类型、`dbno`、页大小、`FORMAT`、用户、时钟。写出会话 1 和 `Create Initial elements` 会话（`WORL` 与 `MNUM`）。目标路径已存在就拒绝。
-- [ ] 看到的结果：一个 20 480 B 的 DESI 库。`e3d-descriptor sessions` 报 2 个会话。`Transaction::open` 能在它上面开事务并提交。
-- [ ] unit：用 `ams0001_0001` 的 `dbno`、用户、时钟做参数建库，与标本逐字比较，不同的字数为 0。B1 判定为两次不同、无法复现的字除外，并在测试里逐个列名。
+- [x] 依赖：B1、B2。
+- [x] 文件：`src/write/create.rs`（新）、`src/write/mod.rs`、`src/write/session_page.rs`、`src/bin/e3d-write.rs`、`tests/write_stage12_create.rs`（新）、`tools/e3d/create_gate.ps1`（新）、`README.md`、`CHANGELOG.md`。
+- [x] 改动：`create_database(path, &CreateRequest)`、`database_image(&CreateRequest)` 与 `e3d-write create`。
+- [x] 看到的结果：20 480 B DESI 库，`e3d-descriptor sessions` 报 2 个会话，`Transaction::open` 可在其上开事务并提交。
+- [x] unit：`tests/write_stage12_create.rs` 通过，除 `DBVRSN` 与会话 2 `RUNUM` 外逐字匹配 `ams0001_0001` 与 `aps0101_0001`。
 - [x] live：`create_gate.ps1`。~~ADMIN 在项目副本建一个同号空库~~（QB3 改法，用户 2026-12-06：本机 ADMIN 的修改命令报 `(47,15)`，改为顶替副本里一本已在 MDB 里的 DESI 库，不经 ADMIN），换成我们建的文件，真 E3D Design 进 MDB。三步都要过：`Q MEM` 看到 WORLD；E3D 在其下 `NEW SITE` 并 `SAVEWORK` 成功；e3d-io 读回 E3D 追加的会话。E3D 日志里没有 error。
-  - 结果（2026-12-06）：PASS。顶替 `/ALL` 的 `*ACCOM/DESI`（DBNO 1112），Design 看到 WORLD `9304/0`，建 SITE `17496/1` 并存为会话 3，E3D 自己退出并写了 reason 15 的会话 4，e3d-io 读回 3 处改动，E3D 错误码 0 行，冻结样本不变。E3D 把这个 SITE 放进了新开的 extent 2（页 1 多一条桶条目，MNUM 写 `MAPEXS`/`MAPCSV`），e3d-io 的事务对页 1 为空的库沿用主 extent，B4 要先定这一条。`docs/evidence/2026-12-06-b3-create-gate.md`。
-- [ ] perf：n/a，10 页。
-- 等用户评审：新公开 API 与新 CLI 子命令。
+  - 结果（2026-12-06）：PASS。顶替 `/ALL` 的 `*ACCOM/DESI`（DBNO 1112），Design 看到 WORLD `9304/0`，建 SITE `17496/1` 并存为会话 3，E3D 自己退出并写了 reason 15 的会话 4，e3d-io 读回 3 处改动，E3D 错误码 0 行，冻结样本不变。E3D 把这个 SITE 放进了新开的 extent 2（页 1 多一条桶条目，MNUM 写 `MAPEXS`/`MAPCSV`），e3d-io 的事务对页 1 为空的库沿用主 extent，B4 已按 AF-60 至 AF-66 统一。`docs/evidence/2026-12-06-b3-create-gate.md`。
+- [x] perf：n/a，10 页。
+- 等用户评审：PR #17（已提交未合入）。
 
 ### B4 元素流格式、`dump` 与 `load`
 
-- [ ] 依赖：B3。
-- [ ] 文件：`src/write/load.rs`（新）、`src/write/transaction.rs`、`src/session/dump.rs`（新）、`src/bin/e3d-write.rs`、`src/bin/e3d-descriptor.rs`、`tests/write_stage12_load.rs`（新）、`docs/dump-format.md`（新）。
-- [ ] 改动：一种元素流，JSON Lines，一行一个元素：`id` 或 `refno`、`noun`、`owner`、`name`、`attrs`、可选的 `aabb`。`attrs` 按属性名给文本值，与 `e3d-write apply` 用同一套解析。`e3d-descriptor dump` 把一本库的某个会话写成流。`e3d-write load` 把流灌进一本库，一次一个会话。属主先于成员。引用可以指向后出现的元素，所以分两遍，先铸号再设引用。门面加 `insert_with_refno`：流里带 `refno` 时照用，页 1 的计数器照常抬高。
-- [ ] 看到的结果：`e3d-descriptor dump --db A > a.jsonl`，`e3d-write create --db B ...`，`e3d-write load --db B --dump a.jsonl`。
-- [ ] unit：性质测试 256 例，随机树（不超过 2 000 个元素，含名字、引用、成员序）灌入后读回与流相等。坏流（成员先于属主、重名、未知属性、refno 撞号）整批拒写，文件字节不变。
-- [ ] live：把 `tools/e3d/write_gate_ops` 里 8 200 个 BOX 的那一批改成流，灌进 B3 建的库，真 E3D 读回。`Q MEM` 计数为 8 200，抽 20 个 `Q ATT` 无错。
-- [ ] perf：指标是 `load` 的 stage + commit 毫秒数与进程峰值内存。探针是 `write_scale_probe` 加一个走 `load` 的开关，另加 100 万一档。基线是 §1.4，开工时在当时的 `main` 上重量一遍。失败线：10 万超过基线的 2 倍，或 100 万比 10 万超过 15 倍，或 100 万时峰值内存超过 2 GB。
-- 等用户评审：新 CLI、新文件格式。
+- [x] 依赖：B3。
+- [x] 文件：`src/write/load.rs`（新）、`src/write/transaction.rs`、`src/session/dump.rs`（新）、`src/bin/e3d-write.rs`、`src/bin/e3d-descriptor.rs`、`tests/write_stage12_load.rs`（新）、`docs/dump-format.md`（新）。
+- [x] 改动：元素流 `JSON Lines`、`e3d-descriptor dump`、`e3d-write load`、`Transaction::insert_with_refno`、`reserve_refno`，以及 AF-60、AF-61、AF-66（会话领桶取号与属主 `CLAIM` 一致）。
+- [x] 看到的结果：`dump`、`create`、`load` 闭环及真机 `load_gate.ps1` / `atta-under-bran-*` 全通。
+- [x] unit：`tests/write_stage12_load.rs`（含 256 例随机树与 10 类坏流拒写、`TES023` 往返）与 `tests/write_stage12_new_extent.rs` 全部通过。
+- [x] live：`tools/e3d/load_gate.ps1`（8 200 BOXes 在新库站位 `*ACCOM/DESI`，Design 列出全部 8 200 并读取 20 个零错误）与 `atta-under-bran-{same,other}-extent` 真机通过。
+- [x] perf：`write_scale_probe --mode load`（10 万 `Off` 188 ms / `Require` 1 376 ms；100 万 2.3 s / 16.5 s，峰值 1.36 / 1.85 GiB）。
+- 等用户评审：PR #19（已提交未合入）。
 
 ### B5 整库重写往返（阶段 B 的完成判据在这里兑现）
 
@@ -386,14 +385,14 @@ A3（`create/`）：19 个场景真机 19/19 PASS。原先因 `SPAMAP` 包围盒
 
 ### B7 e3d-sdk 门面
 
-- [ ] 依赖：B4。在仓库 `vendor/e3d-sdk`。
-- [ ] 文件：`src/database/workspace.rs`、`src/database/transaction.rs`、`tests/write_transaction_real.rs`。C ABI 与 C#、Python 绑定跟随各自的生成脚本。
-- [ ] 改动：`Workspace` 上建库的入口，和按流灌入的入口。
-- [ ] 看到的结果：二次开发的调用方不碰 e3d-io 就能建库、灌入、读回。
-- [ ] unit：临时目录里建库，灌 1 000 个元素，换新快照读回相等。
-- [ ] live：Conformance 加场景 S12（建库并灌入），Rust、C#、Python 三个驱动得到同一结果。
-- [ ] perf：经 SDK 一层后 10 万元素不超过 B4 实测值的 1.5 倍。
-- 等用户评审：公开 API 与 ABI 版本。
+- [x] 依赖：B4。在 `happyrust/e3d-model`、`happyrust/e3d-sdk`、`happyrust/e3d-sdk-ffi` 与 `happyrust/e3d-sdk-bindings`（`D:\work\plant-code\b7-stage\`）。
+- [x] 文件：`e3d-sdk`（`src/database/workspace.rs`、`src/database/transaction.rs`、`tests/write_transaction_real.rs`、`tests/conformance.rs`）；`e3d-sdk-ffi`（保持 `ABI_VERSION = 2` 新增 `e3d_workspace_create_database` / `e3d_workspace_load_stream` / `e3d_transaction_load_stream` 及 `include/e3d_sdk.h`、`tests/abi_real.rs`）；`e3d-sdk-bindings`（C# P/Invoke / XML Doc / S12 驱动与 Python `PyO3` / `.pyi` / S12）；`e3d-model`（`S12-create-and-load-stream` 与 `S12-{initial,append,bad}.jsonl`）。
+- [x] 改动：`Workspace::create_database`、`Workspace::load_stream` 与 `Transaction::load_stream`（中途失败即作废事务防止局部提交）。
+- [x] 看到的结果：二次开发调用方跨 Rust / C / C# / Python 无需直接依赖 `e3d-io` 即可建库、按流灌入与读回。
+- [x] unit：`e3d-sdk` `write_transaction_real` 3/3（1 000 元素往返、重编号、部分失败拒写）、`e3d-sdk-ffi` `abi_real` 8/8、全量 clippy 与 `doc -D warnings` 0 警告。
+- [x] live / conformance：`S12-create-and-load-stream` 在 Rust、C#、Python 全部得到一致结果（`S03`/`S04` 为既有的外置样本会话数 1214 vs 1198 漂移）。
+- [x] perf：`100 000` 元素五轮 `--release` 交替实测：`e3d-io` 直接 B4 中位 `28 928.37 ms`，经 `e3d-sdk` B7 中位 `29 708.16 ms`（**1.0270×**，远低于 1.5× 上限）。
+- 等用户评审：PR `e3d-model#192`、`e3d-sdk#1`、`e3d-sdk-ffi#1`、`e3d-sdk-bindings#1`（已提交未合入）。
 
 ---
 
@@ -461,3 +460,5 @@ A3（`create/`）：19 个场景真机 19/19 PASS。原先因 `SPAMAP` 包围盒
 - 2026-12-04（晚）：清理早期已合入 worktree（`e3d-io-af`、`e3d-io-af2`、`e3d-io-af4`）与 4 个空残留目录。在 `parity_matrix.ps1` 的 `setup.json` 前置构建步骤使用 `--spatial skip`（被比对的 `ops.json` 仍严格保持 `--spatial require`），经三轮迭代红灯探针确立 12 个 A4 新增用例并提交红灯基线 `710f109`（`D:\e3dio-af3\a4-live-red` 以 `int-numb` 跑在 `EQUI 24384/24776` 时顺带暴露 AF-7 并定位 `desc-unset`/`text-list-rokeys` PML 语法，`a4-live-red2` 核实无子件 `ZONE` 上的 `int-numb`、`DESC UNSET` 与 `hunk-desc-rewrite`，`a4-live-red-rokeys` 核实 `ROKEYS[1]`/`ROKEYS[2]`）。完成 AF-5（`7d6056b`：在 `src/write/attr.rs` 与 `src/write/record.rs` 实现 `4SCEA` 规则 1 与规则 3），`attrs` 全量 16 例真机绿灯对拍（`D:\e3dio-af3\a4-live-green\results.json`）实测 15/16 PASS、1/16 FAIL（仅 `desp-real-array` 暴露未修 AF-6）、0 ERROR、0 INVALID，16 个场景全部产出 reason 15 退出会话且页 1 归零。随后补齐 `RawWords` 显式零值、`write_stage4_set_attribute` / `value_text_round_trip` 对 `4CEIL` 预置零项的对齐检验及 `write_stage2_hunks` 金样哈希重录（受 AF-5 规则 3 重写 `IPARAM` hunk 后移影响）。
 - 2026-12-07：完成 B5 整库重写往返（分支 `wp/b5-rewrite`，基于 `wp/b4-load` `47a2a77`）。实现 `src/session/compare.rs`（复用 `content_diff` 表遍历与 LCS 成员序对比）及 `e3d-descriptor compare-db`；修复并打通五类真实数据库形态：`create.rs` `DBNO_RANGE` 扩至 `1..=0x3_FFFF`、`dump.rs` 解码类型 17 引用数组 `RawWords`、保留非 `NONE` `UNIPAR`（`Transaction::set_unipar` 与流延迟写入）、显式导出源记录省略的 chunk-2 缺省属性为 `"unset"`（修 `BEND.CLUTCH` / `WELD.WELDTY`）以及流与写入支持内联显式 UDA（`set_text_uda` / `set_raw_uda`）。四本固定样本 `rewrite_roundtrip_real` 全部 0 差异，`ams7999_0001`（61 MB）`--release` 五轮中位重写 2 810 ms（2.49× `dump`）、峰值内存 195.85 MB，`tools/e3d/rewrite_gate.ps1` 在真机 E3D 3.1 下 200 元素 / 35 noun / 8 103 行 `Q ATT` 逐行 0 差异通过；证据文档 `docs/evidence/2026-12-07-rewrite-roundtrip.md`。
 - 2026-12-07：完成 B6 整库 `SPAMAP`（分支 `wp/b6-spamap`，基于 `wp/b5-rewrite` `834fabb`）。`dump` 导出源库 `"spamap"` 条目（含 `[]` 空标记），`load` 新增 `Transaction::set_spamap_fallback` 与 `--catalogue` 选项（已坐实规则与目录分支自算优先，未覆盖或待定规则用流内兜底框按已坐实 `MAPKEY` 编码），`compare-db --include-spatial` 同步核对 `SPAMAP` B+ 树，`spamap-check` 新增 `--all-authors`。四本固定样本在 `rewrite_spamap_real`（10/10 通过）全部 `0` 反例、全计数一致、空间表 `0` 差异；`ams7999_0001` `--release` 五轮交替测得无目录 `1.172× Off`、挂 6 目录 `1.648× Off`（≤ 12× 线）；`tools/e3d/rewrite_gate.ps1` 真机 E3D 3.1 在 200 元素 / 8 103 行 `Q ATT` 0 差异之外再通过 8 组 Q13/Q16 `WITHIN VOLUME` 查询 0 差异与 575/575 冻结样本校验；证据文档 `docs/evidence/2026-12-07-rewrite-spamap.md`。
+- 2026-12-07：完成 B7 跨四仓门面与绑定（`e3d-model#192`、`e3d-sdk#1`、`e3d-sdk-ffi#1`、`e3d-sdk-bindings#1`）。`e3d-sdk`（35/35 + 100k `--release` 1.0270×）、`e3d-sdk-ffi`（8/8，保持 `ABI_VERSION = 2`）、C# 与 Python 绑定以及 `S12-create-and-load-stream` 一致性测试全部通过并完成独立审查。
+- 2026-12-07：完成阶段 A + 阶段 B 联合集成验证（分支 `wp/stage-ab-integration`），合并 `wp/stage-a-integration`（`2123fc2`）与 `wp/b6-spamap`（`0ba09b8`），升级 `docs/write-status-matrix.md` 的 `DB-01`/`DB-02` 及 `TB-05`/`TB-08` 覆盖，复跑 Forge 全量离线测试（176 套件 / 1 303 通过 / 0 失败 / 35 忽略）、真机 `rewrite_gate.ps1`、`create_gate.ps1`、受影响三族 48 例对拍（93 例总计 90 PASS / 3 REFUSED / 0 FAIL）、B7 跨仓兼容性验证与 `status-matrix.ps1` 全检；独立 `thermo-nuclear-review`（`550af1b2`）复审 0 Blocking / 0 Medium；证据文档 `docs/evidence/2026-12-07-stage-ab-integration.md`。

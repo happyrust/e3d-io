@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Check docs/write-status-matrix.md: every cell holds one of the five values, every
   test, case directory and document a row cites exists, and the "E3D 对拍" column is
@@ -57,9 +57,9 @@ try {
     exit 2
 }
 if (-not $Results) {
-    $Results = @(Get-ChildItem -LiteralPath (Join-Path $crate 'docs\evidence\2026-12-06-stage-a-integration') -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object FullName)
+    $Results = @(Get-ChildItem -LiteralPath (Join-Path $crate 'docs\evidence\2026-12-07-stage-ab-integration') -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object FullName)
 }
-if (-not $Results) { Write-Output 'no results.json given and none under docs/evidence/2026-12-06-stage-a-integration'; exit 2 }
+if (-not $Results) { Write-Output 'no results.json given and none under docs/evidence/2026-12-07-stage-ab-integration'; exit 2 }
 
 # results: "family/case" -> result, family being the path under tools/e3d/parity_cases.
 $outcome = @{}

@@ -644,8 +644,13 @@ fn plan_side_tables(
                 let after = keys_of(templates, draft)?;
                 keyed.transition(&before, &after);
                 let previous = old.get(&draft.refno);
-                let own_unchanged = !reordered.contains(&draft.refno)
+                let unmoved = !reordered.contains(&draft.refno);
+                let own_unchanged = unmoved
                     && previous.is_some_and(|previous| previous.own_claim_content_eq(draft));
+                let cachid_only = own_unchanged
+                    && previous.is_some_and(|previous| {
+                        !previous.own_content_eq(draft) && previous.members() == draft.members()
+                    });
                 let old_owner = previous
                     .filter(|previous| previous.owner != draft.owner)
                     .map(|previous| previous.owner);
@@ -654,7 +659,9 @@ fn plan_side_tables(
                     noun_hash: draft.noun_hash,
                     owner: draft.owner,
                     old_owner,
-                    kind: if own_unchanged {
+                    kind: if cachid_only {
+                        claim::TouchKind::CachidOnly
+                    } else if own_unchanged {
                         claim::TouchKind::MembersOnly
                     } else {
                         claim::TouchKind::Update
