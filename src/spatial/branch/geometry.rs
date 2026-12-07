@@ -38,8 +38,8 @@ use super::cat_box::CatalogueBoxResult;
 use super::catalogue::CatalogueSource;
 use super::design_host::state_param_env;
 use super::{
-    BranchGeometryError, CatalogueBreak, ConnectInputs, EntryKind, MemberEnds, PPoint,
-    PartialSegment, SegmentFacts, SpecInputs, TubeSegment,
+    BranchGeometryError, CatalogueBreak, ConnectInputs, ElementPPoint, EntryKind, MemberEnds,
+    PPoint, PartialSegment, SegmentFacts, SpecInputs, TubeSegment,
 };
 use crate::core_rules::{RuleId, RuleSet, SlotState};
 use crate::db_element::DbElement;
@@ -152,6 +152,61 @@ impl<'r> BranchGeometry<'r> {
         let component = self.component(state, member)?;
         let point = self.point_element(member, &component, number)?;
         self.read_point(state, member, &component, &point, &frame)
+    }
+
+    /// Evaluate P point `number` for any catalogue-referenced design element
+    /// (`Branch_Member` via `SPRE` or `NOZZ`/equipment via `CATR`), returning
+    /// its world pose, bore, and optional `PCON` connection code.
+    pub fn element_p_point(
+        &self,
+        state: &dyn SpatialState,
+        element: RefNo,
+        number: i32,
+    ) -> Result<ElementPPoint, BranchGeometryError> {
+        let frame = self.member_frame(state, element)?;
+        let component = self.element_component(state, element)?;
+        let point_el = self.point_element(element, &component, number)?;
+        let env = self.param_env(state, element, &component);
+        let point = self.read_point_with_env(element, &component, &point_el, &frame, &env)?;
+        let connection = self.point_connection(&point_el, &env);
+        Ok(ElementPPoint { point, connection })
+    }
+
+    fn point_connection(&self, point_el: &DbElement, env: &DesignHostParamEnv<'_>) -> Option<String> {
+        let normalize_code = |s: &str| -> Option<String> {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("UNSET") {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        };
+        match point_el.attribute("PCON").ok().flatten() {
+            Some(DescriptorValue::Word { text: Some(t), .. }) => {
+                if let Some(code) = normalize_code(&t) {
+                    return Some(code);
+                }
+            }
+            Some(DescriptorValue::Word { raw, text: None }) if raw != 0 => {
+                if let Some(code) = e3d_attlib::db1_dehash(raw).and_then(|s| normalize_code(&s)) {
+                    return Some(code);
+                }
+            }
+            _ => {}
+        }
+        if let Ok(AttributeNumber::Stored(v) | AttributeNumber::Evaluated { value: v, .. }) =
+            point_el.get_number("PCON", env)
+        {
+            if v.is_finite() && v > 0.0 && v <= u32::MAX as f64 {
+                let raw = v.round() as u32;
+                if raw != 0 {
+                    if let Some(code) = e3d_attlib::db1_dehash(raw).and_then(|s| normalize_code(&s)) {
+                        return Some(code);
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Every P point of the member's point set, in set order, in the world
@@ -514,6 +569,18 @@ impl<'r> BranchGeometry<'r> {
     ) -> Result<DbElement, BranchGeometryError> {
         let spec = self.reference(state, member, SPRE)?;
         self.catalogue.resolve_component(member, SPRE, spec)
+    }
+
+    fn element_component(
+        &self,
+        state: &dyn SpatialState,
+        element: RefNo,
+    ) -> Result<DbElement, BranchGeometryError> {
+        if let Some(spre) = Self::optional_ref_attr(state, element, SPRE)? {
+            return self.catalogue.resolve_component(element, SPRE, spre);
+        }
+        let catr = self.reference(state, element, "CATR")?;
+        self.catalogue.resolve_component(element, "CATR", catr)
     }
 
     /// The component's point set (`PTRE → PTSE`).
@@ -1777,5 +1844,76 @@ mod tests {
             MEMBER_END_RULES.iter().all(|id| SEGMENT_RULES.contains(id)),
             "a rule the ends need is a rule a segment needs"
         );
+    }
+
+    #[test]
+    fn world_frame_inverse_round_trips_point_and_dir() {
+        let (sin, cos) = 34.0_f64.to_radians().sin_cos();
+        let frame = WorldFrame {
+            rotation: [[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]],
+            origin_mm: [1200.5, -3400.25, 780.0],
+        };
+        let local_pt = [100.0, -50.0, 25.0];
+        let world_pt = frame.point(local_pt);
+        let back_pt = frame.inverse_point(world_pt);
+        for i in 0..3 {
+            assert!((back_pt[i] - local_pt[i]).abs() < 1e-10);
+        }
+        let local_dir = [0.6, 0.8, 0.0];
+        let world_dir = turn(&frame, local_dir);
+        let back_dir = frame.inverse_dir(world_dir);
+        for i in 0..3 {
+            assert!((back_dir[i] - local_dir[i]).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn ams_cross_db_nozzle_p1_matches_e3d_probe_d() {
+        use std::path::Path;
+        use crate::spatial::state::ReadState;
+        let db = Path::new(r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7997_0001");
+        let cat5052 = Path::new(r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5052_0001");
+        let cat5053 = Path::new(r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5053_0001");
+        if !db.exists() || !cat5052.exists() || !cat5053.exists() {
+            return;
+        }
+        let schema = crate::SchemaPack::open("schema/e3d31").unwrap();
+        let attlib = e3d_attlib::AttlibData::parse_file(schema.attlib().unwrap()).unwrap();
+        let templates =
+            TemplateProvider::open(schema.template("DESI").unwrap(), None).unwrap();
+        let state = ReadState::open(
+            db,
+            crate::session::SessionSelector::Latest,
+            attlib,
+            templates,
+        )
+        .unwrap();
+        let mut source = CatalogueSource::new(&schema).unwrap();
+        source.mount(cat5052).unwrap();
+        source.mount(cat5053).unwrap();
+        let rules = RuleSet::confirmed();
+        let composer = ChainComposer::new(&rules);
+        let reader = BranchGeometry::new(&rules, &source, &composer);
+        let ep = reader
+            .element_p_point(&state, RefNo::new(24381, 57710), 1)
+            .unwrap();
+        let expected_pos = [9765.34995042361, 9341.290308035961, -4004.8];
+        let expected_dir = [-0.5591929034707469, 0.8290375725550416, 0.0];
+        for i in 0..3 {
+            assert!(
+                (ep.point.position_mm[i] - expected_pos[i]).abs() < 0.05,
+                "pos[{i}] got {} want {}",
+                ep.point.position_mm[i],
+                expected_pos[i]
+            );
+            assert!(
+                (ep.point.direction[i] - expected_dir[i]).abs() < 1e-4,
+                "dir[{i}] got {} want {}",
+                ep.point.direction[i],
+                expected_dir[i]
+            );
+        }
+        assert_eq!(ep.point.bore_mm, 65.0);
+        assert_eq!(ep.connection.as_deref(), Some("FBD"));
     }
 }

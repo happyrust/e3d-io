@@ -7,7 +7,7 @@ pub(crate) use end_state::EndState;
 use end_state::Snapshot;
 pub(crate) use plan::SpamapPlan;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::refno::RefNo;
@@ -30,6 +30,9 @@ pub(crate) struct SpatialStage {
     /// Shared with the batch it came from: a million given boxes are not copied
     /// per staging.
     pub(crate) given: Rc<HashMap<RefNo, WorldAabb>>,
+    /// RefNos whose SPAMAP entries are preserved verbatim instead of being
+    /// recomputed from confirmed rules.
+    pub(crate) preserved: HashSet<RefNo>,
     /// Fallback SPAMAP entries per element from a stream dump; consulted only
     /// when confirmed rules cannot compute an element or entry.
     pub(crate) fallback: Rc<HashMap<RefNo, Vec<SpamapFallback>>>,

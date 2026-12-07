@@ -120,6 +120,13 @@ pub struct PPoint {
     pub bore_mm: f64,
 }
 
+/// World-space P point plus optional catalogue `PCON` connection type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ElementPPoint {
+    pub point: PPoint,
+    pub connection: Option<String>,
+}
+
 /// The two ends of a Branch_Member.
 ///
 /// Which two points they are is `spamap.branch.member_box`'s to say, so this

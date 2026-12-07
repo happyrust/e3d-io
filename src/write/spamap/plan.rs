@@ -237,6 +237,7 @@ fn collect_branch_owners_below(end: &impl RecomputeView, ancestor: RefNo) -> Vec
 
 fn collect_recompute(
     end: &impl RecomputeView,
+    preserved: &HashSet<RefNo>,
     row_of: impl Fn(u32, BranchChange) -> BranchRow,
 ) -> RecomputePlan {
     let mut targets: BTreeMap<RefNo, RecomputeTarget> = BTreeMap::new();
@@ -250,6 +251,7 @@ fn collect_recompute(
 
     let pos_hash = e3d_attlib::db1_hash("POS");
     let ori_hash = e3d_attlib::db1_hash("ORI");
+    let cref_hash = e3d_attlib::db1_hash("CREF");
     // `(owner, at, change, in_previous_state)`
     let mut events: Vec<(RefNo, RefNo, BranchChange, bool)> = Vec::new();
 
@@ -289,6 +291,16 @@ fn collect_recompute(
             .collect();
         let order =
             reordered.contains(&r) && core_rules::member_order_row(noun) != Trigger::DoesNotTrigger;
+        if preserved.contains(&r)
+            && !deleted
+            && new.is_some()
+            && !inserted
+            && !moved
+            && !order
+            && changed.iter().all(|&h| h == cref_hash)
+        {
+            continue;
+        }
 
         // Clauses ①–⑦
         let new_owner = new.as_ref().map(|d| d.owner).filter(|o| o.is_valid());
@@ -761,15 +773,20 @@ fn plan_stage(
     if stage.policy == SpatialPolicy::Off {
         return Ok((result, record_items));
     }
-    let recompute = collect_recompute(end, core_rules::branch_recompute_row);
+    let remint: HashMap<_, _> = remint.iter().copied().collect();
+    let remint_rev: HashMap<RefNo, RefNo> =
+        remint.iter().map(|(&given, &written)| (written, given)).collect();
+    let preserved_written: HashSet<RefNo> = stage
+        .preserved
+        .iter()
+        .map(|&r| *remint.get(&r).unwrap_or(&r))
+        .collect();
+    let recompute = collect_recompute(end, &preserved_written, core_rules::branch_recompute_row);
     let previous_entries = if recompute.targets.is_empty() && stage.fallback.is_empty() {
         None
     } else {
         read_old_spamap()?
     };
-    let remint: HashMap<_, _> = remint.iter().copied().collect();
-    let remint_rev: HashMap<RefNo, RefNo> =
-        remint.iter().map(|(&given, &written)| (written, given)).collect();
     for &given in stage.given.keys() {
         let written = *remint.get(&given).unwrap_or(&given);
         let (unused, owner_branch) = classify_unused_given_aabb(end, written, &recompute.targets, || {
@@ -1689,8 +1706,9 @@ mod tests {
                 tube: (Trigger::DoesNotTrigger, vec![]),
                 head: (Trigger::DoesNotTrigger, vec![]),
             };
+            let empty_preserved = HashSet::new();
             prop_assert_eq!(
-                collect_recompute(&model, no_branch_events)
+                collect_recompute(&model, &empty_preserved, no_branch_events)
                     .targets
                     .into_keys()
                     .collect::<BTreeSet<_>>(),
@@ -1997,7 +2015,8 @@ mod tests {
                     spkbrk_true: &bm.spkbrk_true,
                 },
             );
-            let base_keys: BTreeSet<RefNo> = collect_recompute(&wrapper, |_, _| BranchRow {
+            let empty_preserved = HashSet::new();
+            let base_keys: BTreeSet<RefNo> = collect_recompute(&wrapper, &empty_preserved, |_, _| BranchRow {
                 member: (Trigger::DoesNotTrigger, vec![]),
                 tube: (Trigger::DoesNotTrigger, vec![]),
                 head: (Trigger::DoesNotTrigger, vec![]),
@@ -2005,7 +2024,8 @@ mod tests {
             .targets
             .into_keys()
             .collect();
-            let got: BTreeMap<RefNo, BTreeSet<EntryKind>> = collect_recompute(&wrapper, row_fn)
+            let got: BTreeMap<RefNo, BTreeSet<EntryKind>> =
+                collect_recompute(&wrapper, &empty_preserved, row_fn)
                 .targets
                 .into_iter()
                 .filter(|(_, t)| !t.branch_kinds.is_empty())
@@ -2198,5 +2218,71 @@ mod tests {
         assert!(is_branch_element_in_transition(&model, member_ref, &targets));
         assert!(is_branch_element_in_transition(&model, moved_member_ref, &targets));
         assert!(!is_branch_element_in_transition(&model, plain_box, &targets));
+    }
+
+    #[test]
+    fn preserved_cref_only_branch_member_does_not_cascade_to_branch_or_neighbour() {
+        let mut tree = Tree::default();
+        let zone = r(0);
+        let bran = r(1);
+        let prev_elbo = r(2);
+        let tee = r(3);
+        let mut tee_after = draft(3, "TEE", bran);
+        tee_after.owner = bran;
+        let mut bran_draft = draft(1, "BRAN", zone);
+        bran_draft.push_member(prev_elbo);
+        bran_draft.push_member(tee);
+
+        tree.0.insert(zone, draft(0, "ZONE", RefNo::new(0, 0)));
+        tree.0.insert(bran, bran_draft);
+        tree.0.insert(prev_elbo, draft(2, "ELBO", bran));
+        tree.0.insert(tee, draft(3, "TEE", bran));
+
+        let mut edits = BTreeMap::new();
+        edits.insert(tee, Some(tee_after));
+
+        let mut changed_by_ref = BTreeMap::new();
+        changed_by_ref.insert(tee, vec![e3d_attlib::db1_hash("CREF")]);
+
+        let bm = BranchModel {
+            old: Tree(tree.0.clone()),
+            final_tree: tree,
+            edits,
+            inserted: BTreeSet::new(),
+            changed_by_ref,
+            spkbrk_true: BTreeSet::new(),
+        };
+        let wrapper = BranchModelWrapper(
+            &bm,
+            OldBranchView {
+                tree: &bm.old,
+                spkbrk_true: &bm.spkbrk_true,
+            },
+        );
+
+        let preserved = HashSet::from([tee]);
+        let suppressed = collect_recompute(&wrapper, &preserved, core_rules::branch_recompute_row);
+        assert!(
+            suppressed.targets.is_empty(),
+            "CREF-only preserved TEE must not pull BRAN or neighbour into targets: {:?}",
+            suppressed.targets
+        );
+
+        let mut bm_with_pos = bm;
+        bm_with_pos.changed_by_ref.insert(
+            tee,
+            vec![e3d_attlib::db1_hash("CREF"), e3d_attlib::db1_hash("POS")],
+        );
+        let wrapper_with_pos = BranchModelWrapper(
+            &bm_with_pos,
+            OldBranchView {
+                tree: &bm_with_pos.old,
+                spkbrk_true: &bm_with_pos.spkbrk_true,
+            },
+        );
+        let recomputed =
+            collect_recompute(&wrapper_with_pos, &preserved, core_rules::branch_recompute_row);
+        assert!(recomputed.targets.contains_key(&bran));
+        assert!(recomputed.targets.contains_key(&tee));
     }
 }

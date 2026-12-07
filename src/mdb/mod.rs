@@ -21,4 +21,7 @@ pub use locate::{
     database_mark, find_sys_file, locate_code, locate_project_folder, project_code_of_dir,
     scan_roots, DbDirHit, LocateFailure, ProjectLocation, RootScan, DEFAULT_ROOT_SCAN_TIMEOUT,
 };
-pub use world::{SiteRoot, WorldError, DESI_STYP};
+pub use world::{
+    DesignTarget, ResolvedDesignTarget, SiteRoot, TargetResolveError, WorldError, CATA_STYP,
+    DESI_STYP,
+};

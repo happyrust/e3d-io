@@ -82,7 +82,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::record::descriptor::DescriptorValue;
-use crate::record::template::{MemberListKind, NounTemplate, TemplateAttr, TemplateProvider};
+use crate::record::template::{
+    MemberListKind, NounTemplate, StorageLayout, TemplateAttr, TemplateProvider,
+};
 use crate::record::text::{TextEncodeError, TextFormat};
 use crate::refno::RefNo;
 use crate::session::SessionSelector;
@@ -310,6 +312,7 @@ pub struct Transaction<'a> {
     spatial_policy: SpatialPolicy,
     spatial_given: std::collections::HashMap<RefNo, WorldAabb>,
     spatial_fallback: std::collections::HashMap<RefNo, Vec<super::spamap::SpamapFallback>>,
+    spatial_preserved: HashSet<RefNo>,
     catalogue: Option<std::rc::Rc<CatalogueSource>>,
     /// Read on the first [`Transaction::delete`].
     secondary: Option<SecondaryIndex>,
@@ -331,6 +334,7 @@ struct PreparedBatch<'a> {
     spatial_policy: SpatialPolicy,
     spatial_given: std::rc::Rc<std::collections::HashMap<RefNo, WorldAabb>>,
     spatial_fallback: std::rc::Rc<std::collections::HashMap<RefNo, Vec<super::spamap::SpamapFallback>>>,
+    spatial_preserved: HashSet<RefNo>,
     catalogue: Option<std::rc::Rc<CatalogueSource>>,
     templates: &'a mut TemplateProvider,
     elements: Vec<ElementWrite>,
@@ -389,6 +393,7 @@ impl<'a> Transaction<'a> {
             spatial_policy: SpatialPolicy::Require,
             spatial_given: std::collections::HashMap::new(),
             spatial_fallback: std::collections::HashMap::new(),
+            spatial_preserved: HashSet::new(),
             catalogue: None,
             secondary: None,
         })
@@ -495,6 +500,10 @@ impl<'a> Transaction<'a> {
     pub fn with_spatial(mut self, policy: SpatialPolicy) -> Self {
         self.spatial_policy = policy;
         self
+    }
+
+    pub(crate) fn preserve_existing_spamap(&mut self, refno: RefNo) {
+        self.spatial_preserved.insert(refno);
     }
 
     /// Mount one read-only catalogue database for branch SPAMAP planning
@@ -1635,9 +1644,19 @@ impl<'a> Transaction<'a> {
         self,
         request: &SessionRequest<'_>,
     ) -> Result<StagedSession, TransactionError> {
+        self.stage_reporting(request).map(|(staged, _)| staged)
+    }
+
+    /// Stage the batch and return both the [`StagedSession`] and any refnos
+    /// re-minted during merge staging against a newer committed session.
+    pub fn stage_reporting(
+        self,
+        request: &SessionRequest<'_>,
+    ) -> Result<(StagedSession, Vec<(RefNo, RefNo)>), TransactionError> {
         let mut prepared = self.into_prepared_batch()?;
         let mut reminted = Vec::new();
-        Self::stage_batch(&mut prepared, request, &mut reminted)
+        let staged = Self::stage_batch(&mut prepared, request, &mut reminted)?;
+        Ok((staged, reminted))
     }
 
     /// Stage and commit in one step — [`Transaction::commit_reporting`] without
@@ -1722,6 +1741,7 @@ impl<'a> Transaction<'a> {
             spatial_policy,
             spatial_given,
             spatial_fallback,
+            spatial_preserved,
             catalogue,
             dictionary,
             reordered,
@@ -1743,6 +1763,7 @@ impl<'a> Transaction<'a> {
             spatial_policy,
             spatial_given: std::rc::Rc::new(spatial_given),
             spatial_fallback: std::rc::Rc::new(spatial_fallback),
+            spatial_preserved,
             catalogue,
             templates,
             elements,
@@ -1855,6 +1876,7 @@ impl<'a> Transaction<'a> {
             policy: prepared.spatial_policy,
             given: prepared.spatial_given.clone(),
             fallback: prepared.spatial_fallback.clone(),
+            preserved: prepared.spatial_preserved.clone(),
             reminted: reminted.clone(),
             base_sesno: prepared.base_sesno,
             catalogue: prepared.catalogue.clone(),
@@ -2153,7 +2175,7 @@ impl<'a> Transaction<'a> {
     // --- internals ---
 
     /// The noun of an element, from the pending draft or the base record.
-    fn draft_noun(&mut self, refno: RefNo, what: &'static str) -> Result<u32, TransactionError> {
+    pub(crate) fn draft_noun(&mut self, refno: RefNo, what: &'static str) -> Result<u32, TransactionError> {
         match self.writes.get(&refno) {
             Some(ElementWrite::Insert(draft) | ElementWrite::Update(draft)) => Ok(draft.noun_hash),
             Some(ElementWrite::Delete(_)) => Err(TransactionError::Deleted { refno, what }),
@@ -2163,6 +2185,37 @@ impl<'a> Transaction<'a> {
                     .find_element(refno)?
                     .ok_or(TransactionError::NotFound { refno })?;
                 Ok(view.header().noun_hash)
+            }
+        }
+    }
+
+    /// Storage layout (`Wide` vs `Compact`) of an element in the pending draft or base record.
+    pub fn layout_of(&mut self, refno: RefNo) -> Result<StorageLayout, TransactionError> {
+        match self.writes.get(&refno) {
+            Some(ElementWrite::Insert(draft) | ElementWrite::Update(draft)) => {
+                let fw = draft.implicit.get(10).copied().unwrap_or(0);
+                Ok(NounTemplate::layout_from_format_word(fw))
+            }
+            Some(ElementWrite::Delete(_)) => Err(TransactionError::Deleted {
+                refno,
+                what: "inspect layout",
+            }),
+            None => {
+                let view = self
+                    .engine
+                    .find_element(refno)?
+                    .ok_or(TransactionError::NotFound { refno })?;
+                let parsed = crate::record::element::ParsedElement::parse_as(
+                    &view.raw_bytes,
+                    self.text_format,
+                )
+                .map_err(|detail| TransactionError::Parse { refno, detail })?;
+                let fw = if parsed.implicit_data.len() >= 44 {
+                    u32::from_be_bytes(parsed.implicit_data[40..44].try_into().unwrap())
+                } else {
+                    0
+                };
+                Ok(NounTemplate::layout_from_format_word(fw))
             }
         }
     }

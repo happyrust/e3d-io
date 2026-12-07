@@ -1,4 +1,4 @@
-//! `e3d-write` — declarative batch CLI driving [`e3d_io::write::batch`] and [`Transaction`].
+//! `e3d-write` — declarative batch & project-level CLI driving [`e3d_io::write`].
 //!
 //! ```text
 //! e3d-write apply --db <file> --ops <ops.json>
@@ -18,8 +18,19 @@
 //!                 [--user <name>] [--creation-info <text>] [--utc-offset <+hh:mm>]
 //!                 [--created-local <date> --created-utc <date>]
 //!                 [--initial-local <date> --initial-utc <date>]
+//!
+//! e3d-write project-apply --root <dir>... --project <code|dir> --mdb <name>
+//!                         --ops <ops.json> [--target <refno|/NAME>]
+//!                         [--schema <dir>] [--base <sesno>]
+//!                         [--on-clash refuse|writer-wins]
+//!                         [--spatial require|skip|off]
+//!                         [--peer-policy require-both|allow-one-way]
+//!                         [--dry-run] [--no-dictionary]
+//!                         [--user <name>] [--comment <text>]
+//!                         [--report <report.json>]
 //! ```
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,21 +38,28 @@ use std::process::ExitCode;
 
 use serde_json::{json, Map, Value};
 
+use e3d_io::mdb::DesignTarget;
 use e3d_io::page::PageSize;
 use e3d_io::record::template::TemplateProvider;
 use e3d_io::session::{SessionDate, SessionSelector};
 use e3d_io::spatial::{CatalogueMountError, SpatialError, SpatialPolicy, SpatialReport};
 use e3d_io::write::{
     apply_batch_into, attribute_source_ops, create_database, load_stream, AppliedBatch, AppliedOp, AppliedOpDetail,
-    BatchParseError, BatchSpec, CreateRequest, Dictionary, ElementStream, LoadOptions, MemberPosition, OnClash, SessionClock, SessionRequest,
-    Transaction, TransactionError,
+    BatchParseError, BatchSpec, BranchCreateSpec, BranchEndSpec, BranchMemberSpec, CreateRequest, Dictionary,
+    ElementStream, LoadOptions, MemberPosition, OnClash, PeerWritePolicy, ProjectBatchReport, ProjectBranchReport,
+    ProjectContext, ProjectOpenConfig, SessionClock, SessionRequest, SpecAnswer, SpecQuery, Transaction,
+    TransactionError,
 };
 use e3d_io::{ReadOnlyEngine, RefNo};
 
 const DEFAULT_SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31");
 const DEFAULT_USER: &str = "e3dio";
-const USAGE: &str = "usage: e3d-write create ... | e3d-write load ... (see --help on each), or e3d-write apply --db <file> --ops <ops.json> [--catalogue <file>...] [--schema <dir>] [--base <sesno>] \
+const APPLY_USAGE: &str = "usage: e3d-write apply --db <file> --ops <ops.json> [--catalogue <file>...] [--schema <dir>] [--base <sesno>] \
 [--on-clash refuse|writer-wins] [--spatial require|skip|off] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <report.json>]";
+const PROJECT_USAGE: &str = "usage: e3d-write project-apply --root <dir>... --project <code|dir> --mdb <name> --ops <ops.json> \
+[--target <refno|/NAME>] [--schema <dir>] [--base <sesno>] [--on-clash refuse|writer-wins] [--spatial require|skip|off] \
+[--peer-policy require-both|allow-one-way] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <report.json>]";
+const USAGE: &str = "usage: e3d-write <apply|load|create|project-apply> ...";
 
 #[derive(Debug)]
 enum Failure {
@@ -66,6 +84,104 @@ impl Failure {
     }
 }
 
+struct CommonArgs {
+    ops: Option<PathBuf>,
+    schema: Option<PathBuf>,
+    base: Option<u32>,
+    on_clash: OnClash,
+    spatial: SpatialPolicy,
+    dry_run: bool,
+    dictionary: bool,
+    user: Option<String>,
+    comment: Option<String>,
+    report: Option<PathBuf>,
+}
+
+impl Default for CommonArgs {
+    fn default() -> Self {
+        Self {
+            ops: None,
+            schema: None,
+            base: None,
+            on_clash: OnClash::Refuse,
+            spatial: SpatialPolicy::Require,
+            dry_run: false,
+            dictionary: true,
+            user: None,
+            comment: None,
+            report: None,
+        }
+    }
+}
+
+impl CommonArgs {
+    fn try_parse(
+        &mut self,
+        flag: &str,
+        args: &mut impl Iterator<Item = String>,
+        usage: &str,
+    ) -> Result<bool, Failure> {
+        let mut next_value = |what: &str| {
+            args.next()
+                .ok_or_else(|| Failure::Usage(format!("{flag} wants {what}\n{usage}")))
+        };
+        match flag {
+            "--ops" => self.ops = Some(PathBuf::from(next_value("an instruction file")?)),
+            "--schema" => self.schema = Some(PathBuf::from(next_value("a schema directory")?)),
+            "--base" => {
+                let text = next_value("a session number")?;
+                self.base = Some(text.parse::<u32>().map_err(|_| {
+                    Failure::Usage(format!("--base {text}: not a session number\n{usage}"))
+                })?);
+            }
+            "--on-clash" => {
+                self.on_clash = match next_value("refuse or writer-wins")?.as_str() {
+                    "refuse" => OnClash::Refuse,
+                    "writer-wins" => OnClash::WriterWins,
+                    other => {
+                        return Err(Failure::Usage(format!(
+                            "--on-clash {other}: refuse or writer-wins\n{usage}"
+                        )))
+                    }
+                }
+            }
+            "--spatial" => {
+                self.spatial = match next_value("require, skip or off")?.as_str() {
+                    "require" => SpatialPolicy::Require,
+                    "skip" => SpatialPolicy::Skip,
+                    "off" => SpatialPolicy::Off,
+                    other => {
+                        return Err(Failure::Usage(format!(
+                            "--spatial {other}: require, skip or off\n{usage}"
+                        )))
+                    }
+                }
+            }
+            "--dry-run" => self.dry_run = true,
+            "--no-dictionary" => self.dictionary = false,
+            "--user" => self.user = Some(next_value("a user name")?),
+            "--comment" => self.comment = Some(next_value("a session comment")?),
+            "--report" => self.report = Some(PathBuf::from(next_value("a file to write")?)),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
+enum Command {
+    Apply(Args),
+    ProjectApply(ProjectArgs),
+}
+
+impl Command {
+    fn report_path(&self) -> Option<&PathBuf> {
+        match self {
+            Command::Apply(a) => a.report.as_ref(),
+            Command::ProjectApply(a) => a.report.as_ref(),
+        }
+    }
+}
+
 struct Args {
     db: PathBuf,
     ops: PathBuf,
@@ -81,93 +197,156 @@ struct Args {
     report: Option<PathBuf>,
 }
 
-fn parse_args() -> Result<Args, Failure> {
-    parse_args_from(std::env::args().skip(1))
+struct ProjectArgs {
+    roots: Vec<PathBuf>,
+    project: String,
+    mdb: String,
+    target: Option<DesignTarget>,
+    ops: PathBuf,
+    schema: PathBuf,
+    base: Option<u32>,
+    on_clash: OnClash,
+    spatial: SpatialPolicy,
+    peer_policy: PeerWritePolicy,
+    dry_run: bool,
+    dictionary: bool,
+    user: Option<String>,
+    comment: Option<String>,
+    report: Option<PathBuf>,
 }
 
-fn parse_args_from(input: impl IntoIterator<Item = String>) -> Result<Args, Failure> {
+fn parse_command_from(input: impl IntoIterator<Item = String>) -> Result<Command, Failure> {
     let mut args = input.into_iter();
     match args.next().as_deref() {
-        Some("apply") => {}
-        Some("--help" | "-h") | None => return Err(Failure::Usage(USAGE.to_string())),
-        Some(other) => {
-            return Err(Failure::Usage(format!(
-                "unknown command {other:?}\n{USAGE}"
-            )))
-        }
+        Some("apply") => parse_apply_args(&mut args).map(Command::Apply),
+        Some("project-apply") => parse_project_args(&mut args).map(Command::ProjectApply),
+        Some("--help" | "-h") | None => Err(Failure::Usage(format!(
+            "{USAGE}\n{APPLY_USAGE}\n{PROJECT_USAGE}"
+        ))),
+        Some(other) => Err(Failure::Usage(format!(
+            "unknown command {other:?}\n{USAGE}"
+        ))),
     }
+}
+
+#[cfg(test)]
+fn parse_args_from(input: impl IntoIterator<Item = String>) -> Result<Args, Failure> {
+    match parse_command_from(input)? {
+        Command::Apply(args) => Ok(args),
+        Command::ProjectApply(_) => Err(Failure::Usage("expected apply command".to_string())),
+    }
+}
+
+fn parse_apply_args(args: &mut impl Iterator<Item = String>) -> Result<Args, Failure> {
     let mut db = None;
-    let mut ops = None;
     let mut catalogues = Vec::new();
-    let mut schema = None;
-    let mut base = None;
-    let mut on_clash = OnClash::Refuse;
-    let mut spatial = SpatialPolicy::Require;
-    let mut dry_run = false;
-    let mut dictionary = true;
-    let mut user = None;
-    let mut comment = None;
-    let mut report = None;
+    let mut common = CommonArgs::default();
     while let Some(flag) = args.next() {
+        if common.try_parse(&flag, args, APPLY_USAGE)? {
+            continue;
+        }
         let mut value = |what: &str| {
             args.next()
-                .ok_or_else(|| Failure::Usage(format!("{flag} wants {what}\n{USAGE}")))
+                .ok_or_else(|| Failure::Usage(format!("{flag} wants {what}\n{APPLY_USAGE}")))
         };
         match flag.as_str() {
             "--db" => db = Some(PathBuf::from(value("a database file")?)),
-            "--ops" => ops = Some(PathBuf::from(value("an instruction file")?)),
             "--catalogue" => catalogues.push(PathBuf::from(value("a catalogue database file")?)),
-            "--schema" => schema = Some(PathBuf::from(value("a schema directory")?)),
-            "--base" => {
-                let text = value("a session number")?;
-                base = Some(text.parse::<u32>().map_err(|_| {
-                    Failure::Usage(format!("--base {text}: not a session number\n{USAGE}"))
-                })?);
+            "--help" | "-h" => return Err(Failure::Usage(APPLY_USAGE.to_string())),
+            other => {
+                return Err(Failure::Usage(format!(
+                    "unknown flag {other}\n{APPLY_USAGE}"
+                )))
             }
-            "--on-clash" => {
-                on_clash = match value("refuse or writer-wins")?.as_str() {
-                    "refuse" => OnClash::Refuse,
-                    "writer-wins" => OnClash::WriterWins,
-                    other => {
-                        return Err(Failure::Usage(format!(
-                            "--on-clash {other}: refuse or writer-wins\n{USAGE}"
-                        )))
-                    }
-                }
-            }
-            "--spatial" => {
-                spatial = match value("require, skip or off")?.as_str() {
-                    "require" => SpatialPolicy::Require,
-                    "skip" => SpatialPolicy::Skip,
-                    "off" => SpatialPolicy::Off,
-                    other => {
-                        return Err(Failure::Usage(format!(
-                            "--spatial {other}: require, skip or off\n{USAGE}"
-                        )))
-                    }
-                }
-            }
-            "--dry-run" => dry_run = true,
-            "--no-dictionary" => dictionary = false,
-            "--user" => user = Some(value("a user name")?),
-            "--comment" => comment = Some(value("a session comment")?),
-            "--report" => report = Some(PathBuf::from(value("a file to write")?)),
-            other => return Err(Failure::Usage(format!("unknown flag {other}\n{USAGE}"))),
         }
     }
     Ok(Args {
-        db: db.ok_or_else(|| Failure::Usage(format!("--db is required\n{USAGE}")))?,
-        ops: ops.ok_or_else(|| Failure::Usage(format!("--ops is required\n{USAGE}")))?,
+        db: db.ok_or_else(|| Failure::Usage(format!("--db is required\n{APPLY_USAGE}")))?,
+        ops: common
+            .ops
+            .ok_or_else(|| Failure::Usage(format!("--ops is required\n{APPLY_USAGE}")))?,
         catalogues,
-        schema: schema.unwrap_or_else(|| PathBuf::from(DEFAULT_SCHEMA)),
-        base,
-        on_clash,
-        spatial,
-        dry_run,
-        dictionary,
-        user,
-        comment,
-        report,
+        schema: common.schema.unwrap_or_else(|| PathBuf::from(DEFAULT_SCHEMA)),
+        base: common.base,
+        on_clash: common.on_clash,
+        spatial: common.spatial,
+        dry_run: common.dry_run,
+        dictionary: common.dictionary,
+        user: common.user,
+        comment: common.comment,
+        report: common.report,
+    })
+}
+
+fn parse_project_args(args: &mut impl Iterator<Item = String>) -> Result<ProjectArgs, Failure> {
+    let mut roots = Vec::new();
+    let mut project = None;
+    let mut mdb = None;
+    let mut target = None;
+    let mut peer_policy = PeerWritePolicy::RequireBoth;
+    let mut common = CommonArgs::default();
+    while let Some(flag) = args.next() {
+        if common.try_parse(&flag, args, PROJECT_USAGE)? {
+            continue;
+        }
+        let mut value = |what: &str| {
+            args.next()
+                .ok_or_else(|| Failure::Usage(format!("{flag} wants {what}\n{PROJECT_USAGE}")))
+        };
+        match flag.as_str() {
+            "--root" => roots.push(PathBuf::from(value("a search root directory")?)),
+            "--project" => project = Some(value("a project code or directory name")?),
+            "--mdb" => mdb = Some(value("an MDB name")?),
+            "--target" => {
+                let text = value("a RefNo or /NAME")?;
+                target = Some(
+                    DesignTarget::parse(&text)
+                        .map_err(|e| Failure::Usage(format!("--target {text}: {e}\n{PROJECT_USAGE}")))?,
+                );
+            }
+            "--peer-policy" => {
+                peer_policy = match value("require-both or allow-one-way")?.as_str() {
+                    "require-both" => PeerWritePolicy::RequireBoth,
+                    "allow-one-way" => PeerWritePolicy::AllowOneWay,
+                    other => {
+                        return Err(Failure::Usage(format!(
+                            "--peer-policy {other}: require-both or allow-one-way\n{PROJECT_USAGE}"
+                        )))
+                    }
+                }
+            }
+            "--help" | "-h" => return Err(Failure::Usage(PROJECT_USAGE.to_string())),
+            other => {
+                return Err(Failure::Usage(format!(
+                    "unknown flag {other}\n{PROJECT_USAGE}"
+                )))
+            }
+        }
+    }
+    if roots.is_empty() {
+        return Err(Failure::Usage(format!(
+            "at least one --root is required\n{PROJECT_USAGE}"
+        )));
+    }
+    Ok(ProjectArgs {
+        roots,
+        project: project
+            .ok_or_else(|| Failure::Usage(format!("--project is required\n{PROJECT_USAGE}")))?,
+        mdb: mdb.ok_or_else(|| Failure::Usage(format!("--mdb is required\n{PROJECT_USAGE}")))?,
+        target,
+        ops: common
+            .ops
+            .ok_or_else(|| Failure::Usage(format!("--ops is required\n{PROJECT_USAGE}")))?,
+        schema: common.schema.unwrap_or_else(|| PathBuf::from(DEFAULT_SCHEMA)),
+        base: common.base,
+        on_clash: common.on_clash,
+        spatial: common.spatial,
+        peer_policy,
+        dry_run: common.dry_run,
+        dictionary: common.dictionary,
+        user: common.user,
+        comment: common.comment,
+        report: common.report,
     })
 }
 
@@ -1052,6 +1231,692 @@ fn run_load(input: impl IntoIterator<Item = String>) -> Result<Vec<String>, Fail
     Ok(lines)
 }
 
+fn parse_refno_text(text: &str) -> Result<RefNo, String> {
+    match DesignTarget::parse(text)? {
+        DesignTarget::RefNo(refno) => Ok(refno),
+        DesignTarget::Name(_) => Err(format!("{text:?} is not =w0/w1 or w0/w1")),
+    }
+}
+
+fn parse_f64_vec<const N: usize>(val: &Value, field: &str) -> Result<[f64; N], Failure> {
+    let arr = val
+        .as_array()
+        .ok_or_else(|| Failure::Setup(format!("{field} must be an array of {N} numbers")))?;
+    if arr.len() != N {
+        return Err(Failure::Setup(format!(
+            "{field} wants {N} numbers, got {}",
+            arr.len()
+        )));
+    }
+    let mut out = [0.0; N];
+    for (idx, item) in arr.iter().enumerate() {
+        out[idx] = item
+            .as_f64()
+            .ok_or_else(|| Failure::Setup(format!("{field}[{idx}] must be a number")))?;
+    }
+    Ok(out)
+}
+
+fn parse_extra_attrs(
+    val: Option<&Value>,
+    field: &str,
+) -> Result<BTreeMap<String, String>, Failure> {
+    let mut out = BTreeMap::new();
+    let Some(val) = val else {
+        return Ok(out);
+    };
+    let obj = val
+        .as_object()
+        .ok_or_else(|| Failure::Setup(format!("{field} must be a JSON object")))?;
+    for (k, v) in obj {
+        let text = match v {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            _ => {
+                return Err(Failure::Setup(format!(
+                    "{field}.{k}: value must be string, number, or boolean"
+                )))
+            }
+        };
+        out.insert(k.clone(), text);
+    }
+    Ok(out)
+}
+
+fn optional_str<'a>(
+    obj: &'a Map<String, Value>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<&'a str>, Failure> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err(Failure::Setup(format!("{ctx}.{key} must be a string"))),
+    }
+}
+
+fn optional_bool(
+    obj: &Map<String, Value>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<bool>, Failure> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(Failure::Setup(format!("{ctx}.{key} must be a boolean"))),
+    }
+}
+
+fn optional_i32(obj: &Map<String, Value>, key: &str, ctx: &str) -> Result<Option<i32>, Failure> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => {
+            let v = n
+                .as_i64()
+                .ok_or_else(|| Failure::Setup(format!("{ctx}.{key} must be an integer")))?;
+            let out = i32::try_from(v)
+                .map_err(|_| Failure::Setup(format!("{ctx}.{key}: {v} out of i32 range")))?;
+            Ok(Some(out))
+        }
+        Some(_) => Err(Failure::Setup(format!("{ctx}.{key} must be an integer"))),
+    }
+}
+
+fn parse_branch_end(val: Option<&Value>, role: &str) -> Result<BranchEndSpec, Failure> {
+    let Some(val) = val else {
+        return Ok(BranchEndSpec::Unset);
+    };
+    if val.is_null() {
+        return Ok(BranchEndSpec::Unset);
+    }
+    let obj = val
+        .as_object()
+        .ok_or_else(|| Failure::Setup(format!("{role} must be a JSON object")))?;
+    let mode = optional_str(obj, "mode", role)?.unwrap_or("explicit");
+    match mode {
+        "unset" => Ok(BranchEndSpec::Unset),
+        "explicit" => {
+            let pos = obj
+                .get("pos")
+                .or_else(|| obj.get("pos_mm"))
+                .ok_or_else(|| Failure::Setup(format!("{role}.pos is required")))?;
+            let dir = obj
+                .get("dir")
+                .ok_or_else(|| Failure::Setup(format!("{role}.dir is required")))?;
+            let bore_mm = obj
+                .get("bore")
+                .or_else(|| obj.get("bore_mm"))
+                .and_then(Value::as_f64)
+                .filter(|b| b.is_finite() && *b > 0.0)
+                .ok_or_else(|| {
+                    Failure::Setup(format!("{role}.bore (positive finite number) is required"))
+                })?;
+            let connection = match (obj.get("connection"), obj.get("con")) {
+                (Some(v), _) if !v.is_null() => Some(
+                    v.as_str()
+                        .ok_or_else(|| Failure::Setup(format!("{role}.connection must be a string")))?
+                        .to_string(),
+                ),
+                (_, Some(v)) if !v.is_null() => Some(
+                    v.as_str()
+                        .ok_or_else(|| Failure::Setup(format!("{role}.con must be a string")))?
+                        .to_string(),
+                ),
+                _ => None,
+            };
+            Ok(BranchEndSpec::Explicit {
+                pos_mm: parse_f64_vec::<3>(pos, &format!("{role}.pos"))?,
+                dir: parse_f64_vec::<3>(dir, &format!("{role}.dir"))?,
+                bore_mm,
+                connection,
+            })
+        }
+        "connect_to" => {
+            let target_str = optional_str(obj, "target", role)?
+                .ok_or_else(|| Failure::Setup(format!("{role}.target is required")))?;
+            let target = DesignTarget::parse(target_str)
+                .map_err(|e| Failure::Setup(format!("{role}.target: {e}")))?;
+            let ppoint = optional_i32(obj, "ppoint", role)?;
+            let write_peer_cref = optional_bool(obj, "write_peer_cref", role)?.unwrap_or(true);
+            Ok(BranchEndSpec::ConnectTo {
+                target,
+                ppoint,
+                write_peer_cref,
+            })
+        }
+        other => Err(Failure::Setup(format!(
+            "{role}.mode {other:?}: expected unset, explicit, or connect_to"
+        ))),
+    }
+}
+
+fn parse_spec_query(val: &Value, idx: usize) -> Result<SpecQuery, Failure> {
+    let obj = val
+        .as_object()
+        .ok_or_else(|| Failure::Setup(format!("members[{idx}].spec_query must be an object")))?;
+    let component_type = obj
+        .get("type")
+        .or_else(|| obj.get("component_type"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| Failure::Setup(format!("members[{idx}].spec_query.type is required")))?;
+    let mut bores_mm = Vec::new();
+    match obj.get("bores").or_else(|| obj.get("bores_mm")) {
+        Some(Value::Array(arr)) => {
+            if arr.is_empty() {
+                return Err(Failure::Setup(format!(
+                    "members[{idx}].spec_query.bores must be a non-empty array"
+                )));
+            }
+            for (bidx, v) in arr.iter().enumerate() {
+                let bore = v
+                    .as_f64()
+                    .filter(|b| b.is_finite() && *b > 0.0)
+                    .ok_or_else(|| {
+                        Failure::Setup(format!(
+                            "members[{idx}].spec_query.bores[{bidx}] must be a positive number"
+                        ))
+                    })?;
+                bores_mm.push(bore);
+            }
+        }
+        None | Some(Value::Null) => match obj.get("bore").or_else(|| obj.get("bore_mm")) {
+            Some(Value::Number(n)) => {
+                let bore = n
+                    .as_f64()
+                    .filter(|b| b.is_finite() && *b > 0.0)
+                    .ok_or_else(|| {
+                        Failure::Setup(format!(
+                            "members[{idx}].spec_query.bore must be a positive number"
+                        ))
+                    })?;
+                bores_mm.push(bore);
+            }
+            None | Some(Value::Null) => {
+                return Err(Failure::Setup(format!(
+                    "members[{idx}].spec_query.bore or bores is required"
+                )));
+            }
+            Some(_) => {
+                return Err(Failure::Setup(format!(
+                    "members[{idx}].spec_query.bore must be a positive number"
+                )));
+            }
+        },
+        Some(_) => {
+            return Err(Failure::Setup(format!(
+                "members[{idx}].spec_query.bores must be an array of positive numbers"
+            )));
+        }
+    }
+    let mut answers = BTreeMap::new();
+    match obj.get("answers") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(map)) => {
+            for (k, v) in map {
+                let ans = match v {
+                    Value::String(s) => SpecAnswer::Text(s.clone()),
+                    Value::Number(n) => SpecAnswer::Number(
+                        n.as_f64()
+                            .filter(|x| x.is_finite())
+                            .ok_or_else(|| Failure::Setup(format!("invalid answer number for {k}")))?,
+                    ),
+                    Value::Bool(b) => SpecAnswer::Bool(*b),
+                    _ => {
+                        return Err(Failure::Setup(format!(
+                            "members[{idx}].spec_query.answers.{k}: must be string, number, or bool"
+                        )))
+                    }
+                };
+                answers.insert(k.trim().to_ascii_uppercase(), ans);
+            }
+        }
+        Some(_) => {
+            return Err(Failure::Setup(format!(
+                "members[{idx}].spec_query.answers must be an object"
+            )));
+        }
+    }
+    Ok(SpecQuery {
+        component_type: component_type.to_string(),
+        bores_mm,
+        answers,
+    })
+}
+
+fn parse_branch_members(val: Option<&Value>) -> Result<Vec<BranchMemberSpec>, Failure> {
+    let Some(val) = val else {
+        return Ok(Vec::new());
+    };
+    let arr = val
+        .as_array()
+        .ok_or_else(|| Failure::Setup("members must be an array".to_string()))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let mctx = format!("members[{idx}]");
+        let obj = item
+            .as_object()
+            .ok_or_else(|| Failure::Setup(format!("{mctx} must be an object")))?;
+        let noun = optional_str(obj, "noun", &mctx)?
+            .ok_or_else(|| Failure::Setup(format!("{mctx}.noun is required")))?;
+        let pos_val = obj
+            .get("pos")
+            .or_else(|| obj.get("pos_mm"))
+            .ok_or_else(|| Failure::Setup(format!("{mctx}.pos is required")))?;
+        let mut member = BranchMemberSpec::new(
+            noun,
+            parse_f64_vec::<3>(pos_val, &format!("{mctx}.pos"))?,
+        );
+        member.name = optional_str(obj, "name", &mctx)?.map(str::to_string);
+        if let Some(ori) = obj.get("ori").or_else(|| obj.get("ori_deg")) {
+            if !ori.is_null() {
+                member.ori_deg = Some(parse_f64_vec::<3>(ori, &format!("{mctx}.ori"))?);
+            }
+        }
+        if let Some(sq) = obj.get("spec_query") {
+            if !sq.is_null() {
+                member.spec_query = Some(parse_spec_query(sq, idx)?);
+            }
+        }
+        if let Some(s) = optional_str(obj, "spre", &mctx)? {
+            member.spre = Some(
+                parse_refno_text(s)
+                    .map_err(|e| Failure::Setup(format!("{mctx}.spre: {e}")))?,
+            );
+        }
+        if let Some(l) = optional_str(obj, "lstu", &mctx)? {
+            member.lstu = Some(
+                parse_refno_text(l)
+                    .map_err(|e| Failure::Setup(format!("{mctx}.lstu: {e}")))?,
+            );
+        }
+        member.arrive = optional_i32(obj, "arrive", &mctx)?;
+        member.leave = optional_i32(obj, "leave", &mctx)?;
+        member.extra_attrs =
+            parse_extra_attrs(obj.get("extra_attrs"), &format!("{mctx}.extra_attrs"))?;
+        out.push(member);
+    }
+    Ok(out)
+}
+
+enum ProjectPayload {
+    CreateBranch {
+        parent: DesignTarget,
+        spec: BranchCreateSpec,
+        user: Option<String>,
+        comment: Option<String>,
+    },
+    Batch {
+        batch: BatchSpec,
+    },
+}
+
+fn read_project_payload(args: &ProjectArgs) -> Result<ProjectPayload, Failure> {
+    let raw = fs::read_to_string(&args.ops)
+        .map_err(|e| Failure::Setup(format!("{}: {e}", args.ops.display())))?;
+    let trimmed = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let root: Value = serde_json::from_str(trimmed)
+        .map_err(|e| Failure::Setup(format!("{}: not JSON: {e}", args.ops.display())))?;
+    if root.is_array() {
+        let batch = BatchSpec::from_json_str(trimmed).map_err(|e| Failure::Setup(e.to_string()))?;
+        return Ok(ProjectPayload::Batch { batch });
+    }
+    let obj = root.as_object().ok_or_else(|| {
+        Failure::Setup(format!(
+            "{}: root must be a JSON object or array",
+            args.ops.display()
+        ))
+    })?;
+    let kind = optional_str(obj, "kind", "ops")?;
+    if kind == Some("batch") || (kind.is_none() && obj.contains_key("ops")) {
+        let mut clean = obj.clone();
+        clean.remove("kind");
+        let serialized = serde_json::to_string(&Value::Object(clean))
+            .map_err(|e| Failure::Setup(e.to_string()))?;
+        let batch =
+            BatchSpec::from_json_str(&serialized).map_err(|e| Failure::Setup(e.to_string()))?;
+        return Ok(ProjectPayload::Batch { batch });
+    }
+    if kind.is_some() && kind != Some("create_branch") {
+        return Err(Failure::Setup(format!(
+            "unsupported manifest kind {kind:?}; expected \"create_branch\" or \"batch\""
+        )));
+    }
+    let parent = match &args.target {
+        Some(t) => t.clone(),
+        None => match optional_str(obj, "parent", "ops")? {
+            Some(s) => DesignTarget::parse(s)
+                .map_err(|e| Failure::Setup(format!("ops.parent: {e}")))?,
+            None => {
+                return Err(Failure::Usage(format!(
+                    "--target or ops.parent is required for create_branch\n{PROJECT_USAGE}"
+                )))
+            }
+        },
+    };
+    let pspe = match optional_str(obj, "pspe", "ops")? {
+        Some(s) => Some(DesignTarget::parse(s).map_err(|e| Failure::Setup(format!("pspe: {e}")))?),
+        None => None,
+    };
+    let hstu = match optional_str(obj, "hstu", "ops")? {
+        Some(s) => Some(parse_refno_text(s).map_err(|e| Failure::Setup(format!("hstu: {e}")))?),
+        None => None,
+    };
+    let spec = BranchCreateSpec {
+        name: optional_str(obj, "name", "ops")?.map(str::to_string),
+        pspe,
+        head: parse_branch_end(obj.get("head"), "head")?,
+        tail: parse_branch_end(obj.get("tail"), "tail")?,
+        hstu,
+        members: parse_branch_members(obj.get("members"))?,
+        extra_attrs: parse_extra_attrs(obj.get("extra_attrs"), "extra_attrs")?,
+    };
+    Ok(ProjectPayload::CreateBranch {
+        parent,
+        spec,
+        user: optional_str(obj, "user", "ops")?.map(str::to_string),
+        comment: optional_str(obj, "comment", "ops")?.map(str::to_string),
+    })
+}
+
+fn commit_json(commit: &e3d_io::write::TransactionCommit) -> Value {
+    json!({
+        "written": { "sesno": commit.report.written.sesno, "page": commit.report.written.page.page, "end": commit.report.written.end.page },
+        "previous": { "sesno": commit.report.previous.sesno, "page": commit.report.previous.page.page, "end": commit.report.previous.end.page },
+        "appended_pages": commit.report.appended_pages,
+        "base_sesno": commit.base_sesno,
+        "merged_onto": commit.merged_onto,
+        "reminted": commit.reminted.iter().map(|(given, written)| json!({ "given": given.to_string(), "written": written.to_string() })).collect::<Vec<_>>(),
+        "retried_after_move": commit.retried_after_move,
+    })
+}
+
+fn conn_point_json(cp: &e3d_io::write::ResolvedConnectionPoint) -> Value {
+    json!({
+        "target": cp.target.to_string(),
+        "dbno": cp.dbno,
+        "noun": cp.noun,
+        "ppoint": cp.ppoint_number,
+        "world_pos_mm": cp.world_pos_mm,
+        "world_dir": cp.world_dir,
+        "bore_mm": cp.bore_mm,
+        "connection": cp.connection,
+    })
+}
+
+fn spco_json(spco: &e3d_io::write::SelectedSpco) -> Value {
+    json!({
+        "spco": spco.spco.to_string(),
+        "name": spco.name,
+        "catr": spco.catr.map(|r| r.to_string()),
+        "detr": spco.detr.map(|r| r.to_string()),
+    })
+}
+
+fn peer_policy_name(policy: PeerWritePolicy) -> &'static str {
+    match policy {
+        PeerWritePolicy::RequireBoth => "require-both",
+        PeerWritePolicy::AllowOneWay => "allow-one-way",
+    }
+}
+
+fn populate_branch_report(report: &mut Map<String, Value>, r: &ProjectBranchReport) {
+    report.insert("primary_dbno".into(), json!(r.primary_dbno));
+    report.insert(
+        "primary_path".into(),
+        json!(r.primary_path.to_string_lossy()),
+    );
+    report.insert("parent_pipe".into(), json!(r.parent_pipe.to_string()));
+    report.insert("branch".into(), json!(r.branch.to_string()));
+    report.insert(
+        "members".into(),
+        Value::Array(
+            r.members
+                .iter()
+                .map(|(refno, noun)| json!({ "refno": refno.to_string(), "noun": noun }))
+                .collect(),
+        ),
+    );
+    report.insert(
+        "pspe".into(),
+        r.pspe.map_or(Value::Null, |p| json!(p.to_string())),
+    );
+    report.insert(
+        "selected_hstu".into(),
+        r.selected_hstu.as_ref().map_or(Value::Null, spco_json),
+    );
+    report.insert(
+        "selected_members".into(),
+        Value::Array(
+            r.selected_members
+                .iter()
+                .map(|(idx, s)| json!({ "index": idx, "selected": spco_json(s) }))
+                .collect(),
+        ),
+    );
+    report.insert(
+        "head_connection".into(),
+        r.head_connection
+            .as_ref()
+            .map_or(Value::Null, conn_point_json),
+    );
+    report.insert(
+        "tail_connection".into(),
+        r.tail_connection
+            .as_ref()
+            .map_or(Value::Null, conn_point_json),
+    );
+    report.insert(
+        "catalogues_mounted".into(),
+        Value::Array(
+            r.catalogues_mounted
+                .iter()
+                .map(|p| json!(p.to_string_lossy()))
+                .collect(),
+        ),
+    );
+    report.insert(
+        "peer_commits".into(),
+        Value::Array(
+            r.peer_commits
+                .iter()
+                .map(|p| {
+                    json!({
+                        "dbno": p.dbno,
+                        "path": p.path.to_string_lossy(),
+                        "targets": p.targets.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                        "written_sesno": p.commit.written.sesno,
+                        "previous_sesno": p.commit.previous.sesno,
+                    })
+                })
+                .collect(),
+        ),
+    );
+    report.insert(
+        "one_way_notices".into(),
+        Value::Array(
+            r.one_way_notices
+                .iter()
+                .map(|n| {
+                    json!({
+                        "target": n.target.to_string(),
+                        "dbno": n.dbno,
+                        "reason": n.reason,
+                    })
+                })
+                .collect(),
+        ),
+    );
+    if let Some(commit) = &r.primary_commit {
+        report.insert("commit".into(), commit_json(commit));
+        report.insert("spatial".into(), spatial_report_json(&commit.spatial));
+        report.insert(
+            "branch_entries".into(),
+            branch_entries_report_json(&commit.spatial),
+        );
+    } else if let Some(spatial) = &r.staged_spatial {
+        report.insert("commit".into(), Value::Null);
+        report.insert("spatial".into(), spatial_report_json(spatial));
+        report.insert("branch_entries".into(), branch_entries_report_json(spatial));
+    }
+}
+
+fn populate_batch_report(
+    report: &mut Map<String, Value>,
+    r: &ProjectBatchReport,
+    applied: &mut AppliedBatch,
+) {
+    report.insert("primary_dbno".into(), json!(r.dbno));
+    report.insert("primary_path".into(), json!(r.path.to_string_lossy()));
+    report.insert(
+        "catalogues_mounted".into(),
+        Value::Array(
+            r.catalogues_mounted
+                .iter()
+                .map(|p| json!(p.to_string_lossy()))
+                .collect(),
+        ),
+    );
+    *applied = r.applied.clone();
+    if let Some(commit) = &r.commit {
+        report.insert("commit".into(), commit_json(commit));
+        report.insert("spatial".into(), spatial_report_json(&commit.spatial));
+        report.insert(
+            "branch_entries".into(),
+            branch_entries_report_json(&commit.spatial),
+        );
+    } else if let Some(spatial) = &r.staged_spatial {
+        report.insert("commit".into(), Value::Null);
+        report.insert("spatial".into(), spatial_report_json(spatial));
+        report.insert("branch_entries".into(), branch_entries_report_json(spatial));
+    }
+}
+
+fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
+    out.report.insert("project".into(), json!(args.project));
+    out.report.insert("mdb".into(), json!(args.mdb));
+    out.report
+        .insert("ops_file".into(), json!(args.ops.to_string_lossy()));
+    out.report.insert("dry_run".into(), json!(args.dry_run));
+    out.report.insert(
+        "peer_policy".into(),
+        json!(peer_policy_name(args.peer_policy)),
+    );
+    out.report.insert(
+        "spatial_policy".into(),
+        json!(spatial_policy_name(args.spatial)),
+    );
+
+    let payload = read_project_payload(args)?;
+    let (json_user, json_comment) = match &payload {
+        ProjectPayload::CreateBranch { user, comment, .. } => (user.clone(), comment.clone()),
+        ProjectPayload::Batch { batch } => (batch.user.clone(), batch.comment.clone()),
+    };
+    let user = args
+        .user
+        .clone()
+        .or(json_user)
+        .unwrap_or_else(|| DEFAULT_USER.to_string());
+    let comment = args.comment.clone().or(json_comment).unwrap_or_else(|| {
+        args.ops
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "e3d-write project-apply".to_string())
+    });
+    out.report.insert("user".into(), json!(user));
+    out.report.insert("comment".into(), json!(comment));
+
+    let mut config = ProjectOpenConfig::new(
+        args.roots.clone(),
+        args.project.clone(),
+        args.mdb.clone(),
+        args.schema.clone(),
+    );
+    config.base_sesno = args.base;
+    config.on_clash = args.on_clash;
+    config.spatial = args.spatial;
+    config.peer_policy = args.peer_policy;
+    config.load_dictionary = args.dictionary;
+
+    let ctx =
+        ProjectContext::open(&config).map_err(|e| Failure::Setup(format!("open project: {e}")))?;
+    let req = SessionRequest {
+        user: &user,
+        comment: &comment,
+        clock: None,
+    };
+
+    match payload {
+        ProjectPayload::CreateBranch { parent, spec, .. } => {
+            let report = ctx
+                .create_branch(&parent, &spec, &config, &req, args.dry_run)
+                .map_err(|e| Failure::Refused {
+                    op: None,
+                    message: e.to_string(),
+                })?;
+            populate_branch_report(&mut out.report, &report);
+            out.say(format!(
+                "e3d-write project-apply: {} {} under PIPE {} (db {})",
+                if report.dry_run { "dry-run" } else { "created" },
+                report.branch,
+                report.parent_pipe,
+                report.primary_dbno
+            ));
+            out.say(format!("  primary path     : {}", report.primary_path.display()));
+            if let Some(hstu) = &report.selected_hstu {
+                out.say(format!("  selected HSTU    : {}", hstu.spco));
+            }
+            for peer in &report.peer_commits {
+                out.say(format!(
+                    "  peer commit      : db {} session {}",
+                    peer.dbno, peer.commit.written.sesno
+                ));
+            }
+            for notice in &report.one_way_notices {
+                out.say(format!(
+                    "  one-way notice   : {} (db {}): {}",
+                    notice.target, notice.dbno, notice.reason
+                ));
+            }
+            if let Some(commit) = &report.primary_commit {
+                out.say(format!(
+                    "wrote session {} to {}",
+                    commit.report.written.sesno,
+                    report.primary_path.display()
+                ));
+            }
+        }
+        ProjectPayload::Batch { batch } => {
+            let report = ctx
+                .apply_batch(args.target.as_ref(), &batch, &config, &req, args.dry_run)
+                .map_err(|e| {
+                    let op = match &e {
+                        e3d_io::write::ProjectWriteError::Batch(b) => Some(b.op),
+                        _ => None,
+                    };
+                    Failure::Refused {
+                        op,
+                        message: e.to_string(),
+                    }
+                })?;
+            populate_batch_report(&mut out.report, &report, &mut out.applied);
+            out.say(format!(
+                "e3d-write project-apply: batch {} instruction(s) on db {}",
+                out.applied.ops.len(),
+                report.dbno
+            ));
+            if let Some(commit) = &report.commit {
+                out.say(format!(
+                    "wrote session {} to {}",
+                    commit.report.written.sesno,
+                    report.path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let mut argv = std::env::args().skip(1).peekable();
     if argv.peek().map(String::as_str) == Some("load") {
@@ -1060,8 +1925,8 @@ fn main() -> ExitCode {
     if argv.peek().map(String::as_str) == Some("create") {
         return create_main(argv.skip(1));
     }
-    let args = match parse_args() {
-        Ok(args) => args,
+    let command = match parse_command_from(argv) {
+        Ok(cmd) => cmd,
         Err(failure) => {
             eprintln!("e3d-write: {}", failure.message());
             return failure.exit_code();
@@ -1072,7 +1937,11 @@ fn main() -> ExitCode {
         applied: AppliedBatch::default(),
         lines: Vec::new(),
     };
-    let outcome = run(&args, &mut out);
+    let report_path = command.report_path().cloned();
+    let outcome = match &command {
+        Command::Apply(args) => run(args, &mut out),
+        Command::ProjectApply(args) => run_project(args, &mut out),
+    };
     let mut report = out.report;
     report.insert(
         "ops".into(),
@@ -1100,7 +1969,7 @@ fn main() -> ExitCode {
         let _ = writeln!(text, "{line}");
     }
     print!("{text}");
-    if let Some(path) = &args.report {
+    if let Some(path) = &report_path {
         match serde_json::to_string_pretty(&Value::Object(report))
             .map_err(|e| e.to_string())
             .and_then(|json| fs::write(path, json + "\n").map_err(|e| e.to_string()))
@@ -1140,10 +2009,65 @@ mod spatial_tests {
             args(&[]).unwrap_or_else(|_| panic!("default")).spatial,
             SpatialPolicy::Require
         );
-        assert!(USAGE.contains("require|skip|off"));
+        assert!(APPLY_USAGE.contains("require|skip|off"));
+        assert!(PROJECT_USAGE.contains("require-both|allow-one-way"));
         for extra in [vec!["--spatial"], vec!["--spatial", "unknown"]] {
             assert!(matches!(args(&extra), Err(Failure::Usage(_))));
         }
+    }
+
+    #[test]
+    fn project_apply_cli_parsing_validates_flags() {
+        let parsed = parse_command_from(
+            [
+                "project-apply",
+                "--root",
+                "r1",
+                "--root",
+                "r2",
+                "--project",
+                "AMS",
+                "--mdb",
+                "/ALL",
+                "--target",
+                "24383/66458",
+                "--ops",
+                "ops.json",
+                "--peer-policy",
+                "allow-one-way",
+                "--dry-run",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .expect("project-apply parses");
+        let Command::ProjectApply(pa) = parsed else {
+            panic!("expected ProjectApply");
+        };
+        assert_eq!(pa.roots.len(), 2);
+        assert_eq!(pa.project, "AMS");
+        assert_eq!(pa.mdb, "/ALL");
+        assert_eq!(
+            pa.target,
+            Some(DesignTarget::RefNo(RefNo::new(24383, 66458)))
+        );
+        assert_eq!(pa.peer_policy, PeerWritePolicy::AllowOneWay);
+        assert!(pa.dry_run);
+
+        let missing_root = parse_command_from(
+            [
+                "project-apply",
+                "--project",
+                "AMS",
+                "--mdb",
+                "/ALL",
+                "--ops",
+                "ops.json",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+        assert!(matches!(missing_root, Err(Failure::Usage(_))));
     }
 
     proptest! {

@@ -71,6 +71,27 @@ impl WorldFrame {
     pub fn then(&self, pos_mm: [f64; 3], rotation: [[f64; 3]; 3]) -> WorldFrame {
         WorldFrame { rotation: multiply(&self.rotation, &rotation), origin_mm: self.point(pos_mm) }
     }
+
+    /// Transform a world-space point (mm) into this frame's local coordinates.
+    pub fn inverse_point(&self, world_mm: [f64; 3]) -> [f64; 3] {
+        let delta = vec_sub(world_mm, self.origin_mm);
+        self.inverse_dir(delta)
+    }
+
+    /// Transform a world-space direction vector into this frame's local axes.
+    pub fn inverse_dir(&self, world_dir: [f64; 3]) -> [f64; 3] {
+        [
+            self.rotation[0][0] * world_dir[0]
+                + self.rotation[1][0] * world_dir[1]
+                + self.rotation[2][0] * world_dir[2],
+            self.rotation[0][1] * world_dir[0]
+                + self.rotation[1][1] * world_dir[1]
+                + self.rotation[2][1] * world_dir[2],
+            self.rotation[0][2] * world_dir[0]
+                + self.rotation[1][2] * world_dir[1]
+                + self.rotation[2][2] * world_dir[2],
+        ]
+    }
 }
 
 /// Multiply or normalize helpers shared across spatial sub-modules.

@@ -56,16 +56,19 @@ pub(crate) mod claim;
 pub(crate) mod claim_cow;
 pub mod dictionary;
 pub mod group;
+pub mod hierarchy;
 pub(crate) mod index_cow;
 pub(crate) mod keyed_cow;
 pub mod load;
 pub mod merge;
 pub(crate) mod named_cow;
 pub mod pages;
+pub mod project;
 pub mod record;
 pub mod reverse;
 pub mod session_page;
 pub(crate) mod spamap;
+pub mod spec_select;
 pub mod transaction;
 pub mod value;
 
@@ -122,7 +125,17 @@ pub use batch::{
     AppliedOpDetail, AttrInput, BatchApplyError, BatchOp, BatchParseError, BatchPosition,
     BatchSpec, ElementRef,
 };
+pub use group::GpsetMember;
+pub use hierarchy::{validate_parent_child, HierarchyError};
+pub use project::{
+    BranchCreateSpec, BranchEndSpec, BranchMemberSpec, OneWayPeerNotice, PeerCommitRecord,
+    PeerWritePolicy, ProjectBatchReport, ProjectBranchReport, ProjectContext, ProjectOpenConfig,
+    ProjectWriteError, ResolvedConnectionPoint,
+};
 pub use spamap::SpamapFallback;
+pub use spec_select::{
+    select_head_tube, select_spco, SelectedSpco, SpecAnswer, SpecQuery, SpecSelectError,
+};
 pub use transaction::{MemberPosition, Transaction, TransactionCommit, TransactionError};
 pub use value::{parse_value, ValueParseError};
 
