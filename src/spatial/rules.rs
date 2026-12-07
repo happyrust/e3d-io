@@ -182,6 +182,29 @@ pub fn flags_by_mpbox(refno: RefNo, state: &dyn SpatialState, _k: u32) -> Result
     if !uncatalogued_section && !noun_in(&OBST_ALONE_SET, FLAGS_BY_OBST_ALONE, noun) {
         return Ok(None);
     }
+    obst_and_imap3_members(refno, state, noun)
+}
+
+/// The k = 0 flags of a SCTN `MBXSTL` sweeps a catalogue profile along:
+/// [`flags_by_mpbox`]'s OBST bits of the element and its `IMAP` 3 members,
+/// with `profile_bits`, the logicals `dbboxlib/MBXGST` sets from the OBST
+/// of the geometry set's members. Unsaid with a `WBOX`, where `MPBOX2`
+/// does not call `BOXELE`.
+pub(crate) fn flags_of_a_profiled_section(refno: RefNo, state: &dyn SpatialState, profile_bits: u32) -> Result<Option<u32>, UndecodableAttr> {
+    let Some(noun) = state.noun(refno) else { return Ok(None) };
+    let Some(enabled) = flags_enabled(refno, state)? else { return Ok(None) };
+    if !enabled {
+        return Ok(Some(0));
+    }
+    if state.attr(refno, db1_hash("WBOX"))?.is_some() {
+        return Ok(None);
+    }
+    Ok(obst_and_imap3_members(refno, state, noun)?.map(|flags| flags | profile_bits))
+}
+
+/// `BOXELE`'s OBST bit of the element and, for an `IMAP` 5 element, of
+/// each `IMAP` 3 member `MPBOX2` runs `BOXELE` on.
+fn obst_and_imap3_members(refno: RefNo, state: &dyn SpatialState, noun: u32) -> Result<Option<u32>, UndecodableAttr> {
     let mut flags = obst_bit(refno, state, 2)?;
     let Some(imap) = soft_imap(refno, noun, state)? else { return Ok(None) };
     if imap == 5 {
