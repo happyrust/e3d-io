@@ -44,8 +44,8 @@ use super::WriteError;
 pub struct CreateRequest<'a> {
     /// The database type name. Only `DESI` is written.
     pub db_type: &'a str,
-    /// `DBNO`, 1 to 7000 as ADMIN's `CREATE DB` accepts it (`(1,252)`
-    /// otherwise): the file must be able to stand in for one ADMIN made.
+    /// `DBNO`, 1 to 262 143 (full 18-bit DABACON database number range;
+    /// ADMIN's interactive `CREATE DB` stops at 7 000).
     pub dbno: u32,
     /// The page size. Only 512 words (2048 bytes) is written.
     pub page_size: PageSize,
@@ -98,8 +98,10 @@ pub enum CreateError {
 /// Pages in a new database.
 pub const PAGES: u32 = 10;
 
-/// `DBNO` range ADMIN's `CREATE DB` accepts.
-const DBNO_RANGE: std::ops::RangeInclusive<u32> = 1..=7000;
+/// `DBNO` range DABACON encodes in a 2-word `RefNo` (18 bits). ADMIN's
+/// interactive `CREATE DB` stops at `7000`, whereas real project databases use
+/// numbers up to `251142` (`ams251142_0001`).
+const DBNO_RANGE: std::ops::RangeInclusive<u32> = 1..=0x3_FFFF;
 /// The page size the samples were written with.
 const PAGE_WORDS: u32 = 512;
 /// The `FORMAT` the samples were written with: text as UTF-8.
@@ -289,7 +291,7 @@ fn check(request: &CreateRequest<'_>) -> Result<(), CreateError> {
         return unsupported("db_type", request.db_type.to_string(), "only DESI databases are written");
     }
     if !DBNO_RANGE.contains(&request.dbno) {
-        return unsupported("dbno", request.dbno.to_string(), "ADMIN's CREATE DB takes 1 to 7000");
+        return unsupported("dbno", request.dbno.to_string(), "DBNO must be in 1..=262143");
     }
     if request.page_size.words() != PAGE_WORDS {
         return unsupported("page_size", format!("{} words", request.page_size.words()), "only 512-word pages are written");

@@ -32,11 +32,12 @@
 | `noun` | 是 | 名词名，如 `"BOX"` | 大小写不论。不能是 `WORL`、`MNUM`（每本库自带，见「不在流里的」） |
 | `owner` | 是 | 元素指称（下节） | 属主。流内的属主必须在本行之前出现 |
 | `name` | 否 | `"/NAME"` | 元素的 `NAME`。全流唯一，也不能与目标库已有的名字重 |
-| `attrs` | 否 | 对象：属性名 → 文本 | 与 `e3d-write apply` 同一套解析（`write::value`）。值也可以是 `{"value": "…", "hunk": true}`，存成记录外的 hunk |
+| `attrs` | 否 | 对象：属性名 → 文本 | 与 `e3d-write apply` 同一套解析（`write::value`）。值也可以是 `{"value": "…", "hunk": true}`，存成记录外的 hunk；传 `"unset"` 可显式去掉新建元素时的缺省显式字段 |
+| `udas` | 否 | 对象数组 | 内联显式 UDA：每项为 `{"hash": u32, "type": u16, "text": "…"}`（类型 `0x3C00`/`0x2800`）或 `{"hash": u32, "type": u16, "words": [u32, …]}` |
 | `aabb` | 否 | 六个数 `[xmin, ymin, zmin, xmax, ymax, zmax]` | 世界坐标毫米，与 `apply` 相同 |
 | `references` | 否 | 元素指称的数组 | 只用于成员是引用的名词（`GROU`）：按数组顺序成为它的引用成员 |
 
-别的字段拒读。`attrs` 里不能有 `NAME`（用 `name`）、`TYPEX`、`CACHID`、`SPAMAP`（写侧自己维护）、`UNIPAR`（写侧随 `DESP` 写）。
+别的字段拒读。`attrs` 里不能有 `NAME`（用 `name`）、`TYPEX`、`CACHID`、`SPAMAP`（写侧自己维护）。`UNIPAR` 可选：有 `DESP` 时若未单给 `UNIPAR`，写侧自动写成等长 `NONE`。
 
 ### 元素指称
 
@@ -77,10 +78,11 @@
 
 - 头一行，然后从 `WORL` 起按成员表先序走（先属主，再按成员次序走每个成员），每个元素一行。
 - 每行都写 `refno`、`noun`、`owner`（属主是 `WORL` 时写 `/*`，否则写 `=w0/w1`）、有名字时写 `name`。
-- `attrs`：值与新建同名词元素时的缺省值不同的属性，文本用读侧的 `Display`（与 `write::value` 互逆，`tests/value_text_round_trip.rs` 证过）。不写 `NAME`、`TYPEX`、`CACHID`、`SPAMAP`、`UNIPAR`。hunk 写成 `{"value": …, "hunk": true}`。
+- `attrs`：值与新建同名词元素时的缺省值不同的属性，文本用读侧的 `Display`（与 `write::value` 互逆，`tests/value_text_round_trip.rs` 证过；类型 17 引用数组按引用展开成 `=w0/w1 …`）；若新元素的 chunk-2 显式缺省字段在源记录里并不存在（E3D 读作 `unset`），则导出为 `"unset"`。不写 `NAME`、`TYPEX`、`CACHID`、`SPAMAP`，以及可通过 `DESP` 自动推导的全 `NONE` `UNIPAR`。hunk 写成 `{"value": …, "hunk": true}`。
+- `udas`：记录显式流里的内联 UDA（哈希大于 `0x171FAD39`）。
 - `GROU` 的引用成员写成 `references`，不当作子元素走。
 - 不写 `aabb`：`load` 在 `require` 下按规则重算 `SPAMAP`。
-- 写不出文本的值让 `dump` 拒绝并指出元素与属性：存的是公式的值、按原始字存的引用数组。
+- 写不出文本的值让 `dump` 拒绝并指出元素与属性：例如存的是公式的值或以 hunk 存放的 UDA。
 
 ## 不在流里的
 

@@ -19,11 +19,28 @@ use serde_json::Value;
 use crate::engine::ReadOnlyEngine;
 use crate::record::descriptor::{stored_expression_words, AttributeExtractionStatus, DescriptorValue, StorageShape};
 use crate::record::element::ParsedElement;
+use crate::record::explicit::ExplicitValue;
 use crate::record::hunk::is_hunk_type;
 use crate::record::template::{MemberListKind, TemplateProvider};
 use crate::refno::RefNo;
 use crate::write::load::{RESERVED_ATTRIBUTES, STREAM_VERSION};
+use crate::write::reverse::REFERENCE_ARRAY_STORAGE_TYPE;
 use crate::write::RecordDraft;
+
+/// Decode a stored explicit type-17 reference array (`[count, w0, w1, ...]`,
+/// optionally followed by unused padding words) into its declared `RefNo`s.
+pub(crate) fn decode_type17_ref_array_words(words: &[u32]) -> Option<Vec<RefNo>> {
+    let count = *words.first()? as usize;
+    let payload = words.get(1..1usize.checked_add(2usize.checked_mul(count)?)?)?;
+    Some(
+        payload
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| RefNo::new(pair[0], pair[1]))
+            .collect(),
+    )
+}
 
 /// Why a session could not be written as a stream.
 #[derive(Debug, thiserror::Error)]
@@ -116,6 +133,11 @@ pub fn dump_session(
         let noun = db1_dehash(parsed.noun_hash).unwrap_or_else(|| format!("{:#x}", parsed.noun_hash));
 
         let mut name = None;
+        let desp_hash = e3d_attlib::db1_hash("DESP");
+        let unipar_hash = e3d_attlib::db1_hash("UNIPAR");
+        let none_hash = e3d_attlib::db1_hash("NONE");
+        let mut desp_emitted_inline_len: Option<usize> = None;
+        let mut unipar_none_slot: Option<(usize, usize)> = None;
         let mut attrs: Vec<(String, Value)> = Vec::new();
         for row in &extraction.attributes {
             if !matches!(row.status, AttributeExtractionStatus::Decoded | AttributeExtractionStatus::DecodedExplicit) {
@@ -148,14 +170,112 @@ pub fn dump_session(
             if stored_expression_words(&stored, row.hash).is_some() {
                 return Err(unwritable("the value is a stored formula, which has no text"));
             }
-            if matches!(value, DescriptorValue::RawWords(_)) && StorageShape::of(attr.storage_type_code) == Some(StorageShape::Reference) {
-                return Err(unwritable("a reference array held as stored words has no text"));
-            }
+            let normalized;
+            let value = if let DescriptorValue::RawWords(words) = value {
+                if attr.storage_type_code == REFERENCE_ARRAY_STORAGE_TYPE {
+                    let Some(refs) = decode_type17_ref_array_words(words) else {
+                        return Err(unwritable("a reference array held as stored words is malformed"));
+                    };
+                    if refs.is_empty() {
+                        if defaults.get(&row.hash).is_some_and(|d| !d.is_empty()) {
+                            return Err(unwritable("an empty reference array has no text"));
+                        }
+                        continue;
+                    }
+                    normalized = DescriptorValue::RefNoArray(refs);
+                    &normalized
+                } else if StorageShape::of(attr.storage_type_code) == Some(StorageShape::Reference) {
+                    return Err(unwritable("a reference array held as stored words has no text"));
+                } else {
+                    value
+                }
+            } else {
+                value
+            };
             let hunk = stored.explicit_attributes.iter().any(|e| e.hash == row.hash && is_hunk_type(e.type_code >> 10));
+            if row.hash == desp_hash && !hunk {
+                if let DescriptorValue::RealArray(values) = value {
+                    if !values.is_empty() {
+                        desp_emitted_inline_len = Some(values.len());
+                    }
+                }
+            }
+            if row.hash == unipar_hash && !hunk {
+                if let DescriptorValue::WordArray(words) = value {
+                    if words.iter().all(|&w| w == none_hash) {
+                        unipar_none_slot = Some((attrs.len(), words.len()));
+                    }
+                }
+            }
             let text = Value::String(value.to_string());
             attrs.push((row.name.clone(), if hunk { serde_json::json!({ "value": text, "hunk": true }) } else { text }));
         }
-        summary.attributes += attrs.len();
+        if let (Some((idx, ulen)), Some(dlen)) = (unipar_none_slot, desp_emitted_inline_len) {
+            if ulen == dlen {
+                attrs.remove(idx);
+            }
+        }
+        // Chunk-2 seeded explicit defaults omitted in the source record (which E3D
+        // reads as unset) must be unset explicitly so RecordDraft::from_template does
+        // not re-seed them.
+        for attr in &template.attrs {
+            if attr.wide.location.word_offset() != 0
+                || fresh.explicit_words(attr.hash).is_none()
+                || actual.explicit_words(attr.hash).is_some()
+            {
+                continue;
+            }
+            let attr_name = extraction
+                .attributes
+                .iter()
+                .find(|row| row.hash == attr.hash)
+                .map(|row| row.name.clone())
+                .or_else(|| db1_dehash(attr.hash))
+                .unwrap_or_else(|| format!("{:#x}", attr.hash));
+            if RESERVED_ATTRIBUTES
+                .iter()
+                .any(|reserved| attr_name.eq_ignore_ascii_case(reserved))
+            {
+                continue;
+            }
+            attrs.push((attr_name, Value::String("unset".to_string())));
+        }
+
+        let mut udas: Vec<Value> = Vec::new();
+        let mut uda_seen: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+        for (idx, explicit) in stored.explicit_attributes.iter().enumerate() {
+            if explicit.is_uda {
+                uda_seen.insert(explicit.hash, idx);
+            }
+        }
+        for idx in uda_seen.into_values() {
+            let explicit = &stored.explicit_attributes[idx];
+            if is_hunk_type(explicit.type_code >> 10) {
+                return Err(DumpError::Unwritable {
+                    refno,
+                    attribute: format!("uda:0x{:08X}", explicit.hash),
+                    reason: "a UDA stored as a hunk is not supported",
+                });
+            }
+            if matches!(explicit.type_code, 0x3C00 | 0x2800) {
+                if let ExplicitValue::Text(text) = &explicit.value {
+                    udas.push(serde_json::json!({
+                        "hash": explicit.hash,
+                        "type": explicit.type_code,
+                        "text": text,
+                    }));
+                    continue;
+                }
+            }
+            if let Some((_, words)) = actual.explicit_words(explicit.hash) {
+                udas.push(serde_json::json!({
+                    "hash": explicit.hash,
+                    "type": explicit.type_code,
+                    "words": words,
+                }));
+            }
+        }
+        summary.attributes += attrs.len() + udas.len();
 
         let mut line = format!("{{\"refno\":{},\"noun\":{}", json_str(&refno.to_string()), json_str(&noun));
         let owner_text = if owner == world { "/*".to_string() } else { format!("={owner}") };
@@ -166,6 +286,10 @@ pub fn dump_session(
         if !attrs.is_empty() {
             let body: Vec<String> = attrs.iter().map(|(k, v)| format!("{}:{}", json_str(k), v)).collect();
             line.push_str(&format!(",\"attrs\":{{{}}}", body.join(",")));
+        }
+        if !udas.is_empty() {
+            let body: Vec<String> = udas.iter().map(Value::to_string).collect();
+            line.push_str(&format!(",\"udas\":[{}]", body.join(",")));
         }
         if template.member_list_kind == MemberListKind::Referenced {
             if !parsed.members.is_empty() {

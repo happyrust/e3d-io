@@ -59,6 +59,9 @@ fn run() -> Result<(), String> {
     if command == "session-diff" {
         return session_diff_command(args);
     }
+    if command == "compare-db" {
+        return compare_db_command(args);
+    }
     let mut options = parse_options(args)?;
     if command == "dump" {
         return dump_command(&options);
@@ -851,6 +854,196 @@ fn session_tail_report(path: &Path, session: Option<u32>) -> Result<Value, Strin
 /// table and page 1 (`e3d_io::session::content_diff`). The report ends with a
 /// `summary` that counts, scope by scope, the differences and the ones the
 /// exemption table does not accept. Exit 0 when it accepts all of them.
+fn compare_db_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    use e3d_io::session::compare::{
+        compare_databases, CompareOptions, DbCompareReport, ElementCompareKind, MemberDiff,
+    };
+    use e3d_io::session::content_diff::TableDifference;
+
+    let mut path_a: Option<String> = None;
+    let mut path_b: Option<String> = None;
+    let mut schema: Option<PathBuf> = None;
+    let mut session_a: Option<u32> = None;
+    let mut session_b: Option<u32> = None;
+    let mut include_spatial = false;
+    let mut limit = usize::MAX;
+
+    while let Some(arg) = args.next() {
+        if arg == "--include-spatial" {
+            include_spatial = true;
+            continue;
+        }
+        if let Some(flag) = arg.strip_prefix("--") {
+            let value = args
+                .next()
+                .ok_or_else(|| format!("missing value for --{flag}"))?;
+            match flag {
+                "a" | "input-a" => path_a = Some(value),
+                "b" | "input-b" => path_b = Some(value),
+                "schema" => schema = Some(PathBuf::from(value)),
+                "session-a" => {
+                    session_a = Some(
+                        value
+                            .parse::<u32>()
+                            .map_err(|e| format!("--session-a {value}: {e}"))?,
+                    )
+                }
+                "session-b" => {
+                    session_b = Some(
+                        value
+                            .parse::<u32>()
+                            .map_err(|e| format!("--session-b {value}: {e}"))?,
+                    )
+                }
+                "limit" => {
+                    limit = value
+                        .parse::<usize>()
+                        .map_err(|e| format!("--limit {value}: {e}"))?
+                }
+                other => {
+                    return Err(format!(
+                        "compare-db takes A B [--a PATH] [--b PATH] [--schema PACK_DIR] [--session-a N] [--session-b N] [--include-spatial] [--limit N], got --{other}"
+                    ));
+                }
+            }
+        } else if path_a.is_none() {
+            path_a = Some(arg);
+        } else if path_b.is_none() {
+            path_b = Some(arg);
+        } else {
+            return Err(format!("unexpected positional argument: {arg}"));
+        }
+    }
+
+    let path_a = path_a.ok_or("compare-db needs database A")?;
+    let path_b = path_b.ok_or("compare-db needs database B")?;
+    let schema = schema
+        .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31")));
+    let binaries = schema.join("binaries");
+    let attlib =
+        AttlibData::parse_file(binaries.join("attlib.dat")).map_err(|e| format!("attlib: {e}"))?;
+    let mut provider = TemplateProvider::open(binaries.join("desvir.dat"), Some(DESIGN_TEMPLATE_TYPE))
+        .map_err(|e| format!("desvir: {e}"))?;
+
+    let report: DbCompareReport = compare_databases(
+        &path_a,
+        &path_b,
+        &attlib,
+        &mut provider,
+        &CompareOptions {
+            session_a,
+            session_b,
+            include_spatial,
+        },
+    )
+    .map_err(|e| e.to_string())?;
+
+    let member_json = |m: &MemberDiff| {
+        json!({
+            "kind": m.kind,
+            "refno": m.refno.to_string(),
+            "index_a": m.index_a,
+            "index_b": m.index_b,
+        })
+    };
+    let table_diff_json = |d: &TableDifference| {
+        let edge = (d.key.len() == 4).then(|| {
+            json!({
+                "target": RefNo::new(d.key[0], d.key[1]).to_string(),
+                "element": RefNo::new(d.key[2], d.key[3]).to_string(),
+            })
+        });
+        json!({
+            "kind": d.kind.name(),
+            "key": d.key,
+            "edge": edge,
+            "a": d.a,
+            "b": d.b,
+        })
+    };
+
+    let element_diffs_json: Vec<Value> = report
+        .element_diffs
+        .iter()
+        .take(limit)
+        .map(|diff| match &diff.kind {
+            ElementCompareKind::OnlyA { noun_hash, noun } => json!({
+                "refno": diff.refno.to_string(),
+                "kind": "only_a",
+                "noun_hash": noun_hash,
+                "noun": noun,
+            }),
+            ElementCompareKind::OnlyB { noun_hash, noun } => json!({
+                "refno": diff.refno.to_string(),
+                "kind": "only_b",
+                "noun_hash": noun_hash,
+                "noun": noun,
+            }),
+            ElementCompareKind::Changed {
+                noun_hash_a,
+                noun_a,
+                noun_hash_b,
+                noun_b,
+                owner,
+                members,
+                name,
+                attributes,
+            } => json!({
+                "refno": diff.refno.to_string(),
+                "kind": "changed",
+                "noun_a": noun_a,
+                "noun_b": noun_b,
+                "noun_diff": noun_hash_a != noun_hash_b,
+                "owner": owner.map(|(a, b)| json!({"a": a.to_string(), "b": b.to_string()})),
+                "members": members.iter().map(member_json).collect::<Vec<_>>(),
+                "name": name.as_ref().map(|(a, b)| json!({"a": a, "b": b})),
+                "attributes": attributes.iter().map(|attr| json!({
+                    "hash": attr.hash,
+                    "name": attr.name,
+                    "a": attr.a.as_ref().map(value_json),
+                    "b": attr.b.as_ref().map(value_json),
+                })).collect::<Vec<_>>(),
+            }),
+        })
+        .collect();
+
+    let total_diffs = report.total_diffs();
+    let payload = json!({
+        "db_a": path_a,
+        "db_b": path_b,
+        "session_a": report.session_a,
+        "session_b": report.session_b,
+        "elements_a": report.elements_a,
+        "elements_b": report.elements_b,
+        "attribute_rows_compared": report.attribute_rows_compared,
+        "reverse_tables_compared": report.reverse_tables_compared,
+        "reverse_edges_a": report.reverse_edges_a,
+        "reverse_edges_b": report.reverse_edges_b,
+        "unreachable_a": report.unreachable_a.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "unreachable_b": report.unreachable_b.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "world_members": report.world_members.iter().map(member_json).collect::<Vec<_>>(),
+        "element_diffs_total": report.element_diffs.len(),
+        "element_diffs": element_diffs_json,
+        "reverse_table_diffs": report.reverse_table_diffs.iter().take(limit).map(|t| json!({
+            "table_hash": t.table_hash,
+            "table_name": t.table_name,
+            "entries_a": t.entries_a,
+            "entries_b": t.entries_b,
+            "differences": t.differences.iter().map(table_diff_json).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+        "total_diffs": total_diffs,
+        "pass": total_diffs == 0,
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+    );
+    if total_diffs > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 fn session_diff_command(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut input_a = None;
     let mut input_b = None;
@@ -2791,7 +2984,7 @@ fn parse_rules_flag(
 }
 
 fn usage() -> String {
-    "usage:\n  any command below takes [--schema PACK_DIR | --schema-root DIR --e3d-version ID]\n  in place of --desvir/--attlib/--dicvir/--catalog-layout/--catalog-fields; automatic\n  schema selection is disabled until a durable database release field is proven.\n  An explicit file flag still wins. See schema/README.md.\n\n  e3d-descriptor sessions --db PATH\n  e3d-descriptor dump --db PATH [--session N] [--schema PACK_DIR] [--out FILE]\n  e3d-descriptor page-words --db PATH --page N|latest\n  e3d-descriptor session-tail-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...]\n  e3d-descriptor session-diff --input-a PATH --input-b PATH [--session-a N] [--session-b M] [--page0] [--content [--base N]] --exempt-file TSV\n  e3d-descriptor next-word1 --db PATH --extent WORD0 [--session N]\n  e3d-descriptor spamap --db PATH [--session N] [--refno WORD0/WORD1]\n  e3d-descriptor spamap-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--branch-flags on|off]\n  e3d-descriptor spamap-check --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--catalogue PATH ...] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates] [--exclude FILE] [--refno WORD0/WORD1]\n  e3d-descriptor world-frame --db PATH --refno WORD0/WORD1 [--session N] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates]
+    "usage:\n  any command below takes [--schema PACK_DIR | --schema-root DIR --e3d-version ID]\n  in place of --desvir/--attlib/--dicvir/--catalog-layout/--catalog-fields; automatic\n  schema selection is disabled until a durable database release field is proven.\n  An explicit file flag still wins. See schema/README.md.\n\n  e3d-descriptor sessions --db PATH\n  e3d-descriptor dump --db PATH [--session N] [--schema PACK_DIR] [--out FILE]\n  e3d-descriptor compare-db A B [--schema PACK_DIR] [--session-a N] [--session-b N] [--include-spatial] [--limit N]\n  e3d-descriptor page-words --db PATH --page N|latest\n  e3d-descriptor session-tail-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...]\n  e3d-descriptor session-diff --input-a PATH --input-b PATH [--session-a N] [--session-b M] [--page0] [--content [--base N]] --exempt-file TSV\n  e3d-descriptor next-word1 --db PATH --extent WORD0 [--session N]\n  e3d-descriptor spamap --db PATH [--session N] [--refno WORD0/WORD1]\n  e3d-descriptor spamap-census --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--branch-flags on|off]\n  e3d-descriptor spamap-check --input FILE_OR_DIR [--input ...] [--session FILE=N ...] [--catalogue PATH ...] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates] [--exclude FILE] [--refno WORD0/WORD1]\n  e3d-descriptor world-frame --db PATH --refno WORD0/WORD1 [--session N] (--schema PACK_DIR | --desvir PATH --attlib PATH) [--rules confirmed|candidates]
   e3d-descriptor branch-geometry --db PATH [--session N] --refno WORD0/WORD1 --catalogue PATH [--catalogue ...] [--schema PACK_DIR | --desvir PATH --attlib PATH] [--rules confirmed|candidates]\n  e3d-descriptor project-dab-tags --project-root PATH\n  e3d-descriptor diff --db PATH --from N [--to N] [--at-or-before on] [--steps on] [--content on] [--limit N] [--desvir PATH --attlib PATH [--template-type TYPE]]\n  e3d-descriptor describe --desvir PATH --attlib PATH --noun NOUN [--template-type TYPE] [--catalog-layout PATH --catalog-fields PATH]\n  e3d-descriptor extract --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor extract-complete --db PATH [--desvir PATH --attlib PATH] --refno WORD0/WORD1 --tty-log PATH [--uda on] [--dictionary-db PATH | --dictionary-db-list PATH1;PATH2] [--reference-db-list PATH1;PATH2] [--dicvir PATH] [--template-type TYPE]\n  e3d-descriptor list-uda --db PATH [--desvir DICVIR --attlib PATH] --template-type DICT [--noun NOUN]\n  e3d-descriptor compile-metadata --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH\n  e3d-descriptor emit-attr-info --template-dir PATH --attlib PATH --catalog-layout PATH --catalog-fields PATH --output PATH [--legacy-attr-info PATH] [--flat-winner DESI] [--compat-output PATH]\n  e3d-descriptor emit-uda-table --attlib PATH --dicvir PATH --output PATH (--dictionary-db PATH | --dictionary-db-list PATH1;PATH2)"
         .into()
 }

@@ -190,6 +190,12 @@ pub enum TransactionError {
     /// array or a string list; `NAME`; an attribute with an implicit slot.
     #[error("{name} cannot be stored as a hunk: {reason}")]
     NotAHunk { name: String, reason: &'static str },
+    #[error("invalid UDA {hash:#x} (type {type_code:#x}): {reason}")]
+    InvalidUda {
+        hash: u32,
+        type_code: u16,
+        reason: &'static str,
+    },
     /// The database moved on since the base and the committed sessions conflict
     /// with this batch the way `core.dll` refuses a `SAVEWORK`: 561 a name
     /// taken, 562 an element changed here but deleted there, 590 deleted here
@@ -698,6 +704,85 @@ impl<'a> Transaction<'a> {
             input: value.to_string(),
             source,
         })
+    }
+
+    /// Sets `UNIPAR` dimension units during a stream `load`, bypassing the
+    /// interactive [`Dictionary`] (which omits `UNIPAR`, as E3D writes it
+    /// alongside `DESP` rather than letting `UNIPAR` be assigned directly).
+    pub fn set_unipar(&mut self, refno: RefNo, value: &str) -> Result<(), TransactionError> {
+        let (template, attr) = self.resolve_attr_for_set(refno, "UNIPAR")?;
+        let parsed = parse_value(&attr, value, &mut |_| Ok(None)).map_err(|source| {
+            TransactionError::Value {
+                name: "UNIPAR".to_string(),
+                input: value.to_string(),
+                source,
+            }
+        })?;
+        let format = self.text_format;
+        let draft = self.draft_mut(refno, "set")?;
+        super::attr::set_attribute(draft, &template, attr.hash, &parsed, format)?;
+        Ok(())
+    }
+
+    fn check_uda_target(hash: u32, type_code: u16) -> Result<(), TransactionError> {
+        if hash <= crate::record::explicit::UDA_HASH_THRESHOLD {
+            return Err(TransactionError::InvalidUda {
+                hash,
+                type_code,
+                reason: "hash is not in the UDA range",
+            });
+        }
+        if crate::record::hunk::is_hunk_type(type_code >> 10) {
+            return Err(TransactionError::InvalidUda {
+                hash,
+                type_code,
+                reason: "hunk UDAs cannot be written inline",
+            });
+        }
+        Ok(())
+    }
+
+    /// Writes an inline text UDA directly into `refno`'s explicit stream under
+    /// this database's `TextFormat`.
+    pub fn set_text_uda(
+        &mut self,
+        refno: RefNo,
+        hash: u32,
+        type_code: u16,
+        value: &str,
+    ) -> Result<(), TransactionError> {
+        Self::check_uda_target(hash, type_code)?;
+        if !matches!(type_code, 0x3C00 | 0x2800) {
+            return Err(TransactionError::InvalidUda {
+                hash,
+                type_code,
+                reason: "expected text UDA type code (0x3C00 or 0x2800)",
+            });
+        }
+        let format = self.text_format;
+        let bytes = crate::record::text::encode_as(value, format)
+            .map_err(|source| AttributeWriteError::Text { hash, source })?;
+        let mut words = Vec::with_capacity(1 + bytes.len().div_ceil(4));
+        words.push(bytes.len() as u32);
+        words.extend(crate::record::text::pack_words(&bytes));
+        let draft = self.draft_mut(refno, "set UDA")?;
+        draft.set_explicit_words_checked(hash, type_code, words)?;
+        Ok(())
+    }
+
+    /// Writes raw words of a non-text inline UDA directly into `refno`'s
+    /// explicit stream.
+    pub fn set_raw_uda(
+        &mut self,
+        refno: RefNo,
+        hash: u32,
+        type_code: u16,
+        words: Vec<u32>,
+    ) -> Result<(), TransactionError> {
+        Self::check_uda_target(hash, type_code)?;
+        let draft = self.draft_mut(refno, "set UDA")?;
+        draft.set_explicit_words_checked(hash, type_code, words)?;
+        Ok(())
     }
 
     fn resolve_attr_for_set(
