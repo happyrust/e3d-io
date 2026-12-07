@@ -1,5 +1,7 @@
 # Changelog
 
+# Changelog
+
 ## Unreleased
 
 ### Added
@@ -28,6 +30,25 @@
 - `Transaction::delete` deletes the whole subtree, as E3D 3.1's `DELETE` does (AF-8): every descendant loses its key, its `NAME` entry, its `TYPEX` key and its claim; a reference list's (`GROU`) members are not descendants. An edit below an ancestor the committed session deleted is now the 562 conflict.
 - A carrier moved to another owner or reordered within its own raises its own `CACHID`, as E3D 3.1 does (AF-9); a reordered non-carrier raises nothing. New parity family `tools/e3d/parity_cases/structure` (delete with members, move a primary, move a BOX, reorder, unname), 5/5 live; `docs/evidence/2026-12-06-a5-structure.md`.
 - An element made under the WORLD is numbered in the first extent page 1 lists, not in the primary extent, which holds only WORLD and MNUM and never grows (AF-10; E3D 3.1 gave a new SITE 24384/26731 where e3d-io gave 16192/2). That extent's page-1 counter rises with it; a database whose page 1 lists no extent keeps using the primary one. New parity family `tools/e3d/parity_cases/create` (9 nouns, 9/9 live); ten more nouns whose SPAMAP box e3d-io cannot compute yet are kept in `tools/e3d/parity_cases_blocked/create`. `docs/evidence/2026-12-06-a3-create.md`.
+
+## 0.9.6 (2026-12-07)
+
+### Changed
+
+- **下沉项目发现与 SYS 登记原语并收口 SMB 并发池 (`399dfff`, C2)**:
+  - 在 [src/mdb/io_pool.rs](src/mdb/io_pool.rs) 抽出共享受限并发调度与超时目录读取原语 `run_bounded_indexed`、`read_dir_files_with_timeout`。
+  - 在 [src/mdb/locate.rs](src/mdb/locate.rs) 提供 `project_code_of_dir`，在 [src/mdb/declaration.rs](src/mdb/declaration.rs) 抽出 `read_sys_db_registry`，由 [src/mdb/binding.rs](src/mdb/binding.rs) 统一提供 `MdbResolver::into_pins`、`MdbBinding::database_mark_of` 与 `open_db_set_with_resolver` 并发构建 `UdaCatalog`，消除 `e3d-mdb` 中的重复装配逻辑。
+- **统一空间状态解码与未提交 hunk 公式读取并移除 `TemplateAccess` 假接缝 (`23e2697`, C5)**:
+  - 在 [src/spatial/state.rs](src/spatial/state.rs) 的 `SpatialState` 新增 `noun_attr_hashes`、`parsed_expression_words`、`parsed_explicit_value` 与 `extraction_attr_value`，令 `ReadState::attr` 复用同一已解析 `OnceCell` 缓存消除二次记录解码。
+  - 在 [src/spatial/mod.rs](src/spatial/mod.rs) 与 [src/write/spamap/end_state.rs](src/write/spamap/end_state.rs) 统一通过已解析状态读取未提交 hunk 公式与模板哈希；移除 [src/spatial/branch/design_host.rs](src/spatial/branch/design_host.rs) 等处 `TemplateAccess` trait、`RefCell` 实现及 `with_shared_templates` 透传壳。
+- **收口 `all_attr_info/v2` 编译入库并消除 `e3d-write` 重复挂载校验 (`e33d2bc`, C7)**:
+  - 将 [src/schema_compile.rs](src/schema_compile.rs) 完善为编译单一事实源，迁移 `emit_attr_info`、`catalog_att_type`、`fallback_default`、`LegacyAttrInfo`、`DefaultRule` 与 `descriptor_value_json`，对外导出 `compile_attr_info_document`、`AttrInfoCompileSpec` 与 `AttrInfoCompileOutput`，将 [src/bin/e3d-descriptor.rs](src/bin/e3d-descriptor.rs) 精简为薄命令行入口。
+  - 在 [src/bin/e3d-write.rs](src/bin/e3d-write.rs) 移除重复路径规范化、存在性检查与去重，统一复用 `tx.mount_catalogue` 与 `CatalogueMountError::SameAsDesign` 并保留 CLI 报错契约。
+
+### Verification
+
+- `cargo clippy --all-targets --no-deps -- -D warnings` zero warnings.
+- `cargo test --lib` **619 passed / 0 failed / 2 ignored**；`cargo test --bins` **8 passed / 0 failed**；8 套集成测试（`dbset_element_cache_limit`、`dbset_generations`、`e3d-descriptor`、`parallel_scan_and_cache`、`param_env_source_compat`、`spamap_branch_check_props`、`spamap_branch_geometry_props`、`write_stage11_branch_cli`）合计 **35 passed / 0 failed / 1 ignored**。
 
 ## 0.9.5 (2026-12-06)
 

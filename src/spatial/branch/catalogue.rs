@@ -374,7 +374,7 @@ impl CatalogueSource {
         Ok(template
             .attrs
             .iter()
-            .map(|attr| super::design_host::attribute_name(attr.hash))
+            .map(|attr| crate::schema_compile::attribute_name(attr.hash))
             .collect())
     }
 

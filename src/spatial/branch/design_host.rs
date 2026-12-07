@@ -127,57 +127,18 @@ impl<'d> DesignHost<'d> for DbElement {
 }
 
 /// One element of a [`SpatialState`] as the design side.
-///
-/// The state answers attributes by hash and nothing else, so the two things a
-/// `DbElement` gets from its template are reconstructed here: the attribute
-/// name list comes from the same `*vir.dat` the session was read with, and a
-/// stored expression is evaluated out of the explicit stream's negated-hash
-/// entry, which is where `DbElement::get_number` finds it too.
-pub(crate) trait TemplateAccess {
-    fn attr_hashes(
-        &self,
-        noun: u32,
-    ) -> Result<Option<Vec<u32>>, crate::record::template::TemplateLoadError>;
-}
-
-impl TemplateAccess for RefCell<TemplateProvider> {
-    fn attr_hashes(
-        &self,
-        noun: u32,
-    ) -> Result<Option<Vec<u32>>, crate::record::template::TemplateLoadError> {
-        Ok(self
-            .borrow_mut()
-            .template_for(noun)?
-            .map(|template| template.attrs.iter().map(|attr| attr.hash).collect()))
-    }
-}
-
-impl TemplateAccess for RefCell<&mut TemplateProvider> {
-    fn attr_hashes(
-        &self,
-        noun: u32,
-    ) -> Result<Option<Vec<u32>>, crate::record::template::TemplateLoadError> {
-        Ok(self
-            .borrow_mut()
-            .template_for(noun)?
-            .map(|template| template.attrs.iter().map(|attr| attr.hash).collect()))
-    }
-}
-
 #[doc(hidden)]
 pub struct StateDesignHost<'s> {
     state: &'s dyn SpatialState,
     refno: RefNo,
-    templates: Option<&'s dyn TemplateAccess>,
+    templates: Option<&'s RefCell<TemplateProvider>>,
     uda: Option<&'s UdaCatalog>,
     catalogue: Option<&'s super::catalogue::CatalogueSource>,
 }
 
 impl<'s> StateDesignHost<'s> {
-    /// `templates` is the provider the state's own records were decoded with:
-    /// it is what turns "does this noun declare `ISPE`" into an answer, and
-    /// without it [`DesignHost::attribute_names`] is an error rather than an
-    /// empty list.
+    /// `templates` overrides the state's own template provider when supplied explicitly;
+    /// otherwise [`SpatialState::noun_attr_hashes`] is queried on `state`.
     pub fn new(
         state: &'s dyn SpatialState,
         refno: RefNo,
@@ -187,18 +148,10 @@ impl<'s> StateDesignHost<'s> {
         Self {
             state,
             refno,
-            templates: templates.map(|provider| provider as &dyn TemplateAccess),
+            templates,
             uda,
             catalogue: None,
         }
-    }
-
-    pub(crate) fn with_shared_templates(
-        mut self,
-        templates: Option<&'s dyn TemplateAccess>,
-    ) -> Self {
-        self.templates = templates;
-        self
     }
 
     /// Hand cross-database hops (`ISPE`, `LSTU`, `SPRE`, …) to `catalogue`
@@ -215,12 +168,10 @@ pub(crate) fn state_param_env<'s>(
     state: &'s dyn SpatialState,
     element: RefNo,
     catalogue: &'s super::catalogue::CatalogueSource,
-    templates: Option<&'s dyn TemplateAccess>,
+    templates: Option<&'s RefCell<TemplateProvider>>,
     component: &crate::db_element::DbElement,
 ) -> crate::db_param_env::DesignHostParamEnv<'s> {
-    let host = StateDesignHost::new(state, element, None, None)
-        .with_shared_templates(templates)
-        .with_catalogue(catalogue);
+    let host = StateDesignHost::new(state, element, templates, None).with_catalogue(catalogue);
     crate::db_param_env::DesignHostParamEnv::with_design_host(
         Some(Box::new(host)),
         Some(component.clone()),
@@ -229,7 +180,8 @@ pub(crate) fn state_param_env<'s>(
 
 impl<'s> StateDesignHost<'s> {
 
-    /// The attribute names this element's noun declares, from the template.
+    /// The attribute names this element's noun declares, from the explicit override template,
+    /// the backing `SpatialState`'s templates, or the mounted catalogue schema fallback.
     fn template_names(&self) -> Result<Vec<String>, DbElementError> {
         let noun = self
             .state
@@ -239,8 +191,9 @@ impl<'s> StateDesignHost<'s> {
                 detail: "no such element in this state".into(),
             })?;
         if let Some(templates) = self.templates {
-            let hashes = templates
-                .attr_hashes(noun)
+            let mut provider = templates.borrow_mut();
+            let template = provider
+                .template_for(noun)
                 .map_err(|error| DbElementError::Parse {
                     refno: self.refno,
                     detail: format!("load the noun template: {error}"),
@@ -249,7 +202,26 @@ impl<'s> StateDesignHost<'s> {
                     refno: self.refno,
                     detail: format!("no template for noun 0x{noun:08X}"),
                 })?;
-            return Ok(hashes.into_iter().map(attribute_name).collect());
+            return Ok(template
+                .attrs
+                .iter()
+                .map(|attr| crate::schema_compile::attribute_name(attr.hash))
+                .collect());
+        }
+        if let Some(res) = self.state.noun_attr_hashes(noun) {
+            let hashes = res
+                .map_err(|error| DbElementError::Parse {
+                    refno: self.refno,
+                    detail: format!("load the noun template: {error}"),
+                })?
+                .ok_or_else(|| DbElementError::Parse {
+                    refno: self.refno,
+                    detail: format!("no template for noun 0x{noun:08X}"),
+                })?;
+            return Ok(hashes
+                .into_iter()
+                .map(crate::schema_compile::attribute_name)
+                .collect());
         }
         if let Some(catalogue) = self.catalogue {
             return catalogue
@@ -309,7 +281,7 @@ impl<'d, 's: 'd> DesignHost<'d> for StateDesignHost<'s> {
     }
 
     fn noun_name(&self) -> Option<String> {
-        self.state.noun(self.refno).map(noun_name)
+        self.state.noun(self.refno).map(crate::db_element::noun_name)
     }
 
     fn attribute(&self, name: &str) -> Result<Option<DescriptorValue>, DbElementError> {
@@ -419,20 +391,6 @@ impl<'d, 's: 'd> DesignHost<'d> for StateDesignHost<'s> {
     fn uda_catalog(&self) -> Option<&UdaCatalog> {
         self.uda
     }
-}
-
-/// The noun's short name, or its hex hash when it does not reverse — the same
-/// rule `element_type` follows.
-pub(crate) fn noun_name(noun_hash: u32) -> String {
-    e3d_attlib::db1_dehash(noun_hash).unwrap_or_else(|| format!("0x{noun_hash:08X}"))
-}
-
-/// An attribute's name from its hash, the way the descriptor path names rows.
-pub(crate) fn attribute_name(hash: u32) -> String {
-    e3d_attlib::lookup_system_name(hash)
-        .map(String::from)
-        .or_else(|| e3d_attlib::db1_dehash(hash))
-        .unwrap_or_else(|| format!("0x{hash:08X}"))
 }
 
 #[cfg(test)]
