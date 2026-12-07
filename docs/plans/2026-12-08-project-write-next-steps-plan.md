@@ -75,7 +75,7 @@ N1 到 N4 没有共同文件。真机 E3D 同一时刻只能跑一个，所以 N
 - 原型 A 已取证，见 `docs/evidence/2026-12-08-n1-prototype-a-bran-under-pipe.md`。4 个场景在 `tools/e3d/parity_cases/project/`。AMS 里没有 `compact` 的 `PIPE`，`compact` 一支做不了。
 - e3d-io 一侧用的是 `e3d-write apply`，不是 `project-apply`。
 - 场景自检：`parity_matrix_selfcheck.ps1` 通过。`-StandIn` 跑不了建 `BRAN` 的场景，替身那一半没有挂目录库，`create/bran` 也一样。
-- 原型 D 没做。它要一个能比两个库、能调 `project-apply` 的对拍脚本。
+- 原型 D 已取证，见 `docs/evidence/2026-12-08-n1-prototype-d-cross-db-conn.md`。新脚本 `tools/e3d/project_parity.ps1` 比两个库并调 `project-apply`，场景在 `tools/e3d/project_parity_cases/`。连接端属性和对端 `CREF` 逐字相同。
 
 ### N2 原型 B
 
@@ -108,6 +108,8 @@ N1 到 N4 没有共同文件。真机 E3D 同一时刻只能跑一个，所以 N
 
 - NF-1：新建成员不继承属主的属性。E3D 给新 `BRAN` 抄了父 `PIPE` 的 15 个属性。场景 `a-wide-pipe-1-member`、`a-wide-pipe-20-members`、`a-pipe-cascade-observe`。
 - NF-2：同一会话新设的多个显式属性，顺序与 E3D 不同。场景 `a-pipe-cascade-e3d-set`。
+- NF-3：`create_branch` 把新 `BRAN` 排在成员表最后，E3D 排第一。场景 `d-conn-ph-nozz`、`d-conn-pt-tee`。
+- NF-4：对端库 `CLAIM` 表里对端元素属主的项被 e3d-io 改写，E3D 不动。场景同上。
 
 ### N5 阶段 6 门禁首跑
 

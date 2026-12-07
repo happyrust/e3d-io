@@ -1,0 +1,3 @@
+# the BRAN's database, then the TEE's
+ams000\ams7999_0001
+ams000\ams7997_0001

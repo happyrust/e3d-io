@@ -1,0 +1,9 @@
+{
+  "target": "24383/66458",
+  "ops": {
+    "kind": "create_branch",
+    "name": "/E3DIO-N1-D-TEE",
+    "head": {"mode": "explicit", "pos": [42643.72, -19357.3, 1602.31], "dir": [0.0, 0.0, -1.0], "bore": 65.0, "con": "FBD"},
+    "tail": {"mode": "connect_to", "target": "24381/179315", "ppoint": 3, "write_peer_cref": true}
+  }
+}
