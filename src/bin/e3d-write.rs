@@ -903,14 +903,23 @@ fn parse_date(text: &str) -> Option<SessionDate> {
 
 /// `+hh:mm` or `-hh:mm`, in seconds.
 fn parse_utc_offset(text: &str) -> Option<i64> {
-    let sign = match text.as_bytes().first()? {
+    let sign: i64 = match text.as_bytes().first()? {
         b'+' => 1,
         b'-' => -1,
         _ => return None,
     };
     let (hours, minutes) = text[1..].split_once(':')?;
-    let (hours, minutes) = (hours.parse::<i64>().ok()?, minutes.parse::<i64>().ok()?);
-    (hours <= 14 && minutes < 60).then_some(sign * (hours * 3600 + minutes * 60))
+    if hours.is_empty()
+        || minutes.is_empty()
+        || !hours.bytes().all(|b| b.is_ascii_digit())
+        || !minutes.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let hours = hours.parse::<u32>().ok()?;
+    let minutes = minutes.parse::<u32>().ok()?;
+    (hours <= 14 && minutes < 60)
+        .then_some(sign * (i64::from(hours) * 3600 + i64::from(minutes) * 60))
 }
 
 fn main() -> ExitCode {
@@ -1086,5 +1095,18 @@ mod spatial_tests {
         ] {
             assert!(serde_json::from_str::<Value>(text).is_err());
         }
+    }
+
+    #[test]
+    fn parse_utc_offset_rejects_internal_signs_and_overflow() {
+        assert_eq!(parse_utc_offset("+08:00"), Some(8 * 3600));
+        assert_eq!(parse_utc_offset("-05:30"), Some(-(5 * 3600 + 30 * 60)));
+        assert_eq!(parse_utc_offset("+14:00"), Some(14 * 3600));
+        assert_eq!(parse_utc_offset("+-100:00"), None);
+        assert_eq!(parse_utc_offset("+08:-30"), None);
+        assert_eq!(parse_utc_offset("+-9999999999999999:00"), None);
+        assert_eq!(parse_utc_offset("+15:00"), None);
+        assert_eq!(parse_utc_offset("+08:60"), None);
+        assert_eq!(parse_utc_offset("+:00"), None);
     }
 }
