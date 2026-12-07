@@ -18,12 +18,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::declaration::{DeclaredDb, MdbDeclaration, TemplateSource};
-use super::locate::{locate_code, RootScan, DEFAULT_ROOT_SCAN_TIMEOUT};
+use super::locate::{database_mark, locate_code, RootScan, DEFAULT_ROOT_SCAN_TIMEOUT};
 use crate::db_element::{template_file_for, DbElementError, DbFilePin, DbFileResolver, DbSet};
 use crate::meta::DbDescriptor;
 use crate::schema::SchemaPack;
@@ -110,6 +109,11 @@ impl MdbResolver {
     /// 能给出文件的库号。
     pub fn dbnos(&self) -> impl Iterator<Item = u32> + '_ {
         self.pins.keys().copied()
+    }
+
+    /// 取出绑定映射 `dbno -> DbFilePin`，供上层目录 resolver 零重扫复用。
+    pub fn into_pins(self) -> BTreeMap<u32, DbFilePin> {
+        self.pins
     }
 }
 
@@ -303,11 +307,18 @@ impl MdbBinding {
         })
     }
 
-    /// 返回绑定阶段已缓存的文件页 0 自报库号；仅在绑定未缓存时才回退读取文件头时，由调用方按需兜底。
+    /// 返回绑定阶段已缓存的文件页 0 自报库号；仅在绑定未缓存时才回退读取文件头，避免调用方手写双路回退。
     pub fn cached_database_mark(&self, path: &Path) -> Option<u32> {
         self.descriptors
             .get(path)
             .map(|descriptor| descriptor.db_mark)
+    }
+
+    /// 读取文件页 0 自报库号，优先复用绑定阶段的内存描述符缓存。
+    pub fn database_mark_of(&self, path: &Path) -> Result<u32, String> {
+        self.cached_database_mark(path)
+            .map(Ok)
+            .unwrap_or_else(|| database_mark(path))
     }
 
     pub(crate) fn descriptor_for(&self, path: &Path) -> Option<DbDescriptor> {
@@ -380,15 +391,25 @@ impl MdbBinding {
         (resolver, problems)
     }
 
-    /// 用给定 schema 包的 `attlib.dat` 与模板直接打开此 MDB 对应的 [`DbSet`]，并返回 resolver 未纳入的库诊断。
-    pub fn open_db_set(&self, schema: &SchemaPack) -> Result<(Arc<DbSet>, Vec<String>), DbElementError> {
+    /// 用给定 schema 包与预先构造好的 [`MdbResolver`] 直接打开 [`DbSet`]，避免重复组装 resolver。
+    pub fn open_db_set_with_resolver(
+        &self,
+        schema: &SchemaPack,
+        resolver: MdbResolver,
+    ) -> Result<Arc<DbSet>, DbElementError> {
         let attlib_path = schema.attlib().map_err(|error| DbElementError::Open {
             file: schema.root().to_path_buf(),
             detail: error.to_string(),
         })?;
-        let (resolver, problems) = self.resolver(schema);
         let set = DbSet::with_attlib_file_and_resolver(&attlib_path, Box::new(resolver))?;
-        Ok((Arc::new(set), problems))
+        Ok(Arc::new(set))
+    }
+
+    /// 用给定 schema 包的 `attlib.dat` 与模板直接打开此 MDB 对应的 [`DbSet`]，并返回 resolver 未纳入的库诊断。
+    pub fn open_db_set(&self, schema: &SchemaPack) -> Result<(Arc<DbSet>, Vec<String>), DbElementError> {
+        let (resolver, problems) = self.resolver(schema);
+        let set = self.open_db_set_with_resolver(schema, resolver)?;
+        Ok((set, problems))
     }
 
     /// 声明了却没绑上文件的库数。
@@ -402,47 +423,10 @@ impl MdbBinding {
 
 /// 并发预读候选项文件的页 0 描述符；读不出来的留空，保持原有顺序不干扰调用方语义。
 fn probe_descriptors_concurrent(paths: &[PathBuf]) -> HashMap<PathBuf, DbDescriptor> {
-    if paths.len() <= 1 {
-        let mut out = HashMap::with_capacity(paths.len());
-        for path in paths {
-            if let Some(desc) = descriptor(path) {
-                out.insert(path.clone(), desc);
-            }
-        }
-        return out;
-    }
-    let next = AtomicUsize::new(0);
-    let workers = paths.len().min(16);
-    let batches: Vec<Vec<(PathBuf, DbDescriptor)>> = std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            handles.push(scope.spawn(|| {
-                let mut local = Vec::new();
-                loop {
-                    let idx = next.fetch_add(1, Ordering::Relaxed);
-                    if idx >= paths.len() {
-                        break;
-                    }
-                    let path = &paths[idx];
-                    if let Some(desc) = descriptor(path) {
-                        local.push((path.clone(), desc));
-                    }
-                }
-                local
-            }));
-        }
-        handles
-            .into_iter()
-            .map(|handle| handle.join().unwrap_or_default())
-            .collect()
+    let batches = super::io_pool::run_bounded_indexed(paths, 16, |path| {
+        descriptor(path).map(|desc| (path.clone(), desc))
     });
-    let mut out = HashMap::with_capacity(paths.len());
-    for batch in batches {
-        for (path, desc) in batch {
-            out.insert(path, desc);
-        }
-    }
-    out
+    batches.into_iter().flatten().collect()
 }
 
 /// 文件页 0 的描述符；读不出或解不出是 `None`。
@@ -512,7 +496,7 @@ impl DirInventory {
         for dir in dirs {
             observer(&DirScanEvent::Started { project, dir });
             let started = Instant::now();
-            match scan_db_dir(dir, timeout) {
+            match super::io_pool::read_dir_files_with_timeout(dir, timeout, "mdb-bind-scan") {
                 Ok(paths) => {
                     let entries = paths.len();
                     let mut db_files = 0;
@@ -554,36 +538,6 @@ impl DirInventory {
             }
         }
         inventory
-    }
-}
-
-/// 在工作线程里枚举一个库目录下的文件，调用方等到截止；超时按目录不可达处理，线程自行收尾。
-/// 判文件用枚举自带的 `file_type()`（共享盘上不再多一次往返），读不到才退回 `is_file()`。
-fn scan_db_dir(dir: &Path, timeout: Duration) -> Result<Vec<PathBuf>, String> {
-    let (sender, receiver) = mpsc::channel();
-    let owned = dir.to_path_buf();
-    std::thread::Builder::new()
-        .name(format!("mdb-bind-scan {}", dir.display()))
-        .spawn(move || {
-            let result = match std::fs::read_dir(&owned) {
-                Ok(entries) => Ok(entries
-                    .filter_map(Result::ok)
-                    .filter(|entry| {
-                        entry
-                            .file_type()
-                            .map(|kind| kind.is_file())
-                            .unwrap_or_else(|_| entry.path().is_file())
-                    })
-                    .map(|entry| entry.path())
-                    .collect::<Vec<PathBuf>>()),
-                Err(error) => Err(error.to_string()),
-            };
-            let _ = sender.send(result);
-        })
-        .map_err(|error| format!("起不了枚举线程: {error}"))?;
-    match receiver.recv_timeout(timeout) {
-        Ok(result) => result,
-        Err(_) => Err(format!("{} s 未答，按目录不可达处理", timeout.as_secs())),
     }
 }
 

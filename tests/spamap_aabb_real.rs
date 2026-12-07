@@ -246,3 +246,62 @@ fn every_built_in_element_is_held_against_its_stored_entries() {
     let native_box = native_box.expect("the native BOX 24384/24777 is one of the baseline's built-in elements");
     assert!(native_box, "the native BOX 24384/24777 under the confirmed rules, word for word");
 }
+
+/// A NOZZ with a SPRE is `BOXELE` box type 24 with a catalogue: `MBXCAT` over
+/// its component's geometry set in its own world frame. Every one E3D wrote
+/// an entry for, whose catalogue is mounted, agrees word for word.
+#[test]
+fn every_catalogued_nozzle_is_held_against_its_stored_entries() {
+    if common::missing(&[DESVIR, ATTLIB]) || common::missing(CORPUS) {
+        return;
+    }
+    let Some(source) = common::catalogue::source() else { return };
+    let templates = common::catalogue::templates();
+    let rules = RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let reader = e3d_io::spatial::branch::geometry::BranchGeometry::new(rules, &source, &composer).with_templates(&templates);
+    let codec = SpamapCodec::new(rules);
+    let nozz = db1_hash("NOZZ");
+    let (mut agree, mut unreachable, mut total) = (0, 0, 0);
+    for path in CORPUS {
+        let Some(session) = Session::open(path, SessionSelector::Latest) else { continue };
+        let mut stored: BTreeMap<RefNo, Vec<SpamapEntry>> = BTreeMap::new();
+        for entry in &session.table {
+            stored.entry(entry.refno()).or_default().push(*entry);
+        }
+        for (refno, mut entries) in stored {
+            if session.state.noun(refno) != Some(nozz) || !session.e3d_wrote(refno) {
+                continue;
+            }
+            let reference = |name: &str| {
+                matches!(session.state.attr(refno, db1_hash(name)), Ok(Some(e3d_io::record::descriptor::DescriptorValue::RefNo(at))) if at.word0 != 0 || at.word1 != 0)
+            };
+            let catalogued = reference("SPRE") || reference("CATR");
+            if !catalogued {
+                continue;
+            }
+            total += 1;
+            let made = match reader.design_element_box(&session.state, refno) {
+                Ok(Some((aabb, flags))) => {
+                    let aabb = e3d_io::spatial::WorldAabb::from_mm(aabb).expect("a finite box");
+                    codec.encode_box(refno, 0, &aabb, flags).expect("in range").expect("confirmed rules")
+                }
+                Ok(None) => panic!("{path} {refno}: flags unsaid"),
+                Err(error) => {
+                    eprintln!("{path} {refno}: {error}");
+                    unreachable += 1;
+                    continue;
+                }
+            };
+            entries.sort_unstable();
+            if entries == [made] {
+                agree += 1;
+            } else {
+                eprintln!("{path} {refno}: stored {entries:?}, made {made:?}");
+            }
+        }
+    }
+    eprintln!("catalogued NOZZ: {agree} agree, {unreachable} unreachable, of {total}");
+    assert_eq!(agree + unreachable, total, "every reachable catalogued NOZZ agrees word for word");
+    assert!(agree > 0, "the corpus holds catalogued nozzles");
+}

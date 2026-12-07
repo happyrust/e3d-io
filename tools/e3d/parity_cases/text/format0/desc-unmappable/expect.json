@@ -1,0 +1,6 @@
+{
+  "refused": {
+    "e3d": "\\(2,89\\) Cannot set DESC for element ZONE /10HDE: The string given contains characters which\\s+are not valid in a legacy Chinese database",
+    "e3dio": "'–' \\(U\\+2013\\) in \"a–b\" has no escaped form in the project code page"
+  }
+}
