@@ -1268,10 +1268,9 @@ impl<'a> Transaction<'a> {
                 continue;
             }
             for member in self.members_after_batch(list)? {
-                let removed = self.member_ops.iter().any(|op| {
-                    matches!(op, MemberOp::Remove { owner, member: m, reference: true } if *owner == list && *m == member)
-                });
-                if gone.contains(&member) && !removed {
+                if gone.contains(&member)
+                    && !matches!(self.writes.get(&member), Some(ElementWrite::Insert(_)))
+                {
                     listed.push((list, member));
                 }
             }
