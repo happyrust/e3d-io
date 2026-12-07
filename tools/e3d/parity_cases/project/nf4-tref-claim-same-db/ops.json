@@ -1,0 +1,5 @@
+{
+  "ops": [
+    {"op": "set", "refno": "{{SETUP2}}", "attrs": {"TREF": "={{SETUP0}}"}}
+  ]
+}
