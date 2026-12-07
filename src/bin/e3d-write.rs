@@ -27,7 +27,7 @@ use serde_json::{json, Map, Value};
 use e3d_io::page::PageSize;
 use e3d_io::record::template::TemplateProvider;
 use e3d_io::session::{SessionDate, SessionSelector};
-use e3d_io::spatial::{SpatialPolicy, SpatialReport};
+use e3d_io::spatial::{CatalogueMountError, SpatialError, SpatialPolicy, SpatialReport};
 use e3d_io::write::{
     apply_batch_into, attribute_source_ops, create_database, AppliedBatch, AppliedOp, AppliedOpDetail,
     BatchParseError, BatchSpec, CreateRequest, Dictionary, MemberPosition, OnClash, SessionClock, SessionRequest,
@@ -544,41 +544,35 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
         .map_or_else(|| tx.base_sesno(), |engine| engine.session().sesno);
 
     if !args.catalogues.is_empty() {
-        let design_canonical = fs::canonicalize(&args.db)
-            .map_err(|e| setup(format!("{db}: {e}")))?;
         let schema_pack = e3d_io::schema::SchemaPack::open(&args.schema)
             .map_err(|e| setup(format!("{}: {e}", args.schema.display())))?;
-        let mut seen_canonicals: Vec<PathBuf> = Vec::new();
         for cat_path in &args.catalogues {
-            if !cat_path.exists() {
-                return Err(setup(format!(
-                    "catalogue {}: no such file or directory",
-                    cat_path.display()
-                )));
-            }
-            let canon = fs::canonicalize(cat_path)
-                .map_err(|e| setup(format!("catalogue {}: {e}", cat_path.display())))?;
-            if canon == design_canonical {
-                return Err(setup(format!(
-                    "duplicate catalogue path {}: points to the same file as --db {}",
-                    cat_path.display(),
-                    args.db.display()
-                )));
-            }
-            if seen_canonicals.contains(&canon) {
+            let before_len = tx.catalogues().len();
+            let sesno = match tx.mount_catalogue(cat_path, &schema_pack) {
+                Err(TransactionError::Spatial(SpatialError::Catalogue(
+                    CatalogueMountError::SameAsDesign { .. },
+                ))) => {
+                    return Err(setup(format!(
+                        "duplicate catalogue path {}: points to the same file as --db {}",
+                        cat_path.display(),
+                        args.db.display()
+                    )));
+                }
+                Err(e) => {
+                    return Err(setup(format!("catalogue {}: {e}", cat_path.display())));
+                }
+                Ok(mount) => mount.sesno,
+            };
+            if tx.catalogues().len() == before_len {
                 return Err(setup(format!(
                     "duplicate --catalogue path: {}",
                     cat_path.display()
                 )));
             }
-            let mount = tx
-                .mount_catalogue(cat_path, &schema_pack)
-                .map_err(|e| setup(format!("catalogue {}: {e}", cat_path.display())))?;
-            seen_canonicals.push(canon);
             out.say(format!(
                 "  catalogue        : {} (sesno {})",
                 cat_path.display(),
-                mount.sesno
+                sesno
             ));
         }
         out.report.insert(

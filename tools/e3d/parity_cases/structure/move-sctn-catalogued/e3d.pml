@@ -1,0 +1,3 @@
+-- INCLUDE moves SCTN 24384/25639 (SPRE 23274/153185 -> SPRF 23274/152795 in ams6890, BANG 90) from FRMW 24384/25636 to FRMW 24384/49, so its profile box is swept again in another frame.
+=24384/49
+INCLUDE =24384/25639

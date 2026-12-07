@@ -437,11 +437,23 @@ impl Method {
     }
 }
 
+/// What an element's own box is made from.
+enum Own {
+    Solid(Solid),
+    /// Already in the world, from catalogue geometry.
+    World([f64; 6]),
+}
+
+enum OwnBox {
+    Method(Method),
+    World([f64; 6]),
+}
+
 const UNLISTED_MEMBERS: &str = "the element's members";
 const UDET_IMAP: &str = "the IMAP a UDET gives the element or one of its members";
 const UNBUILT_MEMBER: &str = "the box of a member of a noun the built-in AABB does not compute";
-const CATALOGUE_GEOMETRY: &str = "the catalogue geometry MBXCAT boxes an element with a SPRE or CATR by";
-const SECTION_PROFILE: &str = "the catalogue profile MBXSTL sweeps along a SCTN with a SPRE";
+pub(crate) const CATALOGUE_GEOMETRY: &str = "the catalogue geometry MBXCAT boxes an element with a SPRE or CATR by";
+pub(crate) const SECTION_PROFILE: &str = "the catalogue profile MBXSTL sweeps along a SCTN with a SPRE";
 
 impl<'r> BuiltInAabb<'r> {
     pub fn new(rules: &'r RuleSet, composer: &'r ChainComposer<'r>) -> Self {
@@ -473,6 +485,18 @@ impl<'r> BuiltInAabb<'r> {
         } else {
             return Ok(AabbOutcome::NotBuiltIn);
         };
+        self.finish(state, refno, noun, Own::Solid(solid))
+    }
+
+    /// [`Self::compute`] for a SCTN whose SPRE gives a geometry set, its own
+    /// World_AABB `own_mm` swept by `MBXSTL` from the catalogue profile:
+    /// the members `aabb.members` takes in are merged as for any element.
+    pub(crate) fn compute_with_own_box(&self, state: &dyn SpatialState, refno: RefNo, own_mm: [f64; 6]) -> Result<AabbOutcome, UndecodableAttr> {
+        let Some(noun) = state.noun(refno) else { return Ok(AabbOutcome::NotBuiltIn) };
+        self.finish(state, refno, noun, Own::World(own_mm))
+    }
+
+    fn finish(&self, state: &dyn SpatialState, refno: RefNo, noun: u32, own: Own) -> Result<AabbOutcome, UndecodableAttr> {
         let (imap, members) = match members(state, refno, noun)? {
             Ok(read) => read,
             Err(missing) => return Ok(AabbOutcome::MissingInput(missing)),
@@ -489,7 +513,10 @@ impl<'r> BuiltInAabb<'r> {
 
         let rules = self.rules;
         let held = walk.take(RuleId::AabbArithmetic, &rules.arithmetic);
-        let own = self.method(solid, &mut walk);
+        let own = match own {
+            Own::Solid(solid) => self.method(solid, &mut walk).map(OwnBox::Method),
+            Own::World(mm) => Some(OwnBox::World(mm)),
+        };
         let mut taken_in = Vec::new();
         let takes_in = if members.is_empty() { None } else { walk.take(RuleId::AabbMembers, &rules.members) };
         if let Some(takes_in) = takes_in {
@@ -514,7 +541,10 @@ impl<'r> BuiltInAabb<'r> {
             return Ok(AabbOutcome::NeedsUnconfirmed(Walk::sorted(walk.pending)));
         };
 
-        let mut aabb_mm = own.bound(&frame, held);
+        let mut aabb_mm = match own {
+            OwnBox::Method(method) => method.bound(&frame, held),
+            OwnBox::World(mm) => mm,
+        };
         for (method, pos_mm, rotation) in taken_in {
             let member_frame = frame.then(pos_mm.map(held), rotation.map(|row| row.map(held)));
             let member_mm = method.bound(&member_frame, held);

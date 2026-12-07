@@ -9,13 +9,13 @@ use e3d_io::noun_catalog::{NounCatalog, ReconciledSource};
 use e3d_io::record::descriptor::{AttributeExtractionStatus, DescriptorValue, ElementExtraction};
 use e3d_io::record::element::ParsedElement;
 use e3d_io::record::template::{NounTemplate, StorageLayout, TemplateProvider};
-use e3d_io::record::template_file::TemplateFile;
 use e3d_io::refno::RefNo;
 use e3d_io::schema::SchemaPack;
 use e3d_io::session::content_diff::{self, ContentDiff, Side, TableRootWord, Treatment};
 use e3d_io::schema_compile::{
-    attribute_name, collect_vir_templates, compile_metadata_document, compile_uda_table_document,
-    file_name, sha256_bytes, sha256_file, slot_json, source_file_json, write_output,
+    attribute_name, compile_attr_info_document, compile_metadata_document,
+    compile_uda_table_document, descriptor_value_json as value_json, slot_json, write_output,
+    sha256_bytes, AttrInfoCompileSpec,
 };
 use e3d_io::session::{
     ChangeKind, ChangedElement, DbView, ElementDelta, SessionDiff, SessionSelector,
@@ -373,269 +373,59 @@ fn emit_attr_info(options: &HashMap<String, String>) -> Result<Value, String> {
     let template_dir = PathBuf::from(required(options, "template-dir")?);
     let attlib_path = PathBuf::from(required(options, "attlib")?);
     let output_path = PathBuf::from(required(options, "output")?);
+    let (layout_path, fields_path) =
+        match (options.get("catalog-layout"), options.get("catalog-fields")) {
+            (Some(layout), Some(fields)) => (PathBuf::from(layout), PathBuf::from(fields)),
+            (None, None) => {
+                return Err("emit-attr-info requires --catalog-layout and --catalog-fields".into());
+            }
+            _ => {
+                return Err("--catalog-layout and --catalog-fields must be supplied together".into());
+            }
+        };
     let flat_winner = options
         .get("flat-winner")
         .map(String::as_str)
-        .unwrap_or("DESI")
-        .to_ascii_uppercase();
+        .unwrap_or("DESI");
+    let legacy_path = options.get("legacy-attr-info").map(PathBuf::from);
+    let compat_path = options.get("compat-output").map(PathBuf::from);
 
-    let attlib = AttlibData::parse_file(&attlib_path)?;
-    let report_metadata = AttributeMetadataCatalog::parse_file(&attlib_path, &attlib)?;
-    let catalog = load_catalog(options)?
-        .ok_or("emit-attr-info requires --catalog-layout and --catalog-fields")?;
+    let compiled = compile_attr_info_document(&AttrInfoCompileSpec {
+        template_dir: &template_dir,
+        attlib_path: &attlib_path,
+        catalog_layout_path: &layout_path,
+        catalog_fields_path: &fields_path,
+        flat_winner,
+        legacy_attr_info_path: legacy_path.as_deref(),
+        include_compat: compat_path.is_some(),
+    })?;
 
-    let legacy = match options.get("legacy-attr-info") {
-        Some(path) => LegacyAttrInfo::read(path)?,
-        None => LegacyAttrInfo::default(),
-    };
-    let derived_defaults = legacy.learn_default_rule(&catalog);
-
-    let template_paths = collect_vir_templates(&template_dir, false)?;
-
-    let mut by_db = serde_json::Map::new();
-    let mut sources = Vec::with_capacity(template_paths.len());
-    let mut flat: HashMap<(u32, u32), (String, u32, Value)> = HashMap::new();
-    let mut flat_conflicts = Vec::new();
-    let mut triples = 0usize;
-    let mut nouns_seen: HashSet<u32> = HashSet::new();
-    let mut verbatim = 0usize;
-    let mut derived = 0usize;
-    let mut with_descriptor_default = 0usize;
-
-    for path in &template_paths {
-        let mut file = TemplateFile::open(path).map_err(|e| e.to_string())?;
-        let header = file.read_header().map_err(|e| e.to_string())?;
-        let children = file.read_children(&header).map_err(|e| e.to_string())?;
-        let db_type = header.template_type;
-        let db_name = db1_dehash(db_type).unwrap_or_else(|| format!("0x{db_type:08X}"));
-        sources.push(json!({
-            "file": file_name(path)?,
-            "sha256": sha256_file(path)?,
-            "db_type_hash": db_type,
-            "db_type": db_name,
-            "noun_count": children.len(),
-        }));
-
-        let mut nouns = serde_json::Map::new();
-        for child in &children {
-            if file.read_payload(child).map_err(|e| e.to_string())?.len() < 14 {
-                continue;
-            }
-            let template = NounTemplate::load_child(&mut file, child, child.hash)
-                .map_err(|e| format!("parse {} noun 0x{:08X}: {e}", db_name, child.hash))?;
-            if template.attrs.is_empty() {
-                continue;
-            }
-            nouns_seen.insert(child.hash);
-
-            let mut attrs = serde_json::Map::new();
-            for (ordinal, descriptor) in template.attrs.iter().enumerate() {
-                triples += 1;
-                let hash = descriptor.hash;
-                let name = attribute_name(hash);
-                let catalog_attr = catalog
-                    .noun(child.hash)
-                    .and_then(|noun| noun.attrs.iter().find(|attribute| attribute.hash == hash));
-                let fields = catalog.attribute_fields(hash);
-
-                let (att_type, from_legacy_type) = match legacy.att_type(child.hash, hash) {
-                    Some(value) => (value.to_string(), true),
-                    None => (catalog_att_type(catalog_attr), false),
-                };
-                let is_array = catalog_attr.map(|a| a.is_array).unwrap_or(false);
-
-                let (default_val, source) = match legacy.default_val(child.hash, hash) {
-                    Some(value) => {
-                        verbatim += 1;
-                        (value.clone(), "verbatim")
-                    }
-                    None => {
-                        derived += 1;
-                        (
-                            derived_defaults
-                                .lookup(&att_type, fields)
-                                .cloned()
-                                .unwrap_or_else(|| fallback_default(&att_type, is_array)),
-                            "derived",
-                        )
-                    }
-                };
-
-                // What the noun itself states this attribute defaults to, out
-                // of `*vir.dat` chunks 1 and 2. Emitted beside `default_val`
-                // rather than in place of it: the derived value is what the
-                // current consumer already reads, and the two want comparing
-                // before either replaces the other.
-                let descriptor_default = e3d_io::record::descriptor::extract_default(
-                    descriptor,
-                    attlib.attr_def(hash),
-                    &template.defaults,
-                    name.clone(),
-                )
-                .and_then(|attribute| attribute.value)
-                .map(|value| value_json(&value));
-                if descriptor_default.is_some() {
-                    with_descriptor_default += 1;
-                }
-
-                let wide_raw = descriptor.wide.location.raw;
-                let entry = json!({
-                        "name": name,
-                        "hash": hash,
-                        "offset": wide_raw,
-                        "default_val": default_val,
-                        "att_type": att_type,
-                        "ityp": Value::Null,
-                        "ordinal": ordinal,
-                        "storage_type_code": descriptor.storage_type_code,
-                        "logical_count": descriptor.logical_count,
-                        "stride": descriptor.stride,
-                        "is_array": is_array,
-                        "report_name": report_metadata.report_name(hash),
-                        "compact": slot_json(descriptor.compact),
-                        "wide": slot_json(descriptor.wide),
-                        "implicit": descriptor.wide.location.word_offset() != 0,
-                        "default_source": source,
-                        "descriptor_default": descriptor_default,
-                    "att_type_source": (if from_legacy_type { "legacy" } else { "catalog" }),
-                    "db_type": db_type,
-                });
-                attrs.insert(hash.to_string(), entry.clone());
-
-                let key = (child.hash, hash);
-                let this_wins = db_name == flat_winner;
-                match flat.get(&key) {
-                    None => {
-                        flat.insert(key, (db_name.clone(), wide_raw, entry));
-                    }
-                    Some((held_db, held_raw, _)) => {
-                        let held_wins = held_db == &flat_winner;
-                        if *held_raw != wide_raw {
-                            let keep_held = held_wins || !this_wins;
-                            flat_conflicts.push(json!({
-                                "noun": db1_dehash(child.hash),
-                                "noun_hash": child.hash,
-                                "attr": attribute_name(hash),
-                                "attr_hash": hash,
-                                "kept_db": if keep_held { held_db.clone() } else { db_name.clone() },
-                                "dropped_db": if keep_held { db_name.clone() } else { held_db.clone() },
-                                "kept_offset": if keep_held { *held_raw } else { wide_raw },
-                                "dropped_offset": if keep_held { wide_raw } else { *held_raw },
-                            }));
-                        }
-                        if this_wins && !held_wins {
-                            flat.insert(key, (db_name.clone(), wide_raw, entry));
-                        }
-                    }
-                }
-            }
-            nouns.insert(child.hash.to_string(), Value::Object(attrs));
-        }
-        by_db.insert(db_type.to_string(), Value::Object(nouns));
-    }
-
-    let mut flat_entries: Vec<(u32, u32, Value)> = flat
-        .into_iter()
-        .map(|((noun, attr), (_, _, entry))| (noun, attr, entry))
-        .collect();
-    flat_entries.sort_by_key(|(noun, attr, _)| (*noun, *attr));
-
-    let document = json!({
-        "schema": "e3d-attr-info/v2",
-        "generator": format!("e3d-io/{}", env!("CARGO_PKG_VERSION")),
-        "flat_winner": flat_winner,
-        "sources": {
-            "templates": sources,
-            "attlib": source_file_json(&attlib_path)?,
-        },
-        "counts": {
-            "database_types": by_db.len(),
-            "nouns": nouns_seen.len(),
-            "triples": triples,
-            "default_verbatim": verbatim,
-            "default_derived": derived,
-            "with_descriptor_default": with_descriptor_default,
-            "flat_conflicts": flat_conflicts.len(),
-        },
-        "flat_conflicts": flat_conflicts,
-        "by_db": by_db,
-    });
-
-    let mut bytes = serde_json::to_vec(&document).map_err(|e| e.to_string())?;
+    let mut bytes = serde_json::to_vec(&compiled.document).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
     write_output(&output_path, &bytes)?;
 
-    // Optional v1-shaped sibling. `PdmsDatabaseInfo` has no `serde(default)` on
-    // `noun_attr_info_map`, so until the loader learns to fold `by_db` itself a
-    // drop-in file is the only way to A/B the new data against the old parser.
-    let compat = match options.get("compat-output") {
-        Some(path) => {
-            let mut noun_map: serde_json::Map<String, Value> = serde_json::Map::new();
-            for (&(noun, attr), entry) in &legacy.full_entries {
-                let slot = noun_map
-                    .entry(noun.to_string())
-                    .or_insert_with(|| Value::Object(serde_json::Map::new()));
-                if let Some(object) = slot.as_object_mut() {
-                    object.insert(attr.to_string(), entry.clone());
-                }
-            }
-            let legacy_only_pairs = legacy
-                .full_entries
-                .keys()
-                .filter(|key| {
-                    !flat_entries
-                        .iter()
-                        .any(|(noun, attr, _)| key == &&(*noun, *attr))
-                })
-                .count();
-            for (noun, attr, entry) in &flat_entries {
-                let slot = noun_map
-                    .entry(noun.to_string())
-                    .or_insert_with(|| Value::Object(serde_json::Map::new()));
-                if let Some(object) = slot.as_object_mut() {
-                    object.insert(
-                        attr.to_string(),
-                        json!({
-                            "name": entry["name"].clone(),
-                            "hash": entry["hash"].clone(),
-                            "offset": entry["offset"].clone(),
-                            "default_val": entry["default_val"].clone(),
-                            "att_type": entry["att_type"].clone(),
-                            "ityp": Value::Null,
-                        }),
-                    );
-                }
-            }
-            let pairs = noun_map
-                .values()
-                .filter_map(Value::as_object)
-                .map(|attrs| attrs.len())
-                .sum::<usize>();
-            let compat_document = json!({
-                "noun_attr_info_map": noun_map,
-                "named_attr_info_map": serde_json::Map::new(),
-            });
+    let compat = match (compat_path, compiled.compat_document) {
+        (Some(path), Some(compat_document)) => {
             let mut compat_bytes =
                 serde_json::to_vec(&compat_document).map_err(|e| e.to_string())?;
             compat_bytes.push(b'\n');
-            let compat_path = PathBuf::from(path);
-            write_output(&compat_path, &compat_bytes)?;
+            write_output(&path, &compat_bytes)?;
             json!({
-                "output": compat_path.display().to_string(),
+                "output": path.display().to_string(),
                 "sha256": sha256_bytes(&compat_bytes),
                 "bytes": compat_bytes.len(),
-                "pairs": pairs,
-                "legacy_only_pairs": legacy_only_pairs,
+                "pairs": compiled.compat_pairs,
+                "legacy_only_pairs": compiled.compat_legacy_only_pairs,
             })
         }
-        None => Value::Null,
+        _ => Value::Null,
     };
 
     Ok(json!({
         "output": output_path.display().to_string(),
         "sha256": sha256_bytes(&bytes),
         "bytes": bytes.len(),
-        "counts": document["counts"].clone(),
+        "counts": compiled.document["counts"].clone(),
         "compat": compat,
     }))
 }
@@ -673,162 +463,6 @@ fn emit_uda_table(options: &HashMap<String, String>) -> Result<Value, String> {
         "bytes": bytes.len(),
         "counts": document["counts"].clone(),
     }))
-}
-
-/// `DbAttributeType` variant name implied by the logical catalog.
-///
-/// The legacy file folds array-ness into the type name for integers and
-/// element references (`INTVEC`, `RefU64Vec`) but not for doubles, so this
-/// mirrors that quirk rather than normalising it — the goal is byte-level
-/// agreement with the consumer's existing expectations, not a tidier taxonomy.
-fn catalog_att_type(attribute: Option<&e3d_io::noun_catalog::CatalogAttribute>) -> String {
-    let Some(attribute) = attribute else {
-        return "Unknown".to_string();
-    };
-    match (attribute.type_name.as_str(), attribute.is_array) {
-        ("INTEGER", true) => "INTVEC".to_string(),
-        ("ELEMENT", true) => "RefU64Vec".to_string(),
-        ("BOOLEAN", _) => "BOOL".to_string(),
-        ("STRINGARRAY", _) => "STRING".to_string(),
-        ("BLOB", _) => "Unknown".to_string(),
-        (name, _) => name.to_string(),
-    }
-}
-
-fn fallback_default(att_type: &str, is_array: bool) -> Value {
-    if is_array {
-        return match att_type {
-            "INTEGER" | "INTVEC" => json!({ "IntArrayType": [] }),
-            "DOUBLE" => json!({ "DoubleArrayType": [] }),
-            "ELEMENT" | "RefU64Vec" => json!({ "RefU64Array": [] }),
-            "STRING" => json!({ "StringArrayType": [] }),
-            _ => json!({ "StringArrayType": [] }),
-        };
-    }
-    match att_type {
-        "BOOL" => json!({ "BoolType": false }),
-        "INTEGER" => json!({ "IntegerType": 0 }),
-        "DOUBLE" => json!({ "DoubleType": 0.0 }),
-        "ELEMENT" => json!({ "ElementType": "" }),
-        "WORD" => json!({ "WordType": "unset" }),
-        "STRING" => json!({ "StringType": "" }),
-        "POSITION" | "DIRECTION" | "ORIENTATION" => json!({ "Vec3Type": [0.0, 0.0, 0.0] }),
-        "INTVEC" => json!({ "IntArrayType": [] }),
-        "RefU64Vec" => json!({ "RefU64Array": [] }),
-        _ => json!({ "StringType": "" }),
-    }
-}
-
-/// The previous `all_attr_info.json`, read only so its hand-curated
-/// `att_type` and `default_val` survive the migration untouched.
-#[derive(Default)]
-struct LegacyAttrInfo {
-    entries: HashMap<(u32, u32), (String, Value)>,
-    full_entries: HashMap<(u32, u32), Value>,
-}
-
-impl LegacyAttrInfo {
-    fn read(path: &str) -> Result<Self, String> {
-        let text = fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
-        let root: Value = serde_json::from_str(&text).map_err(|e| format!("parse {path}: {e}"))?;
-        let map = root
-            .get("noun_attr_info_map")
-            .and_then(Value::as_object)
-            .ok_or_else(|| format!("{path} has no noun_attr_info_map object"))?;
-        let mut entries = HashMap::new();
-        let mut full_entries = HashMap::new();
-        for (noun_key, attrs) in map {
-            let Ok(noun) = noun_key.parse::<i64>() else {
-                continue;
-            };
-            let Some(attrs) = attrs.as_object() else {
-                continue;
-            };
-            for (attr_key, info) in attrs {
-                let Ok(attr) = attr_key.parse::<i64>() else {
-                    continue;
-                };
-                let att_type = info
-                    .get("att_type")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Unknown")
-                    .to_string();
-                let default_val = info.get("default_val").cloned().unwrap_or(Value::Null);
-                entries.insert((noun as u32, attr as u32), (att_type, default_val));
-                full_entries.insert((noun as u32, attr as u32), info.clone());
-            }
-        }
-        Ok(Self {
-            entries,
-            full_entries,
-        })
-    }
-
-    fn att_type(&self, noun: u32, attr: u32) -> Option<&str> {
-        self.entries
-            .get(&(noun, attr))
-            .map(|(att_type, _)| att_type.as_str())
-    }
-
-    fn default_val(&self, noun: u32, attr: u32) -> Option<&Value> {
-        self.entries
-            .get(&(noun, attr))
-            .map(|(_, default_val)| default_val)
-    }
-
-    /// Learn `(att_type, DEFI, DFDP, SIZE) -> default_val` from the legacy
-    /// file instead of hard-coding it. Combinations the legacy file disagrees
-    /// with itself about are dropped, so a learned rule is only ever applied
-    /// where the evidence was unanimous.
-    fn learn_default_rule(&self, catalog: &NounCatalog) -> DefaultRule {
-        let mut votes: HashMap<String, HashSet<String>> = HashMap::new();
-        let mut sample: HashMap<String, Value> = HashMap::new();
-        for (&(_, attr), (att_type, value)) in &self.entries {
-            let key = DefaultRule::key(att_type, catalog.attribute_fields(attr));
-            votes
-                .entry(key.clone())
-                .or_default()
-                .insert(value.to_string());
-            sample.entry(key).or_insert_with(|| value.clone());
-        }
-        let table = votes
-            .into_iter()
-            .filter(|(_, values)| values.len() == 1)
-            .filter_map(|(key, _)| sample.remove(&key).map(|value| (key, value)))
-            .collect();
-        DefaultRule { table }
-    }
-}
-
-struct DefaultRule {
-    table: HashMap<String, Value>,
-}
-
-impl DefaultRule {
-    fn key(att_type: &str, fields: Option<&e3d_io::noun_catalog::AttributeFieldRecord>) -> String {
-        let field = |name: &str| -> String {
-            fields
-                .and_then(|record| record.fields.get(name))
-                .and_then(|value| value.get("i"))
-                .and_then(Value::as_i64)
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "-".to_string())
-        };
-        format!(
-            "{att_type}|{}|{}|{}",
-            field("DEFI"),
-            field("DFDP"),
-            field("SIZE")
-        )
-    }
-
-    fn lookup(
-        &self,
-        att_type: &str,
-        fields: Option<&e3d_io::noun_catalog::AttributeFieldRecord>,
-    ) -> Option<&Value> {
-        self.table.get(&Self::key(att_type, fields))
-    }
 }
 
 fn complete_extraction_json(report: &AttlistComparisonReport) -> Value {
@@ -2175,7 +1809,7 @@ fn branch_geometry_command(mut args: impl Iterator<Item = String>) -> Result<(),
     let (state, source) = open_branch_read_session(&db, session, &catalogues, &options)?;
     let sesno = state.sesno();
     let composer = e3d_io::spatial::aabb::ChainComposer::new(&rules);
-    let reader = BranchGeometry::new(&rules, &source, &composer).with_templates(state.templates());
+    let reader = BranchGeometry::new(&rules, &source, &composer);
     let mounts = source
         .mounts()
         .iter()
@@ -2320,7 +1954,7 @@ fn branch_members_command(mut args: impl Iterator<Item = String>) -> Result<(), 
     );
     let rules = e3d_io::core_rules::RuleSet::confirmed();
     let composer = ChainComposer::new(rules);
-    let reader = BranchGeometry::new(rules, &source, &composer).with_templates(state.templates());
+    let reader = BranchGeometry::new(rules, &source, &composer);
 
     #[derive(Default)]
     struct Bucket {
@@ -3085,48 +2719,6 @@ fn status_json(status: &AttributeExtractionStatus) -> Value {
         AttributeExtractionStatus::OutOfBounds { detail } => {
             json!({"kind": "out_of_bounds", "detail": detail})
         }
-    }
-}
-
-fn value_json(value: &DescriptorValue) -> Value {
-    match value {
-        DescriptorValue::Unset => json!({"kind": "unset"}),
-        DescriptorValue::Bool(value) => json!(value),
-        DescriptorValue::Int(value) => json!(value),
-        DescriptorValue::Real(value) => json!(value),
-        DescriptorValue::Text(value) => json!(value),
-        DescriptorValue::RefNo(value) => json!({
-            "word0": value.word0,
-            "word1": value.word1,
-            "display": value.to_string(),
-        }),
-        DescriptorValue::Word { raw, text } => json!({"raw": raw, "text": text}),
-        DescriptorValue::IntArray(value) => json!(value),
-        DescriptorValue::RealArray(value) => json!(value),
-        DescriptorValue::BoolArray(value) => json!(value),
-        DescriptorValue::RefNoArray(value) => Value::Array(
-            value
-                .iter()
-                .map(|item| {
-                    json!({
-                        "word0": item.word0,
-                        "word1": item.word1,
-                        "display": item.to_string(),
-                    })
-                })
-                .collect(),
-        ),
-        DescriptorValue::WordArray(value) => Value::Array(
-            value
-                .iter()
-                .map(|raw| json!({"raw": raw, "text": e3d_io::record::descriptor::word_name(*raw)}))
-                .collect(),
-        ),
-        DescriptorValue::TextList(value) => json!(value),
-        DescriptorValue::RawWords(value) => match e3d_io::record::catalogue_expr::render(value) {
-            Some(expression) => json!({"words": value, "expression": expression}),
-            None => json!(value),
-        },
     }
 }
 
