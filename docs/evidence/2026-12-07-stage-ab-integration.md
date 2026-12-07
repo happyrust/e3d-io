@@ -50,6 +50,11 @@
 - `tools/mission/status-matrix.ps1` 默认目录指向 `docs/evidence/2026-12-07-stage-ab-integration`。
 - `docs/write-status-matrix.md` 将 `DB-01`（从零建库）与 `DB-02`（整库写出与 `SPAMAP` 重写）的「写」与「E3D 读回」由 `不写` / `无样本` 升级为 **`支持`**（按矩阵规则未列单一对拍样例目录时「E3D 对拍」为 `无样本`），并在 `TB-05`、`TB-08` 显式引用 `create/atta-under-bran-same-extent` 与 `create/atta-under-bran-other-extent`。
 
-## 跨仓 B7 兼容性验证（在 `wp/stage-ab-integration` 集成提交上实测）
+## 跨仓 B7 兼容性验证（在 `wp/stage-ab-integration` 集成提交 `af5379f` 上实测）
 
-待 Step 5 实测完成后填入实测通过数。
+持 `D:/work/plant-code/cargo-test.lock`，将 `D:/work/plant-code/b7-stage/e3d-io` 临时切至 `af5379f`（验完即恢复至 `0ba09b8`，`b7-stage` 全部仓库工作区保持干净），在 Forge worktree 编译环境下实测四仓兼容结果：
+
+- `e3d-sdk`（`c4ec059`）：`--lib`（4）、`compat_coverage`（3）、`geometry`（9）、`graphics_state`（4）、`real_db_gate`（11）、`write_transaction_real`（3）共 **34 通过 / 0 失败**；`--test conformance`（`scenarios_yaml_lists_s01_through_s12` 及 `s01, s02, s05..s12`）**11 通过 / 0 失败**（过滤已记录的既有 `S03`/`S04` 样本 1214 vs 1198 漂移）。
+- `e3d-sdk-ffi`（`d0f0c16`）：`forge.exe test`（`tests/abi_real.rs`）**8 通过 / 0 失败**；`forge.exe build --release` 重编 `e3d_sdk_ffi.dll`（10 521 600 B）成功。
+- `e3d-sdk-bindings` C#（`b0f40bd`）：`dotnet test ... --filter "DisplayName!~S03&DisplayName!~S04"` **16 通过 / 0 失败 / 0 跳过**（含 6 项非金样与 10 项含 S12 的金样一致性测试）。
+- `e3d-sdk-bindings` Python（`b0f40bd`）：`maturin.exe develop --release` 重编后，`test_type_stubs` + `test_geometry_offline` + `test_real_gate` **16 通过 / 0 失败**，`test_conformance.py -k "not S03 and not S04"` **11 通过 / 0 失败**。
