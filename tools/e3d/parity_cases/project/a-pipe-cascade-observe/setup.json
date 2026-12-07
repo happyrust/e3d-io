@@ -1,0 +1,30 @@
+{
+  "user": "e3dio",
+  "comment": "e3d-io N1 prototype A setup: PIPE with non-default cascading attributes",
+  "ops": [
+    {
+      "op": "insert",
+      "owner": "24384/47",
+      "noun": "PIPE",
+      "attrs": {
+        "PSPE": "=13244/109359",
+        "ISPE": "=13244/109359",
+        "TSPE": "=13244/109359",
+        "DELDSG": "TRUE",
+        "LNTP": "ABCD",
+        "TEMP": "123",
+        "PRES": "4.5",
+        "TPRESS": "6.5",
+        "CCEN": "7",
+        "CCLA": "8",
+        "BUIL": "true",
+        "SHOP": "true",
+        "DSCO": "N1-DSCO",
+        "DUTY": "N1-DUTY",
+        "INSC": "N1-INSC",
+        "PLANU": "N1-PLANU",
+        "PTSP": "N1-PTSP"
+      }
+    }
+  ]
+}

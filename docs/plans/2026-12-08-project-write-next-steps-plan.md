@@ -70,6 +70,13 @@ N1 到 N4 没有共同文件。真机 E3D 同一时刻只能跑一个，所以 N
 - [ ] 验证，真机：`parity_matrix.ps1` 跑这两组，逐字段比 E3D 与 `e3d-write project-apply` 写出的会话。通过标准是零差异，或每条差异开成一个 NF。
 - [ ] 验证，性能：不适用。
 
+进度（2026-12-08）：
+
+- 原型 A 已取证，见 `docs/evidence/2026-12-08-n1-prototype-a-bran-under-pipe.md`。4 个场景在 `tools/e3d/parity_cases/project/`。AMS 里没有 `compact` 的 `PIPE`，`compact` 一支做不了。
+- e3d-io 一侧用的是 `e3d-write apply`，不是 `project-apply`。
+- 场景自检：`parity_matrix_selfcheck.ps1` 通过。`-StandIn` 跑不了建 `BRAN` 的场景，替身那一半没有挂目录库，`create/bran` 也一样。
+- 原型 D 没做。它要一个能比两个库、能调 `project-apply` 的对拍脚本。
+
 ### N2 原型 B
 
 - [ ] 依赖：N0。
@@ -96,6 +103,11 @@ N1 到 N4 没有共同文件。真机 E3D 同一时刻只能跑一个，所以 N
 - [ ] 每条差异先落一个会失败的对拍场景，再修 `src/write/`。
 - [ ] 改写出字节的修复都等评审。
 - [ ] 验证：那个场景由 FAIL 变 PASS，全量离线测试 0 失败，冻结样本哈希不变。
+
+已登记（2026-12-08，原型 A）：
+
+- NF-1：新建成员不继承属主的属性。E3D 给新 `BRAN` 抄了父 `PIPE` 的 15 个属性。场景 `a-wide-pipe-1-member`、`a-wide-pipe-20-members`、`a-pipe-cascade-observe`。
+- NF-2：同一会话新设的多个显式属性，顺序与 E3D 不同。场景 `a-pipe-cascade-e3d-set`。
 
 ### N5 阶段 6 门禁首跑
 

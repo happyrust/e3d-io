@@ -1,0 +1,6 @@
+{
+  "ops": [
+    {"op": "set", "refno": "{{SETUP0}}", "attrs": {"TPRESS": "6.5", "PLANU": "N1-PLANU"}},
+    {"op": "insert", "owner": "{{SETUP0}}", "noun": "BRAN", "at": "first", "attrs": {"NAME": "/E3DIO-N1-A-CASC2"}}
+  ]
+}
