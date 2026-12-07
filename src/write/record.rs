@@ -433,6 +433,24 @@ impl RecordDraft {
             && self.hunks == other.hunks
     }
 
+    /// [`RecordDraft::own_content_eq`] excluding `CACHID` (`0x03BF_50D7`),
+    /// which E3D 3.1 updates without refreshing an existing primary's `CLAIM`
+    /// (`docs/evidence/2026-12-07-b4-af66-claim.md`).
+    pub(crate) fn own_claim_content_eq(&self, other: &RecordDraft) -> bool {
+        self.noun_hash == other.noun_hash
+            && self.owner == other.owner
+            && self.implicit.get(HEADER_WORDS..) == other.implicit.get(HEADER_WORDS..)
+            && self.hunks == other.hunks
+            && self
+                .parse_explicit_fields()
+                .into_iter()
+                .filter(|(hash, _, _)| *hash != super::cachid::CACHID)
+                .eq(other
+                    .parse_explicit_fields()
+                    .into_iter()
+                    .filter(|(hash, _, _)| *hash != super::cachid::CACHID))
+    }
+
     /// Set the value at wide word offset `offset`: the header-relative word,
     /// the way a descriptor's `wide.location.word_offset()` states it.
     pub fn implicit_word_mut(&mut self, offset: usize) -> Option<&mut u32> {
@@ -1923,5 +1941,36 @@ mod tests {
             draft.implicit_words_at(HEADER_WORDS + 3, 2),
             Some(vec![new.word0, new.word1])
         );
+    }
+
+    #[test]
+    fn own_claim_content_eq_ignores_cachid_only_changes() {
+        let base = RecordDraft::new(
+            RefNo::new(100, 2),
+            1,
+            RefNo::new(100, 1),
+            vec![0u32; HEADER_WORDS],
+            vec![],
+            vec![],
+        )
+        .unwrap();
+
+        let mut added_cachid = base.clone();
+        added_cachid.set_explicit_words(super::super::cachid::CACHID, 0x0C00, vec![1]);
+        assert!(!base.own_content_eq(&added_cachid));
+        assert!(base.own_claim_content_eq(&added_cachid));
+
+        let mut bumped_cachid = added_cachid.clone();
+        bumped_cachid.set_explicit_words(super::super::cachid::CACHID, 0x0C00, vec![2]);
+        assert!(!added_cachid.own_content_eq(&bumped_cachid));
+        assert!(added_cachid.own_claim_content_eq(&bumped_cachid));
+
+        let mut changed_desc = added_cachid.clone();
+        changed_desc.set_explicit_words(604_480, 0x2800, vec![1, 0x4100_0000]);
+        assert!(!added_cachid.own_claim_content_eq(&changed_desc));
+
+        let mut changed_owner = added_cachid.clone();
+        changed_owner.owner = RefNo::new(100, 9);
+        assert!(!added_cachid.own_claim_content_eq(&changed_owner));
     }
 }

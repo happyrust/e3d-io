@@ -137,6 +137,17 @@ pub enum TransactionError {
     OwnerDeleted { owner: RefNo },
     #[error("extent {word0} has no more refnos below the sign bit")]
     RefnoExhausted { word0: u32 },
+    /// [`Transaction::insert_with_refno`] / [`Transaction::reserve_refno`]
+    /// was given a refno an element of the base or of this batch already has.
+    #[error("{refno} is already an element of this database or of this batch")]
+    RefnoTaken { refno: RefNo },
+    /// A given refno whose extent belongs to another database.
+    #[error("{refno} belongs to database {dbno}, not to this one ({this})")]
+    ForeignRefno { refno: RefNo, dbno: u32, this: u32 },
+    /// Page 1 has no bucket to claim and a new one cannot be opened (E3D's
+    /// 504, 514, 601).
+    #[error("no bucket to number new elements in: {detail}")]
+    NoBucket { detail: String },
     #[error("{owner} is a reference-list noun: it has no children to move under it (use add_reference_member)")]
     OwnerIsReferenceList { owner: RefNo },
     #[error("{owner} is not a reference-list noun: its members are its children (use move_to)")]
@@ -281,6 +292,9 @@ pub struct Transaction<'a> {
     reordered: Vec<RefNo>,
     /// Per-extent (`word0`) next `word1` to hand out; seeded from the base.
     allocator: super::alloc::Allocator,
+    /// Page 0's `ACCMOD` is 1 (`ACCESS Multiwrite`): new elements are numbered
+    /// in the session's bucket.
+    multiwrite: bool,
     /// E3D's dictionary limits, applied by [`Transaction::set`] when given.
     dictionary: Option<&'a Dictionary>,
     /// The session the batch is relative to: the one `engine` reads.
@@ -308,7 +322,7 @@ struct PreparedBatch<'a> {
     base_sesno: u32,
     on_clash: OnClash,
     spatial_policy: SpatialPolicy,
-    spatial_given: std::collections::HashMap<RefNo, WorldAabb>,
+    spatial_given: std::rc::Rc<std::collections::HashMap<RefNo, WorldAabb>>,
     catalogue: Option<std::rc::Rc<CatalogueSource>>,
     templates: &'a mut TemplateProvider,
     elements: Vec<ElementWrite>,
@@ -316,6 +330,8 @@ struct PreparedBatch<'a> {
     base_engine: ReadOnlyEngine,
     dictionary: Option<&'a Dictionary>,
     reordered: Vec<RefNo>,
+    /// Page 0's `ACCMOD` is 1: new extents get their page-1 entries (AF-60).
+    multiwrite: bool,
 }
 
 impl<'a> Transaction<'a> {
@@ -346,6 +362,7 @@ impl<'a> Transaction<'a> {
         let base_sesno = engine.session().sesno;
         let text_format = engine.text_format();
         let allocator = super::alloc::Allocator::open(&mut engine)?;
+        let multiwrite = engine.descriptor().unparsed.bytes().get(16..20) == Some(&1u32.to_be_bytes()[..]);
         Ok(Self {
             path,
             engine,
@@ -357,6 +374,7 @@ impl<'a> Transaction<'a> {
             member_ops: Vec::new(),
             reordered: Vec::new(),
             allocator,
+            multiwrite,
             dictionary: None,
             base_sesno,
             on_clash: OnClash::Refuse,
@@ -869,9 +887,17 @@ impl<'a> Transaction<'a> {
     /// A fresh `word1` in `word0`'s extent, past every one seen at open and
     /// every one handed out since.
     fn allocate(&mut self, word0: u32) -> Result<RefNo, TransactionError> {
-        // The primary extent holds only the bootstrap WORLD and MNUM and never
-        // grows; E3D puts an element made under the WORLD in a growing extent
-        // (parity case create/site: 24384, the first in page 1's table).
+        // A Multiwrite database numbers a new element in the bucket the
+        // session claims at its first NEW, whatever extent the owner is in
+        // (AF-60, AF-61, `docs/evidence/2026-12-07-b3-new-extent.md`).
+        if self.multiwrite {
+            if let Some(bucket) = self.allocator.session_bucket()? {
+                return self.allocator.allocate(&mut self.engine, bucket);
+            }
+        }
+        // Not Multiwrite, or no bucket table to read: the owner's extent, and
+        // for the primary extent the first growing one (AF-10's reading, kept
+        // where the bucket rule is not measured).
         let word0 = if word0 == self.engine.descriptor().primary_extent_ref {
             self.allocator.first_growing_extent().unwrap_or(word0)
         } else {
@@ -895,6 +921,60 @@ impl<'a> Transaction<'a> {
         name: Option<&str>,
         build: impl FnOnce(&mut RecordDraft, &NounTemplate) -> Result<(), TransactionError>,
     ) -> Result<RefNo, TransactionError> {
+        let template = self.insert_template(owner, noun)?;
+        let refno = self.allocate(owner.word0)?;
+        self.insert_as(owner, refno, template, name, build)
+    }
+
+    /// [`Transaction::insert`] with the refno given instead of minted: for a
+    /// rewrite or a migration that keeps its numbers. The refno must be in an
+    /// extent of this database and must not be an element of the base or of
+    /// this batch (`ForeignRefno`, `RefnoTaken`). Page 1's counters are
+    /// raised past it at commit like past a minted one, and a later minted
+    /// refno never takes it.
+    pub fn insert_with_refno(
+        &mut self,
+        owner: RefNo,
+        noun: u32,
+        name: Option<&str>,
+        refno: RefNo,
+        build: impl FnOnce(&mut RecordDraft, &NounTemplate) -> Result<(), TransactionError>,
+    ) -> Result<RefNo, TransactionError> {
+        let template = self.insert_template(owner, noun)?;
+        self.reserve_refno(refno)?;
+        self.insert_as(owner, refno, template, name, build)
+    }
+
+    /// Keep `refno` from being minted by this transaction, so that it can be
+    /// given to [`Transaction::insert_with_refno`] later even when minted
+    /// inserts come first. Refused as `insert_with_refno` refuses.
+    pub fn reserve_refno(&mut self, refno: RefNo) -> Result<(), TransactionError> {
+        let this = self.engine.descriptor().db_mark;
+        if refno.dbno() != this {
+            return Err(TransactionError::ForeignRefno { refno, dbno: refno.dbno(), this });
+        }
+        if (refno.word1 as i32) < 0 {
+            return Err(TransactionError::RefnoExhausted { word0: refno.word0 });
+        }
+        if self.is_known_refno(refno)? {
+            return Err(TransactionError::RefnoTaken { refno });
+        }
+        self.allocator.reserve(refno);
+        Ok(())
+    }
+
+    /// The storage shape of attribute `name` on `refno`'s noun, as
+    /// [`Transaction::set`] would read a text for it.
+    pub(crate) fn attribute_shape(
+        &mut self,
+        refno: RefNo,
+        name: &str,
+    ) -> Result<Option<crate::record::descriptor::StorageShape>, TransactionError> {
+        let (_, attr) = self.resolve_attr_for_set(refno, name)?;
+        Ok(crate::record::descriptor::StorageShape::of(attr.storage_type_code))
+    }
+
+    fn insert_template(&mut self, owner: RefNo, noun: u32) -> Result<NounTemplate, TransactionError> {
         let template = self
             .templates
             .template_for(noun)?
@@ -903,7 +983,17 @@ impl<'a> Transaction<'a> {
         if matches!(self.writes.get(&owner), Some(ElementWrite::Delete(_))) {
             return Err(TransactionError::OwnerDeleted { owner });
         }
-        let refno = self.allocate(owner.word0)?;
+        Ok(template)
+    }
+
+    fn insert_as(
+        &mut self,
+        owner: RefNo,
+        refno: RefNo,
+        template: NounTemplate,
+        name: Option<&str>,
+        build: impl FnOnce(&mut RecordDraft, &NounTemplate) -> Result<(), TransactionError>,
+    ) -> Result<RefNo, TransactionError> {
         // The record `4CEIL` starts from: chunk-1 defaults behind the header,
         // the wide flag, the chunk-2 explicit prefix seeded in order and then
         // `TYPEX` (`RecordDraft::from_template`); `build` then sets values on
@@ -1388,7 +1478,8 @@ impl<'a> Transaction<'a> {
             reference: false,
         });
         let format = self.text_format;
-        // A name this transaction queued for the element (a rename) goes with it.
+        // A name or reorder queued for the element goes with it.
+        self.reordered.retain(|r| *r != refno);
         self.names.retain(|edit| edit.refno != refno);
         Self::file_name_edits(&mut self.names, refno, format, old.as_deref(), None)?;
         Ok(())
@@ -1444,10 +1535,15 @@ impl<'a> Transaction<'a> {
         let mut reminted: Vec<(RefNo, RefNo)> = Vec::new();
         let original_elements = prepared.elements.clone();
         let original_names = prepared.names.clone();
+        let original_reordered = prepared.reordered.clone();
         let mut retried_after_move = false;
+        let mut first = true;
         loop {
-            prepared.elements.clone_from(&original_elements);
-            prepared.names.clone_from(&original_names);
+            if !std::mem::take(&mut first) {
+                prepared.elements.clone_from(&original_elements);
+                prepared.names.clone_from(&original_names);
+                prepared.reordered.clone_from(&original_reordered);
+            }
             reminted.clear();
             let staged = Self::stage_batch(&mut prepared, request, &mut reminted)?;
             let latest = staged.previous().sesno;
@@ -1490,6 +1586,7 @@ impl<'a> Transaction<'a> {
             catalogue,
             dictionary,
             reordered,
+            multiwrite,
             ..
         } = self;
         let elements = order
@@ -1505,7 +1602,7 @@ impl<'a> Transaction<'a> {
             base_sesno,
             on_clash,
             spatial_policy,
-            spatial_given,
+            spatial_given: std::rc::Rc::new(spatial_given),
             catalogue,
             templates,
             elements,
@@ -1513,6 +1610,7 @@ impl<'a> Transaction<'a> {
             base_engine: engine,
             dictionary,
             reordered,
+            multiwrite,
         })
     }
 
@@ -1543,6 +1641,7 @@ impl<'a> Transaction<'a> {
                 prepared.templates,
                 prepared.elements.as_mut_slice(),
                 prepared.names.as_mut_slice(),
+                prepared.reordered.as_mut_slice(),
                 reminted,
             )?;
         }
@@ -1568,7 +1667,9 @@ impl<'a> Transaction<'a> {
                 error => error.into(),
             })?
         } else {
-            prepared.elements.clone()
+            // Moved, not copied: a retry restores the batch from its own copy
+            // (`commit_observed`), and nothing after this reads it.
+            std::mem::take(&mut prepared.elements)
         };
         let inserted: Vec<RefNo> = rebased
             .iter()
@@ -1581,7 +1682,7 @@ impl<'a> Transaction<'a> {
             Some(latest_engine) => latest_engine,
             None => &mut prepared.base_engine,
         };
-        let (raised, claim_kept) = Self::cachid_carriers(
+        let raised = Self::cachid_carriers(
             pinned_engine,
             prepared.templates,
             prepared.dictionary,
@@ -1589,9 +1690,26 @@ impl<'a> Transaction<'a> {
             &prepared.reordered,
         )?;
         Self::raise_cachid(pinned_engine, &mut rebased, &raised)?;
-        let page1 = match page1 {
-            Some(page) => super::bucket::raised_page1(pinned_engine, &page, &inserted)?,
-            None => None,
+        // A bucket the session opened, and the extents of given refnos page 1
+        // does not list, get their entries; NXTBKT moves past the highest
+        // (AF-60, docs/evidence/2026-12-07-b3-new-extent.md).
+        let (page1, next_bucket) = match page1 {
+            Some(page) => {
+                let descriptor = pinned_engine.descriptor().clone();
+                let added = if prepared.multiwrite {
+                    super::bucket::new_buckets(&page, descriptor.primary_extent_ref, &inserted).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let next_bucket = added
+                    .iter()
+                    .map(|&w| super::bucket::bucket_number(w) + 1)
+                    .max()
+                    .map(|next| next.max(descriptor.session_page_no))
+                    .filter(|&next| next != descriptor.session_page_no);
+                (super::bucket::raised_page1(pinned_engine, &page, &inserted, &added)?, next_bucket)
+            }
+            None => (None, None),
         };
         let spatial_stage = super::spamap::SpatialStage {
             policy: prepared.spatial_policy,
@@ -1616,21 +1734,20 @@ impl<'a> Transaction<'a> {
             file,
             expected: Some(pinned.page.page),
             page1,
-            claim_kept: &claim_kept,
+            next_bucket,
+            reordered: &prepared.reordered,
         })?)
     }
 
     /// The carriers whose `CACHID` this batch raises ([`cachid`]), judged
-    /// against the committed state the batch lands on (`pinned`), and those of
-    /// them the batch writes only for that raise beneath a relocated ancestor,
-    /// whose claim E3D 3.1 leaves alone.
+    /// against the committed state the batch lands on (`pinned`).
     fn cachid_carriers(
         base: &mut ReadOnlyEngine,
         templates: &mut TemplateProvider,
         dictionary: Option<&Dictionary>,
         elements: &[ElementWrite],
         reordered: &[RefNo],
-    ) -> Result<(Vec<RefNo>, Vec<RefNo>), TransactionError> {
+    ) -> Result<Vec<RefNo>, TransactionError> {
         let changes_geometry = |hash: u32| dictionary.is_some_and(|d| d.changes_geometry(hash));
         let mut touched = Vec::with_capacity(elements.len());
         for element in elements {
@@ -1685,15 +1802,10 @@ impl<'a> Transaction<'a> {
         if let Some(error) = walk_error {
             return Err(error);
         }
-        let claim_kept: Vec<RefNo> = below
-            .iter()
-            .copied()
-            .filter(|refno| !raised.contains(refno) && !touched.iter().any(|t| t.refno == *refno))
-            .collect();
         raised.extend(below);
         raised.sort_unstable_by_key(|refno| (refno.word0, refno.word1));
         raised.dedup();
-        Ok((raised, claim_kept))
+        Ok(raised)
     }
 
     /// Raise each of `carriers` in the staged batch: in its draft when the
@@ -1733,6 +1845,7 @@ impl<'a> Transaction<'a> {
         templates: &mut TemplateProvider,
         elements: &mut [ElementWrite],
         names: &mut [NamedEdit],
+        reordered: &mut [RefNo],
         reminted: &mut Vec<(RefNo, RefNo)>,
     ) -> Result<(), TransactionError> {
         let inserted: Vec<RefNo> = elements
@@ -1766,7 +1879,7 @@ impl<'a> Transaction<'a> {
                 }
             };
             used.insert(new);
-            Self::rename_refno(templates, elements, names, old, new)?;
+            Self::rename_refno(templates, elements, names, reordered, old, new)?;
             match reminted.iter_mut().find(|(_, current)| *current == old) {
                 Some(pair) => pair.1 = new,
                 None => reminted.push((old, new)),
@@ -1780,6 +1893,7 @@ impl<'a> Transaction<'a> {
         templates: &mut TemplateProvider,
         elements: &mut [ElementWrite],
         names: &mut [NamedEdit],
+        reordered: &mut [RefNo],
         old: RefNo,
         new: RefNo,
     ) -> Result<(), TransactionError> {
@@ -1840,6 +1954,11 @@ impl<'a> Transaction<'a> {
         for edit in names.iter_mut() {
             if edit.refno == old {
                 edit.refno = new;
+            }
+        }
+        for refno in reordered.iter_mut() {
+            if *refno == old {
+                *refno = new;
             }
         }
         Ok(())

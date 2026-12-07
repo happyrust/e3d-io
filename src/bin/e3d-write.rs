@@ -11,6 +11,8 @@
 //!                 [--no-dictionary]
 //!                 [--user <name>] [--comment <text>]
 //!                 [--report <report.json>]
+//! e3d-write load --db <file> --dump <stream.jsonl> [--schema <dir>] [--spatial require|skip|off]
+//!                 [--renumber] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>]
 //! e3d-write create --db <file> --dbno <n> [--type DESI] [--sub-type 0|1]
 //!                 [--user <name>] [--creation-info <text>] [--utc-offset <+hh:mm>]
 //!                 [--created-local <date> --created-utc <date>]
@@ -29,15 +31,15 @@ use e3d_io::record::template::TemplateProvider;
 use e3d_io::session::{SessionDate, SessionSelector};
 use e3d_io::spatial::{CatalogueMountError, SpatialError, SpatialPolicy, SpatialReport};
 use e3d_io::write::{
-    apply_batch_into, attribute_source_ops, create_database, AppliedBatch, AppliedOp, AppliedOpDetail,
-    BatchParseError, BatchSpec, CreateRequest, Dictionary, MemberPosition, OnClash, SessionClock, SessionRequest,
+    apply_batch_into, attribute_source_ops, create_database, load_stream, AppliedBatch, AppliedOp, AppliedOpDetail,
+    BatchParseError, BatchSpec, CreateRequest, Dictionary, ElementStream, LoadOptions, MemberPosition, OnClash, SessionClock, SessionRequest,
     Transaction, TransactionError,
 };
 use e3d_io::{ReadOnlyEngine, RefNo};
 
 const DEFAULT_SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31");
 const DEFAULT_USER: &str = "e3dio";
-const USAGE: &str = "usage: e3d-write create ... (see e3d-write create --help), or e3d-write apply --db <file> --ops <ops.json> [--catalogue <file>...] [--schema <dir>] [--base <sesno>] \
+const USAGE: &str = "usage: e3d-write create ... | e3d-write load ... (see --help on each), or e3d-write apply --db <file> --ops <ops.json> [--catalogue <file>...] [--schema <dir>] [--base <sesno>] \
 [--on-clash refuse|writer-wins] [--spatial require|skip|off] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <report.json>]";
 
 #[derive(Debug)]
@@ -922,8 +924,116 @@ fn parse_utc_offset(text: &str) -> Option<i64> {
         .then_some(sign * (i64::from(hours) * 3600 + i64::from(minutes) * 60))
 }
 
+const LOAD_USAGE: &str = "usage: e3d-write load --db <file> --dump <stream.jsonl> [--schema <dir>] [--spatial require|skip|off] \
+[--renumber] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>]
+  Loads an element stream (docs/dump-format.md) as one session. Any refused line leaves the database as it was.";
+
+/// `e3d-write load`: one element stream as one session.
+fn load_main(input: impl IntoIterator<Item = String>) -> ExitCode {
+    match run_load(input) {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(failure) => {
+            eprintln!("e3d-write: {}", failure.message());
+            failure.exit_code()
+        }
+    }
+}
+
+fn run_load(input: impl IntoIterator<Item = String>) -> Result<Vec<String>, Failure> {
+    let usage = |message: String| Failure::Usage(format!("{message}\n{LOAD_USAGE}"));
+    let mut args = input.into_iter();
+    let (mut db, mut dump, mut schema) = (None, None, PathBuf::from(DEFAULT_SCHEMA));
+    let (mut spatial, mut renumber, mut dry_run, mut use_dictionary) = (SpatialPolicy::Require, false, false, true);
+    let (mut user, mut comment) = (None, None);
+    while let Some(flag) = args.next() {
+        let mut value = |what: &str| args.next().ok_or_else(|| usage(format!("{flag} wants {what}")));
+        match flag.as_str() {
+            "--help" | "-h" => return Err(Failure::Usage(LOAD_USAGE.to_string())),
+            "--db" => db = Some(PathBuf::from(value("a database file")?)),
+            "--dump" => dump = Some(PathBuf::from(value("a stream file")?)),
+            "--schema" => schema = PathBuf::from(value("a schema directory")?),
+            "--spatial" => {
+                spatial = match value("require, skip or off")?.as_str() {
+                    "require" => SpatialPolicy::Require,
+                    "skip" => SpatialPolicy::Skip,
+                    "off" => SpatialPolicy::Off,
+                    other => return Err(usage(format!("--spatial {other}: require, skip or off"))),
+                }
+            }
+            "--renumber" => renumber = true,
+            "--dry-run" => dry_run = true,
+            "--no-dictionary" => use_dictionary = false,
+            "--user" => user = Some(value("a user name")?),
+            "--comment" => comment = Some(value("a session comment")?),
+            other => return Err(usage(format!("unknown flag {other}"))),
+        }
+    }
+    let db = db.ok_or_else(|| usage("--db is required".to_string()))?;
+    let dump = dump.ok_or_else(|| usage("--dump is required".to_string()))?;
+    let setup = |message: String| Failure::Setup(message);
+    let text = fs::read_to_string(&dump).map_err(|e| setup(format!("{}: {e}", dump.display())))?;
+    let stream = ElementStream::parse(&text).map_err(|e| Failure::Refused { op: None, message: format!("{}: {e}", dump.display()) })?;
+    drop(text);
+
+    let db_type = ReadOnlyEngine::open(&db)
+        .map_err(|e| setup(format!("{}: {e}", db.display())))?
+        .descriptor()
+        .db_type_name();
+    if db_type.as_deref() != Some("DESI") {
+        return Err(setup(format!("{}: a {} database; only DESI databases are loaded", db.display(), db_type.as_deref().unwrap_or("?"))));
+    }
+    let desvir = schema.join("binaries").join("desvir.dat");
+    let dictionary_path = schema.join("catalog").join("noun_attr_fields.json");
+    let mut provider = TemplateProvider::open(&desvir, None).map_err(|e| setup(format!("{}: {e}", desvir.display())))?;
+    let dictionary = if use_dictionary && dictionary_path.is_file() {
+        Some(Dictionary::read(&dictionary_path).map_err(|e| setup(format!("{}: {e}", dictionary_path.display())))?)
+    } else {
+        None
+    };
+    let started = std::time::Instant::now();
+    let mut tx = Transaction::open(&db, &mut provider)
+        .map_err(|e| setup(format!("{}: opening a transaction: {e}", db.display())))?
+        .with_spatial(spatial);
+    if let Some(dictionary) = &dictionary {
+        tx = tx.with_dictionary(dictionary);
+    }
+    let loaded = load_stream(&mut tx, &stream, &LoadOptions { renumber })
+        .map_err(|e| Failure::Refused { op: None, message: format!("{}: {e}", dump.display()) })?;
+    let header = stream.header.clone().unwrap_or_default();
+    drop(stream);
+    let user = user.or(header.user).unwrap_or_else(|| DEFAULT_USER.to_string());
+    let file_name = dump.file_name().map_or_else(|| dump.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let comment = comment.or(header.comment).unwrap_or_else(|| format!("e3d-io load {file_name}"));
+    let request = SessionRequest { user: &user, comment: &comment, clock: None };
+    let staged_ms = started.elapsed().as_millis();
+    let mut lines = vec![format!("e3d-write load: {} element(s) from {} onto {}", loaded.refnos.len(), dump.display(), db.display())];
+    if dry_run {
+        let staged = tx.stage(&request).map_err(|e| Failure::Refused { op: None, message: format!("staging: {e}") })?;
+        let sesno = staged.staged().sesno;
+        staged.rollback().map_err(|e| Failure::Refused { op: None, message: format!("rolling the staged pages back: {e}") })?;
+        lines.push(format!("  dry run          : session {sesno} staged and rolled back, nothing committed"));
+        return Ok(lines);
+    }
+    let commit = tx.commit_reporting(&request).map_err(|e| Failure::Refused { op: None, message: format!("commit: {e}") })?;
+    lines.push(format!("wrote session {} to {}", commit.report.written.sesno, db.display()));
+    lines.push(format!("  appended pages   : {}", commit.report.appended_pages.len()));
+    lines.push(format!("  milliseconds     : {staged_ms} building, {} in all", started.elapsed().as_millis()));
+    if !commit.reminted.is_empty() {
+        lines.push(format!("  re-minted        : {} (the database moved on meanwhile)", commit.reminted.len()));
+    }
+    Ok(lines)
+}
+
 fn main() -> ExitCode {
     let mut argv = std::env::args().skip(1).peekable();
+    if argv.peek().map(String::as_str) == Some("load") {
+        return load_main(argv.skip(1));
+    }
     if argv.peek().map(String::as_str) == Some("create") {
         return create_main(argv.skip(1));
     }

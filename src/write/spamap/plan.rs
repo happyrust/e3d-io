@@ -26,7 +26,7 @@ pub(crate) struct SpamapPlan {
     pub(crate) report: SpatialReport,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RecordItemPatch {
+pub(crate) struct RecordItemPatch {
     refno: RefNo,
     key0: u32,
     k: u32,
@@ -569,20 +569,18 @@ fn is_branch_element_in_transition<S: RecomputeView>(
     )
 }
 
-pub(crate) fn prepare_stage(
+/// The plan and the record patches it needs, read off `end` alone; the
+/// patches go onto the batch with [`apply_record_item_patches`] once `end`
+/// (which holds its own copy of every draft) is gone.
+pub(crate) fn plan_with_patches(
     stage: &SpatialStage,
     end: &EndState<'_, '_>,
-    path: &std::path::Path,
-    elements: &mut Vec<super::super::ElementWrite>,
-    templates: &super::end_state::Templates<'_>,
     read_old_spamap: impl FnOnce() -> Result<Option<Vec<SpamapEntry>>, SpatialError>,
-) -> Result<SpamapPlan, super::super::WriteError> {
-    let (plan, patches) = plan_stage(stage, end, &stage.reminted, read_old_spamap)?;
-    apply_record_item_patches(path, end.previous, elements, templates, &patches)?;
-    Ok(plan)
+) -> Result<(SpamapPlan, Vec<RecordItemPatch>), super::super::WriteError> {
+    Ok(plan_stage(stage, end, &stage.reminted, read_old_spamap)?)
 }
 
-fn apply_record_item_patches(
+pub(crate) fn apply_record_item_patches(
     path: &std::path::Path,
     previous: &super::Snapshot<'_>,
     elements: &mut Vec<super::super::ElementWrite>,

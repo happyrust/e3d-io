@@ -22,19 +22,30 @@ fn check(path: &str, session: u32) {
     let mut templates = TemplateProvider::open(common::DESVIR, Some(0x000B_0692)).unwrap();
     let mut tx = Transaction::open_at(path, session, &mut templates).unwrap().with_spatial(SpatialPolicy::Off);
     let primary = e3d_io::ReadOnlyEngine::open(path).unwrap().descriptor().world_refno().word0;
-    let growing = buckets.entries.first().map(|entry| entry.extent_word0);
-    for (extent, (owner, max)) in &maxima {
-        if *extent == primary && growing.is_some() {
-            continue;
+    if common::corpus::is_multiwrite(path) {
+        // AF-61: whatever the owner's extent, the session numbers in the bucket
+        // it claims — page 1's first unclaimed entry, else a new one (AF-60).
+        let bucket = common::corpus::session_bucket(path, &buckets);
+        let first = (maxima.get(&bucket).map_or(0, |(_, m)| *m) + 1).max(buckets.next_word1(bucket).unwrap_or(0));
+        for (next, (extent, (owner, _))) in (first..).zip(&maxima) {
+            let actual = tx.insert(*owner, e3d_attlib::db1_hash("EQUI"), None, |_, _| Ok(())).unwrap();
+            assert_eq!(actual, e3d_io::RefNo::new(bucket, next), "{path} session {session}: owner in extent {extent}");
         }
-        let expected = (max + 1).max(buckets.next_word1(*extent).unwrap_or(0));
-        let actual = tx.insert(*owner, e3d_attlib::db1_hash("EQUI"), None, |_, _| Ok(())).unwrap();
-        assert_eq!(actual.word1, expected, "{path} session {session} extent {extent}");
-    }
-    // An element made under the primary extent goes into the first growing one.
-    if let (Some(growing), Some((owner, _))) = (growing, maxima.get(&primary)) {
-        let actual = tx.insert(*owner, e3d_attlib::db1_hash("EQUI"), None, |_, _| Ok(())).unwrap();
-        assert_eq!(actual.word0, growing, "{path} session {session}: primary extent owner");
+    } else {
+        let growing = buckets.entries.first().map(|entry| entry.extent_word0);
+        for (extent, (owner, max)) in &maxima {
+            if *extent == primary && growing.is_some() {
+                continue;
+            }
+            let expected = (max + 1).max(buckets.next_word1(*extent).unwrap_or(0));
+            let actual = tx.insert(*owner, e3d_attlib::db1_hash("EQUI"), None, |_, _| Ok(())).unwrap();
+            assert_eq!(actual.word1, expected, "{path} session {session} extent {extent}");
+        }
+        // Not Multiwrite: an element made under the primary extent goes into the first growing one.
+        if let (Some(growing), Some((owner, _))) = (growing, maxima.get(&primary)) {
+            let actual = tx.insert(*owner, e3d_attlib::db1_hash("EQUI"), None, |_, _| Ok(())).unwrap();
+            assert_eq!(actual.word0, growing, "{path} session {session}: primary extent owner");
+        }
     }
     // One bucket extent and one extent absent from page 1 cross-check the CLI;
     // all extents above are compared with the independent full walk.

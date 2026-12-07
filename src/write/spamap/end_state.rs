@@ -315,6 +315,20 @@ impl SpatialState for Snapshot<'_> {
 }
 
 /// Committed records overlaid with the final, possibly merged batch.
+/// How many parsed records and extractions of the batch's own drafts are kept
+/// at once. The planner asks for one element's attributes in a burst and
+/// [`EndState::attr`] keeps the answers, so a bounded cache costs little time;
+/// an unbounded one held every extraction of a million-element batch at once
+/// (7 GB at 10⁶ BOXes).
+const DRAFT_CACHE_LIMIT: usize = 4096;
+
+fn bounded_insert<V>(cache: &mut HashMap<RefNo, V>, r: RefNo, value: V) {
+    if cache.len() >= DRAFT_CACHE_LIMIT {
+        cache.clear();
+    }
+    cache.insert(r, value);
+}
+
 pub(crate) struct EndState<'a, 't> {
     pub(crate) previous: &'a Snapshot<'t>,
     pub(crate) base: Option<&'a Snapshot<'t>>,
@@ -369,7 +383,7 @@ impl<'a, 't> EndState<'a, 't> {
             return cached.clone();
         }
         let result = self.previous.parsed(draft).map(Rc::new);
-        self.draft_parsed.borrow_mut().insert(r, result.clone());
+        bounded_insert(&mut self.draft_parsed.borrow_mut(), r, result.clone());
         result
     }
     fn cached_draft_extract(
@@ -384,7 +398,7 @@ impl<'a, 't> EndState<'a, 't> {
             .cached_draft_parsed(r, draft)
             .and_then(|parsed| self.previous.extract_with_parsed(draft, &parsed))
             .map(Rc::new);
-        self.draft_extractions.borrow_mut().insert(r, result.clone());
+        bounded_insert(&mut self.draft_extractions.borrow_mut(), r, result.clone());
         result
     }
     pub(crate) fn changed_attrs_for(
@@ -533,7 +547,11 @@ impl SpatialState for EndState<'_, '_> {
                 .and_then(|extraction| extraction_attr_value(&extraction, r, hash)),
             None => Ok(None),
         };
-        self.values.borrow_mut().insert((r, hash), value.clone());
+        let mut values = self.values.borrow_mut();
+        if values.len() >= DRAFT_CACHE_LIMIT * 16 {
+            values.clear();
+        }
+        values.insert((r, hash), value.clone());
         value
     }
 

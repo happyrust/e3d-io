@@ -281,7 +281,7 @@ fn take_position(
     Ok(Some(position))
 }
 
-fn take_attrs(object: &mut Map<String, Value>) -> Result<Vec<AttrInput>, String> {
+pub(crate) fn take_attrs(object: &mut Map<String, Value>) -> Result<Vec<AttrInput>, String> {
     let Some(attrs) = object.remove("attrs") else {
         return Ok(Vec::new());
     };
@@ -330,7 +330,7 @@ fn take_attrs(object: &mut Map<String, Value>) -> Result<Vec<AttrInput>, String>
     Ok(out)
 }
 
-fn take_aabb(object: &mut Map<String, Value>) -> Result<Option<[f64; 6]>, String> {
+pub(crate) fn take_aabb(object: &mut Map<String, Value>) -> Result<Option<[f64; 6]>, String> {
     let Some(value) = object.remove("aabb") else {
         return Ok(None);
     };
@@ -665,7 +665,7 @@ fn resolve_position(
     })
 }
 
-fn set_attr(tx: &mut Transaction<'_>, refno: RefNo, attr: &AttrInput) -> Result<(), String> {
+pub(crate) fn set_attr(tx: &mut Transaction<'_>, refno: RefNo, attr: &AttrInput) -> Result<(), String> {
     let result = if attr.hunk {
         tx.set_hunk(refno, &attr.name, &attr.text)
     } else {
