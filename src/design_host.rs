@@ -65,11 +65,12 @@ pub trait DesignHost<'d> {
     }
 
     fn stored_real_fast(&self, name: &str) -> Result<Option<f64>, DbElementError> {
-        Ok(match self.attribute(name)? {
-            Some(DescriptorValue::Real(value)) => Some(value),
-            Some(DescriptorValue::Int(value)) => Some(f64::from(value)),
-            _ => None,
-        })
+        match self.attribute(name) {
+            Ok(Some(DescriptorValue::Real(value))) => Ok(Some(value)),
+            Ok(Some(DescriptorValue::Int(value))) => Ok(Some(f64::from(value))),
+            Ok(_) | Err(DbElementError::UnknownAttribute { .. }) => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     fn whole_number_fast(&self, name: &str) -> Option<i32> {

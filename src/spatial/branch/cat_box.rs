@@ -330,6 +330,31 @@ impl<'r> BranchGeometry<'r> {
                 let world = member_frame.then(t.origin, t.rotation);
                 Ok(Some(mbxtor(&world, r_in, r_out, angle_deg, heig)))
             }
+            // SSLC (599770) / NSSL (782015): QSSLCY (0x103C0514) -> CSRTAX(3)
+            // (0x560AD30) -> PHEI, PDIA at least 0.5 -> MBXSLC (0x55FC5D4)
+            "SSLC" | "NSSL" => {
+                let mut pdis = yparam(prim, "PDIS", env);
+                let mut heig = yparam(prim, "PHEI", env);
+                let diam = yparam(prim, "PDIA", env).abs();
+                let mut slopes = ["PXTS", "PYTS", "PXBS", "PYBS"].map(|name| yparam(prim, name, env) * APARAM_RAD_PER_DEG);
+                let Some((org, mut dir)) = self.try_naxis(member, scom, prim, "PAXI", env) else {
+                    return Ok(None);
+                };
+                if heig <= 0.0 {
+                    hcheck(&mut heig, &mut dir);
+                    pdis = -pdis;
+                    slopes = slopes.map(|slope| -slope);
+                }
+                let Some(dir) = normalize(dir) else {
+                    return Ok(None);
+                };
+                let centre = add_scaled(org, dir, pdis + heig * 0.5);
+                let Some(rot) = csrtax_z(dir) else {
+                    return Ok(None);
+                };
+                let world = member_frame.then(centre, rot);
+                Ok(Some(mbxslc(&world, diam.max(0.5), heig.max(0.5), slopes)))
+            }
             // QSSPHE (0x103C2480) -> ORIMAT -> MBXSPH
             "SSPH" | "NSSP" => {
                 let diam = yparam(prim, "PDIA", env).abs();
@@ -632,7 +657,7 @@ fn read_words(el: &DbElement, attr: &str) -> Option<Vec<u32>> {
 
 /// Core3D `pplib/YPARAM` (`0x103B8834`) -> `pplib/YPARUN` (`0x103C453C`):
 /// returns the stored or evaluated number, or `0.0` when absent or unevaluable.
-fn yparam(el: &DbElement, attr: &str, env: &DesignHostParamEnv<'_>) -> f64 {
+pub(crate) fn yparam(el: &DbElement, attr: &str, env: &DesignHostParamEnv<'_>) -> f64 {
     match el.get_number(attr, env) {
         Ok(AttributeNumber::Stored(v) | AttributeNumber::Evaluated { value: v, .. }) => v,
         _ => 0.0,
@@ -751,7 +776,7 @@ fn mbxsph(frame: &WorldFrame, diam_mm: f64) -> [f64; 6] {
 }
 
 /// `boxlib/MBXDSH` (`0x55FB1F8`).
-fn mbxdsh(frame: &WorldFrame, heig_mm: f64, diam_mm: f64, prad_mm: f64) -> [f64; 6] {
+pub(crate) fn mbxdsh(frame: &WorldFrame, heig_mm: f64, diam_mm: f64, prad_mm: f64) -> [f64; 6] {
     let base_r = diam_mm * 0.5;
     let mut aabb = [0.0; 6];
     for axis in 0..3 {
@@ -797,7 +822,7 @@ fn mbxdsh(frame: &WorldFrame, heig_mm: f64, diam_mm: f64, prad_mm: f64) -> [f64;
 }
 
 /// `boxlib/MBXTOR` (`0x55FD2D8`) + `boxlib/MBXSEC` (`0x55FE03C`).
-fn mbxtor(
+pub(crate) fn mbxtor(
     frame: &WorldFrame,
     r_in: f64,
     r_out: f64,
@@ -833,6 +858,58 @@ fn mbxtor(
         }
     }
     acc.expect("mbxsec ran at least twice")
+}
+
+/// `pi / 180` as `pplib/APARAM` (`0x103C577C`) turns degrees into radians.
+const APARAM_RAD_PER_DEG: f64 = 0.017_453_292_519_943_3;
+
+/// The `85°` limit `boxlib/MBXSLC` (`0x55FC5D4`) holds each end slope to.
+const MBXSLC_MAX_SLOPE_RAD: f64 = 1.483_529_864_195_18;
+
+/// `boxlib/MBXSLC` (`0x55FC5D4`): a cylinder with sloped ends, each end the
+/// ellipse `MBXELL` boxes, its slopes held within ±85°.
+fn mbxslc(frame: &WorldFrame, diam_mm: f64, heig_mm: f64, slopes_rad: [f64; 4]) -> [f64; 6] {
+    let (half, radius) = (0.5 * heig_mm, 0.5 * diam_mm);
+    let held = |slope: f64| slope.clamp(-MBXSLC_MAX_SLOPE_RAD, MBXSLC_MAX_SLOPE_RAD);
+    let mut acc = None;
+    for (z, x_slope, y_slope) in [(half, slopes_rad[0], slopes_rad[1]), (-half, slopes_rad[2], slopes_rad[3])] {
+        let u = [radius, 0.0, radius * held(x_slope).tan()];
+        let v = [0.0, radius, radius * held(y_slope).tan()];
+        mbxell(frame, [0.0, 0.0, z], u, v, &mut acc);
+    }
+    acc.expect("both ends boxed")
+}
+
+/// `boxlib/MBXELL` (`0x55FDD68`): the ellipse `centre + u cos t + v sin t`
+/// in `frame`, per world axis its centre ± √(u_i² + v_i²).
+fn mbxell(frame: &WorldFrame, centre: [f64; 3], u: [f64; 3], v: [f64; 3], acc: &mut Option<[f64; 6]>) {
+    let at = frame.point(centre);
+    let mut aabb = [0.0; 6];
+    for axis in 0..3 {
+        let row = frame.rotation[axis];
+        let u_i = row[0] * u[0] + row[1] * u[1] + row[2] * u[2];
+        let v_i = row[0] * v[0] + row[1] * v[1] + row[2] * v[2];
+        let reach = (u_i * u_i + v_i * v_i).sqrt();
+        aabb[axis] = at[axis] - reach;
+        aabb[axis + 3] = at[axis] + reach;
+    }
+    merge_aabb(acc, aabb);
+}
+
+/// `mathlib/CSRTAX` (`0x560AD30`) with its axis argument 3: `dir` as the z
+/// column, x = norm(z × world z) and y = norm(z × x), or, for a `dir` within
+/// 1e-5 of world ±z, the identity with x turned for −z.
+fn csrtax_z(dir: [f64; 3]) -> Option<[[f64; 3]; 3]> {
+    let z = normalize(dir)?;
+    if (z[2].abs() - 1.0).abs() >= 1.0e-5 {
+        let x = normalize(cross(z, [0.0, 0.0, 1.0]))?;
+        let y = normalize(cross(z, x))?;
+        Some(columns_to_matrix(x, y, z))
+    } else if z[2] < 0.0 {
+        Some(columns_to_matrix([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], z))
+    } else {
+        Some(columns_to_matrix([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], z))
+    }
 }
 
 /// `pplib/HCHECK` (`0x103C56B4`).
@@ -899,4 +976,29 @@ fn columns_to_matrix(x: [f64; 3], y: [f64; 3], z: [f64; 3]) -> [[f64; 3]; 3] {
         [x[1], y[1], z[1]],
         [x[2], y[2], z[2]],
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Diameter 200, height 400, the top end sloped 45° about y: that end's
+    /// ellipse reaches 100 mm higher, the rest is the plain cylinder.
+    #[test]
+    fn mbxslc_lifts_a_sloped_end_by_the_tangent_of_its_slope() {
+        let frame = WorldFrame { rotation: csrtax_z([0.0, 0.0, 1.0]).unwrap(), origin_mm: [0.0; 3] };
+        let aabb = mbxslc(&frame, 200.0, 400.0, [45.0 * APARAM_RAD_PER_DEG, 0.0, 0.0, 0.0]);
+        let expected = [-100.0, -100.0, -200.0, 100.0, 100.0, 300.0];
+        assert!(aabb.iter().zip(expected).all(|(got, want)| (got - want).abs() < 1e-9), "{aabb:?}");
+    }
+
+    #[test]
+    fn csrtax_turns_x_for_a_downward_axis_and_crosses_with_world_z_otherwise() {
+        let down = csrtax_z([0.0, 0.0, -1.0]).unwrap();
+        assert_eq!([down[0][0], down[1][0], down[2][0]], [-1.0, 0.0, 0.0]);
+        let along_x = csrtax_z([1.0, 0.0, 0.0]).unwrap();
+        // x = (1, 0, 0) × (0, 0, 1) = (0, −1, 0); y = z × x = (0, 0, −1).
+        assert_eq!([along_x[0][0], along_x[1][0], along_x[2][0]], [0.0, -1.0, 0.0]);
+        assert_eq!([along_x[0][1], along_x[1][1], along_x[2][1]], [0.0, 0.0, -1.0]);
+    }
 }

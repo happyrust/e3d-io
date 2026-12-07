@@ -22,9 +22,13 @@
 //! Only what the value needs is written: an implicit slot's words past the
 //! count and elements keep whatever they held, the way `4SCEA` leaves them,
 //! and a record read off the disk and written back through this comes out
-//! word for word the same. [`DescriptorValue::Unset`] writes the unset marker
-//! into an implicit slot and removes an explicit field, which is what makes
-//! the read side fall back to the noun's default.
+//! word for word the same for every non-zero value and every attribute whose
+//! descriptor word 6 (`compact.flags`) bit 1 permits explicit zeros; setting
+//! an explicit attribute with `compact.flags & 2 == 0` to zero omits it on
+//! insert and physically deletes it if present (`4SCEA` / `4RCEDA`).
+//! [`DescriptorValue::Unset`] writes the unset marker into an implicit slot
+//! and removes an explicit field, which is what makes the read side fall back
+//! to the noun's default.
 //!
 //! What the read side collapses, this takes back the way it came: a one-word
 //! `Word { raw }` is its raw word, a `Bool` on a one-word slot is 0 or 1, an
@@ -50,6 +54,7 @@ use crate::record::text::{self, TextEncodeError, TextFormat};
 use crate::refno::RefNo;
 
 use super::record::{RecordDraft, RecordEncodeError};
+use super::reverse::REFERENCE_ARRAY_STORAGE_TYPE;
 
 /// The word written where an implicit value is unset. `core.dll` treats both
 /// [`crate::record::descriptor::UNSET_SENTINELS`] alike on read;
@@ -250,10 +255,53 @@ pub fn set_attribute(
         }
         Encoded::Bit(set) => write_bit(draft, attr, set)?,
         Encoded::Explicit(type_code, data) => {
-            draft.set_explicit_words_checked(hash, type_code, data)?;
+            // Descriptor word 6 (`compact.flags`) bit 1 permits zero-valued
+            // explicit items (`4SCEA` / `4RCEDA`); otherwise zero omits/deletes.
+            if (attr.compact.flags & 2) == 0 && is_explicit_zero(attr, value) {
+                draft.remove_explicit(hash);
+            } else {
+                let mut data = data;
+                // E3D 3.1 stores a type-17 array it is given at the descriptor's
+                // full width, its unused pairs zero (`MDSYSF` 21 words for 1 or
+                // 2 entries, parity cases `references/ref17-*`); stored words
+                // handed back go back as they were.
+                if attr.storage_type_code == REFERENCE_ARRAY_STORAGE_TYPE
+                    && matches!(value, DescriptorValue::RefNoArray(_))
+                {
+                    let width = attr.wide.storage_words as usize;
+                    if data.len() < width {
+                        data.resize(width, 0);
+                    }
+                }
+                draft.set_explicit_words_checked(hash, type_code, data)?;
+            }
         }
     }
     Ok(())
+}
+
+/// Whether `4SCEA` treats `value` as zero for explicit omission / deletion.
+fn is_explicit_zero(attr: &TemplateAttr, value: &DescriptorValue) -> bool {
+    match value {
+        DescriptorValue::Unset => true,
+        DescriptorValue::Bool(set) => !set,
+        DescriptorValue::Int(int) => *int == 0,
+        DescriptorValue::Real(real) => *real == 0.0,
+        DescriptorValue::Text(text) => text.is_empty(),
+        DescriptorValue::RefNo(refno) => refno.word0 == 0 && refno.word1 == 0,
+        DescriptorValue::Word { raw, .. } => *raw == 0,
+        DescriptorValue::IntArray(items) => items.is_empty(),
+        DescriptorValue::RealArray(items) => items.is_empty(),
+        DescriptorValue::RefNoArray(items) => items.is_empty(),
+        DescriptorValue::WordArray(items) => items.is_empty(),
+        DescriptorValue::BoolArray(items) => items.is_empty(),
+        DescriptorValue::TextList(items) => items.is_empty(),
+        DescriptorValue::RawWords(words) => {
+            !explicit_is_verbatim(attr.storage_type_code)
+                && ((!descriptor_is_array(attr) && words.as_slice() == [0])
+                    || (descriptor_is_array(attr) && words.is_empty()))
+        }
+    }
 }
 
 impl RecordDraft {
@@ -673,10 +721,11 @@ mod tests {
         set(&mut draft, "SPRE", DescriptorValue::RefNo(target)).unwrap();
         assert_eq!(draft.explicit_words(db1_hash("SPRE")), Some((16 << 10, vec![13_244, 108_564])));
         set(&mut draft, "HCREF", DescriptorValue::RefNoArray(vec![target, RefNo::new(9, 9)])).unwrap();
-        assert_eq!(
-            draft.explicit_words(db1_hash("HCREF")),
-            Some((17 << 10, vec![2, 13_244, 108_564, 9, 9]))
-        );
+        let (type_code, words) = draft.explicit_words(db1_hash("HCREF")).expect("HCREF");
+        assert_eq!(type_code, 17 << 10);
+        assert_eq!(words.len(), 201, "a type-17 field is stored at the descriptor's full width");
+        assert_eq!(words[..5], [2, 13_244, 108_564, 9, 9]);
+        assert!(words[5..].iter().all(|word| *word == 0), "the unused pairs are zero");
         set(&mut draft, "TYPEX", DescriptorValue::RawWords(vec![1, NOUN])).unwrap();
         assert_eq!(
             draft.explicit_words(db1_hash("TYPEX")),
@@ -786,6 +835,72 @@ mod tests {
             .unwrap();
         let (_, data) = escaped.explicit_words(db1_hash("DESC")).unwrap();
         assert_eq!(data, vec![10, u32::from_be_bytes(*b"&~74"), u32::from_be_bytes(*b"S&6Q"), u32::from_be_bytes(*b" &\0\0")]);
+    }
+
+    #[test]
+    fn explicit_zero_omits_and_deletes_unless_descriptor_word6_bit1_permits() {
+        let mut tpl = template();
+        let keep_zero_hash = db1_hash("HDSHAP");
+        let mut keep_zero_attr = attr(keep_zero_hash, 3, 1, 0, 1);
+        keep_zero_attr.compact.flags = 2;
+        tpl.attrs.push(keep_zero_attr);
+        let explicit_int_hash = db1_hash("CACHID");
+        tpl.attrs.push(attr(explicit_int_hash, 3, 1, 0, 1));
+        let explicit_bool_hash = db1_hash("ISOH");
+        tpl.attrs.push(attr(explicit_bool_hash, 5, 1, 0, 1));
+        let explicit_reals_hash = db1_hash("DESP");
+        tpl.attrs.push(attr(explicit_reals_hash, 6, 100, 0, 201));
+
+        let mut draft = draft();
+        // Omitted on insert when compact.flags & 2 == 0.
+        draft.set_attribute(&tpl, db1_hash("DESC"), &DescriptorValue::Text(String::new()), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, explicit_int_hash, &DescriptorValue::Int(0), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, explicit_bool_hash, &DescriptorValue::Bool(false), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, db1_hash("SPRE"), &DescriptorValue::RefNo(RefNo::new(0, 0)), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, explicit_reals_hash, &DescriptorValue::RealArray(vec![]), TextFormat::Utf8).unwrap();
+        assert!(draft.explicit_words(db1_hash("DESC")).is_none());
+        assert!(draft.explicit_words(explicit_int_hash).is_none());
+        assert!(draft.explicit_words(explicit_bool_hash).is_none());
+        assert!(draft.explicit_words(db1_hash("SPRE")).is_none());
+        assert!(draft.explicit_words(explicit_reals_hash).is_none());
+
+        // Set non-zero, then zero deletes physically (`4RCEDA`).
+        draft.set_attribute(&tpl, db1_hash("DESC"), &DescriptorValue::Text("hello".into()), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, explicit_int_hash, &DescriptorValue::Int(7), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, db1_hash("SPRE"), &DescriptorValue::RefNo(RefNo::new(1, 2)), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, db1_hash("DESC"), &DescriptorValue::Text(String::new()), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, explicit_int_hash, &DescriptorValue::Int(0), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, db1_hash("SPRE"), &DescriptorValue::RefNo(RefNo::new(0, 0)), TextFormat::Utf8).unwrap();
+        assert!(draft.explicit_words(db1_hash("DESC")).is_none());
+        assert!(draft.explicit_words(explicit_int_hash).is_none());
+        assert!(draft.explicit_words(db1_hash("SPRE")).is_none());
+
+        // compact.flags & 2 != 0 preserves explicit zero (`HDSHAP`, etc.).
+        draft.set_attribute(&tpl, keep_zero_hash, &DescriptorValue::Int(0), TextFormat::Utf8).unwrap();
+        assert_eq!(draft.explicit_words(keep_zero_hash), Some((3 << 10, vec![0])));
+
+        // Wrong-type zero (`Int(0)` for `DESC`) still returns TypeMismatch without deleting `DESC`.
+        draft.set_attribute(&tpl, db1_hash("DESC"), &DescriptorValue::Text("kept".into()), TextFormat::Utf8).unwrap();
+        assert!(matches!(
+            draft.set_attribute(&tpl, db1_hash("DESC"), &DescriptorValue::Int(0), TextFormat::Utf8),
+            Err(AttributeWriteError::TypeMismatch { shape: "a text", given: "Int", .. })
+        ));
+        assert!(draft.explicit_words(db1_hash("DESC")).is_some());
+
+        // RawWords zero for explicit scalar (type 3) and empty word array (type 7) also follow 4SCEA
+        // when compact.flags & 2 == 0, while verbatim type-14 (TYPEX) stays preserved.
+        draft.set_attribute(&tpl, explicit_int_hash, &DescriptorValue::Int(9), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, explicit_int_hash, &DescriptorValue::RawWords(vec![0]), TextFormat::Utf8).unwrap();
+        assert!(draft.explicit_words(explicit_int_hash).is_none());
+
+        draft.set_attribute(&tpl, db1_hash("BITE"), &DescriptorValue::WordArray(vec![546_602]), TextFormat::Utf8).unwrap();
+        draft.set_attribute(&tpl, db1_hash("BITE"), &DescriptorValue::RawWords(vec![]), TextFormat::Utf8).unwrap();
+        assert!(draft.explicit_words(db1_hash("BITE")).is_none());
+
+        draft.set_attribute(&tpl, db1_hash("TYPEX"), &DescriptorValue::RawWords(vec![1, NOUN]), TextFormat::Utf8).unwrap();
+        assert_eq!(draft.explicit_words(db1_hash("TYPEX")), Some((14 << 10, vec![1, NOUN])));
+        draft.set_attribute(&tpl, db1_hash("TYPEX"), &DescriptorValue::RawWords(vec![0]), TextFormat::Utf8).unwrap();
+        assert_eq!(draft.explicit_words(db1_hash("TYPEX")), Some((14 << 10, vec![0])));
     }
 
     #[test]

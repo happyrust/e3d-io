@@ -21,10 +21,10 @@ use super::golden;
 /// installed samples, and a golden hash only means something on the bytes it
 /// was recorded on. A sample the directory lacks is copied from where it is
 /// installed.
-pub const SNAPSHOT_DIR: &str = r"D:\e3dio-fixtures\phase3";
+pub const SNAPSHOT_DIR: &str = super::sample_roots::PINNED_DIR;
 
 /// Names another snapshot directory than [`SNAPSHOT_DIR`].
-pub const SNAPSHOT_ENV: &str = "E3DIO_WRITE_FIXTURES";
+pub const SNAPSHOT_ENV: &str = super::sample_roots::PINNED_ENV;
 
 /// The file `DbCopy::of(source)` copies.
 pub fn copy_source(source: &str) -> PathBuf {

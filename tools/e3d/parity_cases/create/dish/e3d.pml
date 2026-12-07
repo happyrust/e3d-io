@@ -1,0 +1,3 @@
+-- create: NEW DISH /E3DIO-A3-DISH under EQUI 24384/24776, nothing else set.
+=24384/24776
+NEW DISH /E3DIO-A3-DISH

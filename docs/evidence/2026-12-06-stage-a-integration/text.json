@@ -1,0 +1,366 @@
+{
+  "schema": "e3dio-parity-matrix/v1",
+  "mode": "live",
+  "cases_dir": "D:/work/plant-code/old/vendor/e3d-io-int/tools/e3d/parity_cases/text",
+  "source": "D:\\work\\plant-code\\e3d-io-samples\\AvevaMarineSample\\ams000\\ams8000_0001",
+  "source_sha256_before": "B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56",
+  "source_sha256_after": "B866295A5ECCA16C3114D508143FFEB34C7E6473EACB4B0B7BCEB5BD14B3CD56",
+  "finished_at": "2026-12-06T21:47:22.4099982+08:00",
+  "cases": [
+    {
+      "case": "desc-120-ascii",
+      "result": "PASS",
+      "seconds": 11.1,
+      "e3d_session": 1215,
+      "e3dio_session": 1215,
+      "e3d_shutdown": {
+        "exit_session": 1216,
+        "exit_runum": 4,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 7,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 3,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 1,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "base_writer_claim: page 27228 claim_owner (word 77 4/0)"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\text\\desc-120-ascii\\diff.json",
+      "error": null
+    },
+    {
+      "case": "desc-120-cjk",
+      "result": "PASS",
+      "seconds": 10.0,
+      "e3d_session": 1215,
+      "e3dio_session": 1215,
+      "e3d_shutdown": {
+        "exit_session": 1216,
+        "exit_runum": 5,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 7,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 3,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 1,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "base_writer_claim: page 27228 claim_owner (word 77 5/0)"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\text\\desc-120-cjk\\diff.json",
+      "error": null
+    },
+    {
+      "case": "desc-121-ascii",
+      "result": "REFUSED",
+      "seconds": 9.2,
+      "e3d_session": null,
+      "e3dio_session": null,
+      "e3d_shutdown": {
+        "exit_session": 1215,
+        "exit_runum": 6,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": null,
+      "unexempted": [],
+      "classified": [],
+      "refused": {
+        "e3d": "PARITY-MATRIX-ERROR line 3 (2,9)     Too many values given for attribute DESC",
+        "e3dio": "e3d-write apply ops.json --dry-run failed (1):\r\ne3d-write apply: 1 instruction(s) from D:\\e3dio-int\\text\\desc-121-ascii\\ops.json onto D:\\e3dio-int\\text\\desc-121-ascii\\e3dio_db\r\n  base session     : 1214\r\n  dictionary       : 4271 attributes from D:\\work\\plant-code\\old\\vendor\\e3d-io-int/schema/e3d31\\catalog\\noun_attr_fields.json\r\n  report           : D:\\e3dio-int\\text\\desc-121-ascii\\dry-run.report.json\r\ne3d-write: op #0 (set 24384/24776 DESC): DESC: 121 characters, the dictionary allows 120"
+      },
+      "diff": null,
+      "error": null
+    },
+    {
+      "case": "desc-121-cjk",
+      "result": "REFUSED",
+      "seconds": 9.2,
+      "e3d_session": null,
+      "e3dio_session": null,
+      "e3d_shutdown": {
+        "exit_session": 1215,
+        "exit_runum": 7,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": null,
+      "unexempted": [],
+      "classified": [],
+      "refused": {
+        "e3d": "PARITY-MATRIX-ERROR line 3 (2,9)     Too many values given for attribute DESC",
+        "e3dio": "e3d-write apply ops.json --dry-run failed (1):\r\ne3d-write apply: 1 instruction(s) from D:\\e3dio-int\\text\\desc-121-cjk\\ops.json onto D:\\e3dio-int\\text\\desc-121-cjk\\e3dio_db\r\n  base session     : 1214\r\n  dictionary       : 4271 attributes from D:\\work\\plant-code\\old\\vendor\\e3d-io-int/schema/e3d31\\catalog\\noun_attr_fields.json\r\n  report           : D:\\e3dio-int\\text\\desc-121-cjk\\dry-run.report.json\r\ne3d-write: op #0 (set 24384/24776 DESC): DESC: 121 characters, the dictionary allows 120"
+      },
+      "diff": null,
+      "error": null
+    },
+    {
+      "case": "desc-cjk",
+      "result": "PASS",
+      "seconds": 9.6,
+      "e3d_session": 1215,
+      "e3dio_session": 1215,
+      "e3d_shutdown": {
+        "exit_session": 1216,
+        "exit_runum": 8,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 8,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 3,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "base_writer_claim: page 27226 last_page (word 5 27229/27228)",
+        "base_writer_claim: page 27227 claim_link (word 9 27229/5158)",
+        "table_root_page: session word 7 roots INDEX"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\text\\desc-cjk\\diff.json",
+      "error": null
+    },
+    {
+      "case": "desc-cjk-ext-b",
+      "result": "PASS",
+      "seconds": 9.5,
+      "e3d_session": 1215,
+      "e3dio_session": 1215,
+      "e3d_shutdown": {
+        "exit_session": 1216,
+        "exit_runum": 9,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 7,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 3,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 1,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "base_writer_claim: page 27228 claim_owner (word 77 9/0)"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\text\\desc-cjk-ext-b\\diff.json",
+      "error": null
+    },
+    {
+      "case": "name-cjk",
+      "result": "PASS",
+      "seconds": 9.6,
+      "e3d_session": 1215,
+      "e3dio_session": 1215,
+      "e3d_shutdown": {
+        "exit_session": 1216,
+        "exit_runum": 10,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 9,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 3,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [
+        "base_writer_claim: page 27226 last_page (word 5 27229/27228)",
+        "base_writer_claim: page 27227 claim_link (word 9 27229/5158)",
+        "table_root_page: session word 7 roots INDEX",
+        "table_root_page: session word 201 roots NAME"
+      ],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\text\\name-cjk\\diff.json",
+      "error": null
+    },
+    {
+      "case": "new-equi-cjk",
+      "result": "PASS",
+      "seconds": 9.7,
+      "e3d_session": 1215,
+      "e3dio_session": 1215,
+      "e3d_shutdown": {
+        "exit_session": 1216,
+        "exit_runum": 11,
+        "forced": false,
+        "tail_markers": 0,
+        "problem": null
+      },
+      "scopes": {
+        "session": {
+          "diffs": 7,
+          "unexempted": 0
+        },
+        "page0": {
+          "diffs": 4,
+          "unexempted": 0
+        },
+        "base": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "elements": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "record": {
+          "diffs": 0,
+          "unexempted": 0
+        },
+        "table": {
+          "diffs": 2,
+          "unexempted": 0
+        },
+        "page1": {
+          "diffs": 0,
+          "unexempted": 0
+        }
+      },
+      "unexempted": [],
+      "classified": [],
+      "refused": null,
+      "diff": "D:\\e3dio-int\\text\\new-equi-cjk\\diff.json",
+      "error": null
+    }
+  ]
+}

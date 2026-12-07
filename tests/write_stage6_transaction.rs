@@ -428,8 +428,11 @@ fn move_to_reparents_the_box_and_rewrites_exactly_both_owners() {
     }
     let claims_after = claims(&copy.path);
     assert_eq!(claims_after.len(), claims_before.len(), "no claim key came or went");
-    assert_eq!(claims_after[&key(zone_a)].1, s2, "ZONE A's claim session was bumped");
-    assert_eq!(claims_after[&key(zone_b)].1, s2, "ZONE B's claim session was bumped");
+    // E3D 3.1's `4CEUOK` refreshes both the old and new nearest primary when
+    // a non-primary changes `OWNER` (parity cases `structure/move-box` and
+    // `branch/move-between`, `docs/evidence/2026-12-07-b4-af66-claim.md`).
+    assert_eq!(claims_after[&key(zone_a)].1, s2, "ZONE A, the moved BOX's old nearest primary, is bumped");
+    assert_eq!(claims_after[&key(zone_b)].1, s2, "ZONE B, the moved BOX's new nearest primary, is bumped");
     for (refno, value) in &claims_before {
         if *refno == key(zone_a) || *refno == key(zone_b) {
             continue;
@@ -664,4 +667,84 @@ fn a_move_within_the_inserting_transaction_touches_only_the_final_owner() {
     assert_eq!(members(&copy.path, zone_b), b_before, "B lost it");
     let (deleted, inserted, _) = tally(&copy.path, s1, s2);
     assert_eq!((deleted, inserted), (1, 0));
+}
+
+/// The first element of `noun` in the base session.
+fn first_of(path: &Path, noun: &str) -> RefNo {
+    let mut engine = ReadOnlyEngine::open(path).expect("open");
+    let wanted = db1_hash(noun);
+    engine
+        .scan_elements(ScanTier::Header)
+        .expect("scan")
+        .map(|e| e.expect("header"))
+        .find(|e| e.noun_hash == wanted)
+        .map(|e| e.refno)
+        .unwrap_or_else(|| panic!("the sample has a {noun}"))
+}
+
+/// `refno`'s explicit attributes in stream order, as the reader parses the
+/// committed record.
+fn explicit_names(path: &Path, refno: RefNo) -> Vec<String> {
+    let mut engine = ReadOnlyEngine::open(path).expect("open");
+    let record = engine.find_element(refno).expect("lookup").expect("indexed");
+    let parsed = ParsedElement::parse_as(&record.raw_bytes, engine.text_format()).expect("parse");
+    parsed
+        .explicit_attributes
+        .iter()
+        .map(|a| db1_dehash(a.hash).unwrap_or_else(|| format!("#{}", a.hash)))
+        .collect()
+}
+
+/// A new element's explicit stream is laid out the way E3D 3.1 lays out its
+/// own: the noun's seeded chunk-2 prefix, then `TYPEX` when the template lists
+/// it, then whatever was set, `NAME` included. `examples/typex_position_census.rs`
+/// over the elements `2_35_23o` sessions created finds `TYPEX` right after the
+/// prefix in every one (`EQUI [TYPEX NAME CACHID]`, `BRAN [ISOH DELDSG SLOREF
+/// AEXCES LEXCES LOOS TYPEX LCHKDA]`), never last.
+#[test]
+fn a_new_element_carries_typex_right_after_its_seeded_prefix() {
+    if common::missing(&[AMS8000, DESVIR, ATTLIB]) {
+        return;
+    }
+    let copy = DbCopy::of(AMS8000);
+    let zone = first_zone(&copy.path);
+    let pipe = first_of(&copy.path, "PIPE");
+    let mut prov = provider();
+    let nothing = |_: &mut RecordDraft, _: &NounTemplate| Ok::<(), TransactionError>(());
+    let (equi, bran, the_box) = {
+        let mut tx = Transaction::open(&copy.path, &mut prov).expect("open tx").with_spatial(e3d_io::spatial::SpatialPolicy::Off);
+        let equi = tx.insert(zone, db1_hash("EQUI"), Some("/E3DIO-TYPEX-EQUI"), nothing).expect("insert EQUI");
+        let bran = tx.insert(pipe, db1_hash("BRAN"), Some("/E3DIO-TYPEX-BRAN"), nothing).expect("insert BRAN");
+        let the_box = tx.insert(zone, db1_hash("BOX"), Some("/E3DIO-TYPEX-BOX"), nothing).expect("insert BOX");
+        tx.commit(&SessionRequest { user: "e3dio", comment: "e3d-io AF-1: TYPEX after the seeded prefix", clock: Some(clock()) })
+            .expect("commit");
+        (equi, bran, the_box)
+    };
+
+    let streams: Vec<String> = [("EQUI", equi), ("BRAN", bran), ("BOX", the_box)]
+        .iter()
+        .map(|(noun, refno)| format!("{noun} [{}]", explicit_names(&copy.path, *refno).join(" ")))
+        .collect();
+    assert_eq!(
+        streams,
+        [
+            "EQUI [TYPEX NAME]",
+            "BRAN [ISOH DELDSG SLOREF AEXCES LEXCES LOOS TYPEX NAME]",
+            "BOX [NAME]",
+        ]
+    );
+
+    let mut view = DbView::open(&copy.path).expect("open");
+    let typex_keys: Vec<[u32; 4]> = e3d_io::index::reference::ReferenceTable::open(&mut view, e3d_io::write::typex_table_hash())
+        .expect("the TYPEX table")
+        .iter()
+        .map(|entry| {
+            let entry = entry.expect("walk TYPEX");
+            [entry.target.word0, entry.target.word1, entry.referrer.word0, entry.referrer.word1]
+        })
+        .collect();
+    for (noun, refno, filed) in [("EQUI", equi, true), ("BRAN", bran, true), ("BOX", the_box, false)] {
+        let key = [db1_hash(noun), refno.word0, refno.word1, 0];
+        assert_eq!(typex_keys.contains(&key), filed, "{noun} {refno}: TYPEX key filed");
+    }
 }

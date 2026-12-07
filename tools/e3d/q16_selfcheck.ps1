@@ -1,10 +1,20 @@
 [CmdletBinding()]
 param(
+    # Step 8 commits the Q16 batches for real. It needs the pinned fixture, a
+    # catalogue database and this tree's two binaries, and it fails without
+    # one of them; this switch is the only way to leave it out.
     [switch]$SkipRealBatches,
-    [string]$SourceDb = 'D:\e3dio-fixtures\phase3\ams8000_0001',
-    [string]$CatalogueDb = 'D:\e3dio-parity\project\ams000\ams5052_0001',
-    [string]$WriteExe = 'D:\Rust\target-phase4\release\e3d-write.exe',
-    [string]$Descriptor = 'D:\Rust\target-phase4\release\e3d-descriptor.exe'
+    # Unset: ams8000_0001 among the pinned write fixtures (E3DIO_WRITE_FIXTURES,
+    # else the directory tools/golden/snapshot.ps1 fills).
+    [string]$SourceDb,
+    # Unset: ams5052_0001 in the first of these that has it: the directory
+    # E3DIO_SAMPLES_AMS000 names, the frozen project copy, the installed project.
+    [string]$CatalogueDb,
+    # Unset, either of them: this tree's debug build, brought up to date here.
+    # The default used to be a fixed path in another target directory, and the
+    # binaries an earlier build had left there were what this self-check ran.
+    [string]$WriteExe,
+    [string]$Descriptor
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'q16_checks.ps1')
@@ -108,21 +118,47 @@ foreach ($name in @('q16_control', 'q16_branch', 'q16_pos', 'q16_delete', 'q16_p
     Assert16 ($parsed.ops.Count -gt 0) "$name.json has operations"
 }
 
-# 8. Real offline batch dry-run & commit verification against frozen fixtures when available
+# 8. Real offline batch dry-run & commit verification against the pinned fixture.
+#    A missing input fails the self-check. It used to be skipped without a word:
+#    the step is 32 of the 96 checks, and the verdict stayed PASS without them.
 if (-not $SkipRealBatches) {
-    if (-not (Test-Path $WriteExe)) {
-        $alt = Join-Path $PSScriptRoot '..\..\target\debug\e3d-write.exe'
-        if (Test-Path $alt) { $WriteExe = $alt }
+    if (-not $SourceDb) {
+        $pinnedDir = if ($env:E3DIO_WRITE_FIXTURES) { $env:E3DIO_WRITE_FIXTURES } else { 'D:\work\plant-code\e3d-io-samples\phase3' }
+        $SourceDb = Join-Path $pinnedDir 'ams8000_0001'
     }
-    if (-not (Test-Path $Descriptor)) {
-        $alt = Join-Path $PSScriptRoot '..\..\target\debug\e3d-descriptor.exe'
-        if (Test-Path $alt) { $Descriptor = $alt }
+    if (-not $CatalogueDb) {
+        $catalogues = @(@($env:E3DIO_SAMPLES_AMS000, 'D:\work\plant-code\e3d-io-samples\AvevaMarineSample\ams000', 'D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000') |
+            Where-Object { $_ } | ForEach-Object { Join-Path $_ 'ams5052_0001' })
+        $CatalogueDb = @($catalogues | Where-Object { Test-Path -LiteralPath $_ }) | Select-Object -First 1
+        if (-not $CatalogueDb) {
+            throw "q16_selfcheck failed: no catalogue database at $($catalogues -join ', '). Give -CatalogueDb, or leave the real batches out on purpose with -SkipRealBatches."
+        }
     }
-    if (-not (Test-Path $CatalogueDb) -and $env:E3DIO_SAMPLES_AMS000) {
-        $cand = Join-Path $env:E3DIO_SAMPLES_AMS000 'ams5052_0001'
-        if (Test-Path $cand) { $CatalogueDb = $cand }
+    if (-not $WriteExe -or -not $Descriptor) {
+        $cargoToml = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path 'Cargo.toml'
+        # Cargo reports on stderr; under 'Stop' a line there would end the script
+        # before the exit code is read.
+        $saved = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $buildOutput = & cargo build --quiet --bin e3d-write --bin e3d-descriptor --manifest-path $cargoToml 2>&1 | Out-String
+            $buildExit = $LASTEXITCODE
+            $metadata = & cargo metadata --format-version 1 --no-deps --manifest-path $cargoToml 2>$null | Out-String
+            $metadataExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $saved
+        }
+        if ($buildExit -ne 0) { throw "q16_selfcheck failed: cargo build of e3d-write and e3d-descriptor exited ${buildExit}:`n$buildOutput" }
+        if ($metadataExit -ne 0) { throw "q16_selfcheck failed: cargo metadata exited $metadataExit" }
+        $targetDir = ($metadata | ConvertFrom-Json).target_directory
+        if (-not $WriteExe) { $WriteExe = Join-Path $targetDir 'debug\e3d-write.exe' }
+        if (-not $Descriptor) { $Descriptor = Join-Path $targetDir 'debug\e3d-descriptor.exe' }
     }
-    if ((Test-Path $SourceDb) -and (Test-Path $CatalogueDb) -and (Test-Path $WriteExe) -and (Test-Path $Descriptor)) {
+    $absent = @(@($SourceDb, $CatalogueDb, $WriteExe, $Descriptor) | Where-Object { -not (Test-Path -LiteralPath $_) })
+    if ($absent.Count -gt 0) {
+        throw "q16_selfcheck failed: the real batches need $($absent -join ', '). Pin the fixtures (tools/golden/snapshot.ps1), give the path as a parameter, or leave the real batches out on purpose with -SkipRealBatches."
+    } else {
+        Write-Output "Q16 offline real batches: fixture $SourceDb; catalogue $CatalogueDb; binaries $(Split-Path -Parent $WriteExe)"
         $tmp = Join-Path ([IO.Path]::GetTempPath()) ('q16-offline-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $tmp | Out-Null
         try {
@@ -217,4 +253,4 @@ if (-not $SkipRealBatches) {
     }
 }
 
-Write-Output "PASS Q16 offline checks=$count"
+Write-Output "PASS Q16 offline checks=$count$(if ($SkipRealBatches) { ' (real batches left out: -SkipRealBatches)' })"

@@ -1,0 +1,6 @@
+{
+  "ops": [
+    {"op": "insert", "owner": "{{SETUP1}}", "noun": "FTUB", "at": {"after": "{{SETUP3}}"},
+     "attrs": {"POS": "52500 50000 50000", "POSI": "true", "HEIG": "200", "SPRE": "=13244/108794", "LSTU": "=13244/108774", "ARRI": "1", "LEAV": "2"}}
+  ]
+}

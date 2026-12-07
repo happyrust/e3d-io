@@ -65,6 +65,7 @@ pub(crate) enum MemberBoxPolicy<'a> {
     ForTargets {
         needs_k0: &'a dyn Fn(RefNo) -> bool,
         given: &'a dyn Fn(RefNo) -> Option<WorldAabb>,
+        fallback: Option<&'a dyn Fn(RefNo) -> Option<WorldAabb>>,
     },
     FallbackWhenNeeded(&'a dyn Fn(RefNo) -> Option<WorldAabb>),
 }
@@ -205,14 +206,6 @@ impl<'r> BranchCodec<'r> {
         templates: &'r std::cell::RefCell<crate::record::template::TemplateProvider>,
     ) -> Self {
         self.geometry = self.geometry.with_templates(templates);
-        self
-    }
-
-    pub(crate) fn with_shared_templates(
-        mut self,
-        templates: &'r dyn super::design_host::TemplateAccess,
-    ) -> Self {
-        self.geometry = self.geometry.with_shared_templates(templates);
         self
     }
 
@@ -564,6 +557,16 @@ impl<'r> BranchCodec<'r> {
                         None => BoxAnswer::NeedsCaller,
                     }
                 }
+                (
+                    BoxAnswer::NeedsCaller,
+                    MemberBoxPolicy::ForTargets {
+                        fallback: Some(fallback),
+                        ..
+                    },
+                ) => match fallback(segment.element) {
+                    Some(aabb) => BoxAnswer::Given(aabb),
+                    None => BoxAnswer::NeedsCaller,
+                },
                 (other, _) => other,
             };
             match answer {

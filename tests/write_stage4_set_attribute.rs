@@ -2,13 +2,16 @@
 //! `ams8000_0001` (`docs/plans/2026-09-21-write-path-next-steps.md` S4).
 //!
 //! The oracle is the read side itself: decode every attribute of every record
-//! through `extract_parsed_element_with_descriptors`, hand each decoded value
-//! back to `set_attribute` on a draft of the same record, and the draft must
-//! still compare `content_eq` to the original — word for word in the implicit
-//! region past the header, field for field in the explicit stream. A shape
-//! the writer got wrong (a swapped real half, a text padded differently, an
-//! array count written where the reader does not look) shows up as the first
-//! element that no longer round-trips, named with the attribute that moved.
+//! through `extract_parsed_element_with_descriptors`, hand each non-deleted
+//! decoded value back to `set_attribute` on a draft of the same record, and
+//! the draft must still compare `content_eq` to the original — word for word
+//! in the implicit region past the header, field for field in the explicit
+//! stream. `4CEIL`-seeded zero-valued explicit defaults whose descriptor
+//! word 6 bit 1 (`compact.flags & 2`) is clear are physically deleted by
+//! `4SCEA` (`4RCEDA`) when rewritten; those rows are verified to delete on a
+//! cloned draft while keeping `copy` exact across every remaining attribute
+//! (including `compact.flags & 2 != 0` explicit zeros such as `HDSHAP` /
+//! `TDSHAP`).
 
 mod common;
 
@@ -22,7 +25,7 @@ use e3d_io::record::descriptor::{
     stored_expression_words, AttributeExtractionStatus, DescriptorValue, ElementExtraction,
 };
 use e3d_io::record::element::ParsedElement;
-use e3d_io::record::template::{NounTemplate, TemplateProvider};
+use e3d_io::record::template::{NounTemplate, TemplateAttr, TemplateProvider};
 use e3d_io::record::text::TextFormat;
 use e3d_io::write::RecordDraft;
 use e3d_io::{ReadOnlyEngine, RefNo};
@@ -100,6 +103,30 @@ fn provider_for(engine: &ReadOnlyEngine) -> TemplateProvider {
     }
 }
 
+/// Explicit zero-valued defaults seeded by `4CEIL` where descriptor word 6
+/// (`compact.flags`) bit 1 is clear are deleted by `4SCEA` (`4RCEDA`) on
+/// write rather than re-emitted.
+fn is_4scea_omitted_explicit_zero(attr: &TemplateAttr, value: &DescriptorValue) -> bool {
+    if attr.wide.location.word_offset() != 0 || (attr.compact.flags & 2) != 0 {
+        return false;
+    }
+    match value {
+        DescriptorValue::Bool(set) => !set,
+        DescriptorValue::Int(int) => *int == 0,
+        DescriptorValue::Real(real) => *real == 0.0,
+        DescriptorValue::Text(text) => text.is_empty(),
+        DescriptorValue::RefNo(refno) => refno.word0 == 0 && refno.word1 == 0,
+        DescriptorValue::Word { raw, .. } => *raw == 0,
+        DescriptorValue::IntArray(items) => items.is_empty(),
+        DescriptorValue::RealArray(items) => items.is_empty(),
+        DescriptorValue::RefNoArray(items) => items.is_empty(),
+        DescriptorValue::WordArray(items) => items.is_empty(),
+        DescriptorValue::BoolArray(items) => items.is_empty(),
+        DescriptorValue::TextList(items) => items.is_empty(),
+        DescriptorValue::Unset | DescriptorValue::RawWords(_) => false,
+    }
+}
+
 /// Round-trip every element of `path`; returns rows set back by (storage
 /// type, residence). Panics on the first element that does not come back.
 fn round_trip(path: &str, attlib: &AttlibData) -> BTreeMap<(u32, &'static str), u64> {
@@ -119,6 +146,7 @@ fn round_trip(path: &str, attlib: &AttlibData) -> BTreeMap<(u32, &'static str), 
     let mut elements = 0u64;
     let mut no_template = 0u64;
     let mut expressions = 0u64;
+    let mut omitted_explicit_zeros = 0u64;
     let mut non_ascii = 0u64;
     let mut bool_over_a_word = 0u64;
     let mut bool_examples: Vec<String> = Vec::new();
@@ -150,6 +178,20 @@ fn round_trip(path: &str, attlib: &AttlibData) -> BTreeMap<(u32, &'static str), 
                 continue;
             }
             let value = row.value.as_ref().expect("a decoded row carries a value");
+            if let Some(attr) = template.attrs.iter().find(|attr| attr.hash == row.hash) {
+                if is_4scea_omitted_explicit_zero(attr, value) {
+                    let mut check = original.clone();
+                    check.set_attribute(template, row.hash, value, text).expect("4SCEA zero delete");
+                    assert!(
+                        check.explicit_words(row.hash).is_none(),
+                        "{} {refno} {} should be deleted by 4SCEA Rule 1",
+                        name(parsed.noun_hash),
+                        row.name
+                    );
+                    omitted_explicit_zeros += 1;
+                    continue;
+                }
+            }
             let resident = if row.storage.location.word_offset() != 0 { "implicit" } else { "explicit" };
             match copy.set_attribute(template, row.hash, value, text) {
                 Ok(()) => {
@@ -194,7 +236,8 @@ fn round_trip(path: &str, attlib: &AttlibData) -> BTreeMap<(u32, &'static str), 
     let total: u64 = rows.values().sum();
     eprintln!(
         "{path} ({text:?}): {elements} elements round-tripped ({no_template} without a template, {expressions} \
-         formula-backed rows skipped, {non_ascii} non-ASCII texts written back through the escaped encoder, \
+         formula-backed rows skipped, {omitted_explicit_zeros} 4CEIL-seeded explicit zeros verified deleted by 4SCEA, \
+         {non_ascii} non-ASCII texts written back through the escaped encoder, \
          {bool_over_a_word} words the read side reports as a Bool {bool_examples:?}); \
          {total} decoded rows set back by (storage type, residence): {rows:?}"
     );

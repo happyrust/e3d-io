@@ -99,6 +99,14 @@ impl CatalogueSource {
                 detail: format!("parse the attribute library: {error}"),
             }
         })?;
+        Self::new_with_attlib(schema, Arc::new(attlib))
+    }
+
+    /// A source with no database mounted, sharing a pre-parsed `attlib` and bounded element cache.
+    pub fn new_with_attlib(
+        schema: &SchemaPack,
+        attlib: Arc<e3d_attlib::AttlibData>,
+    ) -> Result<Self, CatalogueMountError> {
         let mut template_dirs: Vec<PathBuf> = Vec::new();
         for candidate in schema.binary_candidates("desvir.dat") {
             if let Some(dir) = candidate.parent() {
@@ -108,12 +116,17 @@ impl CatalogueSource {
             }
         }
         Ok(Self {
-            set: Arc::new(DbSet::new(Arc::new(attlib))),
+            set: Arc::new(DbSet::new(attlib).with_element_cache_limit(65_536)),
             mounts: Vec::new(),
             schema: schema.clone(),
             template_dirs,
             desi_templates: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Shared attribute dictionary retained by this catalogue pool.
+    pub fn attlib(&self) -> &Arc<e3d_attlib::AttlibData> {
+        self.set.attlib()
     }
 
     /// Mount one catalogue database, or return the mount already holding it.
@@ -314,13 +327,6 @@ impl CatalogueSource {
         ))
     }
 
-    pub(crate) fn resolve_component_start(&self, start: RefNo) -> Option<DbElement> {
-        if !start.is_valid() {
-            return None;
-        }
-        self.resolve_component(start, "SPRE", start).ok()
-    }
-
     /// Look up `target` when its database is mounted and holds the element.
     pub(crate) fn get(&self, target: RefNo) -> Option<DbElement> {
         if !target.is_valid() || !self.mounted(target.dbno()) {
@@ -368,7 +374,7 @@ impl CatalogueSource {
         Ok(template
             .attrs
             .iter()
-            .map(|attr| super::design_host::attribute_name(attr.hash))
+            .map(|attr| crate::schema_compile::attribute_name(attr.hash))
             .collect())
     }
 
@@ -405,7 +411,16 @@ mod tests {
 
     /// The pinned snapshot of a small design database: the only fixture the
     /// mount tests use, so they never read a file E3D is writing.
-    const PINNED: &str = r"D:\e3dio-fixtures\phase3\ams251142_0001";
+    const PINNED: &str = {
+        use crate::sample_roots::{joined, PINNED_DIR};
+        const FILE: &str = "ams251142_0001";
+        const LEN: usize = PINNED_DIR.len() + 1 + FILE.len();
+        const BYTES: [u8; LEN] = joined::<LEN>(PINNED_DIR, FILE);
+        match core::str::from_utf8(&BYTES) {
+            Ok(path) => path,
+            Err(_) => panic!("a sample path is not UTF-8"),
+        }
+    };
 
     fn schema() -> SchemaPack {
         SchemaPack::open_version(bundled_schema_root(), "e3d31").expect("the shipped pack opens")
@@ -460,7 +475,7 @@ mod tests {
     #[test]
     fn a_missing_path_is_an_error_naming_it() {
         let mut source = CatalogueSource::new(&schema()).expect("a source from the shipped pack");
-        let missing = PathBuf::from(r"D:\e3dio-fixtures\phase3\no-such-catalogue_0001");
+        let missing = crate::sample_roots::pinned("no-such-catalogue_0001");
         let error = source
             .mount(&missing)
             .expect_err("a missing path is an error");

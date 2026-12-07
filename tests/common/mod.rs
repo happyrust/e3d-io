@@ -88,6 +88,14 @@ macro_rules! tes000 {
 }
 pub(crate) use tes000;
 
+/// A pinned write fixture: `file` in [`sample_roots::PINNED_DIR`].
+macro_rules! pinned {
+    ($file:literal) => {
+        $crate::common::sample!($crate::common::sample_roots::PINNED_DIR, $file)
+    };
+}
+pub(crate) use pinned;
+
 /// The sample DESIGN database and the `attlib.dat` that belongs beside it, in
 /// the sibling `plant-io` checkout.
 ///

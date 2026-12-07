@@ -15,7 +15,7 @@ proptest! {
         let policy=[SpatialPolicy::Require,SpatialPolicy::Skip,SpatialPolicy::Off][mode as usize];
         let mut p=provider();
         let mut tx=Transaction::open(&copy.path,&mut p).unwrap().with_spatial(policy);
-        let r=tx.insert(zone,e3d_attlib::db1_hash("PYRA"),None,|_,_| Ok(())).unwrap();
+        let r=tx.insert(zone,e3d_attlib::db1_hash("EXTR"),None,|_,_| Ok(())).unwrap();
         let result=tx.stage(&request());
         if mode==0 {
             assert!(matches!(result,Err(TransactionError::Spatial(SpatialError::MissingAabb(_)))));
@@ -85,7 +85,7 @@ fn skip_removes_old_entries_and_undecodable_geometry_refuses_the_entire_batch() 
     let mut p = provider();
     let mut tx = Transaction::open(&copy.path, &mut p).unwrap();
     let r = tx
-        .insert(zone, e3d_attlib::db1_hash("PYRA"), None, |_, _| Ok(()))
+        .insert(zone, e3d_attlib::db1_hash("EXTR"), None, |_, _| Ok(()))
         .unwrap();
     tx.set_aabb(r, [0., 0., 0., 10., 20., 30.]).unwrap();
     tx.commit(&request()).unwrap();

@@ -1,0 +1,77 @@
+{
+  "comment": "Live control scenarios for which primaries' CLAIM session E3D 3.1 bumps (docs/evidence/2026-12-03-af2-claim-refresh.md). Each runs on its own fresh copy of the frozen ams8000_0001. Refnos are the frozen sample's: ZONE /1RX03-MSUP 24384/47 holds 124 STRU (24384/48 first); ZONE 24384/24775 holds EQUI 24384/24776 whose member BOX 24384/24777 is non-primary.",
+  "scenarios": [
+    {
+      "name": "a-zone-desc",
+      "why": "the primary's own attribute changes",
+      "body": [
+        "=24384/47",
+        "DESC 'AF2 probe a'"
+      ]
+    },
+    {
+      "name": "b-delete-stru",
+      "why": "a primary member is deleted: the ZONE's member list shrinks",
+      "body": [
+        "=24384/48",
+        "DELETE STRU"
+      ]
+    },
+    {
+      "name": "c-new-box",
+      "why": "a non-primary is created under an existing primary EQUI",
+      "body": [
+        "=24384/24776",
+        "NEW BOX"
+      ]
+    },
+    {
+      "name": "d-box-xlen",
+      "why": "an attribute of a non-primary child changes",
+      "body": [
+        "=24384/24777",
+        "XLEN 1234"
+      ]
+    },
+    {
+      "name": "e-equi-desc",
+      "why": "a primary's own attribute changes; does its primary owner move",
+      "body": [
+        "=24384/24776",
+        "DESC 'AF2 probe e'"
+      ]
+    },
+    {
+      "name": "f-move-stru",
+      "why": "a primary moves between two ZONEs: both member lists and the STRU's owner change",
+      "body": [
+        "=24384/24775",
+        "INCLUDE =24384/48"
+      ]
+    },
+    {
+      "name": "g-reorder-stru",
+      "why": "a primary member is reordered: only the ZONE's member order changes",
+      "body": [
+        "=24384/47",
+        "REORDER =24384/63 BEFORE =24384/48"
+      ]
+    },
+    {
+      "name": "h-delete-box",
+      "why": "a non-primary is deleted: the EQUI's member list shrinks",
+      "body": [
+        "=24384/24777",
+        "DELETE BOX"
+      ]
+    },
+    {
+      "name": "i-new-equi",
+      "why": "the A1 scenario again, as the control the fix must match",
+      "body": [
+        "=24384/47",
+        "NEW EQUI /E3DIO-AF2"
+      ]
+    }
+  ]
+}

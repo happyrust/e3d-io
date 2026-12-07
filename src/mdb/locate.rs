@@ -159,53 +159,74 @@ fn scan_root_blocking(root: &Path) -> io::Result<Scanned> {
         push_hit(&mut hits, root, root);
         return Ok((hits, skipped));
     }
+    let mut pending = Vec::new();
     for level1 in subdirs(root, &mut skipped)? {
         if ends_with_db_suffix(&level1) {
             push_hit(&mut hits, root, &level1);
             continue;
         }
-        if is_skipped(&level1) {
-            continue;
+        if !is_skipped(&level1) {
+            pending.push(level1);
         }
-        let level2_dirs = match subdirs(&level1, &mut skipped) {
-            Ok(dirs) => dirs,
-            Err(error) => {
-                skipped.push(format!("{}: {error}", level1.display()));
-                continue;
-            }
-        };
-        let mut found_here = false;
-        let mut deeper = Vec::new();
-        for level2 in level2_dirs {
-            if ends_with_db_suffix(&level2) {
-                push_hit(&mut hits, &level1, &level2);
-                found_here = true;
-            } else if !is_skipped(&level2) {
-                deeper.push(level2);
-            }
+    }
+    if pending.len() <= 1 {
+        for level1 in pending {
+            let (local_hits, local_skipped) = scan_level1_dir(&level1);
+            hits.extend(local_hits);
+            skipped.extend(local_skipped);
         }
-        if found_here {
-            // 这是一个项目目录：它其余的子目录是 `amsdflts`、`amsmac` 那些，不是更多项目。
-            continue;
-        }
-        for level2 in deeper {
-            let level3_dirs = match subdirs(&level2, &mut skipped) {
-                Ok(dirs) => dirs,
-                Err(error) => {
-                    skipped.push(format!("{}: {error}", level2.display()));
-                    continue;
-                }
-            };
-            for level3 in level3_dirs {
-                if ends_with_db_suffix(&level3) {
-                    push_hit(&mut hits, &level2, &level3);
-                }
-            }
+    } else {
+        for (local_hits, local_skipped) in
+            super::io_pool::run_bounded_indexed(&pending, 8, |level1| scan_level1_dir(level1))
+        {
+            hits.extend(local_hits);
+            skipped.extend(local_skipped);
         }
     }
     // `read_dir` 的顺序不是契约；排好序，先到先赢的判定才可复现。
     hits.sort_by(|left, right| left.db_dir.cmp(&right.db_dir));
     Ok((hits, skipped))
+}
+
+fn scan_level1_dir(level1: &Path) -> (Vec<DbDirHit>, Vec<String>) {
+    let mut hits = Vec::new();
+    let mut skipped = Vec::new();
+    let level2_dirs = match subdirs(level1, &mut skipped) {
+        Ok(dirs) => dirs,
+        Err(error) => {
+            skipped.push(format!("{}: {error}", level1.display()));
+            return (hits, skipped);
+        }
+    };
+    let mut found_here = false;
+    let mut deeper = Vec::new();
+    for level2 in level2_dirs {
+        if ends_with_db_suffix(&level2) {
+            push_hit(&mut hits, level1, &level2);
+            found_here = true;
+        } else if !is_skipped(&level2) {
+            deeper.push(level2);
+        }
+    }
+    if found_here {
+        // 这是一个项目目录：它其余的子目录是 `amsdflts`、`amsmac` 那些，不是更多项目。
+        return (hits, skipped);
+    }
+    for level2 in deeper {
+        let level3_dirs = match subdirs(&level2, &mut skipped) {
+            Ok(dirs) => dirs,
+            Err(error) => {
+                skipped.push(format!("{}: {error}", level2.display()));
+                continue;
+            }
+        };
+        for level3 in level3_dirs {
+            if ends_with_db_suffix(&level3) {
+                push_hit(&mut hits, &level2, &level3);
+            }
+        }
+    }
+    (hits, skipped)
 }
 
 fn push_hit(hits: &mut Vec<DbDirHit>, project_dir: &Path, db_dir: &Path) {
@@ -266,6 +287,14 @@ fn code_of(db_dir: &Path) -> Option<String> {
     Some(code.to_ascii_lowercase())
 }
 
+/// 从 `<代号>000` 项目目录名提取小写项目代号（排除 `ams1000` 这类数字前导名称）。
+pub fn project_code_of_dir(dir: &Path) -> Option<String> {
+    if !ends_with_db_suffix(dir) {
+        return None;
+    }
+    code_of(dir)
+}
+
 fn is_skipped(dir: &Path) -> bool {
     dir.file_name()
         .and_then(|name| name.to_str())
@@ -304,17 +333,34 @@ pub fn database_mark(path: &Path) -> Result<u32, String> {
 
 /// 在库目录列表中寻找 `<代号>sys`（文件名不区分大小写）。
 pub fn find_sys_file(dirs: &[PathBuf], code: &str) -> Option<PathBuf> {
-    let wanted = format!("{code}sys");
+    let lower = code.to_ascii_lowercase();
+    let wanted_lower = format!("{lower}sys");
+    let wanted_orig = format!("{code}sys");
+    for dir in dirs {
+        let candidate = dir.join(&wanted_lower);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if wanted_orig != wanted_lower {
+            let candidate = dir.join(&wanted_orig);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
     dirs.iter()
         .filter_map(|dir| std::fs::read_dir(dir).ok())
         .flat_map(|entries| entries.flatten())
-        .map(|entry| entry.path())
-        .find(|path| {
-            path.is_file()
-                && path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.eq_ignore_ascii_case(&wanted))
+        .find_map(|entry| {
+            let matched = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&wanted_lower));
+            if !matched {
+                return None;
+            }
+            let path = entry.path();
+            path.is_file().then_some(path)
         })
 }
 
@@ -608,5 +654,26 @@ mod tests {
         let located = locate_project_folder(&scans, "avevamarinesample").unwrap();
         assert_eq!(located.code, "AMS");
         assert_eq!(located.project_dir, root.path().join("AvevaMarineSample"));
+    }
+
+    #[test]
+    fn find_sys_file_matches_case_insensitively_and_skips_directory_with_same_name() {
+        let dir_only = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir_only.path().join("zdjsys")).unwrap();
+        let real_dir = tempfile::tempdir().unwrap();
+        let mixed = real_dir.path().join("ZdjSys");
+        std::fs::write(&mixed, b"sys").unwrap();
+
+        let found = find_sys_file(
+            &[dir_only.path().to_path_buf(), real_dir.path().to_path_buf()],
+            "ZDJ",
+        )
+        .expect("should find sys file");
+        assert_eq!(found.parent(), Some(real_dir.path()));
+        assert!(found
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("zdjsys")));
+        assert_eq!(std::fs::read(&found).unwrap(), b"sys");
     }
 }

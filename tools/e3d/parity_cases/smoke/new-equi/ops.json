@@ -1,0 +1,6 @@
+{
+  "comment": "NEW issued at the owner puts the new element at the head of its member list (docs/evidence/2026-12-03-parity-content-first-run.md), hence 'at': 'first'",
+  "ops": [
+    {"op": "insert", "owner": "/1RX03-MSUP", "noun": "EQUI", "at": "first", "attrs": {"NAME": "/E3DIO-PARITY"}}
+  ]
+}

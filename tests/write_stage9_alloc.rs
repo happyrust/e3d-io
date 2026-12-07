@@ -95,7 +95,17 @@ fn unavailable_or_missing_bucket_uses_index_and_exhaustion_writes_nothing() {
         } else {
             let expected_use = if word == 2 { CounterUse::NextAvailable } else { CounterUse::Unavailable };
             assert_eq!(tx.allocation_basis().counter, expected_use);
-            assert_eq!(insert(&mut tx, owner, None).word1, max + 1);
+            let issued = insert(&mut tx, owner, None);
+            if word == 2 {
+                // A page 1 that lists nothing has no bucket to claim: the session
+                // opens bucket NXTBKT (page 0 word 12), from word1 1 (AF-60).
+                let nxtbkt = u32::from_be_bytes(bytes[48..52].try_into().unwrap());
+                // DBNO 8000: `8000 & 0x3E000` is 0, so the extent is `8000 | NXTBKT << 13`.
+                assert_eq!(issued, RefNo::new((8000 & 0x1FFF) | (nxtbkt << 13), 1));
+            } else {
+                // Page 1 unreadable: the owner's extent and the index, as before.
+                assert_eq!(issued.word1, max + 1);
+            }
         }
         drop(tx);
         let after = copy.current_bytes();

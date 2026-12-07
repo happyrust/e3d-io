@@ -369,6 +369,8 @@ pub fn stage_merge_session_with(
         file,
         expected: Some(latest.page.page),
         page1: None,
+        next_bucket: None,
+        reordered: &[],
     })
 }
 

@@ -1,0 +1,3 @@
+-- create: NEW BOX /E3DIO-A3-BOX under EQUI 24384/24776, nothing else set.
+=24384/24776
+NEW BOX /E3DIO-A3-BOX

@@ -33,17 +33,16 @@
 //! [`DbElement::uda_by_key`] 认键（目录表达式 `( :HXYsize[2] )` 存的是键，走这条），
 //! 没挂字典就两条都答「不认识」——不猜名字，也不拿别的库的同名顶替。
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::attr_formula;
+use crate::db_element_cache::ElementCachePool;
+pub use crate::db_element_cache::ElementCacheStats;
 use crate::element_name::{self, ElementName};
 use crate::engine::{ReadOnlyEngine, ResolveError, ScanTier};
 use crate::error::E3dReaderError;
-use crate::fast_hash::FxHashMap;
 use crate::record::catalogue_eval::{AttributeNumber, ParamEnv};
 use crate::record::catalogue_pml;
 use crate::record::descriptor::{stored_expression_words, DescriptorValue, ElementExtraction};
@@ -336,109 +335,13 @@ impl DbSlot {
     }
 }
 
-static NEXT_DBSET_ID: AtomicU64 = AtomicU64::new(1);
-
-fn next_dbset_id() -> u64 {
-    NEXT_DBSET_ID.fetch_add(1, Ordering::Relaxed)
-}
-
 pub struct DbSet {
-    set_id: u64,
-    cache_epoch: AtomicU64,
     attlib: Arc<e3d_attlib::AttlibData>,
     dbs: RwLock<HashMap<u32, Arc<DbSlot>>>,
     resolver: Option<Box<dyn DbFileResolver>>,
-    element_cache: Option<RwLock<DbElementCaches>>,
-    /// 池级元素缓存最多装多少个元素（全池、跨库合计；0 = 不限）。见 [`DbSet::with_element_cache_limit`]。
-    element_cache_limit: usize,
-    /// 全池已缓存的 `parsed` 条数（抽取总跟在解析后面，所以它就是元素数），与
-    /// [`DbSet::cached_element_count`] 同一个数，只是不用逐库拿锁去数。
-    element_cache_entries: AtomicUsize,
+    cache: ElementCachePool,
     opening: Mutex<HashMap<u32, Arc<Mutex<()>>>>,
     uda: Option<Arc<UdaCatalog>>,
-}
-
-const ELEMENT_CACHE_SHARDS: usize = 64;
-
-#[repr(align(128))]
-struct CacheShard(RwLock<ElementCache>);
-
-impl Default for CacheShard {
-    fn default() -> Self {
-        Self(RwLock::new(ElementCache::default()))
-    }
-}
-
-struct ShardedElementCache {
-    shards: [CacheShard; ELEMENT_CACHE_SHARDS],
-}
-
-impl Default for ShardedElementCache {
-    fn default() -> Self {
-        Self {
-            shards: std::array::from_fn(|_| CacheShard::default()),
-        }
-    }
-}
-
-impl ShardedElementCache {
-    #[inline]
-    fn shard(&self, refno: RefNo) -> &RwLock<ElementCache> {
-        let idx = (((refno.word1.wrapping_mul(2_654_435_761)) >> 26) as usize)
-            & (ELEMENT_CACHE_SHARDS - 1);
-        &self.shards[idx].0
-    }
-}
-
-type DbElementCaches = FxHashMap<u32, Arc<ShardedElementCache>>;
-
-#[derive(Clone)]
-struct TlsDbCacheEntry {
-    set_id: u64,
-    epoch: u64,
-    dbno: u32,
-    cache: Arc<ShardedElementCache>,
-}
-
-struct TlsDbCacheRing {
-    slots: [Option<TlsDbCacheEntry>; 8],
-    next_evict: usize,
-}
-
-impl Default for TlsDbCacheRing {
-    fn default() -> Self {
-        Self {
-            slots: std::array::from_fn(|_| None),
-            next_evict: 0,
-        }
-    }
-}
-
-thread_local! {
-    static TLS_DB_CACHE: RefCell<TlsDbCacheRing> = RefCell::new(TlsDbCacheRing::default());
-}
-
-/// 池级元素缓存（默认关，见 [`DbSet::with_element_cache`]）。
-///
-/// 两张表分开：只导航（owner / members / 类型）的路径永远碰不到 `extraction`，
-/// 合成一张就得为每个只读类型的元素也留一份描述符抽取。
-#[derive(Default)]
-struct ElementCache {
-    parsed: FxHashMap<RefNo, Arc<ParsedElement>>,
-    extraction: FxHashMap<RefNo, Arc<ElementExtraction>>,
-}
-
-/// A snapshot of the pool-level element cache ([`DbSet::element_cache_stats`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ElementCacheStats {
-    /// Parsed records held (the number the entry cap counts).
-    pub parsed_entries: usize,
-    /// Descriptor extractions held (a subset of the parsed keys).
-    pub extraction_entries: usize,
-    /// Approximate bytes behind both tables; see the method for what is counted.
-    pub approx_bytes: usize,
-    /// The entry cap in force (`0` = unbounded, also when the cache is off).
-    pub limit: usize,
 }
 
 impl std::fmt::Debug for DbSet {
@@ -454,14 +357,10 @@ impl std::fmt::Debug for DbSet {
 impl DbSet {
     pub fn new(attlib: Arc<e3d_attlib::AttlibData>) -> Self {
         Self {
-            set_id: next_dbset_id(),
-            cache_epoch: AtomicU64::new(0),
             attlib,
             dbs: RwLock::new(HashMap::new()),
             resolver: None,
-            element_cache: None,
-            element_cache_limit: 0,
-            element_cache_entries: AtomicUsize::new(0),
+            cache: ElementCachePool::disabled(),
             opening: Mutex::new(HashMap::new()),
             uda: None,
         }
@@ -469,12 +368,17 @@ impl DbSet {
 
     /// 本池的唯一标识，供上游按会话隔离衍生缓存。
     pub fn cache_id(&self) -> u64 {
-        self.set_id
+        self.cache.pool_id()
     }
 
     /// 本池元素缓存清理/换库的单调版本号。
     pub fn cache_epoch(&self) -> u64 {
-        self.cache_epoch.load(Ordering::Acquire)
+        self.cache.epoch()
+    }
+
+    /// 本池共享的属性字典。
+    pub fn attlib(&self) -> &Arc<e3d_attlib::AttlibData> {
+        &self.attlib
     }
 
     /// 挂上字典库的 UDA 定义，让 `:NAME` 这种项目属性也能按名字读。
@@ -519,7 +423,7 @@ impl DbSet {
     /// 缓存的正确性挂在**会话钉死**上：[`DbSet::add_db`] 换库会连同该库的缓存条目一起丢，
     /// 因为换了时点再用旧解析读到的就是上一个时点的树。
     pub fn with_element_cache(mut self) -> Self {
-        self.element_cache = Some(RwLock::new(FxHashMap::default()));
+        self.cache = ElementCachePool::enabled(0);
         self
     }
 
@@ -532,14 +436,13 @@ impl DbSet {
     /// 手里的 `Arc` 不受影响。计数只数 `parsed`（抽取总跟在解析后面，
     /// 与 [`DbSet::cached_element_count`] 同一口径）。
     pub fn with_element_cache_limit(mut self, max_entries: usize) -> Self {
-        self.element_cache = Some(RwLock::new(FxHashMap::default()));
-        self.element_cache_limit = max_entries;
+        self.cache = ElementCachePool::enabled(max_entries);
         self
     }
 
     /// 池级元素缓存的元素数上限（0 = 不限 / 没开缓存）。
     pub fn element_cache_limit(&self) -> usize {
-        self.element_cache_limit
+        self.cache.limit()
     }
 
     pub fn with_resolver(
@@ -547,14 +450,10 @@ impl DbSet {
         resolver: Box<dyn DbFileResolver>,
     ) -> Self {
         Self {
-            set_id: next_dbset_id(),
-            cache_epoch: AtomicU64::new(0),
             attlib,
             dbs: RwLock::new(HashMap::new()),
             resolver: Some(resolver),
-            element_cache: None,
-            element_cache_limit: 0,
-            element_cache_entries: AtomicUsize::new(0),
+            cache: ElementCachePool::disabled(),
             opening: Mutex::new(HashMap::new()),
             uda: None,
         }
@@ -602,52 +501,10 @@ impl DbSet {
             .write()
             .map_err(|_| DbElementError::Poisoned)?
             .insert(dbno, Arc::new(DbSlot::new(opened)));
-        self.cache_epoch.fetch_add(1, Ordering::Release);
         // 换库 = 换时点，该库此前解析出来的记录全部作废。少了这一步，池级缓存会
         // 把上一个会话的树一直喂下去，而且两边都不报错。
-        self.forget_cached_db(dbno);
+        self.cache.invalidate_db(dbno);
         Ok(dbno)
-    }
-
-    fn forget_cached_db(&self, dbno: u32) {
-        let Some(cache) = self.element_cache.as_ref() else {
-            return;
-        };
-        let Ok(mut cache) = cache.write() else {
-            return;
-        };
-        if let Some(forgotten) = cache.remove(&dbno) {
-            let parsed: usize = forgotten
-                .shards
-                .iter()
-                .filter_map(|shard| shard.0.read().ok())
-                .map(|cache| cache.parsed.len())
-                .sum();
-            self.cache_epoch.fetch_add(1, Ordering::Release);
-            // 饱和减：`store_parsed` 在锁外并发加，计数本就是近似的，减到负数才是真错。
-            let mut current = self.element_cache_entries.load(Ordering::Acquire);
-            while let Err(actual) = self.element_cache_entries.compare_exchange_weak(
-                current,
-                current.saturating_sub(parsed),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                current = actual;
-            }
-        }
-    }
-
-    /// 满则清（[`DbSet::with_element_cache_limit`]）：全池缓存整张清空、计数归零。
-    /// 别的线程手里已拿到的 `Arc<RwLock<ElementCache>>` 仍可读写，只是从此不在池表里。
-    fn clear_element_cache(&self) {
-        let Some(cache) = self.element_cache.as_ref() else {
-            return;
-        };
-        if let Ok(mut cache) = cache.write() {
-            cache.clear();
-        }
-        self.cache_epoch.fetch_add(1, Ordering::Release);
-        self.element_cache_entries.store(0, Ordering::Release);
     }
 
     /// Create the next immutable MDB view, preserving unaffected open sessions
@@ -666,42 +523,12 @@ impl DbSet {
             .filter(|(dbno, _)| !changed.contains(dbno))
             .map(|(dbno, slot)| (*dbno, slot.clone()))
             .collect();
-        let element_cache = self
-            .element_cache
-            .as_ref()
-            .map(|cache| {
-                let retained: DbElementCaches = cache
-                    .read()
-                    .map_err(|_| DbElementError::Poisoned)?
-                    .iter()
-                    .filter(|(dbno, _)| dbs.contains_key(dbno))
-                    .map(|(dbno, entries)| (*dbno, entries.clone()))
-                    .collect();
-                Ok::<_, DbElementError>(RwLock::new(retained))
-            })
-            .transpose()?;
-        // 留下来的那几库的缓存条目跟着过来，计数按它们现在的样子重数一遍。
-        let retained_entries = element_cache
-            .as_ref()
-            .and_then(|cache| cache.read().ok())
-            .map(|databases| {
-                databases
-                    .values()
-                    .flat_map(|db_cache| db_cache.shards.iter())
-                    .filter_map(|shard| shard.0.read().ok())
-                    .map(|cache| cache.parsed.len())
-                    .sum()
-            })
-            .unwrap_or(0);
+        let cache = self.cache.fork_retaining(|dbno| dbs.contains_key(&dbno))?;
         Ok(Self {
-            set_id: next_dbset_id(),
-            cache_epoch: AtomicU64::new(0),
             attlib: self.attlib.clone(),
             dbs: RwLock::new(dbs),
             resolver: Some(resolver),
-            element_cache,
-            element_cache_limit: self.element_cache_limit,
-            element_cache_entries: AtomicUsize::new(retained_entries),
+            cache,
             opening: Mutex::new(HashMap::new()),
             // 字典库有自己的生命周期（DICT 存盘才换），不随 DESI 换代作废。
             uda: self.uda.clone(),
@@ -709,19 +536,7 @@ impl DbSet {
     }
 
     pub fn cached_element_count(&self) -> usize {
-        self.element_cache
-            .as_ref()
-            .and_then(|cache| cache.read().ok())
-            .map(|databases| {
-                databases
-                    .values()
-                    .flat_map(|db_cache| db_cache.shards.iter())
-                    .filter_map(|shard| shard.0.read().ok())
-                    // Extraction always parses first, so parsed is the key union.
-                    .map(|cache| cache.parsed.len())
-                    .sum()
-            })
-            .unwrap_or_default()
+        self.cache.cached_element_count()
     }
 
     /// What the pool-level element cache holds right now, with an **approximate**
@@ -733,136 +548,7 @@ impl DbSet {
     /// Walks each database's cache under its read lock, so it costs O(entries);
     /// call it at observation rate, not per element.
     pub fn element_cache_stats(&self) -> ElementCacheStats {
-        // A `HashMap<RefNo, Arc<T>>` slot: key + pointer + control byte, rounded.
-        const SLOT: usize = std::mem::size_of::<RefNo>() + std::mem::size_of::<usize>() + 8;
-        // `Arc<T>` allocation header: strong + weak counts.
-        const ARC: usize = 2 * std::mem::size_of::<usize>();
-        let mut stats = ElementCacheStats {
-            limit: self.element_cache_limit,
-            ..ElementCacheStats::default()
-        };
-        let Some(databases) = self
-            .element_cache
-            .as_ref()
-            .and_then(|cache| cache.read().ok())
-        else {
-            return stats;
-        };
-        for cache in databases
-            .values()
-            .flat_map(|db_cache| db_cache.shards.iter())
-            .filter_map(|shard| shard.0.read().ok())
-        {
-            stats.parsed_entries += cache.parsed.len();
-            stats.extraction_entries += cache.extraction.len();
-            stats.approx_bytes += cache
-                .parsed
-                .values()
-                .map(|parsed| {
-                    SLOT + ARC + std::mem::size_of::<ParsedElement>() + parsed.approx_heap_bytes()
-                })
-                .sum::<usize>();
-            stats.approx_bytes += cache
-                .extraction
-                .values()
-                .map(|extraction| {
-                    SLOT + ARC
-                        + std::mem::size_of::<ElementExtraction>()
-                        + extraction.approx_heap_bytes()
-                })
-                .sum::<usize>();
-        }
-        stats
-    }
-
-    fn cache_of_slow(&self, dbno: u32) -> Option<Arc<ShardedElementCache>> {
-        let caches = self.element_cache.as_ref()?;
-        if let Some(cache) = caches.read().ok()?.get(&dbno) {
-            return Some(cache.clone());
-        }
-        Some(caches.write().ok()?.entry(dbno).or_default().clone())
-    }
-
-    #[inline]
-    fn with_db_cache<R>(&self, dbno: u32, f: impl FnOnce(&ShardedElementCache) -> R) -> Option<R> {
-        self.element_cache.as_ref()?;
-        let epoch = self.cache_epoch.load(Ordering::Acquire);
-        let set_id = self.set_id;
-        let mut f = Some(f);
-        let out = TLS_DB_CACHE.with(|cell| {
-            let ring = cell.borrow();
-            for slot in ring.slots.iter().flatten() {
-                if slot.set_id == set_id && slot.epoch == epoch && slot.dbno == dbno {
-                    return f.take().map(|cb| cb(&slot.cache));
-                }
-            }
-            None
-        });
-        if let Some(res) = out {
-            return Some(res);
-        }
-        let cache = self.cache_of_slow(dbno)?;
-        TLS_DB_CACHE.with(|cell| {
-            let mut ring = cell.borrow_mut();
-            let idx = ring.next_evict;
-            ring.next_evict = (idx + 1) & 7;
-            ring.slots[idx] = Some(TlsDbCacheEntry {
-                set_id,
-                epoch,
-                dbno,
-                cache: cache.clone(),
-            });
-        });
-        f.take().map(|cb| cb(&cache))
-    }
-
-    fn cached_parsed(&self, refno: RefNo) -> Option<Arc<ParsedElement>> {
-        self.with_db_cache(refno.dbno(), |cache| {
-            cache
-                .shard(refno)
-                .read()
-                .ok()?
-                .parsed
-                .get(&refno)
-                .cloned()
-        })?
-    }
-
-    fn store_parsed(&self, refno: RefNo, parsed: Arc<ParsedElement>) {
-        // 满则清：装第 limit + 1 个之前先整张清（[`DbSet::with_element_cache_limit`]）。
-        // 计数是近似的（并发装入时可能多一两条），上限本来就是内存量级的旋钮，不求逐条精确。
-        if self.element_cache_limit > 0
-            && self.element_cache_entries.load(Ordering::Acquire) >= self.element_cache_limit
-        {
-            self.clear_element_cache();
-        }
-        self.with_db_cache(refno.dbno(), |cache| {
-            if let Ok(mut guard) = cache.shard(refno).write() {
-                if guard.parsed.insert(refno, parsed).is_none() {
-                    self.element_cache_entries.fetch_add(1, Ordering::AcqRel);
-                }
-            }
-        });
-    }
-
-    fn cached_extraction(&self, refno: RefNo) -> Option<Arc<ElementExtraction>> {
-        self.with_db_cache(refno.dbno(), |cache| {
-            cache
-                .shard(refno)
-                .read()
-                .ok()?
-                .extraction
-                .get(&refno)
-                .cloned()
-        })?
-    }
-
-    fn store_extraction(&self, refno: RefNo, extraction: Arc<ElementExtraction>) {
-        self.with_db_cache(refno.dbno(), |cache| {
-            if let Ok(mut guard) = cache.shard(refno).write() {
-                guard.extraction.insert(refno, extraction);
-            }
-        });
+        self.cache.stats()
     }
 
     /// 已注册的库号，无序。
@@ -1581,9 +1267,10 @@ impl DbElement {
         Ok(self.try_get_ref(name)?.map(|refno| self.set.element(refno)))
     }
 
-    /// 零克隆读取 `RealArray` / `IntArray` 指定槽位的数值；仅当属性为有效数组（或按参数约定未设）时区分返回：
-    /// - `Ok(Some(Some(val)))`：有效数组且（若允许 `IntArray`）有值；越界或空返回 `Ok(Some(None))` 或由调用方决断。
-    /// 为避免歧义，直接返回 `(present_valid_array, slot_value)`。
+    /// 零克隆读取 `RealArray` / `IntArray` 指定槽位的数值。
+    ///
+    /// 属性不存在时返回 `Err(UnknownAttribute)`；未设值时返回 `Ok(None)`；
+    /// 有效数组越界时按 E3D 习惯回落 `Ok(Some(0.0))`。
     pub fn try_get_param_array_at(
         &self,
         name: &str,
@@ -1810,21 +1497,21 @@ impl DbElement {
             crate::read_stats::note_parse_hit();
             return Ok(hit.clone());
         }
-        if let Some(shared) = self.set.cached_parsed(self.refno) {
+        if let Some(shared) = self.set.cache.lookup_parsed(self.refno) {
             crate::read_stats::note_parse_shared_hit();
             return Ok(self.parsed.get_or_init(|| shared).clone());
         }
         let refno = self.refno;
         let dbno = self.db_no();
         let started = std::time::Instant::now();
-        enum ParsedResult {
+        enum RawOrCached {
             Cached(Arc<ParsedElement>),
-            Fresh(ParsedElement),
+            Raw(Vec<u8>, crate::record::text::TextFormat),
         }
-        let parsed = self.set.with_db(dbno, |db| {
-            // Double-check：等锁期间若其他线程刚缓存好，直接复用避免重复寻址与解析。
-            if let Some(shared) = self.set.cached_parsed(refno) {
-                return Ok(ParsedResult::Cached(shared));
+        let fetched = self.set.with_db(dbno, |db| {
+            // Double-check：等锁期间若其他线程刚缓存好，直接复用避免重复寻址与读页。
+            if let Some(shared) = self.set.cache.lookup_parsed(refno) {
+                return Ok(RawOrCached::Cached(shared));
             }
             let sesno = db.pinned_sesno;
             let view = db
@@ -1832,28 +1519,33 @@ impl DbElement {
                 .find_element(refno)
                 .map_err(|source| DbElementError::Io { dbno, source })?
                 .ok_or(DbElementError::NotFound { refno, dbno, sesno })?;
-            let mut parsed = ParsedElement::parse_as(&view.raw_bytes, db.engine.text_format())
-                .map_err(|detail| DbElementError::Parse { refno, detail })?;
-            // 存在记录外 hunk（类型 20–23）里的值，这里就着引擎的页读回来，
-            // 缓存进池子的是值本身，不是五个地址字。
-            db.engine
-                .resolve_hunks(&mut parsed)
-                .map_err(|source| DbElementError::Extract {
-                    refno,
-                    source: ResolveError::Hunk(source),
-                })?;
-            Ok(ParsedResult::Fresh(parsed))
-        });
-        let parsed = match parsed? {
-            ParsedResult::Cached(shared) => {
+            let text_format = db.engine.text_format();
+            Ok(RawOrCached::Raw(view.raw_bytes, text_format))
+        })?;
+        let mut parsed = match fetched {
+            RawOrCached::Cached(shared) => {
                 crate::read_stats::note_parse_shared_hit();
                 return Ok(self.parsed.get_or_init(|| shared).clone());
             }
-            ParsedResult::Fresh(fresh) => fresh,
+            RawOrCached::Raw(raw_bytes, text_format) => {
+                ParsedElement::parse_as(&raw_bytes, text_format)
+                    .map_err(|detail| DbElementError::Parse { refno, detail })?
+            }
         };
+        // 仅当记录显式流实际携带外部 hunk（类型 20–23）时才短暂重入库锁读取外置页。
+        if crate::record::hunk::has_hunks(&parsed) {
+            self.set.with_db(dbno, |db| {
+                db.engine
+                    .resolve_hunks(&mut parsed)
+                    .map_err(|source| DbElementError::Extract {
+                        refno,
+                        source: ResolveError::Hunk(source),
+                    })
+            })?;
+        }
         crate::read_stats::note_parse_miss(started.elapsed());
         let parsed = self.parsed.get_or_init(|| Arc::new(parsed)).clone();
-        self.set.store_parsed(self.refno, parsed.clone());
+        self.set.cache.store_parsed(self.refno, parsed.clone());
         Ok(parsed)
     }
 
@@ -1872,7 +1564,7 @@ impl DbElement {
             crate::read_stats::note_extract_hit();
             return Ok(hit.clone());
         }
-        if let Some(shared) = self.set.cached_extraction(self.refno) {
+        if let Some(shared) = self.set.cache.lookup_extraction(self.refno) {
             crate::read_stats::note_extract_shared_hit();
             return Ok(self.extraction.get_or_init(|| shared).clone());
         }
@@ -1898,7 +1590,9 @@ impl DbElement {
             catalog.materialize_for_element(&mut extraction, &parsed.explicit_attributes);
         }
         let extraction = self.extraction.get_or_init(|| Arc::new(extraction)).clone();
-        self.set.store_extraction(self.refno, extraction.clone());
+        self.set
+            .cache
+            .store_extraction(self.refno, extraction.clone());
         Ok(extraction)
     }
 }

@@ -281,7 +281,7 @@ fn take_position(
     Ok(Some(position))
 }
 
-fn take_attrs(object: &mut Map<String, Value>) -> Result<Vec<AttrInput>, String> {
+pub(crate) fn take_attrs(object: &mut Map<String, Value>) -> Result<Vec<AttrInput>, String> {
     let Some(attrs) = object.remove("attrs") else {
         return Ok(Vec::new());
     };
@@ -330,7 +330,7 @@ fn take_attrs(object: &mut Map<String, Value>) -> Result<Vec<AttrInput>, String>
     Ok(out)
 }
 
-fn take_aabb(object: &mut Map<String, Value>) -> Result<Option<[f64; 6]>, String> {
+pub(crate) fn take_aabb(object: &mut Map<String, Value>) -> Result<Option<[f64; 6]>, String> {
     let Some(value) = object.remove("aabb") else {
         return Ok(None);
     };
@@ -422,7 +422,12 @@ fn parse_op(item: Value) -> Result<BatchOp, (bool, String)> {
         }
     };
     if let Some(stray) = object.keys().next() {
-        return Err(field_err(format!("unknown field {stray:?} on a {kind}")));
+        let msg = format!("unknown field {stray:?} on a {kind}");
+        return Err(if stray == "aabb" {
+            aabb_err(msg)
+        } else {
+            field_err(msg)
+        });
     }
     Ok(op)
 }
@@ -660,7 +665,7 @@ fn resolve_position(
     })
 }
 
-fn set_attr(tx: &mut Transaction<'_>, refno: RefNo, attr: &AttrInput) -> Result<(), String> {
+pub(crate) fn set_attr(tx: &mut Transaction<'_>, refno: RefNo, attr: &AttrInput) -> Result<(), String> {
     let result = if attr.hunk {
         tx.set_hunk(refno, &attr.name, &attr.text)
     } else {
@@ -932,7 +937,7 @@ pub fn attribute_source_ops(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::record::template::TemplateProvider;
     use crate::spatial::SpatialPolicy;
@@ -993,9 +998,22 @@ mod tests {
             op["aabb"] = json!([0, 0, 0, 1, 1, 1]);
             assert!(matches!(
                 BatchSpec::from_json_str(&Value::Array(vec![op]).to_string()),
-                Err(BatchParseError::OpField { is_aabb: false, .. })
+                Err(BatchParseError::OpField {
+                    op: 0,
+                    is_aabb: true,
+                    ..
+                })
             ));
         }
+        let stray_other = json!({"op":"delete","refno":"1/1","extra":1});
+        assert!(matches!(
+            BatchSpec::from_json_str(&Value::Array(vec![stray_other]).to_string()),
+            Err(BatchParseError::OpField {
+                op: 0,
+                is_aabb: false,
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -1074,7 +1092,7 @@ mod tests {
         );
     }
 
-    fn write_synthetic_world_db(dir: &Path) -> (PathBuf, RefNo, RefNo) {
+    pub(crate) fn write_synthetic_world_db(dir: &Path) -> (PathBuf, RefNo, RefNo) {
         const WORDS_PER_PAGE: u32 = 512;
         const PAGE_BYTES: usize = WORDS_PER_PAGE as usize * 4;
         const INDEX_NOUN: u32 = 13_387_743;

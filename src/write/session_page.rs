@@ -143,32 +143,57 @@ pub fn build_session_page(
     }
 
     let mut page = previous.to_vec();
+    fill_session_page(&mut page, [previous_id.page, u32::from(previous_id.ext)], new)?;
+    Ok(page)
+}
 
+/// `OWNSES` (+0x10) of a master file's session: `0xFFFFFFFF`, no owning
+/// session. `sub_5AF46F0` writes it so on session 1, and every later session
+/// carries it over.
+const OWNSES_MASTER: u32 = u32::MAX;
+
+/// Session 1 of a new database, which supersedes nothing: `PREVSP` is
+/// `0xFFFFFFFF` in both words, `OWNSES` is [`OWNSES_MASTER`], the table
+/// directory is empty and every word no field names is zero, as
+/// `sub_5AF46F0` (`db_create_master_db`) writes it
+/// (`docs/evidence/2026-12-06-core-dll-db-create.md`). The rest is
+/// [`build_session_page`]'s; `new.table_overrides` has nothing to override.
+pub(crate) fn build_first_session_page(page_bytes: usize, new: &NewSession<'_>) -> Result<Vec<u8>, WriteError> {
+    let mut page = vec![0u8; page_bytes];
+    put_be_word(&mut page, at::PAGE_TYPE, PageType::Session.as_raw());
+    put_be_word(&mut page, at::RESERVED_10, OWNSES_MASTER);
+    fill_session_page(&mut page, [u32::MAX, u32::MAX], new)?;
+    Ok(page)
+}
+
+/// Everything [`build_session_page`] decides, over `page`: `prevsp` is the
+/// page and extent words of the session this one supersedes.
+fn fill_session_page(page: &mut [u8], prevsp: [u32; 2], new: &NewSession<'_>) -> Result<(), WriteError> {
     // Chain: this page points back at the one it supersedes.
-    put_be_word(&mut page, at::LAST_SES_PGNO, previous_id.page);
-    put_be_word(&mut page, at::LAST_SES_EXTNO, u32::from(previous_id.ext));
-    put_be_word(&mut page, at::SESNO, new.sesno);
+    put_be_word(page, at::LAST_SES_PGNO, prevsp[0]);
+    put_be_word(page, at::LAST_SES_EXTNO, prevsp[1]);
+    put_be_word(page, at::SESNO, new.sesno);
     // OWNSES (+0x10) is carried over: 0xFFFFFFFF on every master file sampled.
-    put_be_word(&mut page, at::END_PGNO, new.end.page);
-    put_be_word(&mut page, at::END_EXTNO, u32::from(new.end.ext));
+    put_be_word(page, at::END_PGNO, new.end.page);
+    put_be_word(page, at::END_EXTNO, u32::from(new.end.ext));
     // INDEX root (+0x1C/+0x20) and CLAIM root (+0x24/+0x28): each is the new
     // tree when this session changed it, the old one carried over otherwise.
-    put_be_word(&mut page, at::INDEX_ROOT_PGNO, new.index_root.page);
-    put_be_word(&mut page, at::INDEX_ROOT_EXTNO, u32::from(new.index_root.ext));
-    put_be_word(&mut page, at::CLAIM_PGNO, new.claim_root.page);
-    put_be_word(&mut page, at::CLAIM_EXTNO, u32::from(new.claim_root.ext));
-    put_be_word(&mut page, at::PRISES, PRISES_PLAIN_SAVEWORK);
+    put_be_word(page, at::INDEX_ROOT_PGNO, new.index_root.page);
+    put_be_word(page, at::INDEX_ROOT_EXTNO, u32::from(new.index_root.ext));
+    put_be_word(page, at::CLAIM_PGNO, new.claim_root.page);
+    put_be_word(page, at::CLAIM_EXTNO, u32::from(new.claim_root.ext));
+    put_be_word(page, at::PRISES, PRISES_PLAIN_SAVEWORK);
 
-    write_date(&mut page, at::DATE_LEN, at::DATE, new.clock.local, false);
+    write_date(page, at::DATE_LEN, at::DATE, new.clock.local, false);
     // Words 17–24: the unnamed stretch after `DATE` plus the `TRANSA` /
     // SessionPackage area. A plain `SAVEWORK` leaves them zero.
     for off in (at::POST_DATE..at::UDATE_LEN).step_by(4) {
-        put_be_word(&mut page, off, 0);
+        put_be_word(page, off, 0);
     }
-    write_date(&mut page, at::UDATE_LEN, at::UDATE, new.clock.utc, true);
+    write_date(page, at::UDATE_LEN, at::UDATE, new.clock.utc, true);
 
     write_text(
-        &mut page,
+        page,
         at::USER_LEN,
         at::USER_TEXT,
         at::USER_MAX_WORDS,
@@ -177,7 +202,7 @@ pub fn build_session_page(
         "USER",
     )?;
     write_text(
-        &mut page,
+        page,
         at::COMMENT_LEN,
         at::COMMENT_TEXT,
         COMMENT_MAX_WORDS,
@@ -188,16 +213,16 @@ pub fn build_session_page(
 
     // Table directory (+0x31C..) carried over, save any root the caller
     // moved: find the triple by its name hash and rewrite its page/extent.
-    let table_count = be_word(&page, at::TABLE_COUNT) as usize;
+    let table_count = be_word(page, at::TABLE_COUNT) as usize;
     for (name_hash, new_root) in new.table_overrides {
         for slot in 0..table_count {
             let entry = at::TABLE_DIR + slot * at::TABLE_ENTRY_BYTES;
             if entry + at::TABLE_ENTRY_BYTES > page.len() {
                 break;
             }
-            if be_word(&page, entry) == *name_hash {
-                put_be_word(&mut page, entry + 4, new_root.page);
-                put_be_word(&mut page, entry + 8, u32::from(new_root.ext));
+            if be_word(page, entry) == *name_hash {
+                put_be_word(page, entry + 4, new_root.page);
+                put_be_word(page, entry + 8, u32::from(new_root.ext));
             }
         }
     }
@@ -211,12 +236,12 @@ pub fn build_session_page(
             return Err(WriteError::TableDirectoryFull { count: count as u32, room: room as u32 });
         }
         let entry = at::TABLE_DIR + count * at::TABLE_ENTRY_BYTES;
-        put_be_word(&mut page, entry, *name_hash);
-        put_be_word(&mut page, entry + 4, root.page);
-        put_be_word(&mut page, entry + 8, u32::from(root.ext));
+        put_be_word(page, entry, *name_hash);
+        put_be_word(page, entry + 4, root.page);
+        put_be_word(page, entry + 8, u32::from(root.ext));
         count += 1;
     }
-    put_be_word(&mut page, at::TABLE_COUNT, count as u32);
+    put_be_word(page, at::TABLE_COUNT, count as u32);
 
     page[at::DABACON_VERSION_TAG..at::DABACON_VERSION_TAG + at::DABACON_VERSION_TAG_BYTES]
         .copy_from_slice(E3DIO_VERSION_TAG);
@@ -226,17 +251,17 @@ pub fn build_session_page(
     // does not have), so carrying the previous page's values would
     // misattribute another writer's bucket or a `Saving Meta Data`
     // session's MEMEXT=1 to this one.
-    put_be_word(&mut page, at::RUNUM, 0);
-    put_be_word(&mut page, at::MEMEXT, 0);
-    put_be_word(&mut page, at::MEMPPS, 0);
-    put_be_word(&mut page, at::LINKPS, 0);
-    put_be_word(&mut page, at::BASESN, new.base_sesno);
-    put_be_word(&mut page, at::REASON, REASON_PLAIN_SAVEWORK);
+    put_be_word(page, at::RUNUM, 0);
+    put_be_word(page, at::MEMEXT, 0);
+    put_be_word(page, at::MEMPPS, 0);
+    put_be_word(page, at::LINKPS, 0);
+    put_be_word(page, at::BASESN, new.base_sesno);
+    put_be_word(page, at::REASON, REASON_PLAIN_SAVEWORK);
 
     // Read it back through the parser before handing it out: a page this
     // module cannot parse is not a session page whatever its bytes say.
-    SessionPage::parse_as(new.page, &page, new.text).map_err(WriteError::Session)?;
-    Ok(page)
+    SessionPage::parse_as(new.page, page, new.text).map_err(WriteError::Session)?;
+    Ok(())
 }
 
 /// `DATE` / `UDATE`: count word 4, then `year, month, day*24+hour,

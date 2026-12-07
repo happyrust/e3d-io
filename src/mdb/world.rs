@@ -8,7 +8,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::binding::{descriptor, MdbBinding};
+use super::binding::MdbBinding;
+use super::io_pool::run_bounded_indexed;
 use crate::db_element::{DbElementError, DbSet};
 use crate::refno::RefNo;
 use crate::schema::{SchemaError, SchemaPack};
@@ -59,7 +60,7 @@ impl MdbBinding {
         self.databases_of_styp(DICT_STYP)
     }
 
-    /// 按 MDB CURD 序读取所有已绑上的 DICT 字典库并依次合并为一份 [`UdaCatalog`]。
+    /// 按 MDB CURD 序并发读取所有已绑上的 DICT 字典库并按原序合并为一份 [`UdaCatalog`]。
     ///
     /// 缺 `DICT` 模板返回 [`SchemaError`]；单个字典库读不出记入第二项诊断继续合并其余字典。
     pub fn load_uda_catalog(
@@ -68,10 +69,14 @@ impl MdbBinding {
         attlib: &e3d_attlib::AttlibData,
     ) -> Result<(UdaCatalog, Vec<String>), SchemaError> {
         let dicvir = schema.template("DICT")?;
+        let dbs = self.dictionary_databases();
+        let outcomes = run_bounded_indexed(&dbs, 8, |&(dbno, path)| {
+            (dbno, path, UdaCatalog::read(path, &dicvir, attlib))
+        });
         let mut catalog = UdaCatalog::default();
         let mut problems = Vec::new();
-        for (dbno, path) in self.dictionary_databases() {
-            match UdaCatalog::read(path, &dicvir, attlib) {
+        for (dbno, path, res) in outcomes {
+            match res {
                 Ok(one) => catalog.merge_in_order(one),
                 Err(error) => problems.push(format!(
                     "字典库 {dbno}（{}）读不出 UDA：{error}",
@@ -85,10 +90,15 @@ impl MdbBinding {
     /// 存的 NAME 恰好是 `name`（带 `/`）的元素，按 CURD 序逐个设计库查名字索引，每个库至多一个。
     /// 打不开、查不了的库进第二项：那时「只命中一个」不等于「没有重名」。
     pub fn find_named(&self, name: &str) -> (Vec<RefNo>, Vec<String>) {
+        let dbs = self.design_databases();
+        let outcomes = run_bounded_indexed(&dbs, 12, |&(dbno, path)| {
+            let res = ReadOnlyEngine::open(path).and_then(|mut engine| engine.find_by_name(name));
+            (dbno, path, res)
+        });
         let mut hits = Vec::new();
         let mut problems = Vec::new();
-        for (dbno, path) in self.design_databases() {
-            match ReadOnlyEngine::open(path).and_then(|mut engine| engine.find_by_name(name)) {
+        for (dbno, path, res) in outcomes {
+            match res {
                 Ok(Some(refno)) => hits.push(refno),
                 Ok(None) => {}
                 Err(error) => problems.push(format!(
@@ -102,10 +112,15 @@ impl MdbBinding {
 
     /// 在已打开的 `DbSet` 中按 CURD 序逐个设计库查 `NAME` B+树索引，避免每次查询重新开库。
     pub fn find_named_in_set(&self, set: &Arc<DbSet>, name: &str) -> (Vec<RefNo>, Vec<String>) {
+        let dbs = self.design_databases();
+        let outcomes = run_bounded_indexed(&dbs, 12, |&(dbno, path)| {
+            let res = set.find_by_name(dbno, name);
+            (dbno, path, res)
+        });
         let mut hits = Vec::new();
         let mut problems = Vec::new();
-        for (dbno, path) in self.design_databases() {
-            match set.find_by_name(dbno, name) {
+        for (dbno, path, res) in outcomes {
+            match res {
                 Ok(Some(refno)) => hits.push(refno),
                 Ok(None) => {}
                 Err(error) => problems.push(format!(
@@ -120,23 +135,34 @@ impl MdbBinding {
     /// MDB 的 WORLD 下的全部 SITE：CURD 序、每个库按成员表原序，`ordinal` 从 1 连续数。`set` 要能打开这些
     /// 设计库（[`MdbBinding::resolver`] 给的 resolver 就行）。按基本类型 `SITE` 认，基于 SITE 的自定义类型不算。
     pub fn site_roots(&self, set: &Arc<DbSet>) -> Result<Vec<SiteRoot>, WorldError> {
-        let mut roots = Vec::new();
-        for (dbno, path) in self.design_databases() {
-            let world = descriptor(path)
-                .ok_or_else(|| WorldError::Header {
-                    path: path.to_path_buf(),
-                })?
-                .world_refno();
-            for refno in set.element(world).member_refnos()? {
-                let member = set.element(refno);
-                if member.element_type()? != "SITE" {
-                    continue;
+        type SiteEntries = Vec<(u32, RefNo, Option<String>)>;
+        let dbs = self.design_databases();
+        let per_db: Vec<Result<SiteEntries, WorldError>> =
+            run_bounded_indexed(&dbs, 12, |&(dbno, path)| {
+                let world = self
+                    .descriptor_for(path)
+                    .ok_or_else(|| WorldError::Header {
+                        path: path.to_path_buf(),
+                    })?
+                    .world_refno();
+                let mut local = Vec::new();
+                for refno in set.element(world).member_refnos()? {
+                    let member = set.element(refno);
+                    if member.element_type()? != "SITE" {
+                        continue;
+                    }
+                    local.push((dbno, refno, member.stored_name()?));
                 }
+                Ok(local)
+            });
+        let mut roots = Vec::new();
+        for db_res in per_db {
+            for (dbno, site, name) in db_res? {
                 roots.push(SiteRoot {
                     ordinal: roots.len() + 1,
                     dbno,
-                    site: refno,
-                    name: member.stored_name()?,
+                    site,
+                    name,
                 });
             }
         }
@@ -199,6 +225,7 @@ mod tests {
             dirs_scanned: 0,
             entries: 0,
             declaration_complete: true,
+            descriptors: std::collections::HashMap::new(),
         };
         assert_eq!(
             binding.design_databases(),

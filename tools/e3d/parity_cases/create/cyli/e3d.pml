@@ -1,0 +1,3 @@
+-- create: NEW CYLI /E3DIO-A3-CYLI under EQUI 24384/24776, nothing else set.
+=24384/24776
+NEW CYLI /E3DIO-A3-CYLI

@@ -10,6 +10,10 @@ use crate::record::block::{block_at, BlockKind};
 use crate::record::text::TextFormat;
 use crate::refno::RefNo;
 
+/// Explicit attribute hashes strictly above this threshold are user-defined
+/// attributes (UDAs).
+pub const UDA_HASH_THRESHOLD: u32 = 0x171F_AD39;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExplicitValue {
     Integer(i32),
@@ -162,7 +166,7 @@ fn parse_attribute_stream(
             hash,
             type_code,
             data_words,
-            is_uda: hash > 0x171F_AD39,
+            is_uda: hash > UDA_HASH_THRESHOLD,
             value,
         });
         cursor = data_start + data_len;

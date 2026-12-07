@@ -29,6 +29,27 @@ pub const SPAMAP_BASELINE_SESSION: u32 = 640;
 /// `tools/e3d/spamap_probes/selfcheck_e3dio_box_xlen.pml` — e3d-io inserts
 /// the BOX `24384/26484` in session 647, E3D sets its XLEN to 301 and
 /// SAVEWORKs session 648 — pinned with its SHA-256 (`MANIFEST.tsv` beside it).
-pub const SPAMAP_4_20: &str = r"D:\e3dio-fixtures\phase3\spamap-4-20\ams8000_0001";
+pub const SPAMAP_4_20: &str = super::pinned!(r"spamap-4-20\ams8000_0001");
 pub const SPAMAP_4_20_SESSION: u32 = 648;
 pub const SPAMAP_4_20_SHA256: &str = "F2BB27BDCCD9C2EDDCA0B928F5D0BBF64C01521CE1F6DC8BC9E62858D27A33B2";
+
+fn page0_word(path: &str, word: usize) -> u32 {
+    let bytes = std::fs::read(path).expect("read the database");
+    u32::from_be_bytes(bytes[word * 4..word * 4 + 4].try_into().unwrap())
+}
+
+/// Page 0's `ACCMOD` (word 4) is 1, `ACCESS Multiwrite`.
+pub fn is_multiwrite(path: &str) -> bool {
+    page0_word(path, 4) == 1
+}
+
+/// The bucket a new session numbers in, as `2GNE` picks it
+/// (`docs/evidence/2026-12-07-b3-new-extent.md`): page 1's first entry nobody
+/// claims, else the bucket `NXTBKT` (page 0 word 12) opens.
+pub fn session_bucket(path: &str, page1: &e3d_io::meta::bucket::BucketTable) -> u32 {
+    if let Some(entry) = page1.entries.iter().find(|entry| entry.extra == 0) {
+        return entry.extent_word0;
+    }
+    let (dbno, nxtbkt) = (page0_word(path, 2), page0_word(path, 12));
+    (dbno & 0x1FFF) | ((nxtbkt | (dbno & 0x3E000)) << 13)
+}

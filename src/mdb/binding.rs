@@ -16,13 +16,13 @@
 //! 磁盘只在两处碰：每个库目录限时枚举一次；每条声明读它候选文件的头 64 字节。gen-model 曾经逐条声明重扫目录、
 //! 逐文件 stat，一个 480 库的 MDB 在共享盘根上启动静默了几十分钟；掉线的 SMB 上单次 `read_dir` 也能挂住。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::declaration::{DeclaredDb, MdbDeclaration, TemplateSource};
-use super::locate::{locate_code, RootScan, DEFAULT_ROOT_SCAN_TIMEOUT};
+use super::locate::{database_mark, locate_code, RootScan, DEFAULT_ROOT_SCAN_TIMEOUT};
 use crate::db_element::{template_file_for, DbElementError, DbFilePin, DbFileResolver, DbSet};
 use crate::meta::DbDescriptor;
 use crate::schema::SchemaPack;
@@ -94,6 +94,7 @@ pub struct MdbBinding {
     pub entries: usize,
     /// 声明是不是读全了（[`MdbDeclaration::complete`]）。不全时不能断言某个库号不在 MDB 里。
     pub declaration_complete: bool,
+    pub(crate) descriptors: HashMap<PathBuf, DbDescriptor>,
 }
 
 /// 绑好的 MDB 当 [`DbFileResolver`] 用：库号 → 绑上的文件与它类型的模板，会话钉最新。
@@ -108,6 +109,11 @@ impl MdbResolver {
     /// 能给出文件的库号。
     pub fn dbnos(&self) -> impl Iterator<Item = u32> + '_ {
         self.pins.keys().copied()
+    }
+
+    /// 取出绑定映射 `dbno -> DbFilePin`，供上层目录 resolver 零重扫复用。
+    pub fn into_pins(self) -> BTreeMap<u32, DbFilePin> {
+        self.pins
     }
 }
 
@@ -235,9 +241,33 @@ impl MdbBinding {
             );
         }
 
+        let candidates: Vec<PathBuf> = {
+            let file_numbers: HashSet<u32> = databases
+                .iter()
+                .map(|declared| declared.file_number)
+                .collect();
+            let mut seen = HashSet::new();
+            let mut paths = Vec::new();
+            for (_, inventory) in &inventories {
+                for number in &file_numbers {
+                    if let Some(entries) = inventory.by_number.get(number) {
+                        for (_, path) in entries {
+                            if seen.insert(path.clone()) {
+                                paths.push(path.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            paths
+        };
+        let descriptors = probe_descriptors_concurrent(&candidates);
+        let header_lookup =
+            |path: &Path| -> Option<u32> { descriptors.get(path).map(|desc| desc.db_mark) };
+
         let mut bound = Vec::with_capacity(databases.len());
         for declared in databases {
-            let found = locate_declared(&inventories, declaring, declared, &header_dbno)?;
+            let found = locate_declared(&inventories, declaring, declared, &header_lookup)?;
             let (path, project) = match found.located {
                 Some((project, path)) => (Some(path), Some(project)),
                 None => {
@@ -273,7 +303,29 @@ impl MdbBinding {
             dirs_scanned,
             entries,
             declaration_complete,
+            descriptors,
         })
+    }
+
+    /// 返回绑定阶段已缓存的文件页 0 自报库号；仅在绑定未缓存时才回退读取文件头，避免调用方手写双路回退。
+    pub fn cached_database_mark(&self, path: &Path) -> Option<u32> {
+        self.descriptors
+            .get(path)
+            .map(|descriptor| descriptor.db_mark)
+    }
+
+    /// 读取文件页 0 自报库号，优先复用绑定阶段的内存描述符缓存。
+    pub fn database_mark_of(&self, path: &Path) -> Result<u32, String> {
+        self.cached_database_mark(path)
+            .map(Ok)
+            .unwrap_or_else(|| database_mark(path))
+    }
+
+    pub(crate) fn descriptor_for(&self, path: &Path) -> Option<DbDescriptor> {
+        self.descriptors
+            .get(path)
+            .cloned()
+            .or_else(|| descriptor(path))
     }
 
     /// 拿去开库的 resolver。模板按每个文件头自报的库类型选：schema 包登记了的用它登记的，没登记的在包的
@@ -302,7 +354,8 @@ impl MdbBinding {
             let Some(path) = &database.path else {
                 continue;
             };
-            let Some(db_type) = descriptor(path)
+            let Some(db_type) = self
+                .descriptor_for(path)
                 .and_then(|descriptor| descriptor.db_type_name().map(|name| name.to_string()))
             else {
                 problems.push(format!(
@@ -338,15 +391,25 @@ impl MdbBinding {
         (resolver, problems)
     }
 
-    /// 用给定 schema 包的 `attlib.dat` 与模板直接打开此 MDB 对应的 [`DbSet`]，并返回 resolver 未纳入的库诊断。
-    pub fn open_db_set(&self, schema: &SchemaPack) -> Result<(Arc<DbSet>, Vec<String>), DbElementError> {
+    /// 用给定 schema 包与预先构造好的 [`MdbResolver`] 直接打开 [`DbSet`]，避免重复组装 resolver。
+    pub fn open_db_set_with_resolver(
+        &self,
+        schema: &SchemaPack,
+        resolver: MdbResolver,
+    ) -> Result<Arc<DbSet>, DbElementError> {
         let attlib_path = schema.attlib().map_err(|error| DbElementError::Open {
             file: schema.root().to_path_buf(),
             detail: error.to_string(),
         })?;
-        let (resolver, problems) = self.resolver(schema);
         let set = DbSet::with_attlib_file_and_resolver(&attlib_path, Box::new(resolver))?;
-        Ok((Arc::new(set), problems))
+        Ok(Arc::new(set))
+    }
+
+    /// 用给定 schema 包的 `attlib.dat` 与模板直接打开此 MDB 对应的 [`DbSet`]，并返回 resolver 未纳入的库诊断。
+    pub fn open_db_set(&self, schema: &SchemaPack) -> Result<(Arc<DbSet>, Vec<String>), DbElementError> {
+        let (resolver, problems) = self.resolver(schema);
+        let set = self.open_db_set_with_resolver(schema, resolver)?;
+        Ok((set, problems))
     }
 
     /// 声明了却没绑上文件的库数。
@@ -358,14 +421,17 @@ impl MdbBinding {
     }
 }
 
+/// 并发预读候选项文件的页 0 描述符；读不出来的留空，保持原有顺序不干扰调用方语义。
+fn probe_descriptors_concurrent(paths: &[PathBuf]) -> HashMap<PathBuf, DbDescriptor> {
+    let batches = super::io_pool::run_bounded_indexed(paths, 16, |path| {
+        descriptor(path).map(|desc| (path.clone(), desc))
+    });
+    batches.into_iter().flatten().collect()
+}
+
 /// 文件页 0 的描述符；读不出或解不出是 `None`。
 pub(super) fn descriptor(path: &Path) -> Option<DbDescriptor> {
     DbDescriptor::read_file(path).ok()
-}
-
-/// 文件页 0 自报的库号。
-fn header_dbno(path: &Path) -> Option<u32> {
-    descriptor(path).map(|descriptor| descriptor.db_mark)
 }
 
 /// 库文件名 `<代号><文件号>` 或 `<代号><文件号>_<NNNN>`。
@@ -430,7 +496,7 @@ impl DirInventory {
         for dir in dirs {
             observer(&DirScanEvent::Started { project, dir });
             let started = Instant::now();
-            match scan_db_dir(dir, timeout) {
+            match super::io_pool::read_dir_files_with_timeout(dir, timeout, "mdb-bind-scan") {
                 Ok(paths) => {
                     let entries = paths.len();
                     let mut db_files = 0;
@@ -472,36 +538,6 @@ impl DirInventory {
             }
         }
         inventory
-    }
-}
-
-/// 在工作线程里枚举一个库目录下的文件，调用方等到截止；超时按目录不可达处理，线程自行收尾。
-/// 判文件用枚举自带的 `file_type()`（共享盘上不再多一次往返），读不到才退回 `is_file()`。
-fn scan_db_dir(dir: &Path, timeout: Duration) -> Result<Vec<PathBuf>, String> {
-    let (sender, receiver) = mpsc::channel();
-    let owned = dir.to_path_buf();
-    std::thread::Builder::new()
-        .name(format!("mdb-bind-scan {}", dir.display()))
-        .spawn(move || {
-            let result = match std::fs::read_dir(&owned) {
-                Ok(entries) => Ok(entries
-                    .filter_map(Result::ok)
-                    .filter(|entry| {
-                        entry
-                            .file_type()
-                            .map(|kind| kind.is_file())
-                            .unwrap_or_else(|_| entry.path().is_file())
-                    })
-                    .map(|entry| entry.path())
-                    .collect::<Vec<PathBuf>>()),
-                Err(error) => Err(error.to_string()),
-            };
-            let _ = sender.send(result);
-        })
-        .map_err(|error| format!("起不了枚举线程: {error}"))?;
-    match receiver.recv_timeout(timeout) {
-        Ok(result) => result,
-        Err(_) => Err(format!("{} s 未答，按目录不可达处理", timeout.as_secs())),
     }
 }
 

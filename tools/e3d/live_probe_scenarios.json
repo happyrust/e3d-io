@@ -1,0 +1,194 @@
+{
+  "comment": "Live scenarios for CACHID (docs/evidence/2026-12-04-cachid.md, j-p) and for where E3D 3.1 puts a changed explicit attribute (docs/evidence/2026-12-04-name-order.md, n-*). Run by claim_probe.ps1 -ScenariosFile, each on a fresh copy of the frozen ams8000_0001. Frozen-sample refnos: ZONE 24384/47 stream TYPEX NAME(11 chars) DESC(15) FUNC(4) DUNIO #642951949 #688051939; EQUI 24384/24776 TYPEX NAME(14) #688051938 CACHID 174, member BOX 24384/24777 (empty stream); EQUI 24384/24798 TYPEX CACHID 8 NAME(14), member BOX 24384/24799; ZONE 24384/24775 holds 24384/24776; ZONE 24384/26199 has only TYPEX; STRU 24384/48 under ZONE 24384/47.",
+  "scenarios": [
+    {
+      "name": "j-box-name",
+      "why": "a non-primary child gets a NAME and nothing else: does the EQUI CACHID move",
+      "body": [
+        "=24384/24777",
+        "NAME /AF3-J-BOX"
+      ]
+    },
+    {
+      "name": "k-two-xlen",
+      "why": "two geometry edits under one EQUI in one session: CACHID +1 or +2",
+      "body": [
+        "=24384/24777",
+        "XLEN 1000",
+        "XLEN 1100"
+      ]
+    },
+    {
+      "name": "l-move-box",
+      "why": "a BOX moves between two EQUIs: does the old owner CACHID move, the new one, or both",
+      "body": [
+        "=24384/24798",
+        "INCLUDE =24384/24777"
+      ]
+    },
+    {
+      "name": "m-new-equi-box",
+      "why": "a new EQUI with a BOX made under it in the same session: is it born with CACHID 1",
+      "body": [
+        "=24384/24775",
+        "NEW EQUI /AF3-M",
+        "NEW BOX"
+      ]
+    },
+    {
+      "name": "n-equi-move",
+      "why": "the EQUI own position changes, nothing under it: does its CACHID move",
+      "body": [
+        "=24384/24776",
+        "BY E 100"
+      ]
+    },
+    {
+      "name": "o-sube-box",
+      "why": "a SUBE and a BOX under it are made under an EQUI: which of EQUI and SUBE get CACHID",
+      "body": [
+        "=24384/24776",
+        "NEW SUBE /AF3-O",
+        "NEW BOX"
+      ]
+    },
+    {
+      "name": "o2-new-sube-empty",
+      "why": "control for o: an empty SUBE is made under an EQUI, nothing under it: does inserting a carrier child count for the EQUI, and is the SUBE born with CACHID",
+      "body": [
+        "=24384/24776",
+        "NEW SUBE /AF3-O2"
+      ]
+    },
+    {
+      "name": "p-stru-frmw",
+      "why": "a FRMW is made under a STRU: does E3D 3.1 maintain CACHID on STRU",
+      "body": [
+        "=24384/48",
+        "NEW FRMW /AF3-P"
+      ]
+    },
+    {
+      "name": "n01-zone-rename-longer",
+      "why": "ZONE NAME 11 -> 16 chars (3 -> 4 words), the smoke rename again",
+      "body": [
+        "=24384/47",
+        "NAME /AF4-ZONE-LONGER"
+      ]
+    },
+    {
+      "name": "n02-zone-rename-same",
+      "why": "ZONE NAME 11 -> 11 chars: does a rename that fits stay in place",
+      "body": [
+        "=24384/47",
+        "NAME /AF4-SAME-N"
+      ]
+    },
+    {
+      "name": "n03-zone-rename-shorter",
+      "why": "ZONE NAME 11 -> 6 chars (3 -> 2 words)",
+      "body": [
+        "=24384/47",
+        "NAME /AF4SH"
+      ]
+    },
+    {
+      "name": "n04-zone-func-same",
+      "why": "ZONE FUNC (mid-stream) 4 -> 4 chars",
+      "body": [
+        "=24384/47",
+        "FUNC 'AF4S'"
+      ]
+    },
+    {
+      "name": "n05-zone-func-longer",
+      "why": "ZONE FUNC (mid-stream) 4 -> 21 chars (1 -> 6 words)",
+      "body": [
+        "=24384/47",
+        "FUNC 'AF4 probe longer func'"
+      ]
+    },
+    {
+      "name": "n06-zone-desc-same",
+      "why": "ZONE DESC 15 -> 15 chars",
+      "body": [
+        "=24384/47",
+        "DESC 'AF4 probe desc1'"
+      ]
+    },
+    {
+      "name": "n07-zone-desc-longer",
+      "why": "ZONE DESC 15 -> 35 chars (4 -> 9 words)",
+      "body": [
+        "=24384/47",
+        "DESC 'AF4 probe a much longer description'"
+      ]
+    },
+    {
+      "name": "n08-zone-rename-then-desc",
+      "why": "NAME then DESC, both longer, one session: order of the two appends",
+      "body": [
+        "=24384/47",
+        "NAME /AF4-ZONE-RNDESC",
+        "DESC 'AF4 probe rename then desc longer'"
+      ]
+    },
+    {
+      "name": "n09-zone-desc-then-rename",
+      "why": "DESC then NAME, both longer, one session: does edit order decide the stream order",
+      "body": [
+        "=24384/47",
+        "DESC 'AF4 probe desc then rename longer'",
+        "NAME /AF4-ZONE-DESCRN"
+      ]
+    },
+    {
+      "name": "n10-equi-rename-longer",
+      "why": "EQUI NAME (not last) 14 -> 21 chars, before CACHID",
+      "body": [
+        "=24384/24776",
+        "NAME /AF4-EQUI-RENAME-LONG"
+      ]
+    },
+    {
+      "name": "n11-equi-rename-same",
+      "why": "EQUI NAME (not last) 14 -> 14 chars",
+      "body": [
+        "=24384/24776",
+        "NAME /AF4-EQUI-SAME"
+      ]
+    },
+    {
+      "name": "n12-equi-last-rename-longer",
+      "why": "EQUI whose NAME is already last, 14 -> 20 chars",
+      "body": [
+        "=24384/24798",
+        "NAME /AF4-EQUI-LAST-LONGR"
+      ]
+    },
+    {
+      "name": "n13-zone-name-unnamed",
+      "why": "a ZONE with only TYPEX gets a NAME",
+      "body": [
+        "=24384/26199",
+        "NAME /AF4-UNNAMED-ZONE"
+      ]
+    },
+    {
+      "name": "n14-zone-unname",
+      "why": "the ZONE name is removed",
+      "body": [
+        "=24384/47",
+        "UNNAME"
+      ]
+    },
+    {
+      "name": "n15-zone-rename-more-chars-same-words",
+      "why": "ZONE NAME 11 -> 12 chars, both 3 text words: is \"fits\" counted in characters or in words",
+      "body": [
+        "=24384/47",
+        "NAME /AF4-SAME-12"
+      ]
+    }
+  ]
+}

@@ -108,7 +108,9 @@ fn a_given_box_is_invalidated_by_a_committed_ancestor_pose_change() {
 }
 
 #[test]
-fn a_deleted_ancestor_is_reported_and_latest_descendants_are_recomputed() {
+fn a_deleted_ancestor_takes_its_descendants_and_latest_descendants_are_recomputed() {
+    // Deleting the ZONE deletes its BOX too, as E3D's DELETE does, so an edit
+    // of the BOX merged onto that is the 562 "changed here, deleted there".
     let (copy, zone) = fixture();
     let mut pa = provider();
     let mut pb = provider();
@@ -120,9 +122,13 @@ fn a_deleted_ancestor_is_reported_and_latest_descendants_are_recomputed() {
     let mut a = Transaction::open(&copy.path, &mut pa).unwrap();
     a.delete(zone).unwrap();
     a.commit(&request()).unwrap();
-    let report = b.commit_reporting(&request()).unwrap();
+    let refused = b.commit_reporting(&request());
+    assert!(
+        matches!(&refused, Err(e3d_io::write::TransactionError::Conflicts(c)) if c.iter().any(|c| c.code == 562 && c.refno == Some(r))),
+        "{:?}",
+        refused.err()
+    );
     assert!(entries(&copy.path, r).is_empty());
-    assert_eq!(report.spatial.unreachable, vec![(r, zone)]);
 
     let (copy, zone) = fixture();
     let mut pa = provider();
@@ -148,7 +154,7 @@ fn invalidated_non_builtin_boxes_refuse_or_skip_with_the_reason() {
         let mut pb = provider();
         let mut setup = Transaction::open(&copy.path, &mut pa).unwrap();
         let r = setup
-            .insert(zone, e3d_attlib::db1_hash("PYRA"), None, |_, _| Ok(()))
+            .insert(zone, e3d_attlib::db1_hash("EXTR"), None, |_, _| Ok(()))
             .unwrap();
         setup.set_aabb(r, [0., 0., 0., 10., 20., 30.]).unwrap();
         setup.commit(&request()).unwrap();
@@ -181,4 +187,67 @@ fn invalidated_non_builtin_boxes_refuse_or_skip_with_the_reason() {
             other => panic!("unexpected invalidated-given result {other:?}"),
         }
     }
+}
+
+#[test]
+fn invalidated_given_box_for_catalogued_nozz_and_sctn_recomputes_not_invalidated() {
+    let ams_dir = std::path::Path::new(common::write_fixture::AMS8000)
+        .parent()
+        .expect("ams000 parent");
+    let cat_paths: Vec<std::path::PathBuf> = ["ams5052_0001", "ams5053_0001", "ams5054_0001"]
+        .into_iter()
+        .map(|name| ams_dir.join(name))
+        .collect();
+    let pack_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/e3d31");
+    if cat_paths.iter().any(|p| !p.is_file()) || !pack_dir.is_dir() {
+        return;
+    }
+    let pack = e3d_io::SchemaPack::open(&pack_dir).unwrap();
+
+    let (copy, zone) = fixture();
+    let mut pa = provider();
+    let mut pb = provider();
+
+    let mut setup = Transaction::open(&copy.path, &mut pa).unwrap();
+    for path in &cat_paths {
+        setup.mount_catalogue(path, &pack).unwrap();
+    }
+    let equi = setup
+        .insert(zone, e3d_attlib::db1_hash("EQUI"), None, |_, _| Ok(()))
+        .unwrap();
+    let nozz = setup
+        .insert(equi, e3d_attlib::db1_hash("NOZZ"), None, |_, _| Ok(()))
+        .unwrap();
+    setup.set(nozz, "CATR", "=13244/217568").unwrap();
+    let stru = setup
+        .insert(zone, e3d_attlib::db1_hash("STRU"), None, |_, _| Ok(()))
+        .unwrap();
+    let sctn = setup
+        .insert(stru, e3d_attlib::db1_hash("SCTN"), None, |_, _| Ok(()))
+        .unwrap();
+    setup.set(sctn, "SPRE", "=21438/3313").unwrap();
+    setup.set(sctn, "POSS", "0 0 0").unwrap();
+    setup.set(sctn, "POSE", "2000 0 0").unwrap();
+    setup.set(sctn, "BANG", "30").unwrap();
+    setup.commit(&request()).unwrap();
+
+    let mut b = Transaction::open(&copy.path, &mut pb).unwrap();
+    for path in &cat_paths {
+        b.mount_catalogue(path, &pack).unwrap();
+    }
+    b.set(nozz, "POS", "10 0 0").unwrap();
+    b.set_aabb(nozz, [0., 0., 0., 2., 2., 2.]).unwrap();
+    b.set(sctn, "POSS", "10 0 0").unwrap();
+    b.set_aabb(sctn, [0., 0., 0., 2., 2., 2.]).unwrap();
+
+    let mut a = Transaction::open(&copy.path, &mut pa)
+        .unwrap()
+        .with_spatial(e3d_io::spatial::SpatialPolicy::Off);
+    a.set(zone, "POS", "100 0 0").unwrap();
+    a.commit(&request()).unwrap();
+
+    let report = b.commit_reporting(&request()).unwrap();
+    assert_eq!(report.spatial.elements[&nozz].aabb, e3d_io::spatial::AabbSource::BuiltIn);
+    assert_eq!(report.spatial.elements[&sctn].aabb, e3d_io::spatial::AabbSource::BuiltIn);
+    assert!(report.spatial.skipped.is_empty());
 }

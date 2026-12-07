@@ -118,7 +118,21 @@ fn assert_property_27(copy: &DbCopy, before: &[u8], issued: &[RefNo]) {
     let (old, new) = (BucketTable::parse(before).unwrap(), BucketTable::parse(&after).unwrap());
     assert_eq!(word_at(&after, 8) as usize, 2 + 3 * new.entries.len(), "word 2 is 2 + 3n");
     let kept = |table: &BucketTable| table.entries.iter().map(|e| (e.extent_word0, e.extra)).collect::<Vec<_>>();
-    assert_eq!(kept(&new), kept(&old), "the entries, their order and their third words are kept");
+    let (kept_old, kept_new) = (kept(&old), kept(&new));
+    assert_eq!(kept_new[..kept_old.len().min(kept_new.len())], kept_old[..], "the entries, their order and their third words are kept");
+    // AF-60: a session that found no bucket to claim opened one, appended
+    // unclaimed, its counter one past what the batch issued there.
+    let opened = &new.entries[old.entries.len()..];
+    assert!(opened.len() <= 1, "at most one bucket is opened: {opened:?}");
+    if let [bucket] = opened {
+        assert_eq!(bucket.extra, 0, "the opened bucket is left unclaimed");
+        let max = issued.iter().filter(|r| r.word0 == bucket.extent_word0).map(|r| r.word1).max();
+        assert_eq!(Some(bucket.next_word1), max.map(|m| m + 1), "the opened bucket's counter");
+    }
+    let mut after = after;
+    let tail = (3 + 3 * old.entries.len()) * 4;
+    after[tail..tail + 12 * opened.len()].copy_from_slice(&before[tail..tail + 12 * opened.len()]);
+    after[8..12].copy_from_slice(&before[8..12]);
     let indexed = ReadOnlyEngine::open(&copy.path).unwrap().indexed_refnos().unwrap();
     let mut masked = after.clone();
     for (index, (was, is)) in old.entries.iter().zip(&new.entries).enumerate() {
@@ -168,11 +182,13 @@ proptest! {
         prop_assert_eq!(insert(&mut tx, owner, None).word1, after);
     }
 
-    /// Property 27 on the four Corpus databases. Inserts into a listed extent
-    /// raise its counter one past the last `word1` issued; inserts into the
-    /// primary extent, which page 1 does not list, and a batch of renames,
-    /// value edits and deletes raise nothing and leave page 1 byte-for-byte —
-    /// as every batch does on the dictionary, whose page 1 lists no extent.
+    /// Property 27 on the four Corpus databases. Each listed extent's counter
+    /// ends one past the last `word1` issued in it. Every element the batch
+    /// makes goes into the session's bucket, page 1's first unclaimed entry,
+    /// whatever its owner's extent (AF-61; parity case create/site); on the
+    /// dictionary, whose page 1 lists no extent, a Multiwrite session opens a
+    /// bucket and page 1 gains its entry (AF-60). A batch of renames, value
+    /// edits and deletes raises nothing.
     // Feature: write-path-phase-3, Property 27: 页 1 桶表写侧（仅当需求 13 第 3 条成立）
     #[test]
     fn property_27_holds_on_the_four_corpus_databases(
@@ -196,12 +212,13 @@ proptest! {
         for _ in 0..primary { issued.push(tx.insert(world, primary_noun, None, |_, _| Ok(())).unwrap()); }
         tx.commit(&request()).unwrap();
         assert_property_27(&copy, &before, &issued);
-        match listed_zone.filter(|_| listed > 0) {
-            Some(zone) => {
-                let was = BucketTable::parse(&before).unwrap().next_word1(zone.word0).unwrap();
-                assert_eq!(counter_of(&copy, zone.word0), was + listed as u32, "{path}: one past the last EQUI");
-            }
-            None => assert_eq!(page1(&copy), before, "{path}: nothing issued in a listed extent, page 1 as found"),
+        let table = BucketTable::parse(&before).unwrap();
+        for entry in &table.entries {
+            let issued_here = issued.iter().filter(|r| r.word0 == entry.extent_word0).count() as u32;
+            assert_eq!(counter_of(&copy, entry.extent_word0), entry.next_word1 + issued_here, "{path}: extent {}", entry.extent_word0);
+        }
+        if issued.is_empty() {
+            assert_eq!(page1(&copy), before, "{path}: nothing issued in a listed extent, page 1 as found");
         }
 
         if edits && !issued.is_empty() {
@@ -228,7 +245,10 @@ fn the_third_word_claim_is_kept_as_found() {
     let mut tx = Transaction::open(&copy.path, &mut templates).unwrap().with_spatial(SpatialPolicy::Off);
     let issued = insert(&mut tx, owner, None);
     tx.commit(&request()).unwrap();
-    assert_eq!(disk_counter(&copy), issued.word1 + 1, "counter still rises");
+    // AF-61: a claimed bucket is skipped; the session takes the next one in
+    // page order, extent 32576, whatever extent the owner is in.
+    assert_eq!(issued.word0, 32_576, "the claimed bucket 24384 is passed over");
+    assert_eq!(counter_of(&copy, 32_576), issued.word1 + 1, "that bucket's counter rises");
     assert_eq!(word_at(&copy.current_bytes(), THIRD_WORD_AT), 7, "the claim is left as found");
 }
 

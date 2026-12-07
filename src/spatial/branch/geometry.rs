@@ -89,7 +89,7 @@ const MEMBER_END_RULES: &[RuleId] = &[
 /// arithmetic rather than two that could drift.
 pub struct BranchGeometry<'r> {
     rules: &'r RuleSet,
-    catalogue: &'r CatalogueSource,
+    pub(super) catalogue: &'r CatalogueSource,
     composer: &'r ChainComposer<'r>,
     /// The template provider the state's own records were decoded with.
     ///
@@ -98,7 +98,7 @@ pub struct BranchGeometry<'r> {
     /// attribute lookup that goes through a selector is an error rather than an
     /// answer, so a caller that has one passes it with
     /// [`BranchGeometry::with_templates`].
-    templates: Option<&'r dyn super::design_host::TemplateAccess>,
+    templates: Option<&'r std::cell::RefCell<TemplateProvider>>,
 }
 
 impl std::fmt::Debug for BranchGeometry<'_> {
@@ -130,14 +130,6 @@ impl<'r> BranchGeometry<'r> {
     /// design fixes, and a reader without templates still answers every P point
     /// whose formula does not go through a catalogue selector.
     pub fn with_templates(mut self, templates: &'r std::cell::RefCell<TemplateProvider>) -> Self {
-        self.templates = Some(templates);
-        self
-    }
-
-    pub(crate) fn with_shared_templates(
-        mut self,
-        templates: &'r dyn super::design_host::TemplateAccess,
-    ) -> Self {
         self.templates = Some(templates);
         self
     }
@@ -446,8 +438,55 @@ impl<'r> BranchGeometry<'r> {
         }
     }
 
+    /// Core3D `dbboxlib/BOXELE` box type 24 for a design element outside any
+    /// branch tree (a NOZZ): `MBXCMP` reaches its SPRE's component and
+    /// `MBXCAT` boxes the component's geometry set in the element's own world
+    /// frame. `has_catalogue_box` is false when the component has no `GMRE`
+    /// primitives; `aabb_mm` is `None` when none of them gave a box, where
+    /// `BOXELE` falls back to `MBXPOI` at the element's origin.
+    pub(crate) fn design_catalogue_box(
+        &self,
+        state: &dyn SpatialState,
+        element: RefNo,
+    ) -> Result<(CatalogueBoxResult, WorldFrame), BranchGeometryError> {
+        // MBXCMP reads SPRE and, where the element has none, CATR (NOZZ).
+        let scom = match Self::optional_ref_attr(state, element, SPRE)? {
+            Some(spre) => self.catalogue.resolve_component(element, SPRE, spre).map(Some),
+            None => match Self::optional_ref_attr(state, element, "CATR")? {
+                Some(catr) => self.catalogue.resolve_component(element, "CATR", catr).map(Some),
+                None => Ok(None),
+            },
+        };
+        let mut frame_cell = None;
+        let result = self.inspect_member_box_with(state, element, &scom, &mut frame_cell)?;
+        let frame = frame_cell.unwrap_or_else(|| self.member_frame(state, element))?;
+        Ok((result, frame))
+    }
+
+    /// The World_AABB and k = 0 flags `BOXELE` box type 24 gives a design
+    /// element with a catalogue (a NOZZ): [`Self::design_catalogue_box`], or
+    /// `MBXPOI` at its origin when the geometry set boxes nothing. The flags
+    /// are `BOXELE`'s OBST bit of the element (n = 86–88) and the bits
+    /// `MBXCAT` adds from its primitives, all cleared where `MPBOX` does not
+    /// enable them. `None` when the element's flags cannot be told.
+    #[doc(hidden)]
+    pub fn design_element_box(
+        &self,
+        state: &dyn SpatialState,
+        element: RefNo,
+    ) -> Result<Option<([f64; 6], u32)>, BranchGeometryError> {
+        let (result, frame) = self.design_catalogue_box(state, element)?;
+        let aabb = result.aabb_mm.unwrap_or_else(|| {
+            let [x, y, z] = frame.origin_mm;
+            [x, y, z, x, y, z]
+        });
+        let Some(enabled) = crate::spatial::rules::flags_enabled(element, state)? else { return Ok(None) };
+        let flags = if enabled { crate::spatial::rules::obst_bit(element, state, 2)? | result.flags } else { 0 };
+        Ok(Some((aabb, flags)))
+    }
+
     /// The member's world frame, by the phase-3 composer.
-    fn member_frame(
+    pub(super) fn member_frame(
         &self,
         state: &dyn SpatialState,
         member: RefNo,

@@ -1,16 +1,21 @@
 //! [`ReadState`]: element state as one session of a database stores it.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
+
+use crate::fast_hash::FxHashMap;
 
 use e3d_attlib::{db1_dehash, AttlibData};
 
-use super::{SpatialState, UndecodableAttr};
+use super::{
+    extraction_attr_value, parsed_explicit_value, parsed_expression_words, SpatialState,
+    UndecodableAttr,
+};
 use crate::engine::{ReadOnlyEngine, ScanTier};
 use crate::error::E3dReaderError;
-use crate::record::descriptor::{AttributeExtractionStatus, DescriptorValue, ElementExtraction};
+use crate::record::descriptor::{DescriptorValue, ElementExtraction};
 use crate::record::template::TemplateProvider;
 use crate::record::RecordHeader;
 use crate::refno::RefNo;
@@ -29,12 +34,16 @@ use crate::session::SessionSelector;
 /// records those were and why, so a check can tell them from absent ones.
 pub struct ReadState {
     engine: RefCell<ReadOnlyEngine>,
-    attlib: AttlibData,
+    attlib: Arc<AttlibData>,
     templates: RefCell<TemplateProvider>,
-    elements: RefCell<HashMap<RefNo, Rc<Element>>>,
-    /// Owner to members, from one header scan of the refno index; `None`
-    /// when a record of the scan could not be read.
-    members: OnceCell<Option<HashMap<RefNo, Vec<RefNo>>>>,
+    elements: RefCell<FxHashMap<RefNo, Rc<Element>>>,
+    /// Single header scan providing both the indexed element list and owner-to-members index.
+    header_scan: OnceCell<Result<HeaderScan, String>>,
+}
+
+struct HeaderScan {
+    all_elements: Vec<RefNo>,
+    members: FxHashMap<RefNo, Vec<RefNo>>,
 }
 
 enum Element {
@@ -60,13 +69,66 @@ impl ReadState {
         attlib: AttlibData,
         templates: TemplateProvider,
     ) -> Result<Self, E3dReaderError> {
+        Self::open_shared(path, at, Arc::new(attlib), templates)
+    }
+
+    /// Open `path` sharing a pre-parsed [`AttlibData`] across multiple databases.
+    pub fn open_shared(
+        path: impl AsRef<Path>,
+        at: impl Into<SessionSelector>,
+        attlib: Arc<AttlibData>,
+        templates: TemplateProvider,
+    ) -> Result<Self, E3dReaderError> {
         Ok(Self {
             engine: RefCell::new(ReadOnlyEngine::open_at(path, at)?),
             attlib,
             templates: RefCell::new(templates),
             elements: RefCell::default(),
-            members: OnceCell::new(),
+            header_scan: OnceCell::new(),
         })
+    }
+
+    /// Open `path` directly from `desvir` and `attlib` schema file paths.
+    pub fn open_from_paths(
+        path: impl AsRef<Path>,
+        at: impl Into<SessionSelector>,
+        desvir: &Path,
+        attlib_path: &Path,
+    ) -> Result<Self, String> {
+        const DESIGN_TEMPLATE_TYPE: u32 = 0x000B_0692;
+        let attlib = AttlibData::parse_file(attlib_path).map_err(|e| format!("attlib: {e}"))?;
+        let templates = TemplateProvider::open(desvir, Some(DESIGN_TEMPLATE_TYPE))
+            .map_err(|e| format!("templates: {e}"))?;
+        Self::open(path.as_ref(), at, attlib, templates)
+            .map_err(|e| format!("open database {}: {e}", path.as_ref().display()))
+    }
+
+    fn scan_headers(&self) -> Result<&HeaderScan, String> {
+        let res = self.header_scan.get_or_init(|| {
+            let mut engine = self.engine.borrow_mut();
+            let scan = engine
+                .scan_elements(ScanTier::Header)
+                .map_err(|e| format!("walk the refno index: {e}"))?;
+            let mut all_elements = Vec::new();
+            let mut members: FxHashMap<RefNo, Vec<RefNo>> = FxHashMap::default();
+            for item in scan {
+                let element = item.map_err(|e| format!("read an indexed element: {e}"))?;
+                all_elements.push(element.refno);
+                members.entry(element.owner).or_default().push(element.refno);
+            }
+            Ok(HeaderScan {
+                all_elements,
+                members,
+            })
+        });
+        res.as_ref().map_err(String::clone)
+    }
+
+    /// Every indexed element in the selected session, cached from a single header scan
+    /// shared with [`SpatialState::members`].
+    pub fn indexed_elements(&self) -> Result<Vec<RefNo>, String> {
+        self.scan_headers()
+            .map(|scan| scan.all_elements.clone())
     }
 
     pub fn sesno(&self) -> u32 {
@@ -124,13 +186,13 @@ impl ReadState {
         element
     }
 
-    fn parsed_element<'a>(
+    fn parsed_element_result<'a>(
         &self,
         element: &'a Element,
         refno: RefNo,
-    ) -> Option<&'a crate::record::element::ParsedElement> {
+    ) -> Result<&'a crate::record::element::ParsedElement, String> {
         let Element::Read { parsed, .. } = element else {
-            return None;
+            return Err("element absent or unreadable".to_string());
         };
         let result = parsed.get_or_init(|| {
             let mut engine = self.engine.borrow_mut();
@@ -148,7 +210,15 @@ impl ReadState {
                 .map_err(|error| error.to_string())?;
             Ok(Box::new(parsed))
         });
-        result.as_ref().ok().map(Box::as_ref)
+        result.as_deref().map_err(String::clone)
+    }
+
+    fn parsed_element<'a>(
+        &self,
+        element: &'a Element,
+        refno: RefNo,
+    ) -> Option<&'a crate::record::element::ParsedElement> {
+        self.parsed_element_result(element, refno).ok()
     }
 }
 
@@ -171,11 +241,22 @@ impl SpatialState for ReadState {
         let undecodable = |name: String| UndecodableAttr { refno, name, hash };
         let element = self.element(refno);
         let attributes = match &*element {
-            Element::Read { attributes, .. } => attributes.get_or_init(|| {
-                self.engine
-                    .borrow_mut()
-                    .extract_element_with_descriptors(refno, &self.attlib, &mut self.templates.borrow_mut())
-                    .map_err(|error| error.to_string())
+            Element::Read {
+                header, attributes, ..
+            } => attributes.get_or_init(|| {
+                let parsed = self.parsed_element_result(&element, refno)?;
+                let mut templates = self.templates.borrow_mut();
+                let template = templates
+                    .template_for(header.noun_hash)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| format!("missing template for noun 0x{:08X}", header.noun_hash))?;
+                crate::engine::extract_parsed_with_optional_dictionary(
+                    refno,
+                    parsed,
+                    Some(&self.attlib),
+                    template,
+                )
+                .map_err(|error| error.to_string())
             }),
             Element::Absent => return Ok(None),
             Element::Unreadable(_) => return Err(undecodable(db1_dehash(hash).unwrap_or_default())),
@@ -183,53 +264,36 @@ impl SpatialState for ReadState {
         let Ok(extraction) = attributes else {
             return Err(undecodable(db1_dehash(hash).unwrap_or_default()));
         };
-        let Some(row) = extraction.attributes.iter().find(|row| row.hash == hash) else {
-            return Ok(None);
-        };
-        match (&row.value, &row.status) {
-            (Some(value), _) => Ok(Some(value.clone())),
-            // An explicit-only attribute that is not set.
-            (None, AttributeExtractionStatus::NonImplicit) => Ok(None),
-            (None, _) => Err(undecodable(row.name.clone())),
-        }
+        extraction_attr_value(extraction, refno, hash)
     }
 
     fn members(&self, refno: RefNo) -> Option<Vec<RefNo>> {
-        let index = self.members.get_or_init(|| {
-            let mut engine = self.engine.borrow_mut();
-            let mut index: HashMap<RefNo, Vec<RefNo>> = HashMap::new();
-            for element in engine.scan_elements(ScanTier::Header).ok()? {
-                let element = element.ok()?;
-                index.entry(element.owner).or_default().push(element.refno);
-            }
-            Some(index)
-        });
-        index.as_ref().map(|index| index.get(&refno).cloned().unwrap_or_default())
+        self.scan_headers()
+            .ok()
+            .map(|scan| scan.members.get(&refno).cloned().unwrap_or_default())
     }
 
     fn expression_words(&self, refno: RefNo, hash: u32) -> Option<Vec<i32>> {
-        let key = hash.wrapping_neg();
         let element = self.element(refno);
         let parsed = self.parsed_element(&element, refno)?;
-        parsed
-            .explicit_attributes
-            .iter()
-            .find(|attribute| attribute.hash == key)
-            .and_then(|attribute| match &attribute.value {
-                crate::record::explicit::ExplicitValue::IntArray(words) => Some(words.clone()),
-                _ => None,
-            })
+        parsed_expression_words(parsed, hash)
     }
 
     fn explicit_value(&self, refno: RefNo, hash: u32) -> Option<DescriptorValue> {
         let element = self.element(refno);
         let parsed = self.parsed_element(&element, refno)?;
-        // The first entry for the hash, exactly as
-        // `UdaDefinition::stored_value` picks it off the same stream.
-        parsed
-            .explicit_attributes
-            .iter()
-            .find(|attribute| attribute.hash == hash)
-            .map(|attribute| crate::uda_catalog::explicit_value(&attribute.value))
+        parsed_explicit_value(parsed, hash)
+    }
+
+    fn noun_attr_hashes(
+        &self,
+        noun: u32,
+    ) -> Option<Result<Option<Vec<u32>>, crate::record::template::TemplateLoadError>> {
+        Some(
+            self.templates
+                .borrow_mut()
+                .template_for(noun)
+                .map(|opt| opt.map(|template| template.attrs.iter().map(|attr| attr.hash).collect())),
+        )
     }
 }

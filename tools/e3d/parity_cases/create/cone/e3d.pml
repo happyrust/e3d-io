@@ -1,0 +1,3 @@
+-- create: NEW CONE /E3DIO-A3-CONE under EQUI 24384/24776, nothing else set.
+=24384/24776
+NEW CONE /E3DIO-A3-CONE

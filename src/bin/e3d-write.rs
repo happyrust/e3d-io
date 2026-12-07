@@ -11,28 +11,36 @@
 //!                 [--no-dictionary]
 //!                 [--user <name>] [--comment <text>]
 //!                 [--report <report.json>]
+//! e3d-write load --db <file> --dump <stream.jsonl> [--catalogue <file>...]
+//!                 [--schema <dir>] [--spatial require|skip|off]
+//!                 [--renumber] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>]
+//! e3d-write create --db <file> --dbno <n> [--type DESI] [--sub-type 0|1]
+//!                 [--user <name>] [--creation-info <text>] [--utc-offset <+hh:mm>]
+//!                 [--created-local <date> --created-utc <date>]
+//!                 [--initial-local <date> --initial-utc <date>]
 //! ```
 
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde_json::{json, Map, Value};
 
+use e3d_io::page::PageSize;
 use e3d_io::record::template::TemplateProvider;
-use e3d_io::session::SessionSelector;
-use e3d_io::spatial::{SpatialPolicy, SpatialReport};
+use e3d_io::session::{SessionDate, SessionSelector};
+use e3d_io::spatial::{CatalogueMountError, SpatialError, SpatialPolicy, SpatialReport};
 use e3d_io::write::{
-    apply_batch_into, attribute_source_ops, AppliedBatch, AppliedOp, AppliedOpDetail,
-    BatchParseError, BatchSpec, Dictionary, MemberPosition, OnClash, SessionRequest, Transaction,
-    TransactionError,
+    apply_batch_into, attribute_source_ops, create_database, load_stream, AppliedBatch, AppliedOp, AppliedOpDetail,
+    BatchParseError, BatchSpec, CreateRequest, Dictionary, ElementStream, LoadOptions, MemberPosition, OnClash, SessionClock, SessionRequest,
+    Transaction, TransactionError,
 };
 use e3d_io::{ReadOnlyEngine, RefNo};
 
 const DEFAULT_SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31");
 const DEFAULT_USER: &str = "e3dio";
-const USAGE: &str = "usage: e3d-write apply --db <file> --ops <ops.json> [--catalogue <file>...] [--schema <dir>] [--base <sesno>] \
+const USAGE: &str = "usage: e3d-write create ... | e3d-write load ... (see --help on each), or e3d-write apply --db <file> --ops <ops.json> [--catalogue <file>...] [--schema <dir>] [--base <sesno>] \
 [--on-clash refuse|writer-wins] [--spatial require|skip|off] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <report.json>]";
 
 #[derive(Debug)]
@@ -476,6 +484,47 @@ fn read_ops_spec(args: &Args) -> Result<BatchSpec, Failure> {
     })
 }
 
+fn mount_catalogues_into_tx(
+    tx: &mut Transaction<'_>,
+    db: &Path,
+    schema: &Path,
+    catalogues: &[PathBuf],
+    setup: &dyn Fn(String) -> Failure,
+) -> Result<Vec<(PathBuf, u32)>, Failure> {
+    if catalogues.is_empty() {
+        return Ok(Vec::new());
+    }
+    let schema_pack = e3d_io::schema::SchemaPack::open(schema)
+        .map_err(|e| setup(format!("{}: {e}", schema.display())))?;
+    let mut mounted = Vec::with_capacity(catalogues.len());
+    for cat_path in catalogues {
+        let before_len = tx.catalogues().len();
+        let sesno = match tx.mount_catalogue(cat_path, &schema_pack) {
+            Err(TransactionError::Spatial(SpatialError::Catalogue(
+                CatalogueMountError::SameAsDesign { .. },
+            ))) => {
+                return Err(setup(format!(
+                    "duplicate catalogue path {}: points to the same file as --db {}",
+                    cat_path.display(),
+                    db.display()
+                )));
+            }
+            Err(e) => {
+                return Err(setup(format!("catalogue {}: {e}", cat_path.display())));
+            }
+            Ok(mount) => mount.sesno,
+        };
+        if tx.catalogues().len() == before_len {
+            return Err(setup(format!(
+                "duplicate --catalogue path: {}",
+                cat_path.display()
+            )));
+        }
+        mounted.push((cat_path.clone(), sesno));
+    }
+    Ok(mounted)
+}
+
 fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
     let setup = |message: String| Failure::Setup(message);
     let db = args.db.to_string_lossy().into_owned();
@@ -539,41 +588,13 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
         .map_or_else(|| tx.base_sesno(), |engine| engine.session().sesno);
 
     if !args.catalogues.is_empty() {
-        let design_canonical = fs::canonicalize(&args.db)
-            .map_err(|e| setup(format!("{db}: {e}")))?;
-        let schema_pack = e3d_io::schema::SchemaPack::open(&args.schema)
-            .map_err(|e| setup(format!("{}: {e}", args.schema.display())))?;
-        let mut seen_canonicals: Vec<PathBuf> = Vec::new();
-        for cat_path in &args.catalogues {
-            if !cat_path.exists() {
-                return Err(setup(format!(
-                    "catalogue {}: no such file or directory",
-                    cat_path.display()
-                )));
-            }
-            let canon = fs::canonicalize(cat_path)
-                .map_err(|e| setup(format!("catalogue {}: {e}", cat_path.display())))?;
-            if canon == design_canonical {
-                return Err(setup(format!(
-                    "duplicate catalogue path {}: points to the same file as --db {}",
-                    cat_path.display(),
-                    args.db.display()
-                )));
-            }
-            if seen_canonicals.contains(&canon) {
-                return Err(setup(format!(
-                    "duplicate --catalogue path: {}",
-                    cat_path.display()
-                )));
-            }
-            let mount = tx
-                .mount_catalogue(cat_path, &schema_pack)
-                .map_err(|e| setup(format!("catalogue {}: {e}", cat_path.display())))?;
-            seen_canonicals.push(canon);
+        for (cat_path, sesno) in
+            mount_catalogues_into_tx(&mut tx, &args.db, &args.schema, &args.catalogues, &setup)?
+        {
             out.say(format!(
                 "  catalogue        : {} (sesno {})",
                 cat_path.display(),
-                mount.sesno
+                sesno
             ));
         }
         out.report.insert(
@@ -757,7 +778,288 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
     Ok(())
 }
 
+const CREATE_USAGE: &str = "usage: e3d-write create --db <file> --dbno <1..262143> [--type DESI] [--sub-type 0|1] [--user <name>] \
+[--creation-info <text>] [--utc-offset <+hh:mm>] [--created-local <date>] [--created-utc <date>] [--initial-local <date>] [--initial-utc <date>]
+  <date> is yyyy-mm-ddThh:mm:ss[.mmm]. A clock not given is now, its local side --utc-offset (default +00:00) east of UTC;
+  the initial-elements clock defaults to the created one. --user defaults to the operating-system user, --creation-info
+  to ADMIN's banner shape with this machine's user and host and \"with e3d-io <version>\".";
+
+/// `e3d-write create`: write a new DESI database through [`create_database`].
+fn create_main(input: impl IntoIterator<Item = String>) -> ExitCode {
+    match run_create(input) {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(failure) => {
+            eprintln!("e3d-write: {}", failure.message());
+            failure.exit_code()
+        }
+    }
+}
+
+fn run_create(input: impl IntoIterator<Item = String>) -> Result<Vec<String>, Failure> {
+    let usage = |message: String| Failure::Usage(format!("{message}\n{CREATE_USAGE}"));
+    let mut args = input.into_iter();
+    let mut db = None;
+    let mut dbno = None;
+    let mut db_type = "DESI".to_string();
+    let mut sub_type = 0;
+    let mut user = None;
+    let mut creation_info = None;
+    let mut utc_offset = 0i64;
+    let mut clocks: [Option<SessionDate>; 4] = [None; 4];
+    while let Some(flag) = args.next() {
+        if matches!(flag.as_str(), "--help" | "-h") {
+            return Err(Failure::Usage(CREATE_USAGE.to_string()));
+        }
+        let value = args.next().ok_or_else(|| usage(format!("{flag} wants a value")))?;
+        let number = |what: &str| value.parse::<u32>().map_err(|_| usage(format!("{flag} {value}: not {what}")));
+        match flag.as_str() {
+            "--db" => db = Some(PathBuf::from(&value)),
+            "--dbno" => dbno = Some(number("a database number")?),
+            "--type" => db_type = value,
+            "--sub-type" => sub_type = number("0 or 1")?,
+            "--user" => user = Some(value),
+            "--creation-info" => creation_info = Some(value),
+            "--utc-offset" => {
+                utc_offset = parse_utc_offset(&value)
+                    .ok_or_else(|| usage(format!("--utc-offset {value}: not +hh:mm or -hh:mm")))?
+            }
+            "--created-local" | "--created-utc" | "--initial-local" | "--initial-utc" => {
+                let slot = ["--created-local", "--created-utc", "--initial-local", "--initial-utc"]
+                    .iter()
+                    .position(|f| *f == flag)
+                    .expect("one of the four");
+                clocks[slot] = Some(
+                    parse_date(&value).ok_or_else(|| usage(format!("{flag} {value}: not yyyy-mm-ddThh:mm:ss[.mmm]")))?,
+                );
+            }
+            other => return Err(usage(format!("unknown flag {other}"))),
+        }
+    }
+    let db = db.ok_or_else(|| usage("--db is required".to_string()))?;
+    let dbno = dbno.ok_or_else(|| usage("--dbno is required".to_string()))?;
+    let pair = |local: Option<SessionDate>, utc: Option<SessionDate>, name: &str| match (local, utc) {
+        (Some(local), Some(utc)) => Ok(Some(SessionClock::fixed(local, utc))),
+        (None, None) => Ok(None),
+        _ => Err(usage(format!("--{name}-local and --{name}-utc go together"))),
+    };
+    let created = pair(clocks[0], clocks[1], "created")?.unwrap_or_else(|| SessionClock::now(utc_offset));
+    let initial_elements = pair(clocks[2], clocks[3], "initial")?.unwrap_or(created);
+    let user = user.unwrap_or_else(|| machine_env(&["USERNAME", "USER"], DEFAULT_USER));
+    let creation_info = creation_info.unwrap_or_else(|| default_creation_info(&user, created.local));
+
+    let request = CreateRequest {
+        db_type: &db_type,
+        dbno,
+        page_size: PageSize::from_header_words(512).expect("512 words is a page size"),
+        format: 1,
+        sub_type,
+        user: &user,
+        creation_info: &creation_info,
+        created,
+        initial_elements,
+    };
+    let made = create_database(&db, &request).map_err(|e| Failure::Setup(e.to_string()))?;
+    Ok(vec![
+        format!("created {}: {db_type} database {dbno}, {} pages, sessions 1 and 2", db.display(), made.pages),
+        format!("  WORL /*         : {}", made.world),
+        format!("  MNUM /**        : {}", made.mnum),
+        format!("  creation info   : {creation_info}"),
+    ])
+}
+
+/// The first of `names` the environment sets, else `fallback`.
+fn machine_env(names: &[&str], fallback: &str) -> String {
+    names
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+/// ADMIN's `CRINFO` shape (`UINFO`), with this program in place of the
+/// Administration banner: `dpc at 02:16:34 on Fri, 28 Aug 2026 using
+/// WINDOWS-NT 0.0 on HOST with e3d-io 0.9.5`.
+fn default_creation_info(user: &str, local: SessionDate) -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let weekday = DAYS[(local.unix_seconds_as_utc().div_euclid(86_400) + 4).rem_euclid(7) as usize];
+    let month = MONTHS[(local.month.clamp(1, 12) - 1) as usize];
+    let os = if cfg!(windows) { "WINDOWS-NT 0.0".to_string() } else { std::env::consts::OS.to_uppercase() };
+    let host = machine_env(&["COMPUTERNAME", "HOSTNAME"], "localhost");
+    format!(
+        "{user} at {:02}:{:02}:{:02} on {weekday}, {:<2} {month} {} using {os} on {host} with e3d-io {}",
+        local.hour,
+        local.minute,
+        local.second,
+        local.day,
+        local.year,
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// `yyyy-mm-ddThh:mm:ss[.mmm]`.
+fn parse_date(text: &str) -> Option<SessionDate> {
+    let (date, time) = text.split_once('T')?;
+    let mut ymd = date.split('-').map(|p| p.parse::<u32>().ok());
+    let (year, month, day) = (ymd.next()??, ymd.next()??, ymd.next()??);
+    let (hms, millisecond) = match time.split_once('.') {
+        Some((hms, ms)) if ms.len() == 3 => (hms, ms.parse::<u32>().ok()?),
+        Some(_) => return None,
+        None => (time, 0),
+    };
+    let mut parts = hms.split(':').map(|p| p.parse::<u32>().ok());
+    let (hour, minute, second) = (parts.next()??, parts.next()??, parts.next()??);
+    let valid = ymd.next().is_none()
+        && parts.next().is_none()
+        && (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+        && hour < 24
+        && minute < 60
+        && second < 60;
+    valid.then_some(SessionDate { year, month, day, hour, minute, second, millisecond })
+}
+
+/// `+hh:mm` or `-hh:mm`, in seconds.
+fn parse_utc_offset(text: &str) -> Option<i64> {
+    let sign: i64 = match text.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let (hours, minutes) = text[1..].split_once(':')?;
+    if hours.is_empty()
+        || minutes.is_empty()
+        || !hours.bytes().all(|b| b.is_ascii_digit())
+        || !minutes.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let hours = hours.parse::<u32>().ok()?;
+    let minutes = minutes.parse::<u32>().ok()?;
+    (hours <= 14 && minutes < 60)
+        .then_some(sign * (i64::from(hours) * 3600 + i64::from(minutes) * 60))
+}
+
+const LOAD_USAGE: &str = "usage: e3d-write load --db <file> --dump <stream.jsonl> [--catalogue <file>...] [--schema <dir>] [--spatial require|skip|off] \
+[--renumber] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>]
+  Loads an element stream (docs/dump-format.md) as one session. Any refused line leaves the database as it was.";
+
+/// `e3d-write load`: one element stream as one session.
+fn load_main(input: impl IntoIterator<Item = String>) -> ExitCode {
+    match run_load(input) {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(failure) => {
+            eprintln!("e3d-write: {}", failure.message());
+            failure.exit_code()
+        }
+    }
+}
+
+fn run_load(input: impl IntoIterator<Item = String>) -> Result<Vec<String>, Failure> {
+    let usage = |message: String| Failure::Usage(format!("{message}\n{LOAD_USAGE}"));
+    let mut args = input.into_iter();
+    let (mut db, mut dump, mut schema) = (None, None, PathBuf::from(DEFAULT_SCHEMA));
+    let mut catalogues: Vec<PathBuf> = Vec::new();
+    let (mut spatial, mut renumber, mut dry_run, mut use_dictionary) = (SpatialPolicy::Require, false, false, true);
+    let (mut user, mut comment) = (None, None);
+    while let Some(flag) = args.next() {
+        let mut value = |what: &str| args.next().ok_or_else(|| usage(format!("{flag} wants {what}")));
+        match flag.as_str() {
+            "--help" | "-h" => return Err(Failure::Usage(LOAD_USAGE.to_string())),
+            "--db" => db = Some(PathBuf::from(value("a database file")?)),
+            "--dump" => dump = Some(PathBuf::from(value("a stream file")?)),
+            "--catalogue" => catalogues.push(PathBuf::from(value("a catalogue database file")?)),
+            "--schema" => schema = PathBuf::from(value("a schema directory")?),
+            "--spatial" => {
+                spatial = match value("require, skip or off")?.as_str() {
+                    "require" => SpatialPolicy::Require,
+                    "skip" => SpatialPolicy::Skip,
+                    "off" => SpatialPolicy::Off,
+                    other => return Err(usage(format!("--spatial {other}: require, skip or off"))),
+                }
+            }
+            "--renumber" => renumber = true,
+            "--dry-run" => dry_run = true,
+            "--no-dictionary" => use_dictionary = false,
+            "--user" => user = Some(value("a user name")?),
+            "--comment" => comment = Some(value("a session comment")?),
+            other => return Err(usage(format!("unknown flag {other}"))),
+        }
+    }
+    let db = db.ok_or_else(|| usage("--db is required".to_string()))?;
+    let dump = dump.ok_or_else(|| usage("--dump is required".to_string()))?;
+    let setup = |message: String| Failure::Setup(message);
+    let text = fs::read_to_string(&dump).map_err(|e| setup(format!("{}: {e}", dump.display())))?;
+    let stream = ElementStream::parse(&text).map_err(|e| Failure::Refused { op: None, message: format!("{}: {e}", dump.display()) })?;
+    drop(text);
+
+    let db_type = ReadOnlyEngine::open(&db)
+        .map_err(|e| setup(format!("{}: {e}", db.display())))?
+        .descriptor()
+        .db_type_name();
+    if db_type.as_deref() != Some("DESI") {
+        return Err(setup(format!("{}: a {} database; only DESI databases are loaded", db.display(), db_type.as_deref().unwrap_or("?"))));
+    }
+    let desvir = schema.join("binaries").join("desvir.dat");
+    let dictionary_path = schema.join("catalog").join("noun_attr_fields.json");
+    let mut provider = TemplateProvider::open(&desvir, None).map_err(|e| setup(format!("{}: {e}", desvir.display())))?;
+    let dictionary = if use_dictionary && dictionary_path.is_file() {
+        Some(Dictionary::read(&dictionary_path).map_err(|e| setup(format!("{}: {e}", dictionary_path.display())))?)
+    } else {
+        None
+    };
+    let started = std::time::Instant::now();
+    let mut tx = Transaction::open(&db, &mut provider)
+        .map_err(|e| setup(format!("{}: opening a transaction: {e}", db.display())))?
+        .with_spatial(spatial);
+    let _ = mount_catalogues_into_tx(&mut tx, &db, &schema, &catalogues, &setup)?;
+    if let Some(dictionary) = &dictionary {
+        tx = tx.with_dictionary(dictionary);
+    }
+    let loaded = load_stream(&mut tx, &stream, &LoadOptions { renumber })
+        .map_err(|e| Failure::Refused { op: None, message: format!("{}: {e}", dump.display()) })?;
+    let header = stream.header.clone().unwrap_or_default();
+    drop(stream);
+    let user = user.or(header.user).unwrap_or_else(|| DEFAULT_USER.to_string());
+    let file_name = dump.file_name().map_or_else(|| dump.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let comment = comment.or(header.comment).unwrap_or_else(|| format!("e3d-io load {file_name}"));
+    let request = SessionRequest { user: &user, comment: &comment, clock: None };
+    let staged_ms = started.elapsed().as_millis();
+    let mut lines = vec![format!("e3d-write load: {} element(s) from {} onto {}", loaded.refnos.len(), dump.display(), db.display())];
+    if dry_run {
+        let staged = tx.stage(&request).map_err(|e| Failure::Refused { op: None, message: format!("staging: {e}") })?;
+        let sesno = staged.staged().sesno;
+        staged.rollback().map_err(|e| Failure::Refused { op: None, message: format!("rolling the staged pages back: {e}") })?;
+        lines.push(format!("  dry run          : session {sesno} staged and rolled back, nothing committed"));
+        return Ok(lines);
+    }
+    let commit = tx.commit_reporting(&request).map_err(|e| Failure::Refused { op: None, message: format!("commit: {e}") })?;
+    lines.push(format!("wrote session {} to {}", commit.report.written.sesno, db.display()));
+    lines.push(format!("  appended pages   : {}", commit.report.appended_pages.len()));
+    lines.push(format!("  milliseconds     : {staged_ms} building, {} in all", started.elapsed().as_millis()));
+    if !commit.reminted.is_empty() {
+        lines.push(format!("  re-minted        : {} (the database moved on meanwhile)", commit.reminted.len()));
+    }
+    Ok(lines)
+}
+
 fn main() -> ExitCode {
+    let mut argv = std::env::args().skip(1).peekable();
+    if argv.peek().map(String::as_str) == Some("load") {
+        return load_main(argv.skip(1));
+    }
+    if argv.peek().map(String::as_str) == Some("create") {
+        return create_main(argv.skip(1));
+    }
     let args = match parse_args() {
         Ok(args) => args,
         Err(failure) => {
@@ -926,5 +1228,18 @@ mod spatial_tests {
         ] {
             assert!(serde_json::from_str::<Value>(text).is_err());
         }
+    }
+
+    #[test]
+    fn parse_utc_offset_rejects_internal_signs_and_overflow() {
+        assert_eq!(parse_utc_offset("+08:00"), Some(8 * 3600));
+        assert_eq!(parse_utc_offset("-05:30"), Some(-(5 * 3600 + 30 * 60)));
+        assert_eq!(parse_utc_offset("+14:00"), Some(14 * 3600));
+        assert_eq!(parse_utc_offset("+-100:00"), None);
+        assert_eq!(parse_utc_offset("+08:-30"), None);
+        assert_eq!(parse_utc_offset("+-9999999999999999:00"), None);
+        assert_eq!(parse_utc_offset("+15:00"), None);
+        assert_eq!(parse_utc_offset("+08:60"), None);
+        assert_eq!(parse_utc_offset("+:00"), None);
     }
 }

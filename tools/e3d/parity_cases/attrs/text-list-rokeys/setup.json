@@ -1,0 +1,6 @@
+{
+  "ops": [
+    {"op": "insert", "id": "fix", "owner": "24384/47", "noun": "FIXING", "attrs": {"ROKEYS": "K1|K2"}},
+    {"op": "set", "refno": "@fix", "attrs": {"DESC": "anchor"}}
+  ]
+}

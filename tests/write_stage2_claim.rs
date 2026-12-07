@@ -2,9 +2,10 @@
 //! the element write path (`docs/plans/2026-09-20-dabacon-write-plan.md` §7
 //! CLAIM), on `ams8000_0001`. When a write is given the schema, the tree
 //! follows the way `core.dll`'s `sub_5B0C760` keeps it: a new primary gets a
-//! claim `(0, new_session)`, a deleted primary loses it, a touched primary (or
-//! the primary above a touched non-primary) has its session bumped, and a
-//! non-primary never becomes a key. Everything is read back through
+//! claim `(0, new_session)`, a deleted primary loses it, a primary whose own
+//! record changed (or the primary above a touched non-primary) has its session
+//! bumped, one whose only change is its member list keeps it, and a non-primary
+//! never becomes a key. Everything is read back through
 //! `index::claim::ClaimTable`; a write without the schema carries the tree over
 //! untouched.
 
@@ -91,8 +92,8 @@ fn assert_bytes(before: &[u8], copy: &DbCopy, report: &e3d_io::write::CommitRepo
 }
 
 /// A new `ZONE` (primary) under a `SITE`, with a `BOX` (not primary) under it:
-/// the ZONE gains a claim `(0, S+1)`, the SITE it hangs under has its session
-/// bumped to S+1, the BOX becomes no key, every other claim is untouched — and
+/// the ZONE gains a claim `(0, S+1)`, the SITE it hangs under keeps its claim
+/// (it only gained a member), the BOX becomes no key, every other claim is untouched — and
 /// deleting the ZONE and BOX in the next session withdraws only the ZONE's
 /// claim.
 #[test]
@@ -121,9 +122,9 @@ fn a_new_primary_is_claimed_a_child_is_not_and_a_delete_withdraws_it() {
     assert!(!box_template.is_primary, "BOX is not a primary noun");
 
     let new_zone_draft = {
-        let mut implicit = vec![0u32; 11];
-        implicit.extend_from_slice(&zone_template.defaults.implicit);
-        RecordDraft::new(new_zone, db1_hash("ZONE"), site, implicit, vec![new_box], vec![]).unwrap()
+        let mut draft = RecordDraft::from_template(new_zone, site, &zone_template).unwrap();
+        draft.push_member(new_box);
+        draft
     };
     let new_box_draft = {
         let mut implicit = vec![0u32; 11];
@@ -156,13 +157,10 @@ fn a_new_primary_is_claimed_a_child_is_not_and_a_delete_withdraws_it() {
     assert_ne!(root_after1, root_before, "the claim tree moved");
     assert_eq!(after1.get(&key(new_zone)), Some(&(0, s + 1)), "the new ZONE is claimed for this session");
     assert_eq!(after1.get(&key(new_box)), None, "the BOX is not a primary and gets no claim");
-    assert_eq!(after1.get(&key(site)), Some(&(0, s + 1)), "the SITE's session was bumped");
+    assert_eq!(after1.get(&key(site)), before.get(&key(site)), "the SITE only gained a member, so its claim stays");
     assert_eq!(after1.get(&key(zone_control)), Some(&control_session_before), "an untouched primary is unchanged");
     // Every other entry is exactly as it was.
     for (refno, value) in &before {
-        if *refno == key(site) {
-            continue;
-        }
         assert_eq!(after1.get(refno), Some(value), "{refno:?} must be untouched");
     }
     assert_eq!(after1.len(), before.len() + 1, "exactly the new ZONE was added");
@@ -196,12 +194,9 @@ fn a_new_primary_is_claimed_a_child_is_not_and_a_delete_withdraws_it() {
 
     let (after2, _) = claims(&copy.path);
     assert_eq!(after2.get(&key(new_zone)), None, "the deleted ZONE's claim is withdrawn");
-    assert_eq!(after2.get(&key(site)), Some(&(0, s + 2)), "the SITE's session bumped again");
+    assert_eq!(after2.get(&key(site)), before.get(&key(site)), "the SITE only lost a member, so its claim stays");
     assert_eq!(after2.len(), before.len(), "the tree is back to its original size");
     for (refno, value) in &before {
-        if *refno == key(site) {
-            continue;
-        }
         assert_eq!(after2.get(refno), Some(value), "{refno:?} still untouched after the delete");
     }
 }

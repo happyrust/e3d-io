@@ -38,6 +38,12 @@ pub fn pick() -> CandidatePick {
         cyli_aabb: Some(super::rules::cylinder_by_end_circles),
         cone_aabb: Some(super::rules::cone_by_end_circles),
         pyramid_aabb: Some(super::rules::pyramid_by_corners),
+        dish_aabb: Some(super::rules::dish_by_mbxdsh),
+        snout_aabb: Some(super::rules::snout_by_end_circles),
+        torus_aabb: Some(super::rules::torus_by_mbxtor),
+        uncatalogued_aabb: Some(super::rules::point_at_the_origin),
+        section_aabb: Some(super::rules::section_by_its_two_ends),
+        node_aabb: Some(super::rules::node_at_its_point),
         members: Some(super::rules::imap_3_into_imap_5),
         degenerate: Some(super::rules::degenerate_below_half),
         arithmetic: Some(super::rules::double_precision),
@@ -59,7 +65,7 @@ pub fn pick() -> CandidatePick {
 /// rests on it yet: every corpus entry is already in 0.1 mm, and the native
 /// BOX `24384/24777` (milestone B plan §3.3) is the first sample that can tell.
 pub fn round_to_nearest(min_mm: f64, max_mm: f64) -> (i64, i64) {
-    ((min_mm * 10.0).round() as i64, (max_mm * 10.0).round() as i64)
+    super::rules::round_half_away_from_zero(min_mm, max_mm)
 }
 
 /// Min down and max up to the 0.1 mm grid, so the box never shrinks. A hair
@@ -101,8 +107,8 @@ pub fn last_shortest_axis(extents: [i64; 3]) -> Axis {
 /// Nothing special: an extent of 0 is below the first bucket boundary like
 /// any small one. `ams251142_0001`'s 138 flat entries and `ams7999_0001`'s
 /// point entries all sit in bucket 1.
-pub fn zero_extent_by_bucket_rule(_axis: Axis) -> Option<u8> {
-    None
+pub fn zero_extent_by_bucket_rule(axis: Axis) -> Option<u8> {
+    super::rules::leave_zero_extent_to_the_bucket(axis)
 }
 
 // --- spamap.bucket -----------------------------------------------------------------
@@ -240,31 +246,10 @@ fn about_z(degrees: f64) -> [[f64; 3]; 3] {
 
 // --- aabb.cyli ---------------------------------------------------------------------
 
-/// The world bound of the box of these half-lengths along the frame's own
-/// axes, centred on its origin.
-fn bound_own_box(frame: &WorldFrame, half_mm: [f64; 3]) -> [f64; 6] {
-    let mut aabb = [0.0; 6];
-    for axis in 0..3 {
-        let reach: f64 = (0..3).map(|own| frame.rotation[axis][own].abs() * half_mm[own]).sum();
-        aabb[axis] = frame.origin_mm[axis] - reach;
-        aabb[axis + 3] = frame.origin_mm[axis] + reach;
-    }
-    aabb
-}
-
 /// A CYLI centred on its origin with its axis along its own z, bounded
-/// exactly: per world axis, half the height times the axis' lean into it,
-/// plus the radius times the reach of an end disc, √(1 − lean²).
+/// exactly via `cylinder_by_end_circles` with non-negative magnitudes.
 pub fn cylinder_about_its_centre(frame: &WorldFrame, diam_mm: f64, heig_mm: f64) -> [f64; 6] {
-    let (radius, half_height) = (diam_mm.abs() / 2.0, heig_mm.abs() / 2.0);
-    let mut aabb = [0.0; 6];
-    for axis in 0..3 {
-        let lean = frame.rotation[axis][2];
-        let reach = lean.abs() * half_height + radius * (1.0 - lean * lean).max(0.0).sqrt();
-        aabb[axis] = frame.origin_mm[axis] - reach;
-        aabb[axis + 3] = frame.origin_mm[axis] + reach;
-    }
-    aabb
+    super::rules::cylinder_by_end_circles(frame, diam_mm.abs(), heig_mm.abs())
 }
 
 /// The same cylinder bounded by its own box `[±r, ±r, ±h/2]` turned into the
@@ -272,7 +257,7 @@ pub fn cylinder_about_its_centre(frame: &WorldFrame, diam_mm: f64, heig_mm: f64)
 /// axes leaning into it, looser otherwise.
 pub fn cylinder_by_its_own_box(frame: &WorldFrame, diam_mm: f64, heig_mm: f64) -> [f64; 6] {
     let radius = diam_mm.abs() / 2.0;
-    bound_own_box(frame, [radius, radius, heig_mm.abs() / 2.0])
+    super::rules::box_from_half_extents(frame, [radius, radius, heig_mm.abs() / 2.0])
 }
 
 // --- aabb.degenerate ---------------------------------------------------------------

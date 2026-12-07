@@ -14,11 +14,25 @@ use crate::refno::RefNo;
 use crate::spatial::branch::catalogue::CatalogueSource;
 use crate::spatial::{SpatialPolicy, SpatialReport, WorldAabb};
 
+/// One fallback SPAMAP entry supplied by a stream dump when confirmed rules
+/// cannot compute an element's entries on their own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpamapFallback {
+    pub k: u32,
+    pub aabb: WorldAabb,
+    pub flags: u32,
+}
+
 /// Input-only spatial state carried by a Transaction between edits and stage.
 #[derive(Debug, Clone)]
 pub(crate) struct SpatialStage {
     pub(crate) policy: SpatialPolicy,
-    pub(crate) given: HashMap<RefNo, WorldAabb>,
+    /// Shared with the batch it came from: a million given boxes are not copied
+    /// per staging.
+    pub(crate) given: Rc<HashMap<RefNo, WorldAabb>>,
+    /// Fallback SPAMAP entries per element from a stream dump; consulted only
+    /// when confirmed rules cannot compute an element or entry.
+    pub(crate) fallback: Rc<HashMap<RefNo, Vec<SpamapFallback>>>,
     pub(crate) reminted: Vec<(RefNo, RefNo)>,
     pub(crate) base_sesno: u32,
     pub(crate) catalogue: Option<Rc<CatalogueSource>>,
@@ -34,8 +48,8 @@ impl SpatialStage {
         latest_engine: Option<&mut crate::ReadOnlyEngine>,
         base_engine: Option<&mut crate::ReadOnlyEngine>,
     ) -> Result<(SpamapPlan, Vec<super::ElementWrite>), super::WriteError> {
-        let mut elements = elements.to_vec();
         if self.policy == SpatialPolicy::Off {
+            let elements = elements.to_vec();
             return Ok((
                 SpamapPlan {
                     report: self.report(),
@@ -61,84 +75,22 @@ impl SpatialStage {
         } else {
             None
         };
-        let end = EndState::new(&previous, base.as_ref(), &elements);
-        let (plan, patches) = plan::plan_stage(self, &end, &self.reminted, || {
-            let mut view = previous.view_mut();
-            match crate::index::read_spamap(&mut view)
-                .map_err(crate::spatial::SpatialError::MalformedTable)?
-            {
-                crate::index::SpamapRead::NoTable { .. } => Ok(None),
-                crate::index::SpamapRead::Table { table, .. } => Ok(Some(table.entries().to_vec())),
-            }
-        })?;
-        let text = previous.text_format();
-        let mut positions: HashMap<_, _> = elements.iter().enumerate().rev().filter_map(|(i, e)| match e {
-            super::ElementWrite::Insert(d) | super::ElementWrite::Update(d) => Some((d.refno, i)),
-            super::ElementWrite::Delete(_) => None,
-        }).collect();
-        for patch in &patches {
-            let hash = crate::index::SPAMAP_NAME_HASH;
-            let position = positions.get(&patch.refno).copied();
-            let position = match position {
-                Some(position) => position,
-                None => {
-                    let draft = previous
-                        .record(patch.refno)
-                        .map_err(|detail| super::WriteError::Io {
-                            path: path.to_path_buf(),
-                            source: std::io::Error::other(detail),
-                        })?
-                        .ok_or_else(|| super::WriteError::Io {
-                            path: path.to_path_buf(),
-                            source: std::io::Error::other("missing record for SPAMAP patch"),
-                        })?;
-                    let has_spamap = shared
-                        .borrow_mut()
-                        .template_for(draft.noun_hash)?
-                        .is_some_and(|t| t.attrs.iter().any(|a| a.hash == hash));
-                    if !has_spamap {
-                        continue;
-                    }
-                    elements.push(super::ElementWrite::Update(draft));
-                    positions.insert(patch.refno, elements.len() - 1);
-                    elements.len() - 1
+        // The end state copies every draft; it is dropped before the batch is
+        // copied for the patches, so the two copies are never alive together.
+        let (plan, patches) = {
+            let end = EndState::new(&previous, base.as_ref(), elements);
+            plan::plan_with_patches(self, &end, || {
+                let mut view = previous.view_mut();
+                match crate::index::read_spamap(&mut view)
+                    .map_err(crate::spatial::SpatialError::MalformedTable)?
+                {
+                    crate::index::SpamapRead::NoTable { .. } => Ok(None),
+                    crate::index::SpamapRead::Table { table, .. } => Ok(Some(table.entries().to_vec())),
                 }
-            };
-            let (super::ElementWrite::Insert(draft) | super::ElementWrite::Update(draft)) =
-                &mut elements[position]
-            else {
-                unreachable!()
-            };
-            let mut provider = shared.borrow_mut();
-            let template =
-                provider
-                    .template_for(draft.noun_hash)?
-                    .ok_or_else(|| super::WriteError::Io {
-                        path: path.to_path_buf(),
-                        source: std::io::Error::other("missing SPAMAP template"),
-                    })?;
-            let Some(attr) = template.attrs.iter().find(|a| a.hash == hash) else {
-                continue;
-            };
-            let mut slots = draft.read_word_array(attr);
-            slots.resize(
-                slots.len().max(patch.k as usize + 1),
-                super::attr::UNSET_WORD,
-            );
-            slots[patch.k as usize] = patch.key0;
-            super::attr::set_attribute(
-                draft,
-                template,
-                hash,
-                &crate::record::descriptor::DescriptorValue::RawWords(slots),
-                text,
-            )
-            .map_err(|error| crate::spatial::SpatialError::UndecodableAttr {
-                refno: patch.refno,
-                name: error.to_string(),
-                hash,
-            })?;
-        }
+            })?
+        };
+        let mut elements = elements.to_vec();
+        plan::apply_record_item_patches(path, &previous, &mut elements, &shared, &patches)?;
         Ok((plan, elements))
     }
 

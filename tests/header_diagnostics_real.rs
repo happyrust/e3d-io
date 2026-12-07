@@ -12,6 +12,12 @@ mod common;
 const E3D21: &str = r"D:\AVEVA\Projects\E3D2.1\AvevaMarineSample\ams000";
 const E3D31: &str = common::AMS000_DIR;
 
+/// The newest session of the installed 2.1 `ams8000_0001` that a 2.1 engine
+/// wrote. The file is live like every installed sample: a 3.1 engine has saved
+/// onto it since (sessions 20 and 21, 2026-12-01), so its newest session no
+/// longer says what 2.1 writes. A session number does not move.
+const E3D21_AMS8000_LAST_21_SESSION: u32 = 19;
+
 fn paired(name: &str) -> (String, String) {
     (format!(r"{E3D21}\{name}"), format!(r"{E3D31}\{name}"))
 }
@@ -47,7 +53,9 @@ fn latest_session_tag_reports_the_dab_engine_that_wrote_each_copy() {
         return;
     }
 
-    let old = database_header_diagnostics(&e3d21).expect("read E3D 2.1 header diagnostics");
+    let old = ReadOnlyEngine::open_at(&e3d21, E3D21_AMS8000_LAST_21_SESSION)
+        .expect("open the last session a 2.1 engine wrote")
+        .header_diagnostics();
     let new = database_header_diagnostics(&e3d31).expect("read E3D 3.1 header diagnostics");
 
     assert!(

@@ -68,13 +68,12 @@
 //!   withdrawn first, so a rename is one net change.
 //! - **the default record** — an insert starts from what `4CEIL` starts from:
 //!   the noun's chunk-1 implicit defaults and the chunk-2 explicit prefix
-//!   ([`RecordDraft::from_template`]), so a new `BRAN` opens its stream with
-//!   `[ISOH DELDSG SLOREF AEXCES LEXCES LOOS]` as E3D's own does; `build` sets
-//!   values on top of that.
-//! - **`TYPEX`, the reverse-reference tables and the claim tree** follow every
-//!   write through [`super::stage_element_session_with`], because the transaction
-//!   always carries the schema; `TYPEX` is appended after what `build` set,
-//!   where E3D 3.1 puts it.
+//!   followed by `TYPEX` ([`RecordDraft::from_template`]), so a new `BRAN`
+//!   opens its stream with `[ISOH DELDSG SLOREF AEXCES LEXCES LOOS TYPEX]` as
+//!   E3D 3.1's own does; `build` sets values on top of that.
+//! - **the `TYPEX` key, the reverse-reference tables and the claim tree**
+//!   follow every write through [`super::stage_element_session_with`], because
+//!   the transaction always carries the schema.
 //!
 //! A caller who wants the merge's tie-breaking without the facade uses
 //! [`write_merge_session_with`](crate::write::write_merge_session_with) directly.
@@ -90,6 +89,7 @@ use crate::session::SessionSelector;
 use crate::ReadOnlyEngine;
 
 use super::attr::AttributeWriteError;
+use super::cachid;
 use super::dictionary::{Dictionary, DictionaryError};
 use super::merge::{MergeClash, MergeConflict, MergeOptions, OnClash};
 use super::named_cow::{NamedEdit, NamedEditKind};
@@ -137,6 +137,17 @@ pub enum TransactionError {
     OwnerDeleted { owner: RefNo },
     #[error("extent {word0} has no more refnos below the sign bit")]
     RefnoExhausted { word0: u32 },
+    /// [`Transaction::insert_with_refno`] / [`Transaction::reserve_refno`]
+    /// was given a refno an element of the base or of this batch already has.
+    #[error("{refno} is already an element of this database or of this batch")]
+    RefnoTaken { refno: RefNo },
+    /// A given refno whose extent belongs to another database.
+    #[error("{refno} belongs to database {dbno}, not to this one ({this})")]
+    ForeignRefno { refno: RefNo, dbno: u32, this: u32 },
+    /// Page 1 has no bucket to claim and a new one cannot be opened (E3D's
+    /// 504, 514, 601).
+    #[error("no bucket to number new elements in: {detail}")]
+    NoBucket { detail: String },
     #[error("{owner} is a reference-list noun: it has no children to move under it (use add_reference_member)")]
     OwnerIsReferenceList { owner: RefNo },
     #[error("{owner} is not a reference-list noun: its members are its children (use move_to)")]
@@ -153,6 +164,11 @@ pub enum TransactionError {
         expected: &'static str,
         found: String,
     },
+    /// A `GPITEM`'s `SITEM` was given as `ILEA TUBE OF <component>` and no
+    /// implied tube can be shown to leave the component; E3D refuses a tube
+    /// shorter than 1 mm ([`Transaction::set`] on `SITEM`).
+    #[error("no implied tube leaves {component}: {reason}")]
+    NoImpliedTube { component: RefNo, reason: &'static str },
     #[error("moving {refno} under {owner} would make it its own ancestor")]
     WouldOwnItself { refno: RefNo, owner: RefNo },
     #[error("{anchor} is not a member of {owner}, so nothing can be placed next to it")]
@@ -174,6 +190,12 @@ pub enum TransactionError {
     /// array or a string list; `NAME`; an attribute with an implicit slot.
     #[error("{name} cannot be stored as a hunk: {reason}")]
     NotAHunk { name: String, reason: &'static str },
+    #[error("invalid UDA {hash:#x} (type {type_code:#x}): {reason}")]
+    InvalidUda {
+        hash: u32,
+        type_code: u16,
+        reason: &'static str,
+    },
     /// The database moved on since the base and the committed sessions conflict
     /// with this batch the way `core.dll` refuses a `SAVEWORK`: 561 a name
     /// taken, 562 an element changed here but deleted there, 590 deleted here
@@ -272,8 +294,13 @@ pub struct Transaction<'a> {
     /// writes in, which keeps a new element's tail blocks (and hunks) where a
     /// hand-written batch would put them.
     member_ops: Vec<MemberOp>,
+    /// Elements [`Transaction::reorder`] moved within their owner's list.
+    reordered: Vec<RefNo>,
     /// Per-extent (`word0`) next `word1` to hand out; seeded from the base.
     allocator: super::alloc::Allocator,
+    /// Page 0's `ACCMOD` is 1 (`ACCESS Multiwrite`): new elements are numbered
+    /// in the session's bucket.
+    multiwrite: bool,
     /// E3D's dictionary limits, applied by [`Transaction::set`] when given.
     dictionary: Option<&'a Dictionary>,
     /// The session the batch is relative to: the one `engine` reads.
@@ -282,7 +309,19 @@ pub struct Transaction<'a> {
     on_clash: OnClash,
     spatial_policy: SpatialPolicy,
     spatial_given: std::collections::HashMap<RefNo, WorldAabb>,
+    spatial_fallback: std::collections::HashMap<RefNo, Vec<super::spamap::SpamapFallback>>,
     catalogue: Option<std::rc::Rc<CatalogueSource>>,
+    /// Read on the first [`Transaction::delete`].
+    secondary: Option<SecondaryIndex>,
+}
+
+/// What in the base session holds an element by reference without owning it:
+/// the `GPITEM`s of each `GPREF` target, and the elements whose member list
+/// is a reference list (`GROU`).
+#[derive(Default)]
+struct SecondaryIndex {
+    gpref: HashMap<RefNo, Vec<RefNo>>,
+    lists: Vec<RefNo>,
 }
 
 struct PreparedBatch<'a> {
@@ -290,12 +329,17 @@ struct PreparedBatch<'a> {
     base_sesno: u32,
     on_clash: OnClash,
     spatial_policy: SpatialPolicy,
-    spatial_given: std::collections::HashMap<RefNo, WorldAabb>,
+    spatial_given: std::rc::Rc<std::collections::HashMap<RefNo, WorldAabb>>,
+    spatial_fallback: std::rc::Rc<std::collections::HashMap<RefNo, Vec<super::spamap::SpamapFallback>>>,
     catalogue: Option<std::rc::Rc<CatalogueSource>>,
     templates: &'a mut TemplateProvider,
     elements: Vec<ElementWrite>,
     names: Vec<NamedEdit>,
     base_engine: ReadOnlyEngine,
+    dictionary: Option<&'a Dictionary>,
+    reordered: Vec<RefNo>,
+    /// Page 0's `ACCMOD` is 1: new extents get their page-1 entries (AF-60).
+    multiwrite: bool,
 }
 
 impl<'a> Transaction<'a> {
@@ -326,6 +370,7 @@ impl<'a> Transaction<'a> {
         let base_sesno = engine.session().sesno;
         let text_format = engine.text_format();
         let allocator = super::alloc::Allocator::open(&mut engine)?;
+        let multiwrite = engine.descriptor().unparsed.bytes().get(16..20) == Some(&1u32.to_be_bytes()[..]);
         Ok(Self {
             path,
             engine,
@@ -335,13 +380,17 @@ impl<'a> Transaction<'a> {
             writes: HashMap::new(),
             names: Vec::new(),
             member_ops: Vec::new(),
+            reordered: Vec::new(),
             allocator,
+            multiwrite,
             dictionary: None,
             base_sesno,
             on_clash: OnClash::Refuse,
             spatial_policy: SpatialPolicy::Require,
             spatial_given: std::collections::HashMap::new(),
+            spatial_fallback: std::collections::HashMap::new(),
             catalogue: None,
+            secondary: None,
         })
     }
 
@@ -380,6 +429,28 @@ impl<'a> Transaction<'a> {
         )
     }
 
+    fn resolve_pending_name(
+        names: &[NamedEdit],
+        text_format: TextFormat,
+        name: &str,
+    ) -> Option<Option<RefNo>> {
+        let key = crate::index::named::encode_name_as(name, text_format).ok()?;
+        if let Some(last_insert) = names
+            .iter()
+            .rev()
+            .find(|edit| edit.key == key && edit.kind == NamedEditKind::Insert)
+        {
+            return Some(Some(last_insert.refno));
+        }
+        if names
+            .iter()
+            .any(|edit| edit.key == key && edit.kind == NamedEditKind::Delete)
+        {
+            return Some(None);
+        }
+        None
+    }
+
     fn resolve_name_in(
         engine: &mut ReadOnlyEngine,
         text_format: TextFormat,
@@ -387,15 +458,8 @@ impl<'a> Transaction<'a> {
         writes: &HashMap<RefNo, ElementWrite>,
         name: &str,
     ) -> Result<Option<RefNo>, TransactionError> {
-        if let Ok(key) = crate::index::named::encode_name_as(name, text_format) {
-            for edit in names.iter().rev() {
-                if edit.key == key {
-                    return Ok(match edit.kind {
-                        NamedEditKind::Insert => Some(edit.refno),
-                        NamedEditKind::Delete => None,
-                    });
-                }
-            }
+        if let Some(resolved) = Self::resolve_pending_name(names, text_format, name) {
+            return Ok(resolved);
         }
         let Some(refno) = engine.find_by_name(name)? else {
             return Ok(None);
@@ -522,6 +586,56 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
+    /// Supply fallback SPAMAP entries from a dumped element stream for `refno`.
+    ///
+    /// Confirmed spatial rules still run first during planning; entries passed
+    /// here are encoded via confirmed `MAPKEY` rules only where confirmed rules
+    /// cannot compute the element or entry on their own.
+    pub fn set_spamap_fallback(
+        &mut self,
+        refno: RefNo,
+        entries: Vec<(u32, [f64; 6], u32)>,
+    ) -> Result<(), TransactionError> {
+        let noun = self.draft_noun(refno, "set SPAMAP fallback")?;
+        let spamap_hash = crate::index::SPAMAP_NAME_HASH;
+        let max_slots = self
+            .templates
+            .template_for(noun)?
+            .and_then(|t| t.attrs.iter().find(|a| a.hash == spamap_hash))
+            .map_or(1024usize, |attr| {
+                if attr.wide.location.word_offset() != 0 {
+                    attr.wide.storage_words as usize
+                } else if attr.logical_count != 0 {
+                    attr.logical_count as usize
+                } else {
+                    1024
+                }
+            });
+        let mut parsed = Vec::with_capacity(entries.len());
+        for (k, aabb_mm, flags) in entries {
+            if k as usize >= max_slots {
+                return Err(SpatialError::UndecodableAttr {
+                    refno,
+                    name: format!("SPAMAP k={k} exceeds slot capacity ({max_slots})"),
+                    hash: spamap_hash,
+                }
+                .into());
+            }
+            let aabb = WorldAabb::from_mm(aabb_mm).map_err(|error| {
+                let axis = match error {
+                    crate::spatial::InvalidAabb::NotFinite { axis }
+                    | crate::spatial::InvalidAabb::MinAboveMax { axis, .. } => axis,
+                };
+                SpatialError::InvalidAabb { refno, axis }
+            })?;
+            parsed.push(super::spamap::SpamapFallback { k, aabb, flags });
+        }
+        parsed.sort_by_key(|entry| entry.k);
+        parsed.dedup_by_key(|entry| entry.k);
+        self.spatial_fallback.insert(refno, parsed);
+        Ok(())
+    }
+
     /// Apply E3D's dictionary to every [`Transaction::set`] / [`Transaction::set_hunk`]: an attribute the
     /// dictionary does not know is refused as E3D refuses it, a text is held
     /// to the dictionary's character count as well as the template's byte
@@ -599,13 +713,41 @@ impl<'a> Transaction<'a> {
         value: &str,
         hunk: bool,
     ) -> Result<(), TransactionError> {
+        if !hunk
+            && name.eq_ignore_ascii_case("SITEM")
+            && self.draft_noun(refno, "set")? == e3d_attlib::db1_hash("GPITEM")
+        {
+            return self.set_sitem(refno, value);
+        }
         let (template, attr) = self.resolve_attr_for_set(refno, name)?;
-        let parsed = {
+        let parsed = self.parse_for(&attr, name, value)?;
+        self.apply_resolved_value(refno, name, &template, &attr, &parsed, hunk, Some(value))
+    }
+
+    /// The value `value` reads as for attribute `name` of `refno`, as
+    /// [`Transaction::set`] reads it, without setting anything.
+    pub(crate) fn parse_attr_value(
+        &mut self,
+        refno: RefNo,
+        name: &str,
+        value: &str,
+    ) -> Result<DescriptorValue, TransactionError> {
+        let (_, attr) = self.resolve_attr_for_set(refno, name)?;
+        self.parse_for(&attr, name, value)
+    }
+
+    fn parse_for(
+        &mut self,
+        attr: &TemplateAttr,
+        name: &str,
+        value: &str,
+    ) -> Result<DescriptorValue, TransactionError> {
+        {
             let engine = &mut self.engine;
             let text_format = self.text_format;
             let names = &self.names;
             let writes = &self.writes;
-            parse_value(&attr, value, &mut |named: &str| {
+            parse_value(attr, value, &mut |named: &str| {
                 Self::resolve_name_in(engine, text_format, names, writes, named)
                     .map_err(|e| e.to_string())
             })
@@ -614,8 +756,86 @@ impl<'a> Transaction<'a> {
             name: name.to_string(),
             input: value.to_string(),
             source,
+        })
+    }
+
+    /// Sets `UNIPAR` dimension units during a stream `load`, bypassing the
+    /// interactive [`Dictionary`] (which omits `UNIPAR`, as E3D writes it
+    /// alongside `DESP` rather than letting `UNIPAR` be assigned directly).
+    pub fn set_unipar(&mut self, refno: RefNo, value: &str) -> Result<(), TransactionError> {
+        let (template, attr) = self.resolve_attr_for_set(refno, "UNIPAR")?;
+        let parsed = parse_value(&attr, value, &mut |_| Ok(None)).map_err(|source| {
+            TransactionError::Value {
+                name: "UNIPAR".to_string(),
+                input: value.to_string(),
+                source,
+            }
         })?;
-        self.apply_resolved_value(refno, name, &template, &attr, &parsed, hunk, Some(value))
+        let format = self.text_format;
+        let draft = self.draft_mut(refno, "set")?;
+        super::attr::set_attribute(draft, &template, attr.hash, &parsed, format)?;
+        Ok(())
+    }
+
+    fn check_uda_target(hash: u32, type_code: u16) -> Result<(), TransactionError> {
+        if hash <= crate::record::explicit::UDA_HASH_THRESHOLD {
+            return Err(TransactionError::InvalidUda {
+                hash,
+                type_code,
+                reason: "hash is not in the UDA range",
+            });
+        }
+        if crate::record::hunk::is_hunk_type(type_code >> 10) {
+            return Err(TransactionError::InvalidUda {
+                hash,
+                type_code,
+                reason: "hunk UDAs cannot be written inline",
+            });
+        }
+        Ok(())
+    }
+
+    /// Writes an inline text UDA directly into `refno`'s explicit stream under
+    /// this database's `TextFormat`.
+    pub fn set_text_uda(
+        &mut self,
+        refno: RefNo,
+        hash: u32,
+        type_code: u16,
+        value: &str,
+    ) -> Result<(), TransactionError> {
+        Self::check_uda_target(hash, type_code)?;
+        if !matches!(type_code, 0x3C00 | 0x2800) {
+            return Err(TransactionError::InvalidUda {
+                hash,
+                type_code,
+                reason: "expected text UDA type code (0x3C00 or 0x2800)",
+            });
+        }
+        let format = self.text_format;
+        let bytes = crate::record::text::encode_as(value, format)
+            .map_err(|source| AttributeWriteError::Text { hash, source })?;
+        let mut words = Vec::with_capacity(1 + bytes.len().div_ceil(4));
+        words.push(bytes.len() as u32);
+        words.extend(crate::record::text::pack_words(&bytes));
+        let draft = self.draft_mut(refno, "set UDA")?;
+        draft.set_explicit_words_checked(hash, type_code, words)?;
+        Ok(())
+    }
+
+    /// Writes raw words of a non-text inline UDA directly into `refno`'s
+    /// explicit stream.
+    pub fn set_raw_uda(
+        &mut self,
+        refno: RefNo,
+        hash: u32,
+        type_code: u16,
+        words: Vec<u32>,
+    ) -> Result<(), TransactionError> {
+        Self::check_uda_target(hash, type_code)?;
+        let draft = self.draft_mut(refno, "set UDA")?;
+        draft.set_explicit_words_checked(hash, type_code, words)?;
+        Ok(())
     }
 
     fn resolve_attr_for_set(
@@ -685,10 +905,65 @@ impl<'a> Transaction<'a> {
                 },
             };
         }
+        let units = self.design_parameter_units(name, template, attr, value, raw_input)?;
         let format = self.text_format;
         let draft = self.draft_mut(refno, "set")?;
+        if let Some((unipar, units)) = units {
+            super::attr::set_attribute(draft, template, unipar, &units, format)?;
+        }
         super::attr::set_attribute(draft, template, attr.hash, value, format)?;
         Ok(())
+    }
+
+    /// The `UNIPAR` E3D 3.1 writes along with a `DESP` of n values: one unit
+    /// word per value, `NONE` for a number given without a unit, set just
+    /// before `DESP` so that a record gaining both carries `UNIPAR DESP`
+    /// (AF-6, parity case `attrs/desp-real-array`). Across the installed
+    /// corpus every record holding both has as many units as parameters. A
+    /// value typed with a unit is refused: the corpus stores dimension words
+    /// (`DIST`, `ANGL`, ...) there, and how E3D maps a unit to one is not
+    /// measured.
+    fn design_parameter_units(
+        &self,
+        name: &str,
+        template: &NounTemplate,
+        attr: &TemplateAttr,
+        value: &DescriptorValue,
+        raw_input: Option<&str>,
+    ) -> Result<Option<(u32, DescriptorValue)>, TransactionError> {
+        let unipar = e3d_attlib::db1_hash("UNIPAR");
+        let has_unipar = template
+            .attrs
+            .iter()
+            .any(|a| a.hash == unipar && a.authoritative);
+        if attr.hash != e3d_attlib::db1_hash("DESP") || !has_unipar {
+            return Ok(None);
+        }
+        let values = match value {
+            DescriptorValue::Unset => return Ok(Some((unipar, DescriptorValue::Unset))),
+            DescriptorValue::RealArray(values) if values.is_empty() => {
+                return Ok(Some((unipar, DescriptorValue::Unset)));
+            }
+            DescriptorValue::RealArray(values) => values,
+            _ => return Ok(None),
+        };
+        if let Some(input) = raw_input {
+            let with_unit = input
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .find(|item| item.ends_with("mm") || item.ends_with("deg"));
+            if let Some(token) = with_unit {
+                return Err(TransactionError::Value {
+                    name: name.to_string(),
+                    input: input.to_string(),
+                    source: ValueParseError::Token {
+                        token: token.to_string(),
+                        expected: "a design parameter without a unit",
+                    },
+                });
+            }
+        }
+        let none = e3d_attlib::db1_hash("NONE");
+        Ok(Some((unipar, DescriptorValue::WordArray(vec![none; values.len()]))))
     }
 
     /// Place a parsed value as a hunk ([`Transaction::set_hunk`]): the shape
@@ -750,6 +1025,22 @@ impl<'a> Transaction<'a> {
     /// A fresh `word1` in `word0`'s extent, past every one seen at open and
     /// every one handed out since.
     fn allocate(&mut self, word0: u32) -> Result<RefNo, TransactionError> {
+        // A Multiwrite database numbers a new element in the bucket the
+        // session claims at its first NEW, whatever extent the owner is in
+        // (AF-60, AF-61, `docs/evidence/2026-12-07-b3-new-extent.md`).
+        if self.multiwrite {
+            if let Some(bucket) = self.allocator.session_bucket()? {
+                return self.allocator.allocate(&mut self.engine, bucket);
+            }
+        }
+        // Not Multiwrite, or no bucket table to read: the owner's extent, and
+        // for the primary extent the first growing one (AF-10's reading, kept
+        // where the bucket rule is not measured).
+        let word0 = if word0 == self.engine.descriptor().primary_extent_ref {
+            self.allocator.first_growing_extent().unwrap_or(word0)
+        } else {
+            word0
+        };
         self.allocator.allocate(&mut self.engine, word0)
     }
 
@@ -768,6 +1059,60 @@ impl<'a> Transaction<'a> {
         name: Option<&str>,
         build: impl FnOnce(&mut RecordDraft, &NounTemplate) -> Result<(), TransactionError>,
     ) -> Result<RefNo, TransactionError> {
+        let template = self.insert_template(owner, noun)?;
+        let refno = self.allocate(owner.word0)?;
+        self.insert_as(owner, refno, template, name, build)
+    }
+
+    /// [`Transaction::insert`] with the refno given instead of minted: for a
+    /// rewrite or a migration that keeps its numbers. The refno must be in an
+    /// extent of this database and must not be an element of the base or of
+    /// this batch (`ForeignRefno`, `RefnoTaken`). Page 1's counters are
+    /// raised past it at commit like past a minted one, and a later minted
+    /// refno never takes it.
+    pub fn insert_with_refno(
+        &mut self,
+        owner: RefNo,
+        noun: u32,
+        name: Option<&str>,
+        refno: RefNo,
+        build: impl FnOnce(&mut RecordDraft, &NounTemplate) -> Result<(), TransactionError>,
+    ) -> Result<RefNo, TransactionError> {
+        let template = self.insert_template(owner, noun)?;
+        self.reserve_refno(refno)?;
+        self.insert_as(owner, refno, template, name, build)
+    }
+
+    /// Keep `refno` from being minted by this transaction, so that it can be
+    /// given to [`Transaction::insert_with_refno`] later even when minted
+    /// inserts come first. Refused as `insert_with_refno` refuses.
+    pub fn reserve_refno(&mut self, refno: RefNo) -> Result<(), TransactionError> {
+        let this = self.engine.descriptor().db_mark;
+        if refno.dbno() != this {
+            return Err(TransactionError::ForeignRefno { refno, dbno: refno.dbno(), this });
+        }
+        if (refno.word1 as i32) < 0 {
+            return Err(TransactionError::RefnoExhausted { word0: refno.word0 });
+        }
+        if self.is_known_refno(refno)? {
+            return Err(TransactionError::RefnoTaken { refno });
+        }
+        self.allocator.reserve(refno);
+        Ok(())
+    }
+
+    /// The storage shape of attribute `name` on `refno`'s noun, as
+    /// [`Transaction::set`] would read a text for it.
+    pub(crate) fn attribute_shape(
+        &mut self,
+        refno: RefNo,
+        name: &str,
+    ) -> Result<Option<crate::record::descriptor::StorageShape>, TransactionError> {
+        let (_, attr) = self.resolve_attr_for_set(refno, name)?;
+        Ok(crate::record::descriptor::StorageShape::of(attr.storage_type_code))
+    }
+
+    fn insert_template(&mut self, owner: RefNo, noun: u32) -> Result<NounTemplate, TransactionError> {
         let template = self
             .templates
             .template_for(noun)?
@@ -776,11 +1121,21 @@ impl<'a> Transaction<'a> {
         if matches!(self.writes.get(&owner), Some(ElementWrite::Delete(_))) {
             return Err(TransactionError::OwnerDeleted { owner });
         }
-        let refno = self.allocate(owner.word0)?;
+        Ok(template)
+    }
+
+    fn insert_as(
+        &mut self,
+        owner: RefNo,
+        refno: RefNo,
+        template: NounTemplate,
+        name: Option<&str>,
+        build: impl FnOnce(&mut RecordDraft, &NounTemplate) -> Result<(), TransactionError>,
+    ) -> Result<RefNo, TransactionError> {
         // The record `4CEIL` starts from: chunk-1 defaults behind the header,
-        // the wide flag, and the chunk-2 explicit prefix seeded in order
-        // (`RecordDraft::from_template`); `build` then sets values on top, and
-        // `TYPEX` is appended at staging — the order E3D 3.1 itself writes.
+        // the wide flag, the chunk-2 explicit prefix seeded in order and then
+        // `TYPEX` (`RecordDraft::from_template`); `build` then sets values on
+        // top — the order E3D 3.1 itself writes.
         let mut draft = RecordDraft::from_template(refno, owner, &template)?;
         build(&mut draft, &template)?;
         if let Some(name) = name {
@@ -853,6 +1208,7 @@ impl<'a> Transaction<'a> {
                 .map(|view| view.header().owner),
         };
         self.draft_mut(refno, "moved")?.owner = new_owner;
+        self.reordered.retain(|r| *r != refno);
         // A queued addition to the old owner (the insert's own, or an earlier
         // move / reorder) is withdrawn rather than applied and undone, so an
         // owner the element only passed through in this transaction is not
@@ -877,8 +1233,9 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
-    /// Move an element within its owner's member list — E3D's `REORDER`. Only
-    /// the owner is rewritten; the element's record is untouched.
+    /// Move an element within its owner's member list — E3D's `REORDER`. The
+    /// owner is rewritten; the element's own record only when it is a carrier,
+    /// whose `CACHID` E3D raises (the `write::cachid` module).
     pub fn reorder(&mut self, refno: RefNo, at: MemberPosition) -> Result<(), TransactionError> {
         self.draft_noun(refno, "reordered")?;
         let owner = self
@@ -901,6 +1258,11 @@ impl<'a> Transaction<'a> {
             at,
             reference: false,
         });
+        if !matches!(self.writes.get(&refno), Some(ElementWrite::Insert(_)))
+            && !self.reordered.contains(&refno)
+        {
+            self.reordered.push(refno);
+        }
         Ok(())
     }
 
@@ -1053,9 +1415,181 @@ impl<'a> Transaction<'a> {
         Ok(draft.is_attribute_set(attr))
     }
 
-    /// Delete an element: drop its key, and take it out of its owner's member
-    /// list and out of the `NAME` table.
+    /// Delete an element and everything beneath it, as E3D's `DELETE` does
+    /// (parity case `structure/delete-with-members`): every descendant loses
+    /// its key and its `NAME` entry, and the element leaves its owner's member
+    /// list. The members of a reference-list noun (`GROU`) are references, not
+    /// descendants, and stay. A descendant inserted in this transaction is
+    /// simply not inserted.
+    ///
+    /// What holds a deleted element by reference in this file goes with it, as
+    /// E3D 3.1 does (parity cases `references/gpref-delete-target`,
+    /// `grou-delete-member`): a `GPITEM` whose `GPREF` is a deleted element is
+    /// deleted, and a deleted element leaves every `GROU` list that holds it.
+    /// Holders in other databases are E3D's to change in their own files.
     pub fn delete(&mut self, refno: RefNo) -> Result<(), TransactionError> {
+        let descendants = self.descendants_of(refno)?;
+        let gone: HashSet<RefNo> = std::iter::once(refno).chain(descendants.iter().copied()).collect();
+        let (items, listed) = self.held_by_reference(&gone)?;
+        self.delete_one(refno)?;
+        for descendant in descendants {
+            self.delete_descendant(descendant)?;
+        }
+        for (group, member) in listed {
+            self.remove_reference_member(group, member)?;
+        }
+        for item in items {
+            match self.writes.get(&item) {
+                Some(ElementWrite::Delete(_)) => {}
+                Some(ElementWrite::Insert(_)) => self.delete_descendant(item)?,
+                _ => self.delete(item)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// The `GPITEM`s whose `GPREF` is one of `gone`, and the `(list, member)`
+    /// pairs of reference lists that hold one of `gone` — as the batch stands,
+    /// leaving out holders that are themselves in `gone`.
+    #[allow(clippy::type_complexity)]
+    fn held_by_reference(
+        &mut self,
+        gone: &HashSet<RefNo>,
+    ) -> Result<(Vec<RefNo>, Vec<(RefNo, RefNo)>), TransactionError> {
+        let gpitem = e3d_attlib::db1_hash("GPITEM");
+        let gpref = e3d_attlib::db1_hash("GPREF");
+        let index = self.secondary_index()?;
+        let mut holders: Vec<RefNo> = gone
+            .iter()
+            .flat_map(|target| index.gpref.get(target).into_iter().flatten().copied())
+            .collect();
+        let mut lists = index.lists.clone();
+        for write in self.writes.values() {
+            if let ElementWrite::Insert(draft) | ElementWrite::Update(draft) = write {
+                if draft.noun_hash == gpitem {
+                    holders.push(draft.refno);
+                }
+                lists.push(draft.refno);
+            }
+        }
+        holders.sort_unstable();
+        holders.dedup();
+        lists.sort_unstable();
+        lists.dedup();
+
+        let mut items = Vec::new();
+        for item in holders {
+            if gone.contains(&item) || matches!(self.writes.get(&item), Some(ElementWrite::Delete(_))) {
+                continue;
+            }
+            if self.read_reference_attr(item, gpref)?.is_some_and(|target| gone.contains(&target)) {
+                items.push(item);
+            }
+        }
+        let mut listed = Vec::new();
+        for list in lists {
+            if gone.contains(&list) || matches!(self.writes.get(&list), Some(ElementWrite::Delete(_))) {
+                continue;
+            }
+            let noun = self.draft_noun(list, "read")?;
+            if !self.member_list_is_referenced(noun)? {
+                continue;
+            }
+            for member in self.members_after_batch(list)? {
+                if gone.contains(&member)
+                    && !matches!(self.writes.get(&member), Some(ElementWrite::Insert(_)))
+                {
+                    listed.push((list, member));
+                }
+            }
+        }
+        Ok((items, listed))
+    }
+
+    /// The base session's `GPREF` edges and reference-list elements, read once.
+    fn secondary_index(&mut self) -> Result<&SecondaryIndex, TransactionError> {
+        if self.secondary.is_none() {
+            let mut index = SecondaryIndex::default();
+            let mut view = crate::session::DbView::open_at(&self.path, SessionSelector::Exact(self.base_sesno))?;
+            if let Ok(mut table) = crate::index::ReferenceTable::open(&mut view, e3d_attlib::db1_hash("GPREF")) {
+                for entry in table.iter() {
+                    let entry = entry.map_err(|e| TransactionError::Parse { refno: RefNo::new(0, 0), detail: format!("GPREF table: {e}") })?;
+                    index.gpref.entry(entry.target).or_default().push(entry.referrer);
+                }
+            }
+            let mut nouns: HashMap<u32, bool> = HashMap::new();
+            let scanned: Vec<(RefNo, u32)> = self
+                .engine
+                .scan_elements(crate::engine::ScanTier::Header)?
+                .map(|element| element.map(|element| (element.refno, element.noun_hash)))
+                .collect::<Result<_, _>>()?;
+            for (refno, noun) in scanned {
+                let referenced = match nouns.get(&noun) {
+                    Some(referenced) => *referenced,
+                    None => {
+                        let referenced = self.member_list_is_referenced(noun)?;
+                        nouns.insert(noun, referenced);
+                        referenced
+                    }
+                };
+                if referenced {
+                    index.lists.push(refno);
+                }
+            }
+            self.secondary = Some(index);
+        }
+        Ok(self.secondary.as_ref().expect("just built"))
+    }
+    /// Everything beneath `refno`, parents before their members, not
+    /// descending into a reference list. Sees pending additions and removals
+    /// queued in `self.member_ops`, and skips nodes already marked deleted.
+    fn descendants_of(&mut self, refno: RefNo) -> Result<Vec<RefNo>, TransactionError> {
+        let mut found = Vec::new();
+        let mut stack = vec![refno];
+        while let Some(at) = stack.pop() {
+            let noun = self.draft_noun(at, "deleted")?;
+            if self.member_list_is_referenced(noun)? {
+                continue;
+            }
+            let members = self.members_after_batch(at)?;
+            for member in members.iter().rev() {
+                if *member != refno
+                    && !matches!(self.writes.get(member), Some(ElementWrite::Delete(_)))
+                    && !found.contains(member)
+                {
+                    found.push(*member);
+                    stack.push(*member);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// A descendant of an element being deleted: its own owner goes too, so no
+    /// member list is edited for it.
+    fn delete_descendant(&mut self, refno: RefNo) -> Result<(), TransactionError> {
+        self.member_ops.retain(|op| {
+            !matches!(op, MemberOp::Add { member, reference: false, .. } if *member == refno)
+                && !matches!(op, MemberOp::Add { owner, .. } | MemberOp::Remove { owner, .. } if *owner == refno)
+        });
+        self.reordered.retain(|r| *r != refno);
+        self.names.retain(|edit| edit.refno != refno);
+        if matches!(self.writes.get(&refno), Some(ElementWrite::Insert(_))) {
+            self.member_ops.retain(|op| !matches!(op, MemberOp::Add { member, .. } if *member == refno));
+            self.writes.remove(&refno);
+            self.order.retain(|r| *r != refno);
+            return Ok(());
+        }
+        let view = self.engine.find_element(refno)?.ok_or(TransactionError::NotFound { refno })?;
+        let parsed = crate::record::element::ParsedElement::parse_as(&view.raw_bytes, self.text_format)
+            .map_err(|detail| TransactionError::Parse { refno, detail })?;
+        let old = crate::element_name::stored_name(&parsed);
+        self.register(ElementWrite::Delete(refno));
+        Self::file_name_edits(&mut self.names, refno, self.text_format, old.as_deref(), None)?;
+        Ok(())
+    }
+
+    fn delete_one(&mut self, refno: RefNo) -> Result<(), TransactionError> {
         // Read the base for its owner and name before it is gone.
         let view = self
             .engine
@@ -1071,16 +1605,19 @@ impl<'a> Transaction<'a> {
         // move or reorder earlier in this transaction) is withdrawn; the list
         // that holds it on disk loses it. A reference list keeps its entry —
         // that is the caller's list to edit.
-        self.member_ops.retain(
-            |op| !matches!(op, MemberOp::Add { member, reference: false, .. } if *member == refno),
-        );
+        self.reordered.retain(|r| *r != refno);
+        self.member_ops.retain(|op| {
+            !matches!(op, MemberOp::Add { member, reference: false, .. } if *member == refno)
+                && !matches!(op, MemberOp::Add { owner, .. } | MemberOp::Remove { owner, .. } if *owner == refno)
+        });
         self.member_ops.push(MemberOp::Remove {
             owner,
             member: refno,
             reference: false,
         });
         let format = self.text_format;
-        // A name this transaction queued for the element (a rename) goes with it.
+        // A name or reorder queued for the element goes with it.
+        self.reordered.retain(|r| *r != refno);
         self.names.retain(|edit| edit.refno != refno);
         Self::file_name_edits(&mut self.names, refno, format, old.as_deref(), None)?;
         Ok(())
@@ -1136,10 +1673,15 @@ impl<'a> Transaction<'a> {
         let mut reminted: Vec<(RefNo, RefNo)> = Vec::new();
         let original_elements = prepared.elements.clone();
         let original_names = prepared.names.clone();
+        let original_reordered = prepared.reordered.clone();
         let mut retried_after_move = false;
+        let mut first = true;
         loop {
-            prepared.elements.clone_from(&original_elements);
-            prepared.names.clone_from(&original_names);
+            if !std::mem::take(&mut first) {
+                prepared.elements.clone_from(&original_elements);
+                prepared.names.clone_from(&original_names);
+                prepared.reordered.clone_from(&original_reordered);
+            }
             reminted.clear();
             let staged = Self::stage_batch(&mut prepared, request, &mut reminted)?;
             let latest = staged.previous().sesno;
@@ -1179,7 +1721,11 @@ impl<'a> Transaction<'a> {
             on_clash,
             spatial_policy,
             spatial_given,
+            spatial_fallback,
             catalogue,
+            dictionary,
+            reordered,
+            multiwrite,
             ..
         } = self;
         let elements = order
@@ -1195,12 +1741,16 @@ impl<'a> Transaction<'a> {
             base_sesno,
             on_clash,
             spatial_policy,
-            spatial_given,
+            spatial_given: std::rc::Rc::new(spatial_given),
+            spatial_fallback: std::rc::Rc::new(spatial_fallback),
             catalogue,
             templates,
             elements,
             names,
             base_engine: engine,
+            dictionary,
+            reordered,
+            multiwrite,
         })
     }
 
@@ -1231,10 +1781,11 @@ impl<'a> Transaction<'a> {
                 prepared.templates,
                 prepared.elements.as_mut_slice(),
                 prepared.names.as_mut_slice(),
+                prepared.reordered.as_mut_slice(),
                 reminted,
             )?;
         }
-        let rebased = if latest != prepared.base_sesno {
+        let mut rebased = if latest != prepared.base_sesno {
             let mut options = MergeOptions {
                 templates: Some(&mut *prepared.templates),
                 extract_flush: false,
@@ -1256,7 +1807,9 @@ impl<'a> Transaction<'a> {
                 error => error.into(),
             })?
         } else {
-            prepared.elements.clone()
+            // Moved, not copied: a retry restores the batch from its own copy
+            // (`commit_observed`), and nothing after this reads it.
+            std::mem::take(&mut prepared.elements)
         };
         let inserted: Vec<RefNo> = rebased
             .iter()
@@ -1269,18 +1822,39 @@ impl<'a> Transaction<'a> {
             Some(latest_engine) => latest_engine,
             None => &mut prepared.base_engine,
         };
-        let page1 = match page1 {
-            Some(page) => super::bucket::raised_page1(
-                crate::core_rules::RuleSet::confirmed(),
-                pinned_engine,
-                &page,
-                &inserted,
-            )?,
-            None => None,
+        let raised = Self::cachid_carriers(
+            pinned_engine,
+            prepared.templates,
+            prepared.dictionary,
+            &rebased,
+            &prepared.reordered,
+        )?;
+        Self::raise_cachid(pinned_engine, &mut rebased, &raised)?;
+        // A bucket the session opened, and the extents of given refnos page 1
+        // does not list, get their entries; NXTBKT moves past the highest
+        // (AF-60, docs/evidence/2026-12-07-b3-new-extent.md).
+        let (page1, next_bucket) = match page1 {
+            Some(page) => {
+                let descriptor = pinned_engine.descriptor().clone();
+                let added = if prepared.multiwrite {
+                    super::bucket::new_buckets(&page, descriptor.primary_extent_ref, &inserted).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let next_bucket = added
+                    .iter()
+                    .map(|&w| super::bucket::bucket_number(w) + 1)
+                    .max()
+                    .map(|next| next.max(descriptor.session_page_no))
+                    .filter(|&next| next != descriptor.session_page_no);
+                (super::bucket::raised_page1(pinned_engine, &page, &inserted, &added)?, next_bucket)
+            }
+            None => (None, None),
         };
         let spatial_stage = super::spamap::SpatialStage {
             policy: prepared.spatial_policy,
             given: prepared.spatial_given.clone(),
+            fallback: prepared.spatial_fallback.clone(),
             reminted: reminted.clone(),
             base_sesno: prepared.base_sesno,
             catalogue: prepared.catalogue.clone(),
@@ -1301,7 +1875,104 @@ impl<'a> Transaction<'a> {
             file,
             expected: Some(pinned.page.page),
             page1,
+            next_bucket,
+            reordered: &prepared.reordered,
         })?)
+    }
+
+    /// The carriers whose `CACHID` this batch raises ([`cachid`]), judged
+    /// against the committed state the batch lands on (`pinned`).
+    fn cachid_carriers(
+        base: &mut ReadOnlyEngine,
+        templates: &mut TemplateProvider,
+        dictionary: Option<&Dictionary>,
+        elements: &[ElementWrite],
+        reordered: &[RefNo],
+    ) -> Result<Vec<RefNo>, TransactionError> {
+        let changes_geometry = |hash: u32| dictionary.is_some_and(|d| d.changes_geometry(hash));
+        let mut touched = Vec::with_capacity(elements.len());
+        for element in elements {
+            let (refno, noun_hash, owner, change) = match element {
+                ElementWrite::Insert(draft) => (draft.refno, draft.noun_hash, draft.owner, cachid::Change::Inserted),
+                ElementWrite::Delete(refno) => {
+                    let Some(view) = base.find_element(*refno)? else { continue };
+                    let header = view.header();
+                    (*refno, header.noun_hash, header.owner, cachid::Change::Deleted)
+                }
+                ElementWrite::Update(draft) => {
+                    let Some(view) = base.find_element(draft.refno)? else { continue };
+                    let stored = RecordDraft::from_record_bytes(&view.raw_bytes)?;
+                    let template = templates.template_for(draft.noun_hash)?;
+                    (draft.refno, draft.noun_hash, draft.owner, cachid::updated(template, changes_geometry, &stored, draft))
+                }
+            };
+            touched.push(cachid::Touched { refno, noun_hash, owner, change });
+        }
+        for &refno in reordered {
+            let Some(view) = base.find_element(refno)? else { continue };
+            let header = view.header();
+            touched.push(cachid::Touched { refno, noun_hash: header.noun_hash, owner: header.owner, change: cachid::Change::Reordered });
+        }
+        let mut read_error = None;
+        let mut raised = cachid::carriers_to_raise(&touched, |refno| match base.find_element(refno) {
+            Ok(found) => found.map(|view| (view.header().noun_hash, view.header().owner)),
+            Err(error) => {
+                read_error.get_or_insert(error);
+                None
+            }
+        });
+        if let Some(error) = read_error {
+            return Err(error.into());
+        }
+        let mut walk_error: Option<TransactionError> = None;
+        let below = cachid::relocated_subtree_carriers(&touched, |refno| {
+            let found = (|| -> Result<Option<(u32, Vec<RefNo>)>, TransactionError> {
+                let Some(view) = base.find_element(refno)? else { return Ok(None) };
+                let stored = RecordDraft::from_record_bytes(&view.raw_bytes)?;
+                let noun = view.header().noun_hash;
+                let referenced = templates
+                    .template_for(noun)?
+                    .is_some_and(|template| template.member_list_kind == MemberListKind::Referenced);
+                Ok(Some((noun, if referenced { Vec::new() } else { stored.members().to_vec() })))
+            })();
+            found.unwrap_or_else(|error| {
+                walk_error.get_or_insert(error);
+                None
+            })
+        });
+        if let Some(error) = walk_error {
+            return Err(error);
+        }
+        raised.extend(below);
+        raised.sort_unstable_by_key(|refno| (refno.word0, refno.word1));
+        raised.dedup();
+        Ok(raised)
+    }
+
+    /// Raise each of `carriers` in the staged batch: in its draft when the
+    /// batch writes it, else as a new update of the record `pinned` holds.
+    fn raise_cachid(
+        pinned: &mut ReadOnlyEngine,
+        batch: &mut Vec<ElementWrite>,
+        carriers: &[RefNo],
+    ) -> Result<(), TransactionError> {
+        for &carrier in carriers {
+            let written = batch.iter_mut().find(|element| match element {
+                ElementWrite::Insert(draft) | ElementWrite::Update(draft) => draft.refno == carrier,
+                ElementWrite::Delete(refno) => *refno == carrier,
+            });
+            match written {
+                Some(ElementWrite::Insert(draft) | ElementWrite::Update(draft)) => cachid::raise(draft),
+                Some(ElementWrite::Delete(_)) => {}
+                None => {
+                    let Some(view) = pinned.find_element(carrier)? else { continue };
+                    let mut draft = RecordDraft::from_record_bytes(&view.raw_bytes)?;
+                    cachid::raise(&mut draft);
+                    batch.push(ElementWrite::Update(draft));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Give every insert whose refno the newest session already indexes a
@@ -1315,6 +1986,7 @@ impl<'a> Transaction<'a> {
         templates: &mut TemplateProvider,
         elements: &mut [ElementWrite],
         names: &mut [NamedEdit],
+        reordered: &mut [RefNo],
         reminted: &mut Vec<(RefNo, RefNo)>,
     ) -> Result<(), TransactionError> {
         let inserted: Vec<RefNo> = elements
@@ -1348,7 +2020,7 @@ impl<'a> Transaction<'a> {
                 }
             };
             used.insert(new);
-            Self::rename_refno(templates, elements, names, old, new)?;
+            Self::rename_refno(templates, elements, names, reordered, old, new)?;
             match reminted.iter_mut().find(|(_, current)| *current == old) {
                 Some(pair) => pair.1 = new,
                 None => reminted.push((old, new)),
@@ -1362,6 +2034,7 @@ impl<'a> Transaction<'a> {
         templates: &mut TemplateProvider,
         elements: &mut [ElementWrite],
         names: &mut [NamedEdit],
+        reordered: &mut [RefNo],
         old: RefNo,
         new: RefNo,
     ) -> Result<(), TransactionError> {
@@ -1422,6 +2095,11 @@ impl<'a> Transaction<'a> {
         for edit in names.iter_mut() {
             if edit.refno == old {
                 edit.refno = new;
+            }
+        }
+        for refno in reordered.iter_mut() {
+            if *refno == old {
+                *refno = new;
             }
         }
         Ok(())
@@ -1660,23 +2338,24 @@ impl<'a> Transaction<'a> {
     }
 
     /// `owner`'s members as they will stand after this batch: the member list
-    /// the drafts and the base carry, plus the additions still queued in
-    /// `member_ops` (an element inserted in this batch reaches its owner only
-    /// through that queue, never through a draft's `members`).
-    ///
-    /// A group writer needs this to answer "is this target already in the set"
-    /// within one transaction — [`Self::members_of`] alone would miss the
-    /// `GPITEM` the same batch just created.
+    /// the drafts and the base carry, replayed against pending `Add` and
+    /// `Remove` ops in `member_ops`.
     pub(crate) fn members_after_batch(
         &mut self,
         owner: RefNo,
     ) -> Result<Vec<RefNo>, TransactionError> {
         let mut members = self.members_of(owner)?;
         for op in &self.member_ops {
-            if let MemberOp::Add { owner: at, member, .. } = op {
-                if *at == owner && !members.contains(member) {
-                    members.push(*member);
+            match op {
+                MemberOp::Add { owner: at, member, .. } if *at == owner => {
+                    if !members.contains(member) {
+                        members.push(*member);
+                    }
                 }
+                MemberOp::Remove { owner: at, member, .. } if *at == owner => {
+                    members.retain(|m| m != member);
+                }
+                _ => {}
             }
         }
         Ok(members)
@@ -1684,7 +2363,7 @@ impl<'a> Transaction<'a> {
 
     /// The owner an element has right now: the pending draft's, else the base
     /// record's. `None` when the element is nowhere.
-    fn owner_of(&mut self, refno: RefNo) -> Result<Option<RefNo>, TransactionError> {
+    pub(crate) fn owner_of(&mut self, refno: RefNo) -> Result<Option<RefNo>, TransactionError> {
         match self.writes.get(&refno) {
             Some(ElementWrite::Insert(draft) | ElementWrite::Update(draft)) => {
                 Ok(Some(draft.owner))
@@ -1717,6 +2396,21 @@ impl<'a> Transaction<'a> {
                 Ok(parsed.members)
             }
         }
+    }
+
+    /// Whether this transaction writes, inserts or deletes `refno`.
+    pub(crate) fn has_pending_write(&self, refno: RefNo) -> bool {
+        self.writes.contains_key(&refno)
+    }
+
+    /// The database file the transaction writes.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The session the transaction is relative to.
+    pub(crate) fn base_session(&self) -> u32 {
+        self.base_sesno
     }
 
     /// The noun hash an element has right now, pending or stored — what a
@@ -1864,5 +2558,36 @@ impl<'a> Transaction<'a> {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_pending_name_handles_release_reuse_then_original_delete() {
+        let e1 = RefNo::new(24384, 10);
+        let e2 = RefNo::new(24384, 20);
+        let fmt = TextFormat::Utf8;
+        let mut names = Vec::new();
+
+        // E1 originally named /A is renamed to /TEMP, freeing /A.
+        Transaction::file_name_edits(&mut names, e1, fmt, Some("/A"), Some("/TEMP")).unwrap();
+        assert_eq!(Transaction::resolve_pending_name(&names, fmt, "/A"), Some(None));
+        assert_eq!(Transaction::resolve_pending_name(&names, fmt, "/TEMP"), Some(Some(e1)));
+
+        // E2 claims /A.
+        Transaction::file_name_edits(&mut names, e2, fmt, None, Some("/A")).unwrap();
+        assert_eq!(Transaction::resolve_pending_name(&names, fmt, "/A"), Some(Some(e2)));
+
+        // E1 is later deleted: re-filing E1's base Delete(/A) must not shadow active E2.
+        names.retain(|edit| edit.refno != e1);
+        Transaction::file_name_edits(&mut names, e1, fmt, Some("/A"), None).unwrap();
+        assert_eq!(Transaction::resolve_pending_name(&names, fmt, "/A"), Some(Some(e2)));
+
+        // Once E2 is also deleted, /A resolves to absent.
+        names.retain(|edit| edit.refno != e2);
+        assert_eq!(Transaction::resolve_pending_name(&names, fmt, "/A"), Some(None));
     }
 }

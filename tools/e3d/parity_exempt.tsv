@@ -1,6 +1,12 @@
 # session-diff exemption table for the commit-parity gate (tools/e3d/parity_gate.ps1,
-# spec .kiro/specs/write-path-commit-parity). One line per word: scope<TAB>word<TAB>reason.
-# 'session' = the 512-word session page, 'page0' = the 512-word database descriptor page.
+# spec .kiro/specs/write-path-commit-parity). One line per exemption: scope<TAB>key<TAB>reason.
+# 'session' = the 512-word session page, 'page0' = the 512-word database descriptor page,
+# 'page1' = the 512-word bucket page: the key is a word index of that page.
+# 'record' = one part of a record both sessions wrote, by the key `session-diff --content`
+# reports it under ([NOUN/]header:N, implicit:N, members:order, explicit:NAME, ...).
+# 'table' = one value word of a table entry, TABLE:value:N; in the claim tree it can be held
+# to the entries of one noun, TABLE:value:N@NOUN. Nothing else can be exempted: an element
+# only one session changed, a table entry only one holds and a page of the common base fail.
 # Every line must be justified here; a word is exempt ONLY when E3D and e3d-io are both
 # correct yet provably cannot produce the same value (timestamps, engine tag, E3D's
 # writer/bucket number). The initial list was fixed by the 2026-11-16 corpus census +
@@ -20,5 +26,12 @@ session	5	LASTSP: page number of the session's last written page. E3D numbers it
 session	9	CLAIM root page number: same page-ordering reason as LASTSP — E3D's claim tree sits above its session page, e3d-io's below; the trees themselves verify identical
 page0	10	LSPGNO: E3D appends a 'Saving Meta Data.' (reason 15) session on exit after the measured SAVEWORK, so its latest-session pointer moves past session 1156; e3d-io writes no exit-meta session. The measured sessions' own pages are what the session-scope diff checks
 page0	94	CLCCNT: E3D's exit meta-session bumps it once more after the measured SAVEWORK (measured 1156 → 1, then 1157-meta → 2). e3d-io's value (1) matches the SAVEWORK-era value exactly
-page0	95	EXPNG: the expunge counter — a plain SAVEWORK does not touch it (BOX probe: 2667 unchanged) but E3D's exit meta-session bumps +1 (measured 2667 → 2668). e3d-io preserves the stored value
+page0	95	EXPNG: the expunge counter — a plain SAVEWORK does not touch it (BOX probe: 2667 unchanged) but E3D's exit meta-session bumps +1 (measured 2667 → 2668). e3d-io preserves the stored value. Measured again 2026-12-03: 2744 → 2746 on the first run on a freshly copied project, unchanged on the next run on the same project copy — it moves with what E3D finds to expunge in the project, not with the operation (docs/evidence/2026-12-03-parity-content-first-run.md)
 page0	96	HCCNT: the exit meta-session's out-of-plan allocations bump +1 (measured 0 → 1). e3d-io's planned append has none — stays 0 like the SAVEWORK-era value
+table	CLAIM:value:0@DBMETA	claim owner of E3D's own meta-data blob (/*METABLOB HASH): E3D holds it claimed under its writer number (RUNUM, 4 in the measured run) while the session is open and releases it in its exit meta-session. Measured 2026-12-03 on E3D's own file: [0,301] at the base, [4,301] at the SAVEWORK session, [0,301] after 'Saving Meta Data.'. e3d-io is not a session, holds no claim and leaves the stored 0 — the reason RUNUM is exempt (decision D2). docs/evidence/2026-12-03-parity-content-first-run.md
+table	CLAIM:value:0@DBMDAT	the same claim on the blob's data element: [0,1198] at the base, [4,1198] at the SAVEWORK session, [0,1216] after the exit meta-session rewrote it
+record	MNUM/explicit:MAPEXS	AF-62: E3D's SAVEWORK writes MNUM MAPEXS = [1, base session] when the MNUM has none, and keeps it in step later in the same E3D process; e3d-io does not write it (it depends on the session E3D bases on and the code is not in core.dll), and E3D accepts databases without it. docs/evidence/2026-12-07-b3-new-extent.md (AF-62)
+record	MNUM/explicit:MAPCSV	AF-62: E3D's SAVEWORK writes MNUM MAPCSV = (DBNO, 1, latest session) for each CATA database the MDB has open; it depends on which MDB opens the file later, so e3d-io does not write it. docs/evidence/2026-12-07-b3-new-extent.md (AF-62)
+# AF-63: E3D's exit meta-session ('Saving Meta Data.', reason 15) creates or rewrites DBMETA /*METABLOB HASH
+# and its DBMDAT; e3d-io writes no exit session, and the gates compare the SAVEWORK session, not the exit one,
+# so no line is needed beyond the two claim lines above. docs/evidence/2026-12-07-b3-new-extent.md (AF-63)

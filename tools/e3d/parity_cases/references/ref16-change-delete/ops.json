@@ -1,0 +1,6 @@
+{
+  "ops": [
+    {"op": "set", "refno": "{{SETUP2}}", "attrs": {"GPREF": "=24384/24776"}},
+    {"op": "delete", "refno": "24384/24777"}
+  ]
+}
