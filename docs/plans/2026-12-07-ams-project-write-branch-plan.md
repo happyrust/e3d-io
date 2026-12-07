@@ -2,7 +2,7 @@
 
 日期：2026-12-07
 范围：`e3d-io` 项目级读写闭环（Rust 库 API + `e3d-write` CLI + 独立 `vendor/e3d-studio` GUI），覆盖打开 `AMS` 项目与 MDB、定位目标 `PIPE`、`SPEC` 自动选型、跨库 `HREF`/`TREF` 自动连接、创建 `BRAN` 与管件成员、锁冲突与旧基线合并、以及真 E3D 3.1 验收。
-状态：已定稿（Q1 至 Q6 全部经 Plannotator 两轮审阅确认，准备进入阶段 1 原型实验）
+状态：已定稿（Q1 至 Q6 全部经 Plannotator 两轮审阅确认）。2026-12-08 对账：阶段 2 至 4 已有实现与离线测试，阶段 1 的五项真机原型还没有做，阶段 5、6 没有验收记录。执行记录见文末，后续安排见 `docs/plans/2026-12-08-project-write-next-steps-plan.md`。
 
 ## 1. 目标定义
 
@@ -159,3 +159,18 @@
 3. 阶段 1 原型 E 发现 AMS 管道 `SPEC` 树依赖动态 PML 表达式或特殊 `QUES` 关键字超出当前 `db_param_env` 覆盖范围，需先收窄首期支持的 `QUES` 集合并显式报错未支持项。
 4. 双库提交场景下写完第一本库页 0 后第二本库 I/O 失败，需在报告中输出可审计的部分提交恢复信息并评估是否增加预检补偿策略。
 5. 选定的目标库在真实 AMS 场景中存在多 extent（extent > 1），需先确认是否切库或单立多 extent 写入专项。
+
+## 执行记录
+
+- 2026-12-08：对账（后续计划的 N0）。按 `aec597a` 的代码与当天的测试结果，逐条对出口标准：
+
+  | 阶段 | 状态 | 依据 |
+  |---|---|---|
+  | 1 | 不满足 | `docs/evidence/` 里没有原型 A 至 E 的证据文件 |
+  | 2 | 部分满足，部分没验 | `tests/project_write.rs` 11 条通过，按用例名覆盖非法父节点、跨库重名、锁冲突、旧基线合并。`tests/write_stage11_off_compat` 与全量 `forge test` 当天没有跑 |
+  | 3 | 部分满足 | 跨库 `NOZZ` 连接与 `SPEC` 选型有用例且通过。按用例名没有找到 `TEE` 连接的用例。失败注入只见到对端加锁一种 |
+  | 4 | 部分满足 | `tests/project_write_cli.rs` 4 条通过，按用例名覆盖 `ZONE` 下建 `BRAN`、跨库重名、多 extent、无效 `SPEC`、外部持锁、`--dry-run`。按用例名没有找到只读或 `LREFO` 目标库的拒绝用例 |
+  | 5 | 没验 | 没有核对 `vendor/e3d-studio` |
+  | 6 | 没验 | `tools/e3d/project_write_gate.ps1` 在，没有运行记录 |
+
+  当天验证：`cargo check --all-targets` 通过；`cargo test --lib --bin e3d-write --test project_write --test project_write_cli` 749 条通过、2 条忽略。「按用例名」的判断没有读用例内容。
