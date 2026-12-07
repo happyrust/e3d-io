@@ -28,7 +28,6 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -177,34 +176,9 @@ fn scan_root_blocking(root: &Path) -> io::Result<Scanned> {
             skipped.extend(local_skipped);
         }
     } else {
-        let next = AtomicUsize::new(0);
-        let workers = pending.len().min(8);
-        type Level1Batch = Vec<(usize, Vec<DbDirHit>, Vec<String>)>;
-        let worker_results: Vec<Level1Batch> =
-            std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(workers);
-                for _ in 0..workers {
-                    handles.push(scope.spawn(|| {
-                        let mut out = Vec::new();
-                        loop {
-                            let idx = next.fetch_add(1, Ordering::Relaxed);
-                            if idx >= pending.len() {
-                                break;
-                            }
-                            let (local_hits, local_skipped) = scan_level1_dir(&pending[idx]);
-                            out.push((idx, local_hits, local_skipped));
-                        }
-                        out
-                    }));
-                }
-                handles
-                    .into_iter()
-                    .map(|handle| handle.join().unwrap_or_default())
-                    .collect()
-            });
-        let mut ordered: Vec<_> = worker_results.into_iter().flatten().collect();
-        ordered.sort_by_key(|(idx, _, _)| *idx);
-        for (_, local_hits, local_skipped) in ordered {
+        for (local_hits, local_skipped) in
+            super::io_pool::run_bounded_indexed(&pending, 8, |level1| scan_level1_dir(level1))
+        {
             hits.extend(local_hits);
             skipped.extend(local_skipped);
         }
@@ -311,6 +285,14 @@ fn code_of(db_dir: &Path) -> Option<String> {
         return None;
     }
     Some(code.to_ascii_lowercase())
+}
+
+/// 从 `<代号>000` 项目目录名提取小写项目代号（排除 `ams1000` 这类数字前导名称）。
+pub fn project_code_of_dir(dir: &Path) -> Option<String> {
+    if !ends_with_db_suffix(dir) {
+        return None;
+    }
+    code_of(dir)
 }
 
 fn is_skipped(dir: &Path) -> bool {
