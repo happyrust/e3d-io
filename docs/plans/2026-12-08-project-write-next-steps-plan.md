@@ -109,7 +109,7 @@ N1 到 N4 没有共同文件。真机 E3D 同一时刻只能跑一个，所以 N
 - NF-1：新建成员不继承属主的属性。E3D 给新 `BRAN` 抄了父 `PIPE` 的 15 个属性。场景 `a-wide-pipe-1-member`、`a-wide-pipe-20-members`、`a-pipe-cascade-observe`。
 - NF-2：同一会话新设的多个显式属性，顺序与 E3D 不同。场景 `a-pipe-cascade-e3d-set`。
 - NF-3：`create_branch` 把新 `BRAN` 排在成员表最后，E3D 排第一。场景 `d-conn-ph-nozz`、`d-conn-pt-tee`。
-- NF-4：对端库 `CLAIM` 表里对端元素属主的项被 e3d-io 改写，E3D 不动。场景同上。
+- NF-4：对端库 `CLAIM` 表里对端元素属主的项被 e3d-io 改写，E3D 不动。场景同上。 同库探针 `nf4-cref-claim-same-db` 显示这不是跨库特有的：只改 `CREF` 时 E3D 就不刷新属主的 `CLAIM`，见 `docs/evidence/2026-12-08-nf4-cref-claim.md`。
 
 ### N5 阶段 6 门禁首跑
 
