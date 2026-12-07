@@ -61,3 +61,27 @@
 - 带管件成员的 `BRAN` 没有验，那是原型 B。
 - NF-4 只看到现象。`CLAIM` 表这一项的含义和 E3D 何时改它，没有查。
 - 第 4 节两边拒绝理由不同，没有查。
+## 6. 修后复跑（分支 `nf/branch-first-and-pipe-attributes`）
+
+改动在 `src/write/project.rs` 的 `create_branch`：
+
+- 新 `BRAN` 排在成员表第一位（NF-3）。
+- 从父 `PIPE` 抄 14 个属性，`PSPE` 原来就抄（NF-1 的项目路径部分）。
+- `NAME` 在抄完之后再写，和 E3D 记录里的顺序一致。
+
+实测结果：
+
+| 场景 | 本库 ams7999 | 对端库 ams7997 |
+|---|---|---|
+| `d-conn-ph-nozz` | `session-diff` 退出 0，零差异 | 只剩 `CLAIM` 那一项（NF-4） |
+| `d-conn-pt-tee` | `session-diff` 退出 0，零差异 | 只剩 `CLAIM` 那一项（NF-4） |
+
+- `d-conn-pt-tee` 的宏补了一行 `HSTU =13245/838807`，让 E3D 和 `project-apply` 选同一个头端管子规格。不补这一行时只差 `HSTU`。
+- 离线测试 `cargo test --lib --bin e3d-write --test project_write --test project_write_cli`：749 过，0 失败，2 忽略。
+
+没有证明的：
+
+- 四个文本属性的先后（`DUTY`、`INSC`、`DSCO`、`PTSP`）只在一个 `PIPE` 上见过。我先试了「按父记录里的顺序抄」，真机对拍否定了它：父 `PIPE` 里是 `DUTY`、`DSCO`、`PTSP`、`INSC`。现在用的是 E3D 记录里见到的顺序。
+- `e3d-write apply` 的 `insert` 没有改，`tools/e3d/parity_cases/project/` 的 4 个场景仍是 FAIL。
+- NF-4 没有修。
+- 没有加离线单测，靠这两个真机场景验。

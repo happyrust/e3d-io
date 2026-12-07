@@ -37,8 +37,18 @@ use super::merge::OnClash;
 use super::spec_select::{
     select_head_tube, select_spco, SelectedSpco, SpecQuery, SpecSelectError,
 };
-use super::transaction::{Transaction, TransactionCommit, TransactionError};
+use super::transaction::{MemberPosition, Transaction, TransactionCommit, TransactionError};
 use super::{CommitReport, SessionRequest, StagedSession, WriteError};
+
+/// The attributes E3D 3.1 copies from a PIPE to a BRAN created under it, besides `PSPE`
+/// (live runs, docs/evidence/2026-12-08-n1-prototype-a-bran-under-pipe.md). `TPRESS` and
+/// `PLANU` carry the same dictionary cascade flag and are not copied.
+/// The four texts at the end are in the order E3D's new record holds them, seen on one PIPE;
+/// it is neither that PIPE's own order nor the dictionary's.
+const INHERITED_FROM_PIPE: [&str; 14] = [
+    "ISPE", "TSPE", "TEMP", "PRES", "LNTP", "CCEN", "CCLA", "BUIL", "SHOP", "DELDSG", "DUTY",
+    "INSC", "DSCO", "PTSP",
+];
 
 /// How cross-DB `HREF`/`TREF` connection handles a read-only, unbound,
 /// compact, multi-extent, or locked peer database.
@@ -554,6 +564,17 @@ impl ProjectContext {
             },
         };
 
+        // E3D seeds a new BRAN from its owner PIPE: it copies these attributes when the PIPE
+        // holds them (docs/evidence/2026-12-08-n1-prototype-a-bran-under-pipe.md). PSPE is above.
+        let mut inherited: Vec<(&str, DescriptorValue)> = Vec::new();
+        for name in INHERITED_FROM_PIPE {
+            match parent_el.attribute(name)? {
+                Some(DescriptorValue::RefNo(r)) if !r.is_valid() => {}
+                Some(value) => inherited.push((name, value)),
+                None => {}
+            }
+        }
+
         let mut peer_requests: Vec<(RefNo, u32, PathBuf)> = Vec::new();
         let mut one_way_notices: Vec<OneWayPeerNotice> = Vec::new();
 
@@ -644,10 +665,19 @@ impl ProjectContext {
 
         let bran_noun = db1_hash("BRAN");
         let bran_refno =
-            primary_tx.insert(parent_refno, bran_noun, spec.name.as_deref(), |_, _| Ok(()))?;
+            primary_tx.insert(parent_refno, bran_noun, None, |_, _| Ok(()))?;
+        // E3D's NEW BRAN at a PIPE puts the branch first in the member list.
+        primary_tx.reorder(bran_refno, MemberPosition::First)?;
 
         if let Some(spec_ref) = pspe {
             primary_tx.set_value(bran_refno, "PSPE", &DescriptorValue::RefNo(spec_ref))?;
+        }
+        // E3D names the branch after it has copied the PIPE's attributes.
+        for (name, value) in &inherited {
+            primary_tx.set_value(bran_refno, name, value)?;
+        }
+        if let Some(name) = spec.name.as_deref() {
+            primary_tx.set(bran_refno, "NAME", name)?;
         }
         if let Some(hstu_ref) = hstu {
             primary_tx.set_value(bran_refno, "HSTU", &DescriptorValue::RefNo(hstu_ref))?;

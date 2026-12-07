@@ -6,4 +6,6 @@ HPOS E 42643.72 S 19357.3 U 1602.31
 HDIR D
 HBOR 65
 HCON FBD
+-- project-apply picks the head tube from the PIPE's spec when the head is set by hand; the macro sets the same one.
+HSTU =13245/838807
 CONN PT TO =24381/179315
