@@ -305,6 +305,7 @@ A5 的「删带成员的元素」直接回答台账里挂着的一项：`Transac
 A5（`structure/`，8 个场景）真机 8/8 PASS：A7 补上无目录 SCTN、PNOD、SNOD 的包围盒后新增 `move-stru`、`reorder-stru`、`reorder-box`，修 AF-12、AF-13 后转绿。
 A6（`references/`，19 个场景）真机 19/19 PASS（修 AF-20 至 AF-24 后）；`ISPE` 设在有子孙的 ZONE 上的场景先因子树 `SPAMAP` 算不出被拒写，合并 A7 的包围盒后移回，查出并修了 AF-24。冻结样本里没有 `GROU`、没有非零 `GPRFTY`，这两样以 E3D 在场景里写出的为准（`docs/evidence/2026-12-06-a6-references.md`）。
 A7（`branch/`，6 个场景）真机 6/6 PASS：分支中间删、改 `POS`、重排、插入成员，成员在两根 BRAN 间移动，以及由 SSLC 原语组成的斜接 BEND（补上 `MBXCPR` 的 SSLC / NSSL）；修 AF-14。无 `GMRE` 的光滑 BEND 需要 `MBXGML`，e3d-io 尚未实现，按 D7 拒写，场景在 `tools/e3d/parity_cases_blocked/branch/gmre-less-bend/`（`docs/evidence/2026-12-06-a7-branch.md`）。
+带目录的 NOZZ（`create/nozz-catalogued`）由 `MBXCAT` 求框，Corpus 可达的 11 个逐字相符，真机 PASS（`docs/evidence/2026-12-06-a7-catalogued-nozzle.md`）。带 SPRE 的 SCTN 与无 `GMRE` 的光滑 BEND 仍拒写，取证进度在共享空间 `analysis/a7-catalogue.md`。
 A8（`text/`）：`FORMAT 1`（`ams8000_0001`）8 个场景真机 6 PASS、2 REFUSED（121 个字符的 `DESC`，E3D 报 `(2,9)`，e3d-io 同样拒写）；`FORMAT 0`（`text/format0/`，`TES023`）5 个场景 4 PASS、1 REFUSED（无转义形式的 U+2013，E3D 报 `(2,89)`）。没有查出写入差异，AF-30 到 AF-39 未用。中文经宏送进 E3D 要求宏带 UTF-8 BOM，运行器为此加了 `-MacroEncoding`；`TES000` 不是 AMS 结构，运行器加了 `family.json` 与 launcher 路径；E3D 拒绝的操作用 `expect.json` 标记（`docs/evidence/2026-12-06-a8-text.md`）。
 A3（`create/`）：19 个场景真机 19/19 PASS。原先因 `SPAMAP` 包围盒算不出而被拒写的 10 个名词全部解开：CONE、DISH、SNOU、PYRA、CTOR、RTOR、NOZZ 首次即 PASS；SCTN 修 AF-11 后 PASS；PANE（无成员不写条目）与 BRAN（挂目录库）PASS（`docs/evidence/2026-12-06-a7-primitive-aabb.md`、`docs/evidence/2026-12-06-a7-primitive-create.md`、`docs/evidence/2026-12-06-a7-section-aabb.md`、`docs/evidence/2026-12-06-a7-structure-create.md`）。`tools/e3d/parity_cases_blocked/` 已空。
 
@@ -322,6 +323,7 @@ A3（`create/`）：19 个场景真机 19/19 PASS。原先因 `SPAMAP` 包围盒
 - [ ] live：`create_probe.ps1` 在真 E3D 里跑通，产出不少于 4 个库文件，文件哈希记入证据文档。
 - [ ] perf：n/a。
 - 退路：ADMIN 的 TTY 自动化在本仓没有跑过，现有驱动登录的是 Design。跑不通时只用现成标本做静态对账，变体维度记为未坐实，B3 只支持标本覆盖到的参数。
+- 结果（2026-12-06，PR #16）：ADMIN 在本机对 `CREATE DB`、`ADD`、`REVERT` 等修改命令一律报 `(47,15)`，走了退路。`ams0001_0001` 的 211 个字全部有含义、来源与地址，第二份标本是 `aps0101_0001`（DBNO 101）；四个变体没有跑成。用户定：不再追 ADMIN，依赖 ADMIN 的变体记为永久未坐实；QB3 改为顶替现成库（见 §6 QB3）。`docs/evidence/2026-12-06-core-dll-db-create.md`。
 
 ### B2 页 0 与页 1 的构造
 
@@ -412,6 +414,7 @@ A3（`create/`）：19 个场景真机 19/19 PASS。原先因 `SPAMAP` 包围盒
 - **QB1 「我们的数据」从哪来。** A（推荐）先不绑定来源。B4 的元素流是唯一入口，谁有数据谁写适配器。第一个适配器是读侧（B5），第二个是 e3d-sdk（B7）。B 直接对接某一个库，请指明是哪一个。
 - **QB2 范围。** A（推荐）先只做 DESI。B DESI 加目录库。C 全部库类型。
 - **QB3 新库怎么进项目。** A（推荐）ADMIN 宏建一个同号空库，再用我们写的文件顶替。这需要一台有 E3D 的机器。B 完全离线，e3d-io 自己改系统库。
+  - 改法（用户 2026-12-06，`analysis/stage-b-decisions.md`）：本机 ADMIN 的修改命令不可用，不再追。用 e3d-io 写的文件顶替项目里一本已在 MDB 里、可写的现成 DESI 库（门禁用 `/ALL` 的 DBNO 1112），系统库里这本库的记录不动。
 - **QB4 会话历史。** A（推荐）整库写出只有建库的两个会话加一个灌入会话，源库的历史不带。B 逐会话重放。
 - **QB5 refno。** A（推荐）流里带 `refno` 就照用，用于重写与迁移；不带就铸新号，用于新数据。B 一律铸新号，另给一张新旧对照表。
 

@@ -225,7 +225,7 @@ pub(crate) fn flags_enabled(refno: RefNo, state: &dyn SpatialState) -> Result<Op
 
 /// The logical `GATIN1` of `OBST` sets: bit `OBST − 1` for an `OBST` of 1 to
 /// `highest`.
-fn obst_bit(refno: RefNo, state: &dyn SpatialState, highest: i64) -> Result<u32, UndecodableAttr> {
+pub(crate) fn obst_bit(refno: RefNo, state: &dyn SpatialState, highest: i64) -> Result<u32, UndecodableAttr> {
     let obst = match state.attr(refno, db1_hash("OBST"))? {
         Some(DescriptorValue::Int(value)) => i64::from(value),
         Some(DescriptorValue::Word { raw, .. }) => i64::from(raw as i32),
