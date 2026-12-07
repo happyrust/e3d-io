@@ -1,0 +1,7 @@
+{
+  "ops": [
+    {"op": "insert", "id": "nozz", "owner": "24384/24776", "noun": "NOZZ", "at": "first", "attrs": {"NAME": "/E3DIO-NF4-TREF-NOZZ"}},
+    {"op": "insert", "id": "pipe", "owner": "24384/47", "noun": "PIPE"},
+    {"op": "insert", "id": "bran", "owner": "@pipe", "noun": "BRAN", "attrs": {"NAME": "/E3DIO-NF4-TREF-BRAN"}}
+  ]
+}

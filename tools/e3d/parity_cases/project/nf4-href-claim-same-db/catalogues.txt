@@ -1,0 +1,5 @@
+# the catalogues the sample's pipe specs reach (tests/common/catalogue.rs CATALOGUE_DBS)
+ams000\ams5052_0001
+ams000\ams5053_0001
+ams000\ams5054_0001
+ams000\ams7351_0001

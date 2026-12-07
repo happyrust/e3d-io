@@ -80,7 +80,7 @@ use crate::meta::descriptor::at as page0;
 use crate::meta::DbDescriptor;
 use crate::page::{PageId, PageSize, PageType};
 use crate::record::hunk;
-use crate::record::template::TemplateProvider;
+use crate::record::template::{NounTemplate, StorageLayout, TemplateProvider};
 use crate::record::text::TextFormat;
 use crate::refno::RefNo;
 use crate::session::SessionPage;
@@ -624,6 +624,10 @@ fn plan_side_tables(
         }
     }
 
+    /// The references a connection writes on both ends. The dictionary marks exactly these
+    /// with its `CONNEX` flag: `CREF` on NOZZ and TEE, `HREF` and `TREF` on BRAN.
+    const CONNECTION_REFERENCES: [&str; 3] = ["CREF", "HREF", "TREF"];
+
     fn keys_of(
         templates: &mut TemplateProvider,
         draft: &RecordDraft,
@@ -658,8 +662,43 @@ fn plan_side_tables(
                 keyed.transition(&before, &after);
                 let previous = old.get(&draft.refno);
                 let unmoved = !reordered.contains(&draft.refno);
+                // E3D 3.1 writes the connection references without refreshing a CLAIM
+                // (docs/evidence/2026-12-08-nf4-cref-claim.md), so they are left out of
+                // the comparison: `previous` is compared with the draft's values in them.
+                let aligned = match (previous, templates.template_for(draft.noun_hash)?) {
+                    (Some(previous), Some(template)) => {
+                        let mut aligned = previous.clone();
+                        let wide = |record: &RecordDraft| {
+                            let format_word = record.implicit().get(10).copied().unwrap_or(0);
+                            NounTemplate::layout_from_format_word(format_word) == StorageLayout::Wide
+                        };
+                        if wide(previous) && wide(draft) {
+                            for name in CONNECTION_REFERENCES {
+                                let hash = e3d_attlib::db1_hash(name);
+                                let Some(attr) = template.attrs.iter().find(|attr| attr.hash == hash) else {
+                                    continue;
+                                };
+                                // Offset 0 means the attribute lives in the explicit stream; none of
+                                // the three does on the nouns seen, and such a change still counts.
+                                let offset = attr.wide.location.word_offset() as usize;
+                                if offset == 0 {
+                                    continue;
+                                }
+                                for word in offset..offset + attr.wide.storage_words as usize {
+                                    if let (Some(slot), Some(value)) =
+                                        (aligned.implicit_word_mut(word), draft.implicit().get(word))
+                                    {
+                                        *slot = *value;
+                                    }
+                                }
+                            }
+                        }
+                        Some(aligned)
+                    }
+                    _ => previous.cloned(),
+                };
                 let own_unchanged = unmoved
-                    && previous.is_some_and(|previous| previous.own_claim_content_eq(draft));
+                    && aligned.is_some_and(|aligned| aligned.own_claim_content_eq(draft));
                 let cachid_only = own_unchanged
                     && previous.is_some_and(|previous| {
                         !previous.own_content_eq(draft) && previous.members() == draft.members()
