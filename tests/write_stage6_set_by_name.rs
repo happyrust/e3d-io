@@ -278,7 +278,12 @@ fn the_dictionary_holds_a_set_to_what_e3d_allows() {
     assert_eq!(value(&x, "DESC"), Some(DescriptorValue::Text(text(120))), "what passed is what was written");
     assert_eq!(value(&x, "POS"), Some(DescriptorValue::RealArray(vec![1.0, 2.0, 3.0])));
     assert_eq!(ints(&x, "UUIDIA"), Some(vec![1, 2, 3, 4]));
-    assert_ne!(int(&x, "RATM"), Some(1), "the refused RATM was not written: {:?}", value(&x, "RATM"));
+    assert_ne!(
+        value(&x, "RATM"),
+        Some(DescriptorValue::WordArray(vec![1])),
+        "the refused RATM was not written: {:?}",
+        value(&x, "RATM")
+    );
 
     // Set once holds across transactions; `unset` is not a setting, and once
     // unset the attribute takes a value again.
@@ -307,7 +312,11 @@ fn the_dictionary_holds_a_set_to_what_e3d_allows() {
     }
     let x = extract(&copy.path, equi);
     assert_eq!(value(&x, "DESC"), Some(DescriptorValue::Text(text(121))));
-    assert_eq!(int(&x, "RATM"), Some(1), "stored, as E3D's own RATM is — it is E3D that will not read it");
+    assert_eq!(
+        value(&x, "RATM"),
+        Some(DescriptorValue::WordArray(vec![1])),
+        "stored, as E3D's own RATM is — it is E3D that will not read it"
+    );
 }
 
 /// A name given through `set` or `rename` supersedes what the transaction had

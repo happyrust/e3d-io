@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use e3d_attlib::{db1_dehash, lookup_system_name, AttrDefEntry, AttlibData};
+use e3d_attlib::{db1_dehash, lookup_system_name, AttrDefEntry, AttrSemantics, AttlibData};
 
 use crate::fast_hash::FxHashMap;
 use crate::record::attrs;
@@ -399,6 +399,7 @@ pub struct ExtractedAttribute {
     pub storage_type_code: u32,
     pub semantic_type_code: Option<u32>,
     pub semantic_size: Option<u32>,
+    pub semantics: Option<AttrSemantics>,
     pub layout: StorageLayout,
     pub storage: StorageDescriptor,
     pub status: AttributeExtractionStatus,
@@ -420,6 +421,7 @@ fn ascii_upper_hash(name: &str) -> u64 {
 #[derive(Debug, Clone)]
 pub(crate) struct PrecomputedAttrMeta {
     pub(crate) name: String,
+    pub(crate) semantics: Option<AttrSemantics>,
     pub(crate) def: Option<AttrDefEntry>,
 }
 
@@ -448,7 +450,10 @@ impl TemplateAttrIndex {
                 .map(String::from)
                 .or_else(|| db1_dehash(descriptor.hash))
                 .unwrap_or_else(|| format!("0x{:08X}", descriptor.hash));
-            let def = attlib.and_then(|dictionary| dictionary.attr_def(descriptor.hash).cloned());
+            let semantics = attlib.and_then(|dictionary| dictionary.attr_semantics(descriptor.hash));
+            let def = attlib
+                .filter(|dictionary| dictionary.all_attr_semantics().is_empty())
+                .and_then(|dictionary| dictionary.attr_def(descriptor.hash).cloned());
             let key = ascii_upper_hash(&name);
             by_name
                 .entry(key)
@@ -460,7 +465,7 @@ impl TemplateAttrIndex {
                     }
                 })
                 .or_insert(idx as u32);
-            metas.push(PrecomputedAttrMeta { name, def });
+            metas.push(PrecomputedAttrMeta { name, semantics, def });
         }
 
         Self {
@@ -603,13 +608,27 @@ pub fn extract_attribute(
     layout: StorageLayout,
     name: String,
 ) -> ExtractedAttribute {
+    extract_attribute_with_semantics(parsed, descriptor, None, def, layout, name)
+}
+
+pub fn extract_attribute_with_semantics(
+    parsed: &ParsedElement,
+    descriptor: &TemplateAttr,
+    semantics: Option<AttrSemantics>,
+    def: Option<&AttrDefEntry>,
+    layout: StorageLayout,
+    name: String,
+) -> ExtractedAttribute {
     let storage = descriptor.storage(layout);
     let mut result = ExtractedAttribute {
         hash: descriptor.hash,
         name,
         storage_type_code: descriptor.storage_type_code,
-        semantic_type_code: def.map(|d| d.data_type),
-        semantic_size: def.map(|d| d.size),
+        semantic_type_code: semantics
+            .map(|s| s.logical_type)
+            .or_else(|| def.map(|d| d.data_type)),
+        semantic_size: semantics.map(|s| s.size).or_else(|| def.map(|d| d.size)),
+        semantics,
         layout,
         storage,
         status: AttributeExtractionStatus::Decoded,
@@ -677,7 +696,7 @@ pub fn extract_attribute(
         return result;
     }
 
-    match decode_value(parsed, descriptor, def, layout, storage) {
+    match decode_value(parsed, descriptor, semantics, def, layout, storage) {
         Ok(value) => result.value = Some(value),
         Err(DecodeFailure::Unsupported(detail)) => {
             result.status = AttributeExtractionStatus::Unsupported { detail }
@@ -736,6 +755,16 @@ pub fn extract_default(
     defaults: &NounDefaults,
     name: String,
 ) -> Option<ExtractedAttribute> {
+    extract_default_with_semantics(descriptor, None, def, defaults, name)
+}
+
+pub fn extract_default_with_semantics(
+    descriptor: &TemplateAttr,
+    semantics: Option<AttrSemantics>,
+    def: Option<&AttrDefEntry>,
+    defaults: &NounDefaults,
+    name: String,
+) -> Option<ExtractedAttribute> {
     if !descriptor.authoritative {
         return None;
     }
@@ -778,7 +807,14 @@ pub fn extract_default(
         // so no header states their format; the guess is the only reading.
         text_format: crate::record::text::TextFormat::Detect,
     };
-    let extracted = extract_attribute(&synthetic, &descriptor, def, StorageLayout::Wide, name);
+    let extracted = extract_attribute_with_semantics(
+        &synthetic,
+        &descriptor,
+        semantics,
+        def,
+        StorageLayout::Wide,
+        name,
+    );
     extracted.value.is_some().then_some(extracted)
 }
 
@@ -790,6 +826,7 @@ enum DecodeFailure {
 fn decode_value(
     parsed: &ParsedElement,
     descriptor: &TemplateAttr,
+    semantics: Option<AttrSemantics>,
     def: Option<&AttrDefEntry>,
     layout: StorageLayout,
     storage: StorageDescriptor,
@@ -933,36 +970,40 @@ fn decode_value(
         StorageShape::Word if !is_array => {
             let raw = read_u32(&parsed.implicit_data, offset)
                 .ok_or_else(|| DecodeFailure::OutOfBounds("scalar is truncated".into()))?;
-            Ok(match def.map(|def| def.data_type) {
-                Some(1) => DescriptorValue::Int(raw as i32),
-                // attlib's boolean is a word holding 0 or 1 (`4SCEA` writes a
-                // one-word LOGICAL as exactly that, and the packed-bit form
-                // above is 0 or 1 by construction). A word that is neither is
-                // not a boolean whatever attlib says of it: `UDA.DTYP` is typed
-                // 3 there and holds the words `TEXT`, `REAL`, `INTE` on disk —
-                // 185 elements of `ams5100_0001`, every one printed by E3D as
-                // `Dtype TEXT` and the like — so it is surfaced as the word it
-                // is, name and all, rather than collapsed to `true`.
-                Some(3) if raw <= 1 => DescriptorValue::Bool(raw == 1),
-                Some(3) => DescriptorValue::Word {
-                    raw,
-                    text: word_name(raw),
-                },
-                // An angle attribute stored in one word holds hundredths of a
-                // degree: `SCTN.Bangle` writes -9000 where `q att` prints -90,
-                // and `SSLC.Pxbshear` writes 1150 where it prints 11.5. attlib
-                // carries no `ATGTDF` definition for several of these (`BANG`
-                // among them), so its `data_type` cannot decide — the catalog
-                // `ANGL` unit, baked into e3d-attlib, is the only authority that
-                // says to read the word as a signed, centidegree-scaled real
-                // rather than an unsigned word. This mirrors the reading the TTY
-                // reconciliation already accepts for a word-shaped angle.
-                _ if e3d_attlib::is_angle_attr(descriptor.hash) => {
+            Ok(match semantics {
+                Some(sem) if sem.is_angle() && !matches!(sem.logical_type, 1 | 3) => {
                     DescriptorValue::Real(f64::from(raw as i32) / 100.0)
                 }
-                _ => DescriptorValue::Word {
-                    raw,
-                    text: word_name(raw),
+                Some(sem) => match sem.logical_type {
+                    1 => DescriptorValue::Int(raw as i32),
+                    3 if raw <= 1 => DescriptorValue::Bool(raw == 1),
+                    _ => DescriptorValue::Word {
+                        raw,
+                        text: word_name(raw),
+                    },
+                },
+                None => match def.map(|def| def.data_type) {
+                    Some(1) => DescriptorValue::Int(raw as i32),
+                    // attlib's boolean is a word holding 0 or 1 (`4SCEA` writes a
+                    // one-word LOGICAL as exactly that, and the packed-bit form
+                    // above is 0 or 1 by construction). A word that is neither is
+                    // not a boolean whatever attlib says of it: `UDA.DTYP` is typed
+                    // 3 there and holds the words `TEXT`, `REAL`, `INTE` on disk —
+                    // 185 elements of `ams5100_0001`, every one printed by E3D as
+                    // `Dtype TEXT` and the like — so it is surfaced as the word it
+                    // is, name and all, rather than collapsed to `true`.
+                    Some(3) if raw <= 1 => DescriptorValue::Bool(raw == 1),
+                    Some(3) => DescriptorValue::Word {
+                        raw,
+                        text: word_name(raw),
+                    },
+                    _ if e3d_attlib::is_angle_attr(descriptor.hash) => {
+                        DescriptorValue::Real(f64::from(raw as i32) / 100.0)
+                    }
+                    _ => DescriptorValue::Word {
+                        raw,
+                        text: word_name(raw),
+                    },
                 },
             })
         }
@@ -970,15 +1011,23 @@ fn decode_value(
             let count = read_count(parsed, descriptor, storage)?;
             require_storage(storage, 1 + count)?;
             let words = read_words(parsed, offset + 1, count)?;
-            Ok(match def.map(|def| def.data_type) {
-                Some(1) => {
-                    DescriptorValue::IntArray(words.into_iter().map(|word| word as i32).collect())
+            Ok(match semantics {
+                Some(sem) => {
+                    if matches!(sem.logical_type, 1 | 10 | 12) {
+                        DescriptorValue::IntArray(words.into_iter().map(|word| word as i32).collect())
+                    } else if sem.logical_type == 6 {
+                        DescriptorValue::WordArray(words)
+                    } else {
+                        DescriptorValue::RawWords(words)
+                    }
                 }
-                Some(5 | 6) => DescriptorValue::WordArray(words),
-                // Undetermined between the two. `RawWords` is what the implicit
-                // path already means by that, and it keeps both readings open
-                // for the TTY reconciliation instead of committing to one.
-                _ => DescriptorValue::RawWords(words),
+                None => match def.map(|def| def.data_type) {
+                    Some(1) => {
+                        DescriptorValue::IntArray(words.into_iter().map(|word| word as i32).collect())
+                    }
+                    Some(5 | 6) => DescriptorValue::WordArray(words),
+                    _ => DescriptorValue::RawWords(words),
+                },
             })
         }
         StorageShape::PackedBit => Err(DecodeFailure::Unsupported(
@@ -1446,5 +1495,147 @@ mod tests {
                 text: word_name(0xFFFF_FFFF),
             })
         );
+    }
+
+    #[test]
+    fn real_attlib_semantics_fixes_dtyp_cachid_purp_bang_align_bite_and_pos() {
+        let attlib_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/schema/e3d31/binaries/attlib.dat"
+        );
+        if !std::path::Path::new(attlib_path).is_file() {
+            return;
+        }
+        let attlib = AttlibData::parse_file(attlib_path).expect("parse e3d31 attlib.dat");
+        let sem_of = |name: &str| {
+            let hash = e3d_attlib::db1_hash(name);
+            (hash, attlib.attr_semantics(hash).expect(name))
+        };
+
+        let (dtyp_hash, dtyp_sem) = sem_of("DTYP");
+        let mut dtyp_desc = descriptor(3, 1, 11, 1);
+        dtyp_desc.hash = dtyp_hash;
+        let mut words = [0u32; 16];
+        words[11] = 1;
+        let got_dtyp = extract_attribute_with_semantics(
+            &parsed(&words),
+            &dtyp_desc,
+            Some(dtyp_sem),
+            None,
+            StorageLayout::Wide,
+            "DTYP".into(),
+        );
+        assert_eq!(got_dtyp.semantic_type_code, Some(6));
+        assert!(matches!(got_dtyp.value, Some(DescriptorValue::Word { raw: 1, .. })));
+
+        let (cachid_hash, cachid_sem) = sem_of("CACHID");
+        assert_eq!(cachid_sem.logical_type, 1);
+        let mut cachid_desc = descriptor(3, 1, 11, 1);
+        cachid_desc.hash = cachid_hash;
+        words[11] = 42;
+        let got_cachid = extract_attribute_with_semantics(
+            &parsed(&words),
+            &cachid_desc,
+            Some(cachid_sem),
+            None,
+            StorageLayout::Wide,
+            "CACHID".into(),
+        );
+        assert_eq!(got_cachid.value, Some(DescriptorValue::Int(42)));
+
+        let (purp_hash, purp_sem) = sem_of("PURP");
+        assert_eq!(purp_sem.logical_type, 6);
+        let mut purp_desc = descriptor(3, 1, 11, 1);
+        purp_desc.hash = purp_hash;
+        words[11] = e3d_attlib::db1_hash("PIPE");
+        let got_purp = extract_attribute_with_semantics(
+            &parsed(&words),
+            &purp_desc,
+            Some(purp_sem),
+            None,
+            StorageLayout::Wide,
+            "PURP".into(),
+        );
+        assert_eq!(
+            got_purp.value,
+            Some(DescriptorValue::Word {
+                raw: e3d_attlib::db1_hash("PIPE"),
+                text: Some("PIPE".into()),
+            })
+        );
+
+        let (bang_hash, bang_sem) = sem_of("BANG");
+        assert!(bang_sem.is_angle());
+        let mut bang_desc = descriptor(3, 1, 11, 1);
+        bang_desc.hash = bang_hash;
+        words[11] = (-9000i32) as u32;
+        let got_bang = extract_attribute_with_semantics(
+            &parsed(&words),
+            &bang_desc,
+            Some(bang_sem),
+            None,
+            StorageLayout::Wide,
+            "BANG".into(),
+        );
+        assert_eq!(got_bang.value, Some(DescriptorValue::Real(-90.0)));
+
+        let (align_hash, align_sem) = sem_of("ALIGN");
+        assert_eq!((align_sem.logical_type, align_sem.db_type, align_sem.ityp), (4, 1, Some(11)));
+        let mut align_desc = descriptor(3, 1, 11, 1);
+        align_desc.hash = align_hash;
+        words[11] = e3d_attlib::db1_hash("CENT");
+        let got_align = extract_attribute_with_semantics(
+            &parsed(&words),
+            &align_desc,
+            Some(align_sem),
+            None,
+            StorageLayout::Wide,
+            "ALIGN".into(),
+        );
+        assert_eq!(
+            got_align.value,
+            Some(DescriptorValue::Word {
+                raw: e3d_attlib::db1_hash("CENT"),
+                text: Some("CENT".into()),
+            })
+        );
+
+        let (bite_hash, bite_sem) = sem_of("BITE");
+        assert_eq!(bite_sem.logical_type, 6);
+        let mut bite_desc = descriptor(7, 4, 11, 5);
+        bite_desc.hash = bite_hash;
+        let mut arr = [0u32; 20];
+        arr[11] = 2;
+        arr[12] = e3d_attlib::db1_hash("NUT");
+        arr[13] = e3d_attlib::db1_hash("WASH");
+        let got_bite = extract_attribute_with_semantics(
+            &parsed(&arr),
+            &bite_desc,
+            Some(bite_sem),
+            None,
+            StorageLayout::Wide,
+            "BITE".into(),
+        );
+        assert_eq!(
+            got_bite.value,
+            Some(DescriptorValue::WordArray(vec![
+                e3d_attlib::db1_hash("NUT"),
+                e3d_attlib::db1_hash("WASH"),
+            ]))
+        );
+
+        let (pos_hash, pos_sem) = sem_of("POS");
+        let mut pos_desc = descriptor(6, 3, 11, 7);
+        pos_desc.hash = pos_hash;
+        let got_pos = extract_attribute_with_semantics(
+            &parsed(&arr),
+            &pos_desc,
+            Some(pos_sem),
+            None,
+            StorageLayout::Wide,
+            "POS".into(),
+        );
+        assert_eq!(got_pos.semantic_type_code, Some(8));
+        assert_eq!(got_pos.semantic_size, Some(3));
     }
 }

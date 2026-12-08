@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::attlib_metadata::AttributeMetadataCatalog;
 use crate::noun_catalog::{AttributeFieldRecord, CatalogAttribute, NounCatalog};
 use crate::record::catalogue_expr;
-use crate::record::descriptor::{extract_default, word_name, DescriptorValue};
+use crate::record::descriptor::{word_name, DescriptorValue};
 use crate::record::template::{NounTemplate, StorageDescriptor};
 use crate::record::template_file::TemplateFile;
 use crate::uda_catalog::{UdaCatalog, UdaDefaultResolution};
@@ -119,7 +119,12 @@ pub fn compile_metadata_document(
                     .iter()
                     .enumerate()
                     .map(|(ordinal, descriptor)| {
-                        let def = attlib.attr_def(descriptor.hash);
+                        let sem = attlib.attr_semantics(descriptor.hash);
+                        let def = attlib
+                            .all_attr_semantics()
+                            .is_empty()
+                            .then(|| attlib.attr_def(descriptor.hash))
+                            .flatten();
                         json!({
                             "ordinal": ordinal,
                             "hash": descriptor.hash,
@@ -128,9 +133,9 @@ pub fn compile_metadata_document(
                             "stride": descriptor.stride,
                             "storage_type_code": descriptor.storage_type_code,
                             "logical_count": descriptor.logical_count,
-                            "semantic_type_code": def.map(|value| value.data_type),
+                            "semantic_type_code": sem.map(|s| s.logical_type).or_else(|| def.map(|value| value.data_type)),
                             "semantic_kind": def.map(|value| value.kind),
-                            "semantic_size": def.map(|value| value.size),
+                            "semantic_size": sem.map(|s| s.size).or_else(|| def.map(|value| value.size)),
                             "compact": slot_json(descriptor.compact),
                             "wide": slot_json(descriptor.wide),
                             "tail": descriptor.tail,
@@ -520,9 +525,14 @@ pub fn compile_attr_info_document(
                     }
                 };
 
-                let descriptor_default = extract_default(
+                let descriptor_default = crate::record::descriptor::extract_default_with_semantics(
                     descriptor,
-                    attlib.attr_def(hash),
+                    attlib.attr_semantics(hash),
+                    attlib
+                        .all_attr_semantics()
+                        .is_empty()
+                        .then(|| attlib.attr_def(hash))
+                        .flatten(),
                     &template.defaults,
                     name.clone(),
                 )

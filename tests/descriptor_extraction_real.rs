@@ -52,8 +52,8 @@ fn bran_and_ftub_match_tty_authority_without_noun_map_json() {
     assert_vec_near(value(&ftub, "POS"), &[10887.0, 12332.0, 2900.0], 0.3);
     assert_vec_near(value(&ftub, "ORI"), &[0.0, 0.0, -44.0], 1e-12);
     assert_real(value(&ftub, "HEIG"), 480.0);
-    assert_word(value(&ftub, "ARRI"), 1, None);
-    assert_word(value(&ftub, "LEAV"), 2, None);
+    assert_eq!(value(&ftub, "ARRI"), &DescriptorValue::Int(1));
+    assert_eq!(value(&ftub, "LEAV"), &DescriptorValue::Int(2));
 }
 
 fn attribute<'a>(extraction: &'a ElementExtraction, name: &str) -> &'a ExtractedAttribute {

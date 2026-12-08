@@ -385,6 +385,7 @@ impl UdaCatalog {
                 storage_type_code: 0,
                 semantic_type_code: None,
                 semantic_size: Some(definition.length),
+                semantics: None,
                 layout: extraction.layout,
                 storage: StorageDescriptor {
                     storage_words: 0,
@@ -556,6 +557,7 @@ mod tests {
             storage_type_code: 0,
             semantic_type_code: None,
             semantic_size: None,
+            semantics: None,
             layout: StorageLayout::Compact,
             storage: StorageDescriptor {
                 storage_words: 0,

@@ -2851,14 +2851,19 @@ fn describe_json(
                     .or_else(|| row.descriptor.map(|attr| attr.hash))
                     .expect("reconciled row has catalog or descriptor");
                 let descriptor = row.descriptor.map(|descriptor| {
-                    let def = attlib.attr_def(descriptor.hash);
+                    let sem = attlib.attr_semantics(descriptor.hash);
+                    let def = attlib
+                        .all_attr_semantics()
+                        .is_empty()
+                        .then(|| attlib.attr_def(descriptor.hash))
+                        .flatten();
                     json!({
                         "ordinal": row.descriptor_ordinal,
                         "stride": descriptor.stride,
                         "storage_type_code": descriptor.storage_type_code,
                         "logical_count": descriptor.logical_count,
-                        "semantic_type_code": def.map(|def| def.data_type),
-                        "semantic_size": def.map(|def| def.size),
+                        "semantic_type_code": sem.map(|s| s.logical_type).or_else(|| def.map(|def| def.data_type)),
+                        "semantic_size": sem.map(|s| s.size).or_else(|| def.map(|def| def.size)),
                         "compact": slot_json(descriptor.compact),
                         "wide": slot_json(descriptor.wide),
                         "tail": descriptor.tail,
@@ -2896,7 +2901,12 @@ fn describe_json(
         "authoritative": template.is_authoritative(),
         "attribute_count": template.attrs.len(),
         "attributes": template.attrs.iter().map(|descriptor| {
-            let def = attlib.attr_def(descriptor.hash);
+            let sem = attlib.attr_semantics(descriptor.hash);
+            let def = attlib
+                .all_attr_semantics()
+                .is_empty()
+                .then(|| attlib.attr_def(descriptor.hash))
+                .flatten();
             json!({
                 "hash": descriptor.hash,
                 "name": attribute_name(descriptor.hash),
@@ -2904,8 +2914,8 @@ fn describe_json(
                 "stride": descriptor.stride,
                 "storage_type_code": descriptor.storage_type_code,
                 "logical_count": descriptor.logical_count,
-                "semantic_type_code": def.map(|d| d.data_type),
-                "semantic_size": def.map(|d| d.size),
+                "semantic_type_code": sem.map(|s| s.logical_type).or_else(|| def.map(|d| d.data_type)),
+                "semantic_size": sem.map(|s| s.size).or_else(|| def.map(|d| d.size)),
                 "compact": storage_json(descriptor.compact),
                 "wide": storage_json(descriptor.wide),
                 "tail": descriptor.tail,

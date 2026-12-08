@@ -1185,6 +1185,7 @@ mod tests {
                 storage_type_code: 2,
                 semantic_type_code: None,
                 semantic_size: None,
+                semantics: None,
                 layout: StorageLayout::Compact,
                 storage: StorageDescriptor {
                     storage_words: 1,
@@ -1218,6 +1219,7 @@ mod tests {
             storage_type_code: 16,
             semantic_type_code: None,
             semantic_size: None,
+            semantics: None,
             layout: StorageLayout::Wide,
             storage: StorageDescriptor {
                 storage_words: 2,
@@ -1367,6 +1369,7 @@ mod tests {
             storage_type_code: 2,
             semantic_type_code: None,
             semantic_size: None,
+            semantics: None,
             layout: StorageLayout::Wide,
             storage: StorageDescriptor {
                 storage_words: 1,
@@ -1445,6 +1448,7 @@ mod tests {
                 storage_type_code: 3,
                 semantic_type_code: None,
                 semantic_size: None,
+                semantics: None,
                 layout: StorageLayout::Wide,
                 storage: StorageDescriptor {
                     storage_words: 1,
@@ -1867,6 +1871,7 @@ mod tests {
             storage_type_code: 3,
             semantic_type_code: None,
             semantic_size: None,
+            semantics: None,
             layout: StorageLayout::Wide,
             storage: StorageDescriptor {
                 storage_words: 1,
@@ -1961,6 +1966,7 @@ mod tests {
                     storage_type_code: 3,
                     semantic_type_code: None,
                     semantic_size: None,
+                    semantics: None,
                     layout: StorageLayout::Wide,
                     storage: StorageDescriptor {
                         storage_words: 1,
@@ -1976,6 +1982,7 @@ mod tests {
                     storage_type_code: 1,
                     semantic_type_code: None,
                     semantic_size: None,
+                    semantics: None,
                     layout: StorageLayout::Wide,
                     storage: StorageDescriptor {
                         storage_words: 1,

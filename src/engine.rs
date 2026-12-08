@@ -863,9 +863,10 @@ pub(crate) fn extract_parsed_with_optional_dictionary(
             .zip(template_index.metas.iter())
             .map(|(descriptor, meta)| {
                 let def = meta.def.as_ref();
-                let mut extracted = record::descriptor::extract_attribute(
+                let mut extracted = record::descriptor::extract_attribute_with_semantics(
                     parsed,
                     descriptor,
+                    meta.semantics,
                     def,
                     layout,
                     meta.name.clone(),
@@ -879,6 +880,7 @@ pub(crate) fn extract_parsed_with_optional_dictionary(
                     {
                         extracted.value = Some(explicit_value_to_descriptor_value(
                             &explicit.value,
+                            meta.semantics,
                             def,
                             descriptor.storage_type_code,
                             descriptor.hash,
@@ -894,8 +896,9 @@ pub(crate) fn extract_parsed_with_optional_dictionary(
                     record::descriptor::AttributeExtractionStatus::NonImplicit
                         | record::descriptor::AttributeExtractionStatus::DefaultRequired
                 ) {
-                    if let Some(default) = record::descriptor::extract_default(
+                    if let Some(default) = record::descriptor::extract_default_with_semantics(
                         descriptor,
+                        meta.semantics,
                         def,
                         &template.defaults,
                         meta.name.clone(),
@@ -936,6 +939,7 @@ fn read_implicit_u32(parsed: &record::element::ParsedElement, word: u32) -> Opti
 
 fn explicit_value_to_descriptor_value(
     value: &record::explicit::ExplicitValue,
+    semantics: Option<e3d_attlib::AttrSemantics>,
     def: Option<&e3d_attlib::AttrDefEntry>,
     storage_type_code: u32,
     attribute_hash: u32,
@@ -948,10 +952,30 @@ fn explicit_value_to_descriptor_value(
         // must not erase the catalog's ANGL unit, as it did for RAIL.BANG.
         ExplicitValue::Integer(value)
             if storage_type_code == 3
-                && e3d_attlib::is_angle_attr(attribute_hash)
+                && (semantics.is_some_and(e3d_attlib::AttrSemantics::is_angle)
+                    || (semantics.is_none() && e3d_attlib::is_angle_attr(attribute_hash)))
+                && !semantics.is_some_and(|s| matches!(s.logical_type, 1 | 3))
                 && !def.is_some_and(|def| matches!(def.data_type, 1 | 3)) =>
         {
             DescriptorValue::Real(f64::from(*value) / 100.0)
+        }
+        ExplicitValue::Integer(value) if semantics.is_some() => {
+            let sem = semantics.unwrap();
+            if sem.logical_type == 1 {
+                DescriptorValue::Int(*value)
+            } else if sem.logical_type == 3 && (*value == 0 || *value == 1) {
+                DescriptorValue::Bool(*value == 1)
+            } else if sem.logical_type == 6 || storage_type_code == 3 {
+                let raw = *value as u32;
+                DescriptorValue::Word {
+                    raw,
+                    text: e3d_attlib::lookup_system_name(raw)
+                        .map(String::from)
+                        .or_else(|| e3d_attlib::db1_dehash(raw)),
+                }
+            } else {
+                DescriptorValue::Int(*value)
+            }
         }
         ExplicitValue::Integer(value)
             if def.is_some_and(|def| matches!(def.data_type, 5 | 6)) || storage_type_code == 3 =>
@@ -969,6 +993,16 @@ fn explicit_value_to_descriptor_value(
         ExplicitValue::Bool(value) => DescriptorValue::Bool(*value),
         ExplicitValue::Text(value) => DescriptorValue::Text(value.clone()),
         ExplicitValue::RefNo(value) => DescriptorValue::RefNo(*value),
+        ExplicitValue::IntArray(value) if semantics.is_some() => {
+            let sem = semantics.unwrap();
+            if sem.logical_type == 6 {
+                DescriptorValue::WordArray(value.iter().map(|item| *item as u32).collect())
+            } else if matches!(sem.logical_type, 1 | 10 | 12) {
+                DescriptorValue::IntArray(value.clone())
+            } else {
+                DescriptorValue::RawWords(value.iter().map(|item| *item as u32).collect())
+            }
+        }
         // A word array is stored exactly like an integer array, so it arrives
         // here as one: SBOL's `Bitems` reported [546602, 702806, 702806,
         // 546602] where E3D reports NUT WASH WASH NUT — the same four words
@@ -978,11 +1012,6 @@ fn explicit_value_to_descriptor_value(
         {
             DescriptorValue::WordArray(value.iter().map(|item| *item as u32).collect())
         }
-        // BITE has no attlib definition and its template declares no word
-        // storage, so which of the two it is stays undetermined. That is what
-        // `RawWords` already means on the implicit path for unknown multi-word
-        // storage, and it lets the reconciliation accept either reading rather
-        // than commit to a guess here.
         ExplicitValue::IntArray(value) if def.is_none() => {
             DescriptorValue::RawWords(value.iter().map(|item| *item as u32).collect())
         }
@@ -1035,6 +1064,7 @@ mod explicit_semantic_tests {
         let value = explicit_value_to_descriptor_value(
             &record::explicit::ExplicitValue::Integer(914_199),
             None,
+            None,
             3,
             0,
         );
@@ -1056,6 +1086,7 @@ mod explicit_semantic_tests {
             let value = explicit_value_to_descriptor_value(
                 &ExplicitValue::Integer(raw),
                 None,
+                None,
                 3,
                 e3d_attlib::db1_hash("BANG"),
             );
@@ -1064,6 +1095,7 @@ mod explicit_semantic_tests {
         assert_eq!(
             explicit_value_to_descriptor_value(
                 &ExplicitValue::Real(11.5),
+                None,
                 None,
                 3,
                 e3d_attlib::db1_hash("BANG")
@@ -1074,11 +1106,34 @@ mod explicit_semantic_tests {
             explicit_value_to_descriptor_value(
                 &ExplicitValue::Integer(-9000),
                 None,
+                None,
                 3,
                 e3d_attlib::db1_hash("JUSL")
             ),
             DescriptorValue::Word { .. }
         ));
+    }
+
+    #[test]
+    fn explicit_non_word_storage_with_ityp11_does_not_become_word() {
+        let sem = e3d_attlib::AttrSemantics {
+            hash: e3d_attlib::db1_hash("BDIA"),
+            logical_type: 4,
+            db_type: 1,
+            size: 1000,
+            ityp: Some(11),
+            unit: None,
+        };
+        assert_eq!(
+            explicit_value_to_descriptor_value(
+                &record::explicit::ExplicitValue::Integer(42),
+                Some(sem),
+                None,
+                2,
+                sem.hash,
+            ),
+            record::descriptor::DescriptorValue::Int(42)
+        );
     }
 }
 

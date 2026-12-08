@@ -282,18 +282,29 @@ pub fn thumbnail(sheet: &DbElement) -> Result<Option<Thumbnail>, LocateError> {
     let Some(attdat) = archiv.members_of_type("ATTDAT")?.into_iter().next() else {
         return Ok(None);
     };
-    let words = match attdat.attribute("ELDATA")? {
-        Some(DescriptorValue::RawWords(words)) => words,
-        Some(DescriptorValue::WordArray(words)) => words,
-        None | Some(DescriptorValue::Unset) => return Ok(None),
-        Some(other) => {
-            return Err(LocateError::BadEldata {
-                refno: attdat.refno(),
-                reason: format!("is {other:?}, not a word block"),
-            })
-        }
+    let Some(words) = eldata_words_from_value(attdat.refno(), attdat.attribute("ELDATA")?)? else {
+        return Ok(None);
     };
     Thumbnail::from_eldata(attdat.refno(), &words).map(Some)
+}
+
+fn eldata_words_from_value(
+    refno: RefNo,
+    value: Option<DescriptorValue>,
+) -> Result<Option<Vec<u32>>, LocateError> {
+    match value {
+        Some(DescriptorValue::RawWords(words) | DescriptorValue::WordArray(words)) => {
+            Ok(Some(words))
+        }
+        Some(DescriptorValue::IntArray(words)) => {
+            Ok(Some(words.into_iter().map(|w| w as u32).collect()))
+        }
+        None | Some(DescriptorValue::Unset) => Ok(None),
+        Some(other) => Err(LocateError::BadEldata {
+            refno,
+            reason: format!("is {other:?}, not a word block"),
+        }),
+    }
 }
 
 /// The PADD databases of a project, opened as one [`DbSet`] so that
@@ -509,5 +520,23 @@ mod tests {
         let mut no_png = words.clone();
         no_png[7] = 0;
         assert!(Thumbnail::from_eldata(RefNo::new(1, 579), &no_png).is_err());
+
+        let int_words: Vec<i32> = words.iter().map(|&w| w as i32).collect();
+        let refno = RefNo::new(1, 579);
+        assert_eq!(
+            eldata_words_from_value(refno, Some(DescriptorValue::IntArray(int_words)))
+                .unwrap()
+                .as_deref(),
+            Some(words.as_slice())
+        );
+        assert_eq!(
+            eldata_words_from_value(refno, Some(DescriptorValue::WordArray(words.clone()))).unwrap(),
+            Some(words)
+        );
+        assert_eq!(eldata_words_from_value(refno, Some(DescriptorValue::Unset)).unwrap(), None);
+        assert!(matches!(
+            eldata_words_from_value(refno, Some(DescriptorValue::Int(1))),
+            Err(LocateError::BadEldata { .. })
+        ));
     }
 }

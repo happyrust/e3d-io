@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.7] - 2026-12-08
+
+### Changed
+
+- Use `e3d_attlib::AttrSemantics` (`TYPE` / `DTYP` / `SIZE` / `ITYP` / `UNIT` along the `SYNO` chain via `e3d-attlib v0.1.1`) as the authority for descriptor extraction, `e3d-descriptor` CLI schema display, noun/UDA catalog inspection, and `SchemaTable`, replacing the single-section `ATGTDF` meta-field lookup and hard-coded attribute hints.
+- Update `e3d-io` picture attribute decoding (`JUST`, `ELDATA`, `IMGDAT`) to consume `DescriptorValue::Int` / `IntArray` symmetrically with the updated descriptor decoder.
+
 ## Unreleased
 
 ### Added
