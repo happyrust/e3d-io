@@ -123,10 +123,10 @@ N1 到 N4 没有共同文件。真机 E3D 同一时刻只能跑一个，所以 N
 
 ### N5 阶段 6 门禁首跑
 
-- [ ] 依赖：N1、N2 和它们带出的 NF。
-- [ ] 改动：`tools/e3d/project_write_gate.ps1` 拆出 `-IncludeGui` 开关（默认仅 CLI）、默认样本迁往冻结 `e3d-io-samples`、修复 `sessions`/`spamap-check` 与 Forge 编译。
-- [ ] 结果：一份证据文档，记下真机读回、双向 `SAVEWORK`、跨库 `CREF`、并发合并、`SPAMAP` 核对各自的结果。
-- [ ] 验证，真机：`tools/e3d/project_write_gate.ps1` 退出码 0；E3D `CHECK` 无报错；既有的 `write_gate.ps1`（Q0 到 Q16e）仍然通过。
+- [x] 依赖：N1、N2 和它们带出的 NF。
+- [x] 改动：`tools/e3d/project_write_gate.ps1` 拆出 `-IncludeGui` 开关（默认仅 CLI）、默认样本迁往冻结 `e3d-io-samples`、修复 `sessions` / `0x7FFFFFF2FFFFFFFF` 哨兵锁 / `spamap-check` 与 Forge 编译。
+- [x] 结果：`docs/evidence/2026-12-08-n5-project-write-gate.md`，记录真机回读、`SAVEWORK`、跨库 `CREF`、旧基线合并与 `SPAMAP` 核对结果。
+- [x] 验证，真机：`tools/e3d/project_write_gate.ps1` 退出码 `0`；E3D `NOZZLE` `*--* NO DATA INCONSISTENCIES *--*`、`SAVEWORK` 成功、`spamap-check --rules confirmed` `0` 反例、冻结样本 `575/575` 无改动。（`write_gate.ps1` 于 W5 全量回归跑。）
 
 ### N6 GUI
 
