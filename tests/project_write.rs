@@ -992,3 +992,66 @@ fn create_branch_puts_new_bran_first_and_copies_pipe_attributes_before_name() {
         prev_pos = Some(pos);
     }
 }
+
+#[test]
+fn create_branch_copies_deldsg_to_created_members() {
+    let Some((_dir, config)) = setup_sandbox() else {
+        return;
+    };
+    let ctx = ProjectContext::open(&config).expect("open AMS /ALL");
+    let mut elbo = BranchMemberSpec::new("ELBO", [10800.0, 9341.29, -4004.8]);
+    elbo.spec_query = Some(SpecQuery::new("ELBO", 65.0).with_text("STYP", "ELA"));
+    elbo.ori_deg = Some([0.0, 0.0, 0.0]);
+    elbo.arrive = Some(1);
+    elbo.leave = Some(2);
+
+    let spec = BranchCreateSpec {
+        name: Some("/E3DIO-MEMBER-DELDSG".to_string()),
+        pspe: None,
+        head: BranchEndSpec::Explicit {
+            pos_mm: [10000.0, 9341.29, -4004.8],
+            dir: [1.0, 0.0, 0.0],
+            bore_mm: 65.0,
+            connection: Some("FBD".to_string()),
+        },
+        tail: BranchEndSpec::Explicit {
+            pos_mm: [10800.0, 10141.29, -4004.8],
+            dir: [0.0, 1.0, 0.0],
+            bore_mm: 65.0,
+            connection: Some("FBD".to_string()),
+        },
+        members: vec![elbo],
+        ..Default::default()
+    };
+    let req = SessionRequest {
+        user: "e3dio",
+        comment: "member-deldsg",
+        clock: None,
+    };
+    let report = ctx
+        .create_branch(
+            &DesignTarget::RefNo(RefNo::new(24383, 66458)),
+            &spec,
+            &config,
+            &req,
+            false,
+        )
+        .expect("create_branch with ELBO succeeds");
+    assert_eq!(report.members.len(), 1);
+    let elbo_refno = report.members[0].0;
+
+    let ctx_after = ProjectContext::open(&config).expect("reopen AMS");
+    let pipe_deldsg = ctx_after
+        .db_set
+        .element(RefNo::new(24383, 66458))
+        .attribute("DELDSG")
+        .unwrap()
+        .expect("PIPE DELDSG present");
+    let elbo_deldsg = ctx_after
+        .db_set
+        .element(elbo_refno)
+        .attribute("DELDSG")
+        .unwrap()
+        .expect("ELBO DELDSG present");
+    assert_eq!(elbo_deldsg, pipe_deldsg);
+}

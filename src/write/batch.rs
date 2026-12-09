@@ -2,8 +2,10 @@
 //! transactional execution built directly on [`super::Transaction`].
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::Path;
 
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 
 use super::transaction::{MemberPosition, Transaction, TransactionError};
@@ -162,22 +164,119 @@ pub enum BatchParseError {
     },
 }
 
+enum OrderedJson {
+    Leaf(Value),
+    Array(Vec<OrderedJson>),
+    Object(Vec<(String, OrderedJson)>),
+}
+
+impl OrderedJson {
+    fn into_value(self) -> Value {
+        match self {
+            Self::Leaf(v) => v,
+            Self::Array(items) => Value::Array(items.into_iter().map(Self::into_value).collect()),
+            Self::Object(entries) => {
+                let mut map = Map::with_capacity(entries.len());
+                for (k, v) in entries {
+                    map.insert(k, v.into_value());
+                }
+                Value::Object(map)
+            }
+        }
+    }
+}
+
+impl<'de> de::Deserialize<'de> for OrderedJson {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OrderedJsonVisitor;
+
+        impl<'de> Visitor<'de> for OrderedJsonVisitor {
+            type Value = OrderedJson;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any valid JSON value")
+            }
+
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(OrderedJson::Leaf(Value::Bool(v)))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(OrderedJson::Leaf(Value::Number(v.into())))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(OrderedJson::Leaf(Value::Number(v.into())))
+            }
+
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                let num = serde_json::Number::from_f64(v)
+                    .ok_or_else(|| de::Error::custom("non-finite JSON number"))?;
+                Ok(OrderedJson::Leaf(Value::Number(num)))
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(OrderedJson::Leaf(Value::String(v.to_owned())))
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                Ok(OrderedJson::Leaf(Value::String(v)))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(OrderedJson::Leaf(Value::Null))
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(OrderedJson::Leaf(Value::Null))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(elem) = seq.next_element()? {
+                    items.push(elem);
+                }
+                Ok(OrderedJson::Array(items))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::with_capacity(map.size_hint().unwrap_or(0));
+                while let Some((k, v)) = map.next_entry()? {
+                    entries.push((k, v));
+                }
+                Ok(OrderedJson::Object(entries))
+            }
+        }
+
+        deserializer.deserialize_any(OrderedJsonVisitor)
+    }
+}
+
 impl BatchSpec {
     /// Parse a batch JSON file (array of ops or `{"user", "comment", "ops"}`),
-    /// stripping any leading UTF-8 BOM.
+    /// stripping any leading UTF-8 BOM while preserving `"attrs"` key order.
     pub fn from_json_str(text: &str) -> Result<Self, BatchParseError> {
         let text = text.trim_start_matches('\u{feff}');
-        let value: Value = serde_json::from_str(text)
+        let ordered: OrderedJson = serde_json::from_str(text)
             .map_err(|e| BatchParseError::InvalidJson(e.to_string()))?;
-        let (user, comment, list) = match value {
-            Value::Array(list) => (None, None, list),
-            Value::Object(mut object) => {
+        let (user, comment, list) = match ordered {
+            OrderedJson::Array(list) => (None, None, list),
+            OrderedJson::Object(entries) => {
+                let mut object = Map::new();
+                let mut ops_raw = None;
+                for (k, v) in entries {
+                    if k == "ops" {
+                        ops_raw = Some(v);
+                    } else {
+                        object.insert(k, v.into_value());
+                    }
+                }
                 let user = take_string(&mut object, "user")
                     .map_err(BatchParseError::InvalidRoot)?;
                 let comment = take_string(&mut object, "comment")
                     .map_err(BatchParseError::InvalidRoot)?;
-                let ops = match object.remove("ops") {
-                    Some(Value::Array(list)) => list,
+                let ops = match ops_raw {
+                    Some(OrderedJson::Array(list)) => list,
                     Some(_) => {
                         return Err(BatchParseError::InvalidRoot(
                             "\"ops\" must be an array of instructions".to_string(),
@@ -281,6 +380,57 @@ fn take_position(
     Ok(Some(position))
 }
 
+fn parse_attr_entry(name: String, value: Value) -> Result<AttrInput, String> {
+    match value {
+        Value::String(text) => Ok(AttrInput {
+            name,
+            text,
+            hunk: false,
+        }),
+        Value::Object(mut spec) => {
+            let text = take_string(&mut spec, "value")?
+                .ok_or_else(|| format!("attrs.{name}: {{\"value\": …}} is required"))?;
+            let hunk = match spec.remove("hunk") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(hunk)) => hunk,
+                Some(other) => {
+                    return Err(format!(
+                        "attrs.{name}.hunk must be true or false, not {other}"
+                    ))
+                }
+            };
+            if let Some(stray) = spec.keys().next() {
+                return Err(format!(
+                    "attrs.{name}: unknown field {stray:?} beside \"value\" / \"hunk\""
+                ));
+            }
+            Ok(AttrInput { name, text, hunk })
+        }
+        other => Err(format!(
+            "attrs.{name}: a text, or {{\"value\": …, \"hunk\": true}}, not {other}"
+        )),
+    }
+}
+
+fn take_ordered_attrs(raw: Option<OrderedJson>) -> Result<Vec<AttrInput>, String> {
+    let Some(attrs) = raw else {
+        return Ok(Vec::new());
+    };
+    let OrderedJson::Object(entries) = attrs else {
+        return Err("\"attrs\" must be an object of attribute name to text".to_string());
+    };
+    let mut out: Vec<AttrInput> = Vec::with_capacity(entries.len());
+    for (name, value) in entries {
+        let attr = parse_attr_entry(name, value.into_value())?;
+        if let Some(existing) = out.iter_mut().find(|a| a.name == attr.name) {
+            *existing = attr;
+        } else {
+            out.push(attr);
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn take_attrs(object: &mut Map<String, Value>) -> Result<Vec<AttrInput>, String> {
     let Some(attrs) = object.remove("attrs") else {
         return Ok(Vec::new());
@@ -290,42 +440,7 @@ pub(crate) fn take_attrs(object: &mut Map<String, Value>) -> Result<Vec<AttrInpu
     };
     let mut out = Vec::with_capacity(attrs.len());
     for (name, value) in attrs {
-        let attr = match value {
-            Value::String(text) => AttrInput {
-                name: name.clone(),
-                text,
-                hunk: false,
-            },
-            Value::Object(mut spec) => {
-                let text = take_string(&mut spec, "value")?
-                    .ok_or_else(|| format!("attrs.{name}: {{\"value\": …}} is required"))?;
-                let hunk = match spec.remove("hunk") {
-                    None | Some(Value::Null) => false,
-                    Some(Value::Bool(hunk)) => hunk,
-                    Some(other) => {
-                        return Err(format!(
-                            "attrs.{name}.hunk must be true or false, not {other}"
-                        ))
-                    }
-                };
-                if let Some(stray) = spec.keys().next() {
-                    return Err(format!(
-                        "attrs.{name}: unknown field {stray:?} beside \"value\" / \"hunk\""
-                    ));
-                }
-                AttrInput {
-                    name: name.clone(),
-                    text,
-                    hunk,
-                }
-            }
-            other => {
-                return Err(format!(
-                    "attrs.{name}: a text, or {{\"value\": …, \"hunk\": true}}, not {other}"
-                ))
-            }
-        };
-        out.push(attr);
+        out.push(parse_attr_entry(name, value)?);
     }
     Ok(out)
 }
@@ -353,16 +468,32 @@ pub(crate) fn take_aabb(object: &mut Map<String, Value>) -> Result<Option<[f64; 
     Ok(Some(out))
 }
 
-fn parse_op(item: Value) -> Result<BatchOp, (bool, String)> {
+fn parse_op(item: OrderedJson) -> Result<BatchOp, (bool, String)> {
     let field_err = |msg: String| (false, msg);
     let aabb_err = |msg: String| (true, msg);
-    let Value::Object(mut object) = item else {
-        return Err(field_err(format!("an instruction is an object, not {item}")));
+    let OrderedJson::Object(entries) = item else {
+        let val = item.into_value();
+        return Err(field_err(format!("an instruction is an object, not {val}")));
     };
+    let mut object = Map::new();
+    let mut raw_attrs = None;
+    for (k, v) in entries {
+        if k == "attrs" {
+            raw_attrs = Some(v);
+        } else {
+            object.insert(k, v.into_value());
+        }
+    }
     let kind = take_string(&mut object, "op")
         .map_err(field_err)?
         .ok_or_else(|| field_err("\"op\" is required".to_string()))?;
-    let op = match kind.to_ascii_lowercase().as_str() {
+    let kind_lc = kind.to_ascii_lowercase();
+    if kind_lc != "insert" && kind_lc != "set" && kind_lc != "update" {
+        if let Some(attrs) = raw_attrs.take() {
+            object.insert("attrs".to_string(), attrs.into_value());
+        }
+    }
+    let op = match kind_lc.as_str() {
         "insert" => BatchOp::Insert {
             id: take_string(&mut object, "id").map_err(field_err)?,
             owner: take_element(&mut object, "owner").map_err(field_err)?,
@@ -372,13 +503,13 @@ fn parse_op(item: Value) -> Result<BatchOp, (bool, String)> {
                 .trim()
                 .to_ascii_uppercase(),
             name: take_string(&mut object, "name").map_err(field_err)?,
-            attrs: take_attrs(&mut object).map_err(field_err)?,
+            attrs: take_ordered_attrs(raw_attrs).map_err(field_err)?,
             at: take_position(&mut object, "at").map_err(field_err)?,
             aabb: take_aabb(&mut object).map_err(aabb_err)?,
         },
         "set" | "update" => BatchOp::Set {
             refno: take_element(&mut object, "refno").map_err(field_err)?,
-            attrs: take_attrs(&mut object).map_err(field_err)?,
+            attrs: take_ordered_attrs(raw_attrs).map_err(field_err)?,
             aabb: take_aabb(&mut object).map_err(aabb_err)?,
         },
         "rename" => BatchOp::Rename {
@@ -1244,5 +1375,72 @@ pub(crate) mod tests {
         apply_batch(&mut tx, &spec.ops[3..]).unwrap();
         assert!(!tx.contains(base_site).unwrap());
         assert!(tx.is_known_refno(base_site).unwrap());
+    }
+
+    #[test]
+    fn from_json_str_preserves_attr_key_order() {
+        let parsed = BatchSpec::from_json_str(
+            r#"{
+                "ops": [
+                    {
+                        "op": "set",
+                        "refno": "=24384/1",
+                        "attrs": {
+                            "TPRESS": "6.5",
+                            "PLANU": "N1-PLANU"
+                        }
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let names: Vec<&str> = match &parsed.ops[0] {
+            BatchOp::Set { attrs, .. } => attrs.iter().map(|a| a.name.as_str()).collect(),
+            other => panic!("expected Set op, got {other:?}"),
+        };
+        assert_eq!(names, vec!["TPRESS", "PLANU"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (db, world, _) = write_synthetic_world_db(dir.path());
+        let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/e3d31/binaries/desvir.dat");
+        let mut templates = TemplateProvider::open(&schema, Some(0x000B_0692)).unwrap();
+
+        let mut tx = Transaction::open(&db, &mut templates)
+            .unwrap()
+            .with_spatial(SpatialPolicy::Off);
+        let pipe_spec = BatchSpec::from_json_str(&format!(
+            r#"{{
+                "ops": [
+                    {{"op":"insert","id":"s","owner":"={world}","noun":"SITE"}},
+                    {{"op":"insert","id":"z","owner":"@s","noun":"ZONE"}},
+                    {{"op":"insert","id":"p","owner":"@z","noun":"PIPE","attrs":{{"PLANU":"SECOND","TPRESS":"6.5"}}}}
+                ]
+            }}"#,
+        ))
+        .unwrap();
+        let applied = apply_batch(&mut tx, &pipe_spec.ops).unwrap();
+        let pipe = match applied.ops[2].detail {
+            AppliedOpDetail::Insert { refno, .. } => refno,
+            _ => panic!(),
+        };
+        let hashes: Vec<u32> = tx
+            .draft_mut(pipe, "inspect")
+            .unwrap()
+            .parse_explicit_fields()
+            .into_iter()
+            .map(|(h, _, _)| h)
+            .collect();
+        let planu_pos = hashes
+            .iter()
+            .position(|&h| h == e3d_attlib::db1_hash("PLANU"))
+            .unwrap();
+        let tpress_pos = hashes
+            .iter()
+            .position(|&h| h == e3d_attlib::db1_hash("TPRESS"))
+            .unwrap();
+        assert!(
+            planu_pos < tpress_pos,
+            "expected PLANU before TPRESS in explicit stream, hashes={hashes:?}"
+        );
     }
 }

@@ -95,6 +95,7 @@ dependencies = [
  "encoding_rs",
  "nom",
  "proptest",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",

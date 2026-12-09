@@ -91,3 +91,15 @@ NF-1 的范围要先定：这里只验了 `PIPE` 到 `BRAN`。`CASC` 是字典�
 - `project-apply` 没有和 E3D 对拍过。本文 e3d-io 一侧全是 `e3d-write apply`。
 - 被抄属性的完整名单和判据没有坐实，见第 4 节。
 - 驱动是 11-08 的旧构建。4 个场景的退出判定都正常，但它没有跟上 12-06 的源码改动。
+
+## 7. NF-2 修后复跑（分支 `wp/project-write-next`）
+
+改动在 `Cargo.toml` 与 `src/write/batch.rs`：
+
+- 在 `src/write/batch.rs` 新增私有有序 JSON AST（`OrderedJson` + `serde::Deserialize`），在不开启全局 `serde_json/preserve_order` 的前提下保持每条 `insert` / `set` 指令里 `"attrs"` 键的原始输入顺序。
+- 新增单测 `write::batch::tests::from_json_str_preserves_attr_key_order`。
+
+实测结果：
+
+- 真机对拍 `parity_matrix.ps1 -Cases tools/e3d/parity_cases/project -Only a-pipe-cascade-e3d-set -Scratch D:\e3dio-parity-w3-nf2 -L3Exe D:\work\plant-code\incr-live-20261203\tools\bin\l3_suite.exe`：`PASS`（`session 10/0`、`page0 4/0`、`base 0/0`、`elements 0/0`、`record 0/0`、`table 2/0`、`page1 0/0`），所有未豁免差异清零。
+

@@ -68,3 +68,15 @@
 
 - 仅覆盖单 `ELBO` 65mm（`/UAC1`）与空 `BRAN`；未覆盖带多个管件、`TEE`/`OLET`/`VALV` 或需 `member_given`（`G` 坐标盒）成员的分支。
 - `b-empty-bran-spamap` 中 E3D 写入 `CACHID` 而 `b-fitted-bran-spamap` 未产生该差异的具体触发条件未分析 `core.dll`。
+
+## 5. `ELBO DELDSG` 继承修后复跑（分支 `wp/project-write-next`）
+
+改动在 `src/write/project.rs` 的 `ProjectContext::create_branch` 成员创建循环与 `tests/project_write.rs`（`create_branch_copies_deldsg_to_created_members`）：
+
+- 若父 `PIPE` 继承集中包含 `DELDSG` 且新成员模板支持该属性，则将该值写入新建成员（`UnknownAttribute` 忽略）。
+
+实测结果：
+
+- 真机对拍 `project_parity.ps1 -Case tools/e3d/project_parity_cases/b-fitted-bran-spamap -Scratch D:\e3dio-parity-w3-b`：退出码 `0`，`ams7999_0001`（会话 `243/243`）报告 `base 0/0`、`elements 0/0`、`record 0/0`、`table 0/0`、`page1 0/0`（零差异、零未豁免差异）。
+- `b-empty-bran-spamap` 上的 `explicit:CACHID = [3072, 20765113]` 按 W3 决策保留为未建模待查项，不加启发式规则。
+

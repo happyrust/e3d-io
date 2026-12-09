@@ -111,26 +111,29 @@ N1 到 N4 没有共同文件。真机 E3D 同一时刻只能跑一个，所以 N
 - NF-3：`create_branch` 把新 `BRAN` 排在成员表最后，E3D 排第一。场景 `d-conn-ph-nozz`、`d-conn-pt-tee`。
 - NF-4：对端库 `CLAIM` 表里对端元素属主的项被 e3d-io 改写，E3D 不动。场景同上。 同库探针 `nf4-cref-claim-same-db` 显示这不是跨库特有的：只改 `CREF` 时 E3D 就不刷新属主的 `CLAIM`，见 `docs/evidence/2026-12-08-nf4-cref-claim.md`。
 
-状态（2026-12-08）：
+状态（2026-12-09）：
 
-- NF-1：`project-apply` 路径已修并合入（PR #24）。`e3d-write apply` 的 `insert` 没改。
-- NF-2：没修。
+- NF-1：`project-apply` 路径已修并合入（PR #24），W3 再补上 `create_branch` 向新建成员传播 `DELDSG`（`b-fitted-bran-spamap` 清零）。`e3d-write apply` 的 `insert` 不改。
+- NF-2：已修（`src/write/batch.rs` 私有有序 JSON AST 保持 `"attrs"` 键序，`a-pipe-cascade-e3d-set` 真机对拍 `PASS 0/0`）。
 - NF-3：已修并合入（PR #24）。
-- NF-4：修复在分支 `nf/claim-ignores-connection-references`，两个跨库场景修后两个库都零差异。
+- NF-4：已并入 `main`（PR #25）。
+- N2 原型 B：已完成，空 `BRAN` 与含 `ELBO`/`FTUB` `BRAN` 的 `SPAMAP` 11 字与 E3D 3.1 逐字一致，`spamap-check --rules confirmed` 0 反例（见 `docs/evidence/2026-12-08-n2-prototype-b-bran-spamap.md`）；`b-empty-bran-spamap` 的 `explicit:CACHID = [3072, 20765113]` 按无启发式原则暂保留待查。
+- N3 原型 C：已完成，`lazy`（`28.79 ms` / `20.66 MiB`）较 `eager`（`54.18 ms` / `26.57 MiB`）快约 `25 ms / 5.9 MiB`；决策本轮 `ProjectContext` 仍保留全量挂载，避免跨 `CATA` 引用引入 `NotMounted` 回归风险（见 `docs/evidence/2026-12-08-n3-prototype-c-cata-mount.md`）。
+- N4 原型 E：已完成，扫全 AMS `/ALL` 447 个 `SPEC`（24 种 `QUES`、最大深度 `7 <= 12`、`DANS = 0`），验证未作答或无 `QUES` 多子分支显式报 `Ambiguous`（见 `docs/evidence/2026-12-08-n4-prototype-e-spec-tree.md`）。
 
 ### N5 阶段 6 门禁首跑
 
 - [ ] 依赖：N1、N2 和它们带出的 NF。
-- [ ] 改动：只改门禁脚本里与本机路径有关的默认值。
+- [ ] 改动：`tools/e3d/project_write_gate.ps1` 拆出 `-IncludeGui` 开关（默认仅 CLI）、默认样本迁往冻结 `e3d-io-samples`、修复 `sessions`/`spamap-check` 与 Forge 编译。
 - [ ] 结果：一份证据文档，记下真机读回、双向 `SAVEWORK`、跨库 `CREF`、并发合并、`SPAMAP` 核对各自的结果。
 - [ ] 验证，真机：`tools/e3d/project_write_gate.ps1` 退出码 0；E3D `CHECK` 无报错；既有的 `write_gate.ps1`（Q0 到 Q16e）仍然通过。
 
 ### N6 GUI
 
 - [ ] 依赖：N5。
-- [ ] 先核实 `vendor/e3d-studio` 现在做到哪一步，再定补什么。这一项的范围等核实后另写。
+- [ ] 本轮按 Q2 暂不开展，后续单独排期核实 `vendor/e3d-studio`。
 
-## 4. 已确认决策与 W0 进度（2026-12-09）
+## 4. 已确认决策与 W0..W3 进度（2026-12-09）
 
 经 Plannotator 审批确认：
 1. **Q1（NF-2 / NF-1 范围）**：本轮修 **NF-2**（同会话新设多显式属性顺序），NF-1 维持仅在 `project-apply`（`create_branch`）生效，不改动 `e3d-write apply` 的 `insert`。
@@ -138,11 +141,11 @@ N1 到 N4 没有共同文件。真机 E3D 同一时刻只能跑一个，所以 N
 3. **Q3（`gmre-less-bend`）**：不纳入本轮，继续按 D7 拒写。
 4. **Q4（15 个旧工作树）**：本轮先保留，新建 `D:/work/plant-code/old/vendor/e3d-io-write`（分支 `wp/project-write-next`）开展开发。
 
-2026-12-09 W0（工作树 + 红灯恢复 + NF-1/3/4 离线单测）：
-- 已在 `D:/work/plant-code/old/vendor/e3d-io-write` 创建 Forge 工作树。
-- `tools/mission/status-matrix.ps1` 排除 `tools/e3d/parity_cases/project/`（单库探针诊断目录），恢复 93 用例全绿（exit 0）。
-- 已补充 NF-1/NF-3 离线回归测试（`tests/project_write.rs::create_branch_puts_new_bran_first_and_copies_pipe_attributes_before_name`）与 NF-4 正负对照回归测试（`tests/write_claim_af66.rs`）。
-- 下一步按 `2026-12-08-write-next-plan.md` 顺序推进 W1（N2 原型 B）与 W2（N3 / N4 原型 C、E）。
+2026-12-09 W0–W3（工作树 + 取证 + 修复）：
+- **W0**（`3908e3a`）：建 Forge 工作树，`status-matrix.ps1` 修复（exit 0），补 NF-1/3/4 离线单测。
+- **W1**（`3f5db4d`）：原型 B 真机 11 字 `SPAMAP` 逐字对拍通过。
+- **W2**（`a4d0147`）：原型 C 性能评测与原型 E `SPEC` `QUES` 普查取证并补单测。
+- **W3**：修复 NF-2 与 `create_branch` 新建成员 `DELDSG` 继承，`a-pipe-cascade-e3d-set` 与 `b-fitted-bran-spamap` 真机对拍均达 `0/0`；下一步进入 W4（CLI 门禁首跑）。
 
 ## 5. 还没有证明的事
 
