@@ -811,3 +811,184 @@ fn apply_batch_enforces_move_hierarchy_and_allows_world_sentinel() {
         .expect("in-batch name colliding with another DB and Rename+Move/Delete by new name must succeed");
     assert!(multi_op.commit.is_some());
 }
+
+#[test]
+fn create_branch_puts_new_bran_first_and_copies_pipe_attributes_before_name() {
+    let Some((dir, config)) = setup_sandbox() else {
+        return;
+    };
+    let db8000 = dir.path().join("AvevaMarineSample/ams000/ams8000_0001");
+    let ctx = ProjectContext::open(&config).expect("open AMS /ALL");
+    let req = SessionRequest {
+        user: "e3dio",
+        comment: "nf1-nf3-setup",
+        clock: None,
+    };
+
+    let spec_ref = ctx
+        .resolve_spec(&DesignTarget::Name("/UAC1".to_string()))
+        .expect("resolve /UAC1");
+    let spec_text = format!("={}/{}", spec_ref.word0, spec_ref.word1);
+
+    let setup_batch = BatchSpec::from_json_str(&format!(
+        r#"{{
+            "ops": [
+                {{
+                    "op": "insert",
+                    "id": "pipe",
+                    "owner": "24384/47",
+                    "noun": "PIPE",
+                    "name": "/NF13-TEST-PIPE",
+                    "attrs": {{
+                        "PSPE": "{spec_text}",
+                        "BUIL": "true",
+                        "SHOP": "true",
+                        "LNTP": "ABCD",
+                        "TEMP": "123",
+                        "PRES": "4.5",
+                        "CCEN": "7",
+                        "CCLA": "8",
+                        "DELDSG": "true",
+                        "DUTY": "STEAM",
+                        "INSC": "INS1",
+                        "DSCO": "DSC1",
+                        "PTSP": "PTS1",
+                        "TPRESS": "6.5",
+                        "PLANU": "NO-COPY"
+                    }}
+                }},
+                {{
+                    "op": "insert",
+                    "id": "existing_bran",
+                    "owner": "@pipe",
+                    "noun": "BRAN",
+                    "name": "/NF13-EXIST-BRAN"
+                }}
+            ]
+        }}"#
+    ))
+    .unwrap();
+    let _setup_report = ctx
+        .apply_batch(
+            Some(&DesignTarget::RefNo(RefNo::new(24384, 47))),
+            &setup_batch,
+            &config,
+            &req,
+            false,
+        )
+        .expect("setup PIPE with inherited attrs and existing member");
+
+    let ctx_after_setup = ProjectContext::open(&config).expect("reopen after setup");
+    let pipe_refno = ctx_after_setup
+        .resolve_target(&DesignTarget::Name("/NF13-TEST-PIPE".to_string()))
+        .expect("resolve /NF13-TEST-PIPE")
+        .refno;
+    let existing_bran = ctx_after_setup
+        .resolve_target(&DesignTarget::Name("/NF13-EXIST-BRAN".to_string()))
+        .expect("resolve /NF13-EXIST-BRAN")
+        .refno;
+    let expected_pspe = ctx_after_setup
+        .resolve_spec(&DesignTarget::Name("/UAC1".to_string()))
+        .expect("resolve /UAC1");
+    let branch_spec = BranchCreateSpec {
+        name: Some("/NF13-NEW-BRAN".to_string()),
+        pspe: None,
+        head: BranchEndSpec::Explicit {
+            pos_mm: [50000.0, 50000.0, 50000.0],
+            dir: [1.0, 0.0, 0.0],
+            bore_mm: 65.0,
+            connection: Some("FBD".to_string()),
+        },
+        tail: BranchEndSpec::Explicit {
+            pos_mm: [54000.0, 50000.0, 50000.0],
+            dir: [-1.0, 0.0, 0.0],
+            bore_mm: 65.0,
+            connection: Some("FBD".to_string()),
+        },
+        ..Default::default()
+    };
+    let req_branch = SessionRequest {
+        user: "e3dio",
+        comment: "nf1-nf3-create-branch",
+        clock: None,
+    };
+    let branch_report = ctx_after_setup
+        .create_branch(
+            &DesignTarget::RefNo(pipe_refno),
+            &branch_spec,
+            &config,
+            &req_branch,
+            false,
+        )
+        .expect("create_branch under PIPE with inherited attributes");
+    let new_bran = branch_report.branch;
+
+    let ctx_final = ProjectContext::open(&config).expect("reopen after create_branch");
+    let mut engine = ReadOnlyEngine::open(&db8000).expect("open db8000");
+    let pipe_view = engine
+        .find_element(pipe_refno)
+        .expect("find PIPE")
+        .expect("PIPE present");
+    let pipe_parsed = e3d_io::record::element::ParsedElement::parse_as(
+        &pipe_view.raw_bytes,
+        engine.text_format(),
+    )
+    .expect("parse PIPE record");
+    assert_eq!(
+        pipe_parsed.members,
+        vec![new_bran, existing_bran],
+        "NF-3: new BRAN must be placed first"
+    );
+
+    let bran_el = ctx_final.db_set.element(new_bran);
+    assert_eq!(bran_el.attribute("PSPE").unwrap(), Some(DescriptorValue::RefNo(expected_pspe)));
+    assert_eq!(bran_el.attribute("BUIL").unwrap(), Some(DescriptorValue::Bool(true)));
+    assert_eq!(bran_el.attribute("SHOP").unwrap(), Some(DescriptorValue::Bool(true)));
+    let pipe_el = ctx_final.db_set.element(pipe_refno);
+    let deldsg = bran_el.attribute("DELDSG").unwrap();
+    assert!(deldsg.is_some());
+    assert_eq!(deldsg, pipe_el.attribute("DELDSG").unwrap());
+    assert_eq!(bran_el.attribute("DUTY").unwrap(), Some(DescriptorValue::Text("STEAM".to_string())));
+    assert_eq!(bran_el.attribute("INSC").unwrap(), Some(DescriptorValue::Text("INS1".to_string())));
+    assert_eq!(bran_el.attribute("DSCO").unwrap(), Some(DescriptorValue::Text("DSC1".to_string())));
+    assert_eq!(bran_el.attribute("PTSP").unwrap(), Some(DescriptorValue::Text("PTS1".to_string())));
+    assert_eq!(bran_el.attribute("CCEN").unwrap(), Some(DescriptorValue::Int(7)));
+    assert_eq!(bran_el.attribute("CCLA").unwrap(), Some(DescriptorValue::Int(8)));
+    assert!(bran_el.attribute("TEMP").unwrap().is_some());
+    assert!(bran_el.attribute("PRES").unwrap().is_some());
+    assert!(bran_el.attribute("LNTP").unwrap().is_some());
+    assert_eq!(bran_el.attribute("TPRESS").unwrap(), None, "TPRESS must not be copied from PIPE");
+    assert_eq!(bran_el.attribute("PLANU").unwrap(), None, "PLANU must not be copied from PIPE");
+
+    let view = engine
+        .find_element(new_bran)
+        .expect("find new BRAN")
+        .expect("new BRAN present");
+    let parsed = e3d_io::record::element::ParsedElement::parse_as(
+        &view.raw_bytes,
+        engine.text_format(),
+    )
+    .expect("parse new BRAN record");
+    let explicit_hashes: Vec<u32> = parsed
+        .explicit_attributes
+        .iter()
+        .map(|attr| attr.hash)
+        .collect();
+    let name_pos = explicit_hashes
+        .iter()
+        .position(|h| *h == e3d_attlib::db1_hash("NAME"))
+        .expect("NAME in explicit stream");
+    let expected_order = ["DELDSG", "DUTY", "INSC", "DSCO", "PTSP"];
+    let mut prev_pos = None;
+    for attr_name in expected_order {
+        let pos = explicit_hashes
+            .iter()
+            .position(|h| *h == e3d_attlib::db1_hash(attr_name))
+            .unwrap_or_else(|| panic!("{attr_name} missing from BRAN explicit stream"));
+        assert!(pos < name_pos, "{attr_name} must appear before NAME in explicit stream");
+        if let Some(p) = prev_pos {
+            assert!(p < pos, "{attr_name} explicit order drifted");
+        }
+        prev_pos = Some(pos);
+    }
+}

@@ -216,3 +216,106 @@ fn reminting_a_reordered_insert_does_not_bump_the_concurrent_occupant() {
     assert_eq!(after.get(&key(concurrent)), Some(&(0, s1)), "concurrent primary keeps its session");
     assert_eq!(after.get(&key(other_equi)), Some(&(0, sesno(&copy.path))));
 }
+
+/// NF-4 (`docs/evidence/2026-12-08-nf4-cref-claim.md`): updates limited to
+/// connection references (`CREF`, `HREF`, `TREF`) leave the element's primary
+/// `CLAIM` session untouched.
+#[test]
+fn updating_cref_href_or_tref_alone_leaves_primary_claim_unchanged() {
+    if common::missing(&[AMS8000, DESVIR]) {
+        return;
+    }
+    let copy = DbCopy::of(AMS8000);
+    let mut templates = TemplateProvider::open(DESVIR, Some(0x000B_0692)).expect("desvir");
+    let zone = RefNo::new(24_384, 47);
+    let equi = RefNo::new(24_384, 24_776);
+
+    let mut tx_setup = Transaction::open(&copy.path, &mut templates)
+        .expect("open setup")
+        .with_spatial(SpatialPolicy::Off);
+    let nozz_a = tx_setup
+        .insert(equi, db1_hash("NOZZ"), Some("/NF4-OFFLINE-NOZZ-A"), |_, _| Ok(()))
+        .expect("insert nozz_a");
+    let nozz_b = tx_setup
+        .insert(equi, db1_hash("NOZZ"), Some("/NF4-OFFLINE-NOZZ-B"), |_, _| Ok(()))
+        .expect("insert nozz_b");
+    let pipe = tx_setup
+        .insert(zone, db1_hash("PIPE"), None, |_, _| Ok(()))
+        .expect("insert pipe");
+    let bran = tx_setup
+        .insert(pipe, db1_hash("BRAN"), None, |_, _| Ok(()))
+        .expect("insert bran");
+    tx_setup.commit(&request("NF-4 setup")).expect("commit setup");
+
+    let ses_setup = sesno(&copy.path);
+    let before = claims(&copy.path);
+    assert_eq!(before.get(&key(equi)), Some(&(0, ses_setup)));
+    assert_eq!(before.get(&key(bran)), Some(&(0, ses_setup)));
+
+    let mut tx_cref = Transaction::open(&copy.path, &mut templates)
+        .expect("open cref")
+        .with_spatial(SpatialPolicy::Off);
+    tx_cref
+        .set(nozz_a, "CREF", &format!("={}/{}", nozz_b.word0, nozz_b.word1))
+        .expect("set CREF");
+    tx_cref.commit(&request("NF-4 CREF")).expect("commit cref");
+    let after_cref = claims(&copy.path);
+    assert_eq!(after_cref.get(&key(equi)), Some(&(0, ses_setup)), "CREF-only change keeps EQUI CLAIM");
+
+    let mut tx_href = Transaction::open(&copy.path, &mut templates)
+        .expect("open href")
+        .with_spatial(SpatialPolicy::Off);
+    tx_href
+        .set(bran, "HREF", &format!("={}/{}", nozz_a.word0, nozz_a.word1))
+        .expect("set HREF");
+    tx_href.commit(&request("NF-4 HREF")).expect("commit href");
+    let after_href = claims(&copy.path);
+    assert_eq!(after_href.get(&key(bran)), Some(&(0, ses_setup)), "HREF-only change keeps BRAN CLAIM");
+
+    let mut tx_tref = Transaction::open(&copy.path, &mut templates)
+        .expect("open tref")
+        .with_spatial(SpatialPolicy::Off);
+    tx_tref
+        .set(bran, "TREF", &format!("={}/{}", nozz_b.word0, nozz_b.word1))
+        .expect("set TREF");
+    tx_tref.commit(&request("NF-4 TREF")).expect("commit tref");
+    let after_tref = claims(&copy.path);
+    assert_eq!(after_tref.get(&key(bran)), Some(&(0, ses_setup)), "TREF-only change keeps BRAN CLAIM");
+}
+
+/// Control for NF-4: touching a non-connection attribute alongside `CREF`
+/// refreshes the primary's `CLAIM` session.
+#[test]
+fn updating_cref_with_other_attribute_bumps_primary_claim() {
+    if common::missing(&[AMS8000, DESVIR]) {
+        return;
+    }
+    let copy = DbCopy::of(AMS8000);
+    let mut templates = TemplateProvider::open(DESVIR, Some(0x000B_0692)).expect("desvir");
+    let equi = RefNo::new(24_384, 24_776);
+
+    let mut tx_setup = Transaction::open(&copy.path, &mut templates)
+        .expect("open setup")
+        .with_spatial(SpatialPolicy::Off);
+    let nozz_a = tx_setup
+        .insert(equi, db1_hash("NOZZ"), Some("/NF4-CTRL-NOZZ-A"), |_, _| Ok(()))
+        .expect("insert nozz_a");
+    let nozz_b = tx_setup
+        .insert(equi, db1_hash("NOZZ"), Some("/NF4-CTRL-NOZZ-B"), |_, _| Ok(()))
+        .expect("insert nozz_b");
+    tx_setup.commit(&request("NF-4 ctrl setup")).expect("commit setup");
+
+    let ses_setup = sesno(&copy.path);
+    let mut tx_both = Transaction::open(&copy.path, &mut templates)
+        .expect("open both")
+        .with_spatial(SpatialPolicy::Off);
+    tx_both
+        .set(nozz_a, "CREF", &format!("={}/{}", nozz_b.word0, nozz_b.word1))
+        .expect("set CREF");
+    tx_both.set(nozz_a, "DESC", "NF4-CTRL").expect("set DESC");
+    tx_both.commit(&request("NF-4 ctrl both")).expect("commit both");
+
+    let ses_both = sesno(&copy.path);
+    assert_ne!(ses_both, ses_setup);
+    assert_eq!(claims(&copy.path).get(&key(equi)), Some(&(0, ses_both)));
+}

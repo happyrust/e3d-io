@@ -23,7 +23,7 @@
     no case cited              -> the 写 cell when it is 拒写 or 不写, else 无样本
   A cited case with no result, or with ERROR or INVALID, is an error: rerun it first.
   Every case in the results must be cited by some row, and every case directory under
-  tools/e3d/parity_cases (selfcheck/ aside) must have a result.
+  tools/e3d/parity_cases (selfcheck/ and project/ diagnostic probes aside) must have a result.
 
   -Update rewrites the "E3D 对拍" column and the summary line between
   <!-- parity:begin --> and <!-- parity:end --> instead of failing on a difference.
@@ -149,7 +149,7 @@ $newLines = foreach ($raw in $lines) {
     '| ' + ($cells -join ' | ') + ' |'
 }
 
-$allCases = @(Get-ChildItem -LiteralPath $casesRoot -Directory | Where-Object Name -ne 'selfcheck' | ForEach-Object {
+$allCases = @(Get-ChildItem -LiteralPath $casesRoot -Directory | Where-Object { $_.Name -notin 'selfcheck', 'project' } | ForEach-Object {
     $family = $_.Name
     Get-CaseDirs $family
     Get-ChildItem -LiteralPath $_.FullName -Directory | Where-Object { -not (Test-Path -LiteralPath (Join-Path $_.FullName 'ops.json')) } | ForEach-Object { Get-CaseDirs "$family/$($_.Name)" }

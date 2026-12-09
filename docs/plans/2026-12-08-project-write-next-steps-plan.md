@@ -1,7 +1,7 @@
 # e3d-io 写入实现：下一步开发计划
 
-- 日期：2026-12-08。状态：草案，等评审。
-- 基线：`main` 的 `aec597a`。
+- 日期：2026-12-08。状态：已按 Plannotator Q1–Q4 裁决更新执行路线（W0–W5）。
+- 基线：`main` 的 `b4f2735`（`v0.9.7`）。
 - 来源：接 Factory Droid 会话 `3a16cf19`（写入实现，12 月 3 日到 6 日）。我读了它的首尾消息、两份计划文档和仓库现状，没有读它的全部 190 条消息。
 
 ## 0. 改什么
@@ -130,13 +130,19 @@ N1 到 N4 没有共同文件。真机 E3D 同一时刻只能跑一个，所以 N
 - [ ] 依赖：N5。
 - [ ] 先核实 `vendor/e3d-studio` 现在做到哪一步，再定补什么。这一项的范围等核实后另写。
 
-## 4. 留给你定的事
+## 4. 已确认决策与 W0 进度（2026-12-09）
 
-1. 先跑原型再跑门禁，还是直接跑阶段 6 门禁让它暴露问题。我推荐先跑原型 A、D、B，因为它们决定写出的字节，而门禁失败时不容易定位到是哪个假设错了。
-2. GUI（N6）是否在这一轮范围里。
-3. `gmre-less-bend` 这组被挡的场景要不要纳入。
-4. 12-03 计划 §5 的触发项是否继续停放：非 DESI 库、多 extent、`compact` 展宽、两个写者并发对拍。原型 A 若发现 E3D 会展宽 `compact` 记录，`compact` 展宽就要提前做。
-5. 真机验收用哪个 E3D 副本。门禁脚本的默认值是 `E:\reverse\e3d\shadow_e3d31_gen_model_test`。
+经 Plannotator 审批确认：
+1. **Q1（NF-2 / NF-1 范围）**：本轮修 **NF-2**（同会话新设多显式属性顺序），NF-1 维持仅在 `project-apply`（`create_branch`）生效，不改动 `e3d-write apply` 的 `insert`。
+2. **Q2（GUI `vendor/e3d-studio`）**：本轮仅聚焦 `e3d-io` Rust API 与 CLI，从 `tools/e3d/project_write_gate.ps1` 拆出 `e3d-studio` 单独排期。
+3. **Q3（`gmre-less-bend`）**：不纳入本轮，继续按 D7 拒写。
+4. **Q4（15 个旧工作树）**：本轮先保留，新建 `D:/work/plant-code/old/vendor/e3d-io-write`（分支 `wp/project-write-next`）开展开发。
+
+2026-12-09 W0（工作树 + 红灯恢复 + NF-1/3/4 离线单测）：
+- 已在 `D:/work/plant-code/old/vendor/e3d-io-write` 创建 Forge 工作树。
+- `tools/mission/status-matrix.ps1` 排除 `tools/e3d/parity_cases/project/`（单库探针诊断目录），恢复 93 用例全绿（exit 0）。
+- 已补充 NF-1/NF-3 离线回归测试（`tests/project_write.rs::create_branch_puts_new_bran_first_and_copies_pipe_attributes_before_name`）与 NF-4 正负对照回归测试（`tests/write_claim_af66.rs`）。
+- 下一步按 `2026-12-08-write-next-plan.md` 顺序推进 W1（N2 原型 B）与 W2（N3 / N4 原型 C、E）。
 
 ## 5. 还没有证明的事
 
