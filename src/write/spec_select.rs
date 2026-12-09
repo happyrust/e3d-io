@@ -468,5 +468,39 @@ mod tests {
                 "uac1 elbo catr {catr} missing"
             );
         }
+
+        // Prototype E (N4): unanswered / unsupported QUES without TDEF/DEFA must fail loudly
+        // as Ambiguous rather than silently picking an arbitrary SPCO.
+        let a150 = RefNo::new(15192, 60082);
+        let a150_elbo_no_styp = select_spco(&db_set, a150, &SpecQuery::new("ELBO", 100.0));
+        assert!(
+            matches!(
+                a150_elbo_no_styp,
+                Err(SpecSelectError::Ambiguous { ref question, .. }) if question == "STYP"
+            ),
+            "expected Ambiguous(STYP) on /A150 ELBO without STYP answer, got: {a150_elbo_no_styp:?}"
+        );
+
+        let missing_ques = select_head_tube(&db_set, RefNo::new(23274, 178945), 65.0);
+        assert!(
+            matches!(
+                missing_ques,
+                Err(SpecSelectError::Ambiguous { ref question, .. }) if question == "QUES"
+            ),
+            "expected Ambiguous(QUES) on multi-child /CHN/STEEL_PROFILE/SPEC without QUES, got: {missing_ques:?}"
+        );
+
+        let limbp_err = select_spco(
+            &db_set,
+            RefNo::new(15192, 66982),
+            &SpecQuery::new("ELBO", 100.0),
+        );
+        assert!(
+            matches!(
+                limbp_err,
+                Err(SpecSelectError::Ambiguous { ref question, .. }) if question == "LIMB"
+            ),
+            "expected Ambiguous(LIMB) on /*LIMBOSPEC without LIMB answer, got: {limbp_err:?}"
+        );
     }
 }
