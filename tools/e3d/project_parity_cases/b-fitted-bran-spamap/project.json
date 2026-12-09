@@ -1,0 +1,20 @@
+{
+  "target": "24383/66458",
+  "ops": {
+    "kind": "create_branch",
+    "name": "/E3DIO-N2-B-FITTED",
+    "head": {"mode": "explicit", "pos": [10000.0, 9341.29, -4004.8], "dir": [1.0, 0.0, 0.0], "bore": 65.0, "con": "FBD"},
+    "tail": {"mode": "explicit", "pos": [10800.0, 10141.29, -4004.8], "dir": [0.0, 1.0, 0.0], "bore": 65.0, "con": "FBD"},
+    "members": [
+      {
+        "noun": "ELBO",
+        "name": "/E3DIO-N2-B-ELBO",
+        "pos": [10800.0, 9341.29, -4004.8],
+        "ori": [0.0, 0.0, 0.0],
+        "spec_query": {"type": "ELBO", "bore": 65.0, "answers": {"STYP": "ELA"}},
+        "arrive": 1,
+        "leave": 2
+      }
+    ]
+  }
+}

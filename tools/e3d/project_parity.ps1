@@ -50,9 +50,31 @@ if (-not $dbs) { throw 'dbs.txt lists no database' }
 $spec = Get-Content -Raw (Join-Path $caseDir 'project.json') | ConvertFrom-Json
 
 $manifest = Join-Path $crate 'Cargo.toml'
-cargo build --quiet --bin e3d-write --bin e3d-descriptor --manifest-path $manifest
-if ($LASTEXITCODE) { throw 'cargo build failed' }
-$targetDir = (cargo metadata --format-version 1 --no-deps --manifest-path $manifest | ConvertFrom-Json).target_directory
+$forgeExe = if (Get-Command forge.exe -ErrorAction SilentlyContinue) {
+    'forge.exe'
+} elseif (Test-Path 'E:\Rust\.forge\bin\forge.exe') {
+    'E:\Rust\.forge\bin\forge.exe'
+} else {
+    $null
+}
+if ($forgeExe) {
+    if (-not $env:FORGE_HOME -and (Test-Path 'E:\Rust\.forge')) { $env:FORGE_HOME = 'E:\Rust\.forge' }
+    if (-not $env:FORGE_EXPERIMENTAL_WINDOWS) { $env:FORGE_EXPERIMENTAL_WINDOWS = '1' }
+    if (-not $env:FORGE_CARGO -and (Test-Path 'D:\Rust\.cargo\bin\cargo.exe')) { $env:FORGE_CARGO = 'D:\Rust\.cargo\bin\cargo.exe' }
+    if (-not $env:CARGO_SHARED_DEPS) { $env:CARGO_SHARED_DEPS = '1' }
+    if (-not $env:CARGO_DEV_CRANELIFT) { $env:CARGO_DEV_CRANELIFT = '0' }
+    if (-not $env:CARGO_PROFILE_RELEASE_PANIC) { $env:CARGO_PROFILE_RELEASE_PANIC = 'abort' }
+    foreach ($dir in @('E:\Rust\.forge\bin', 'D:\LLVM\bin')) {
+        if ((Test-Path $dir) -and -not (($env:PATH -split ';') -contains $dir)) { $env:PATH = "$dir;$env:PATH" }
+    }
+    & $forgeExe build --bin e3d-write --bin e3d-descriptor --manifest-path $manifest | Out-Host
+    if ($LASTEXITCODE) { throw 'forge build failed' }
+} else {
+    cargo build --quiet --bin e3d-write --bin e3d-descriptor --manifest-path $manifest
+    if ($LASTEXITCODE) { throw 'cargo build failed' }
+}
+$cargoExe = if ($env:FORGE_CARGO -and (Test-Path $env:FORGE_CARGO)) { $env:FORGE_CARGO } else { 'cargo' }
+$targetDir = (& $cargoExe metadata --format-version 1 --no-deps --manifest-path $manifest | ConvertFrom-Json).target_directory
 $writer = Join-Path $targetDir 'debug\e3d-write.exe'
 $descriptor = Join-Path $targetDir 'debug\e3d-descriptor.exe'
 

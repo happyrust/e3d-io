@@ -1,0 +1,9 @@
+{
+  "target": "24383/66458",
+  "ops": {
+    "kind": "create_branch",
+    "name": "/E3DIO-N2-B-EMPTY",
+    "head": {"mode": "explicit", "pos": [10000.0, 9341.29, -4004.8], "dir": [1.0, 0.0, 0.0], "bore": 65.0, "con": "FBD"},
+    "tail": {"mode": "explicit", "pos": [12000.0, 9341.29, -4004.8], "dir": [-1.0, 0.0, 0.0], "bore": 65.0, "con": "FBD"}
+  }
+}
