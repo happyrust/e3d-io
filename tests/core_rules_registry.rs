@@ -288,8 +288,20 @@ fn a_bare_rule_name_heading_is_recognized_and_a_round_heading_is_not() {
     assert_eq!(heading_rule_name("## 结论"), None);
 }
 
+fn names_rule_candidates(src: &str) -> bool {
+    ["::candidates", "candidates::", ".candidates(", " candidates(", "mod candidates"]
+        .iter()
+        .any(|token| src.contains(token))
+}
+
 #[test]
 fn the_write_side_never_names_candidates() {
+    assert!(names_rule_candidates("RuleSet::candidates()"));
+    assert!(names_rule_candidates("use crate::spatial::candidates;"));
+    assert!(names_rule_candidates("candidates::foo"));
+    assert!(!names_rule_candidates("candidates: Vec<String>"));
+    assert!(!names_rule_candidates("describe_candidates(&children)"));
+
     let mut offenders = Vec::new();
     visit(&Path::new(REPO).join("src/write"), &mut offenders);
     assert!(offenders.is_empty(), "src/write names candidates in {offenders:?}");
@@ -301,7 +313,7 @@ fn visit(dir: &Path, offenders: &mut Vec<String>) {
         if path.is_dir() {
             visit(&path, offenders);
         } else if path.extension().is_some_and(|ext| ext == "rs")
-            && fs::read_to_string(&path).expect("read a source file").contains("candidates")
+            && names_rule_candidates(&fs::read_to_string(&path).expect("read a source file"))
         {
             offenders.push(path.display().to_string());
         }

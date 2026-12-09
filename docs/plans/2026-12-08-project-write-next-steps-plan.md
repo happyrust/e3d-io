@@ -145,11 +145,12 @@ N1 到 N4 没有共同文件。真机 E3D 同一时刻只能跑一个，所以 N
 - **W0**（`3908e3a`）：建 Forge 工作树，`status-matrix.ps1` 修复（exit 0），补 NF-1/3/4 离线单测。
 - **W1**（`3f5db4d`）：原型 B 真机 11 字 `SPAMAP` 逐字对拍通过。
 - **W2**（`a4d0147`）：原型 C 性能评测与原型 E `SPEC` `QUES` 普查取证并补单测。
-- **W3**：修复 NF-2 与 `create_branch` 新建成员 `DELDSG` 继承，`a-pipe-cascade-e3d-set` 与 `b-fitted-bran-spamap` 真机对拍均达 `0/0`；下一步进入 W4（CLI 门禁首跑）。
+- **W3**（`f3aa55b`）：修复 NF-2 与 `create_branch` 新建成员 `DELDSG` 继承，`a-pipe-cascade-e3d-set` 与 `b-fitted-bran-spamap` 真机对拍均达 `0/0`。
+- **W4**（`e848c43`）：重整 `tools/e3d/project_write_gate.ps1` 为默认仅 CLI 并通过阶段 6 真机门禁。
+- **W5**（当前工作区提交前对账）：完成独立初审全部 9 项（H1/H2/M1–M4/L1–L3）及 3 项既有测试基线修复，按 Option B 对齐 Step 2 `cli_conn` 几何位姿并保持 `entries >= 2` 严格门禁，顺序通过全部 4 项真机 E3D 3.1 门控与全量 `forge.exe test`（`1348` 通过/`0` 失败），提交后移交 Plan Mode（`gemini-4-neon-high`）执行独立复审并合入 `main`。
 
 ## 5. 还没有证明的事
 
-- 阶段 2 到 4 的实现与真机 E3D 的行为是否一致。离线测试通过只说明它与自己的假设一致。
-- A7 的包围盒缺口已被补上。这是从被挡场景目录推的。
-- Droid 会话里 AF-10 的「选第一个 extent」规则，当时只有一个例子。后来的 `2026-12-07-b3-new-extent.md` 是否已经证实它，我没有读。
-- `vendor/e3d-studio` 的现状。
+- `b-empty-bran-spamap` 上 E3D 写 `CACHID = [3072, 20765113]` 而 `b-fitted-bran-spamap` 不产生该差异的 `core.dll` 触发条件（按无启发式原则保留待查）。
+- `vendor/e3d-studio` GUI（按 Q2 单独排期核实）。
+- `tools/e3d/parity_cases_blocked/gmre-less-bend`（按 Q3 继续按 D7 拒写）。

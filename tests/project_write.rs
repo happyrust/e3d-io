@@ -954,9 +954,12 @@ fn create_branch_puts_new_bran_first_and_copies_pipe_attributes_before_name() {
     assert_eq!(bran_el.attribute("PTSP").unwrap(), Some(DescriptorValue::Text("PTS1".to_string())));
     assert_eq!(bran_el.attribute("CCEN").unwrap(), Some(DescriptorValue::Int(7)));
     assert_eq!(bran_el.attribute("CCLA").unwrap(), Some(DescriptorValue::Int(8)));
-    assert!(bran_el.attribute("TEMP").unwrap().is_some());
-    assert!(bran_el.attribute("PRES").unwrap().is_some());
-    assert!(bran_el.attribute("LNTP").unwrap().is_some());
+    assert_eq!(bran_el.attribute("TEMP").unwrap(), pipe_el.attribute("TEMP").unwrap());
+    assert_eq!(bran_el.attribute("PRES").unwrap(), pipe_el.attribute("PRES").unwrap());
+    assert_eq!(bran_el.attribute("LNTP").unwrap(), pipe_el.attribute("LNTP").unwrap());
+    assert_ne!(bran_el.attribute("TEMP").unwrap(), Some(DescriptorValue::Real(0.0)));
+    assert_ne!(bran_el.attribute("PRES").unwrap(), Some(DescriptorValue::Real(0.0)));
+    assert_ne!(bran_el.attribute("LNTP").unwrap(), None);
     assert_eq!(bran_el.attribute("TPRESS").unwrap(), None, "TPRESS must not be copied from PIPE");
     assert_eq!(bran_el.attribute("PLANU").unwrap(), None, "PLANU must not be copied from PIPE");
 

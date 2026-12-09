@@ -31,8 +31,8 @@
 ## 3. 瓶颈分析与端到端占比
 
 1. **为什么 `lazy` 没有快到 5 倍（Limiter）**：实测 `lazy` 中有 `27.64 ms`（占 `96%`）花在 `bind_ms`（根目录扫描 `scan_roots`、读取 `amssys` MDB `CURD`、解析 `attlib`、`catvir.dat`），这部分在关闭词典与全量挂载后成为主导上限。
-2. **现行全量挂载的多余开销**：`eager` 模式挂载全部 6 个 `CATA` 库（其中 `ams7351_0001` 达 `1.24 GB`）耗时约 `12.4 ms/次`；且当前 `ProjectContext` 在 `open` 阶段和每次 `open_transaction_with_spatial` 阶段各挂载一遍 6 个库，合计约 `24.3 ms`、多占约 `5.9 MiB` 峰值工作集。
-3. **端到端占比**：如果保持 `load_dictionary = true`（`~206 ms`）并包含实际 `create_branch` 会话写盘，全量挂载约占 `open + tx` 总耗时的 `10%~12%`。
+2. **现行路径差值的构成说明（含 `attlib.dat` 重复解析混淆因素）**：`eager` 沿用生产路径，共解析 `attlib.dat` 3 次（`open_db_set`、`ProjectContext::open` 内置 `CatalogueSource::new`、写侧独立 `CatalogueSource::new`），并挂载 2 遍全部 6 个 `CATA` 库（其中 `ams7351_0001` 达 `1.24 GB`）；而 `lazy` 在进程内仅解析 `attlib.dat` 1 次并通过 `CatalogueSource::new_with_attlib` 共享 `Arc<AttlibData>`。因此实测的约 `25.4 ms`（`12.4 ms + 11.9 ms`）与 `5.91 MiB` 峰值工作集差值同时包含「少挂 4–5 个 CATA 库」与「省去 2 次 `attlib.dat` 解析」两部分，证据报告未单独拆出全量挂载 + `new_with_attlib` 对照组的纯差值。
+3. **端到端占比**：如果保持 `load_dictionary = true`（`~206 ms`）并包含实际 `create_branch` 会话写盘，这部分挂载与解析合计约占 `open + tx` 总耗时的 `10%~12%`。
 
 ## 4. 未挂载外部库时的报错（实测）
 

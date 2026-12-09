@@ -1569,12 +1569,8 @@ fn read_project_payload(args: &ProjectArgs) -> Result<ProjectPayload, Failure> {
     })?;
     let kind = optional_str(obj, "kind", "ops")?;
     if kind == Some("batch") || (kind.is_none() && obj.contains_key("ops")) {
-        let mut clean = obj.clone();
-        clean.remove("kind");
-        let serialized = serde_json::to_string(&Value::Object(clean))
+        let batch = BatchSpec::from_project_batch_json_str(trimmed)
             .map_err(|e| Failure::Setup(e.to_string()))?;
-        let batch =
-            BatchSpec::from_json_str(&serialized).map_err(|e| Failure::Setup(e.to_string()))?;
         return Ok(ProjectPayload::Batch { batch });
     }
     if kind.is_some() && kind != Some("create_branch") {

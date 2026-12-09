@@ -24,7 +24,8 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $manifest = Join-Path $repoRoot "Cargo.toml"
 $schemaDir = Join-Path $repoRoot "schema\e3d31"
 $checkSamplesScript = Join-Path $repoRoot "tools\mission\check-samples.ps1"
-$usesFrozenSamples = $OriginalProject.TrimEnd('\').StartsWith("D:\work\plant-code\e3d-io-samples", [System.StringComparison]::OrdinalIgnoreCase)
+$normalizedOriginal = [System.IO.Path]::GetFullPath($OriginalProject).TrimEnd('\')
+$usesFrozenSamples = $normalizedOriginal.StartsWith("D:\work\plant-code\e3d-io-samples", [System.StringComparison]::OrdinalIgnoreCase)
 
 if (-not (Test-Path -LiteralPath $OriginalProject)) {
     throw "Original project missing: $OriginalProject"
@@ -86,13 +87,22 @@ $e3dStudioExe = $null
 if ($IncludeGui) {
     $studioRoot = (Resolve-Path (Join-Path $repoRoot "..\e3d-studio")).Path
     $studioManifest = Join-Path $studioRoot "Cargo.toml"
-    $e3dStudioExe = Join-Path $studioRoot "target\debug\e3d-studio.exe"
-    if ($forgeExe -and (Test-Path -LiteralPath $studioManifest)) {
+    if (-not (Test-Path -LiteralPath $studioManifest)) {
+        throw "Required e3d-studio Cargo.toml missing: $studioManifest"
+    }
+    if ($forgeExe) {
+        Write-Host "[gate] Building e3d-studio via Forge"
         & $forgeExe build --manifest-path $studioManifest | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "forge build e3d-studio failed: $LASTEXITCODE" }
+    } else {
+        Write-Host "[gate] Building e3d-studio via cargo"
+        & $cargoExe build --quiet --manifest-path $studioManifest
+        if ($LASTEXITCODE -ne 0) { throw "cargo build e3d-studio failed: $LASTEXITCODE" }
     }
+    $studioTargetDir = (& $cargoExe metadata --format-version 1 --no-deps --manifest-path $studioManifest | ConvertFrom-Json).target_directory
+    $e3dStudioExe = Join-Path $studioTargetDir "debug\e3d-studio.exe"
     if (-not (Test-Path -LiteralPath $e3dStudioExe)) {
-        throw "Required GUI binary missing: $e3dStudioExe"
+        throw "Required GUI binary missing after build: $e3dStudioExe"
     }
 }
 
@@ -177,12 +187,12 @@ $repConn = Invoke-ProjectApply -Name "cli_conn" -Target "24383/66458" -OpsObj @{
     kind = "create_branch"
     name = "/GATE-CLI-CONN"
     head = @{ mode = "connect_to"; target = "24381/57710"; ppoint = 1; write_peer_cref = $true }
-    tail = @{ mode = "explicit"; pos = @(12000.0, 9341.29, -4004.8); dir = @(-1.0, 0.0, 0.0); bore = 65.0; con = "FBD" }
+    tail = @{ mode = "explicit"; pos = @(8377.119474397821, 9611.134977120256, -4004.8); dir = @(0.8290375725550416, 0.5591929034707469, 0.0); bore = 65.0; con = "FBD" }
     members = @(
         @{
             noun = "ELBO"
-            pos = @(10800.0, 9341.29, -4004.8)
-            ori = @(0.0, 0.0, 0.0)
+            pos = @(9206.157046952863, 10170.327880591003, -4004.8)
+            ori = @(0.0, 0.0, 124.0)
             arrive = 1
             leave = 2
             spec_query = @{ type = "ELBO"; bore = 65.0; answers = @{ STYP = "ELA" } }
@@ -402,7 +412,7 @@ Set-Content -Path $macroPath -Value $macroLines -Encoding ASCII
 
 # Keep PATH under cmd.exe's 8191-char limit so E3D's batch wrapper succeeds cleanly.
 $seenPath = @{}
-$env:PATH = (@($env:PATH -split ";") | Where-Object { $_ -and -not $seenPath.ContainsKey($_.TrimEnd("\").ToLowerInvariant()) -and (Test-Path -LiteralPath $_) } | ForEach-Object { $seenPath[$_.TrimEnd("\").ToLowerInvariant()] = $true; $_ }) -join ";"
+$env:PATH = (@($env:PATH -split ";") | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ -and -not $seenPath.ContainsKey($_.TrimEnd("\").ToLowerInvariant()) -and (Test-Path -LiteralPath $_) } | ForEach-Object { $seenPath[$_.TrimEnd("\").ToLowerInvariant()] = $true; $_ }) -join ";"
 
 $env:L3_E3D_INSTALL_DIR = $E3dInstallDir
 $env:L3_E3D_PROJECTS_DIR = $WorkRoot
@@ -486,24 +496,47 @@ foreach ($pair in $spamapTargets) {
         throw "spamap-check failed on $($pair[1]): $scOut"
     }
     $scJson = $scOut | ConvertFrom-Json
-    if ($scJson.errors.Count -ne 0) {
+    if (@($scJson.errors).Count -ne 0) {
         throw "spamap-check reported top-level errors on $($pair[1]): $($scJson.errors | ConvertTo-Json -Compress)"
     }
-    if ($scJson.databases.Count -ne 1) {
-        throw "spamap-check expected 1 database report on $($pair[1]), got $($scJson.databases.Count)"
+    if (@($scJson.databases).Count -ne 1) {
+        throw "spamap-check expected 1 database report on $($pair[1]), got $(@($scJson.databases).Count)"
     }
     $dbRep = $scJson.databases[0]
+    if ($null -ne $dbRep.PSObject.Properties["spamap"]) {
+        throw "spamap-check reported '$($dbRep.spamap)' instead of checking SPAMAP on $($pair[1])"
+    }
+    if ($null -eq $dbRep.branch) {
+        throw "spamap-check report missing 'branch' section on $($pair[1])"
+    }
+    $minEntries = if ($pair[1] -eq $cliConnBran) { 2 } else { 1 }
+    if ([int]$dbRep.entries -lt $minEntries -or [int]$dbRep.authored_elements -lt $minEntries) {
+        throw "spamap-check expected >= $minEntries entries/authored_elements on $($pair[1]), got entries=$($dbRep.entries) authored=$($dbRep.authored_elements)"
+    }
+    if (@($dbRep.unreadable_records).Count -ne 0) {
+        throw "spamap-check reported unreadable_records on $($pair[1]): $($dbRep.unreadable_records | ConvertTo-Json -Compress)"
+    }
+    foreach ($topKey in @("key0", "entries_k", "flags", "built_in_aabb", "coverage")) {
+        $item = $dbRep.$topKey
+        if ($null -eq $item) {
+            throw "spamap-check report missing top-level '$topKey' on $($pair[1])"
+        }
+        if ([int]$item.agree -ne [int]$item.total -or [int]$item.waiting -ne 0 -or @($item.first).Count -ne 0) {
+            throw "spamap-check top-level '$topKey' mismatch on $($pair[1]): agree=$($item.agree) total=$($item.total) waiting=$($item.waiting) first=$($item.first | ConvertTo-Json -Compress)"
+        }
+    }
     $catUnreach = [int]$dbRep.branch.catalogue_unreachable.count
     if ($catUnreach -ne 0) {
         throw "spamap-check reported $catUnreach catalogue_unreachable items on $($pair[1])"
     }
-    $ceTotal = [int]$dbRep.branch.entries_k.counterexamples +
-        [int]$dbRep.branch.head.counterexamples +
-        [int]$dbRep.branch.member_built_in.counterexamples +
-        [int]$dbRep.branch.member_given.counterexamples +
-        [int]$dbRep.branch.tube.counterexamples
-    if ($ceTotal -ne 0) {
-        throw "spamap-check reported $ceTotal counterexamples on $($pair[1])"
+    foreach ($branchKey in @("entries_k", "head", "member_built_in", "member_given", "tube")) {
+        $item = $dbRep.branch.$branchKey
+        if ($null -eq $item) {
+            throw "spamap-check report missing 'branch.$branchKey' on $($pair[1])"
+        }
+        if ([int]$item.counterexamples -ne 0 -or [int]$item.waiting -ne 0 -or [int]$item.agree -ne [int]$item.total) {
+            throw "spamap-check branch '$branchKey' mismatch on $($pair[1]): agree=$($item.agree) total=$($item.total) waiting=$($item.waiting) counterexamples=$($item.counterexamples)"
+        }
     }
 }
 

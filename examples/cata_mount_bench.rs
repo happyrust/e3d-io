@@ -105,6 +105,7 @@ fn pin_from_path(schema: &SchemaPack, path: &Path) -> Result<DbFilePin, String> 
     })
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[allow(non_snake_case)]
 struct ProcessMemoryCounters {
@@ -120,6 +121,7 @@ struct ProcessMemoryCounters {
     PeakPagefileUsage: usize,
 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetCurrentProcess() -> *mut std::ffi::c_void;
@@ -130,6 +132,7 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+#[cfg(windows)]
 fn process_memory_mib() -> (f64, f64) {
     let mut pmc = std::mem::MaybeUninit::<ProcessMemoryCounters>::zeroed();
     let cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
@@ -146,6 +149,11 @@ fn process_memory_mib() -> (f64, f64) {
             pmc.WorkingSetSize as f64 / mib,
         )
     }
+}
+
+#[cfg(not(windows))]
+fn process_memory_mib() -> (f64, f64) {
+    (0.0, 0.0)
 }
 
 fn para_len(el: &e3d_io::DbElement) -> Result<usize, String> {

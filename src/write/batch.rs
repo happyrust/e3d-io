@@ -256,6 +256,17 @@ impl BatchSpec {
     /// Parse a batch JSON file (array of ops or `{"user", "comment", "ops"}`),
     /// stripping any leading UTF-8 BOM while preserving `"attrs"` key order.
     pub fn from_json_str(text: &str) -> Result<Self, BatchParseError> {
+        Self::from_json_str_inner(text, false)
+    }
+
+    /// Parse a `project-apply` batch manifest (array of ops, `{"ops": ...}`, or
+    /// `{"kind": "batch", "ops": ...}`), preserving `"attrs"` key order without
+    /// normalizing top-level keys through `serde_json::Value`.
+    pub fn from_project_batch_json_str(text: &str) -> Result<Self, BatchParseError> {
+        Self::from_json_str_inner(text, true)
+    }
+
+    fn from_json_str_inner(text: &str, allow_batch_kind: bool) -> Result<Self, BatchParseError> {
         let text = text.trim_start_matches('\u{feff}');
         let ordered: OrderedJson = serde_json::from_str(text)
             .map_err(|e| BatchParseError::InvalidJson(e.to_string()))?;
@@ -269,6 +280,17 @@ impl BatchSpec {
                         ops_raw = Some(v);
                     } else {
                         object.insert(k, v.into_value());
+                    }
+                }
+                if allow_batch_kind {
+                    if let Some(kind) = take_string(&mut object, "kind")
+                        .map_err(BatchParseError::InvalidRoot)?
+                    {
+                        if kind != "batch" {
+                            return Err(BatchParseError::InvalidRoot(format!(
+                                "unsupported manifest kind {kind:?}; expected \"batch\""
+                            )));
+                        }
                     }
                 }
                 let user = take_string(&mut object, "user")
@@ -1400,6 +1422,33 @@ pub(crate) mod tests {
         };
         assert_eq!(names, vec!["TPRESS", "PLANU"]);
 
+        let dup_spec = BatchSpec::from_json_str(
+            r#"{"ops": [{"op": "set", "refno": "=24384/1", "attrs": {"TPRESS": "1", "PLANU": "X", "TPRESS": "6.5"}}]}"#,
+        )
+        .unwrap();
+        let dup_pairs: Vec<(&str, &str)> = match &dup_spec.ops[0] {
+            BatchOp::Set { attrs, .. } => attrs
+                .iter()
+                .map(|a| (a.name.as_str(), a.text.as_str()))
+                .collect(),
+            other => panic!("expected Set op, got {other:?}"),
+        };
+        assert_eq!(dup_pairs, vec![("TPRESS", "6.5"), ("PLANU", "X")]);
+
+        let proj_batch = BatchSpec::from_project_batch_json_str(
+            r#"{"kind":"batch","ops":[{"op":"set","refno":"=24384/1","attrs":{"TPRESS":"6.5","PLANU":"N1"}}]}"#,
+        )
+        .unwrap();
+        let proj_names: Vec<&str> = match &proj_batch.ops[0] {
+            BatchOp::Set { attrs, .. } => attrs.iter().map(|a| a.name.as_str()).collect(),
+            other => panic!("expected Set op, got {other:?}"),
+        };
+        assert_eq!(proj_names, vec!["TPRESS", "PLANU"]);
+        assert!(BatchSpec::from_json_str(
+            r#"{"kind":"batch","ops":[{"op":"set","refno":"=24384/1","attrs":{"TPRESS":"6.5"}}]}"#,
+        )
+        .is_err());
+
         let dir = tempfile::tempdir().unwrap();
         let (db, world, _) = write_synthetic_world_db(dir.path());
         let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/e3d31/binaries/desvir.dat");
@@ -1408,12 +1457,13 @@ pub(crate) mod tests {
         let mut tx = Transaction::open(&db, &mut templates)
             .unwrap()
             .with_spatial(SpatialPolicy::Off);
+        // Use reverse-alphabetical TPRESS before PLANU to catch any alphabetical reordering regression.
         let pipe_spec = BatchSpec::from_json_str(&format!(
             r#"{{
                 "ops": [
                     {{"op":"insert","id":"s","owner":"={world}","noun":"SITE"}},
                     {{"op":"insert","id":"z","owner":"@s","noun":"ZONE"}},
-                    {{"op":"insert","id":"p","owner":"@z","noun":"PIPE","attrs":{{"PLANU":"SECOND","TPRESS":"6.5"}}}}
+                    {{"op":"insert","id":"p","owner":"@z","noun":"PIPE","attrs":{{"TPRESS":"6.5","PLANU":"SECOND"}}}}
                 ]
             }}"#,
         ))
@@ -1430,17 +1480,17 @@ pub(crate) mod tests {
             .into_iter()
             .map(|(h, _, _)| h)
             .collect();
-        let planu_pos = hashes
-            .iter()
-            .position(|&h| h == e3d_attlib::db1_hash("PLANU"))
-            .unwrap();
         let tpress_pos = hashes
             .iter()
             .position(|&h| h == e3d_attlib::db1_hash("TPRESS"))
             .unwrap();
+        let planu_pos = hashes
+            .iter()
+            .position(|&h| h == e3d_attlib::db1_hash("PLANU"))
+            .unwrap();
         assert!(
-            planu_pos < tpress_pos,
-            "expected PLANU before TPRESS in explicit stream, hashes={hashes:?}"
+            tpress_pos < planu_pos,
+            "expected TPRESS before PLANU in explicit stream, hashes={hashes:?}"
         );
     }
 }

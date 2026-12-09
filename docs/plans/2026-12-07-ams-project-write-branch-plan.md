@@ -174,3 +174,14 @@
   | 6 | 没验 | `tools/e3d/project_write_gate.ps1` 在，没有运行记录 |
 
   当天验证：`cargo check --all-targets` 通过；`cargo test --lib --bin e3d-write --test project_write --test project_write_cli` 749 条通过、2 条忽略。「按用例名」的判断没有读用例内容。
+
+- 2026-12-09：W0–W5 收口对账（分支 `wp/project-write-next`）：
+
+  | 阶段 | 状态 | 依据 |
+  |---|---|---|
+  | 1 | 已满足 | `docs/evidence/2026-12-08-n{1,2,3,4}*.md` 补齐原型 A–E（AMS 无 `compact` `PIPE`、`CACHID` 留白与全量 `CATA` 策略均已裁决记录） |
+  | 2 | 已满足 | `tests/project_write.rs`、`tests/core_rules_registry.rs`、`tests/sample_roots.rs` 及全量 `forge.exe test`（`1348` 通过/`0` 失败）全部通过 |
+  | 3 | 已满足 | `b-fitted-bran-spamap` 与 `project_write_gate.ps1` 验证跨库 `NOZZ`/`TEE`、`DELDSG` 继承、NF-2 键序保留与双库预提交 |
+  | 4 | 已满足 | `tests/project_write_cli.rs` 与 `project_write_gate.ps1`（含 `0x7FFFFFF2FFFFFFFF` 哨兵锁拒写）通过 |
+  | 5 | 按 Q2 延后 | 独立 `vendor/e3d-studio` GUI 从本次 CLI 主门禁拆出，单独排期 |
+  | 6（CLI） | 已满足（待最终独立复审） | 四项真机 E3D 3.1 门控（`project_write_gate.ps1`、`project_parity.ps1 -Case b-fitted-bran-spamap`、`write_gate.ps1`、`alternate_write_gate.ps1 -Rounds 3`）及 `check-samples.ps1`（`575/575`）全部通过，记录于 `docs/evidence/2026-12-08-n5-project-write-gate.md` |

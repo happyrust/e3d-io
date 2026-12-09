@@ -1869,11 +1869,10 @@ mod tests {
 
     #[test]
     fn ams_cross_db_nozzle_p1_matches_e3d_probe_d() {
-        use std::path::Path;
         use crate::spatial::state::ReadState;
-        let db = Path::new(r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams7997_0001");
-        let cat5052 = Path::new(r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5052_0001");
-        let cat5053 = Path::new(r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\ams000\ams5053_0001");
+        let db = crate::sample_roots::ams000("ams7997_0001");
+        let cat5052 = crate::sample_roots::ams000("ams5052_0001");
+        let cat5053 = crate::sample_roots::ams000("ams5053_0001");
         if !db.exists() || !cat5052.exists() || !cat5053.exists() {
             return;
         }
@@ -1882,15 +1881,15 @@ mod tests {
         let templates =
             TemplateProvider::open(schema.template("DESI").unwrap(), None).unwrap();
         let state = ReadState::open(
-            db,
+            &db,
             crate::session::SessionSelector::Latest,
             attlib,
             templates,
         )
         .unwrap();
         let mut source = CatalogueSource::new(&schema).unwrap();
-        source.mount(cat5052).unwrap();
-        source.mount(cat5053).unwrap();
+        source.mount(&cat5052).unwrap();
+        source.mount(&cat5053).unwrap();
         let rules = RuleSet::confirmed();
         let composer = ChainComposer::new(&rules);
         let reader = BranchGeometry::new(&rules, &source, &composer);

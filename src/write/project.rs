@@ -692,6 +692,11 @@ impl ProjectContext {
             primary_tx.set(bran_refno, k, v)?;
         }
 
+        let deldsg_override = spec
+            .extra_attrs
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("DELDSG"))
+            .map(|(_, v)| v.as_str());
         let deldsg_inherited = inherited
             .iter()
             .find(|(name, _)| *name == "DELDSG")
@@ -699,13 +704,20 @@ impl ProjectContext {
         let mut created_members = Vec::with_capacity(resolved_members.len());
         for (member, spre, lstu) in &resolved_members {
             let m_noun = db1_hash(&member.noun);
-            let m_ref =
-                primary_tx.insert(bran_refno, m_noun, member.name.as_deref(), |_, _| Ok(()))?;
-            if let Some(deldsg) = deldsg_inherited {
+            let m_ref = primary_tx.insert(bran_refno, m_noun, None, |_, _| Ok(()))?;
+            if let Some(raw) = deldsg_override {
+                match primary_tx.set(m_ref, "DELDSG", raw) {
+                    Ok(()) | Err(TransactionError::UnknownAttribute { .. }) => {}
+                    Err(e) => return Err(e.into()),
+                }
+            } else if let Some(deldsg) = deldsg_inherited {
                 match primary_tx.set_value(m_ref, "DELDSG", deldsg) {
                     Ok(()) | Err(TransactionError::UnknownAttribute { .. }) => {}
                     Err(e) => return Err(e.into()),
                 }
+            }
+            if let Some(name) = member.name.as_deref() {
+                primary_tx.set(m_ref, "NAME", name)?;
             }
             primary_tx.set_value(
                 m_ref,

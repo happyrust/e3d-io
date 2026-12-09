@@ -215,7 +215,6 @@ fn main() -> Result<(), String> {
         let mut visited = BTreeSet::new();
         let mut is_piping = false;
         let mut nodes = Vec::new();
-        let prev_max_depth = census.max_depth;
         let mut local_max_depth = 0usize;
 
         collect_types_and_walk(
@@ -229,7 +228,6 @@ fn main() -> Result<(), String> {
         for (_, d) in &nodes {
             local_max_depth = local_max_depth.max(*d);
         }
-        let _ = prev_max_depth;
         if local_max_depth >= 12 {
             census
                 .specs_over_depth_12
