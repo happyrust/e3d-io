@@ -26,6 +26,8 @@
      UTF-8 bytes under utf8bom; Get-LauncherShutdownVerdict, the check for a project run
      through the launcher, accepts a clean exit 0 without a reason-15 session only on a
      database whose history has none.
+  8. The BRAN insert and four project cascade/wide-pipe fixtures PASS with their catalogues
+     mounted on both stand-in copies; no live E3D is started.
 
 .EXAMPLE
   pwsh -File tools/e3d/parity_matrix_selfcheck.ps1
@@ -60,8 +62,10 @@ foreach ($case in @(Get-ChildItem -LiteralPath $caseRoot -Directory | ForEach-Ob
     Assert ($null -ne $ops.ops) "$($case.Name)/ops.json has no ops array"
 }
 
-function Invoke-Matrix([string]$cases, [string]$scratch) {
-    $out = & pwsh -NoProfile -File $runner -StandIn -Cases $cases -Scratch $scratch 2>&1 | Out-String
+function Invoke-Matrix([string]$cases, [string]$scratch, [string[]]$only = @()) {
+    $selection = @()
+    if ($only) { $selection = @('-Only', ($only -join ',')) }
+    $out = & pwsh -NoProfile -File $runner -StandIn -Cases $cases -Scratch $scratch @selection 2>&1 | Out-String
     [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out; Results = (Get-Content -LiteralPath (Join-Path $scratch 'results.json') -Raw | ConvertFrom-Json) }
 }
 
@@ -78,6 +82,28 @@ foreach ($name in @(Get-ChildItem -LiteralPath (Join-Path $caseRoot 'smoke') -Di
     $macro = Get-Content -LiteralPath (Join-Path $smokeScratch "$name\e3d_macro.mac") -Raw
     Assert ($macro -notmatch '\{\{') "$name macro has no placeholder left"
     Assert ($macro -match '(?m)^SAVEWORK') "$name macro SAVEWORKs"
+}
+
+# These BRAN inserts need the case's catalogues on the stand-in apply, not just on setup and dry-run.
+$cataloguedCases = [ordered]@{
+    create = @('bran')
+    project = @('a-pipe-cascade-e3d-set', 'a-pipe-cascade-observe', 'a-wide-pipe-1-member', 'a-wide-pipe-20-members')
+}
+foreach ($family in $cataloguedCases.Keys) {
+    $names = $cataloguedCases[$family]
+    $familyScratch = Join-Path $Scratch "catalogued-$family"
+    $run = Invoke-Matrix (Join-Path $caseRoot $family) $familyScratch $names
+    Assert ($run.ExitCode -eq 0) ("stand-in catalogued $family exits $($run.ExitCode):" + [Environment]::NewLine + $run.Output)
+    Assert ($run.Results.mode -eq 'standin' -and @($run.Results.cases).Count -eq $names.Count) "stand-in catalogued $family ran the requested fixtures"
+    Assert ($run.Results.source_sha256_before -and $run.Results.source_sha256_before -eq $run.Results.source_sha256_after) "stand-in catalogued $family left the source unchanged"
+    foreach ($name in $names) {
+        $row = @($run.Results.cases | Where-Object case -eq $name)[0]
+        Assert ($row -and $row.result -eq 'PASS') "stand-in $family/$name did not pass: $($row.result) $($row.error)"
+        # Each report records the mounted catalogue paths and their session numbers in order.
+        $standInMounts = (Get-Content -LiteralPath (Join-Path $familyScratch "$name\standin.report.json") -Raw | ConvertFrom-Json).catalogues
+        $ioMounts = (Get-Content -LiteralPath (Join-Path $familyScratch "$name\apply.report.json") -Raw | ConvertFrom-Json).catalogues
+        Assert ($standInMounts.Count -gt 0 -and (ConvertTo-Json -Compress -InputObject $standInMounts) -ceq (ConvertTo-Json -Compress -InputObject $ioMounts)) "$family/$name compared the same nonempty catalogue mounts"
+    }
 }
 
 # -RediffOnly reruns step 5 alone on a run's outputs: the copies there are only read.
