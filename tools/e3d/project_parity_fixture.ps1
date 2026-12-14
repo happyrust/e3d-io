@@ -1,0 +1,74 @@
+# Fixture materialization for project_parity.ps1; no E3D process or database access.
+function Resolve-ProjectParityFixture([string]$CaseDirectory, [hashtable]$Bindings) {
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    function Expand-FixtureText([string]$text, [string]$source) {
+        foreach ($key in $Bindings.Keys) {
+            $value = [string]$Bindings[$key]
+            if ($key -notmatch '^SETUP[0-9]+$' -or $value -notmatch '^[0-9]+/[0-9]+$') { throw "Invalid fixture binding: $key" }
+            $text = $text.Replace("{{$key}}", $value)
+        }
+        if ($text -match '\{\{[^{}\r\n]+\}\}') { throw "$source has an unbound placeholder: $($Matches[0])" }
+        $text
+    }
+    $specPath = Join-Path $CaseDirectory 'project.json'
+    $spec = (Expand-FixtureText ([IO.File]::ReadAllText($specPath, $utf8)) $specPath) | ConvertFrom-Json
+    $keys = $spec.PSObject.Properties.Name
+    if ([string]::IsNullOrWhiteSpace($spec.target) -or (($keys -contains 'ops') -eq ($keys -contains 'ops_file'))) {
+        throw "$specPath requires target and exactly one of ops or ops_file"
+    }
+    if ($keys -contains 'ops_file') {
+        # Reuse the exact ordered attributes of the original same-session batch.
+        if ($spec.ops_file -cne 'ops.json') { throw "$specPath permits only the sibling ops.json" }
+        $path = Join-Path $CaseDirectory 'ops.json'
+        $ops = Expand-FixtureText ([IO.File]::ReadAllText($path, $utf8)) $path
+    } else { $ops = $spec.ops | ConvertTo-Json -Depth 32 }
+    $path = Join-Path $CaseDirectory 'e3d.pml'
+    $pml = Expand-FixtureText ([IO.File]::ReadAllText($path, $utf8)) $path
+    [pscustomobject]@{ Target = [string]$spec.target; Ops = $ops; Pml = ($pml -split '\r?\n') }
+}
+function Get-ProjectParityRelativePaths([string]$List) {
+    foreach ($raw in [IO.File]::ReadAllLines($List)) {
+        $line = $raw.Trim()
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        if ([IO.Path]::IsPathRooted($line) -or $line.Contains(':') -or
+            @($line -split '[\\/]' | Where-Object { $_ -in '.', '..', '' }).Count) {
+            throw "Not a project-relative path in $($List): $line"
+        }
+        $line
+    }
+}
+
+# Require all seven real descriptor scopes. An incomplete report is unjudged, not a pass.
+function Get-ProjectParityScopes($Report, [int]$ExitCode) {
+    if ($ExitCode -notin 0, 1) { throw "session-diff could not judge the inputs (exit $ExitCode)" }
+    $unexempted = 0L
+    foreach ($scope in 'session', 'page0', 'base', 'elements', 'record', 'table', 'page1') {
+        $counts = $Report.summary.scopes.$scope
+        if ($null -eq $counts.diffs -or $null -eq $counts.unexempted -or
+            $counts.diffs -lt 0 -or $counts.unexempted -lt 0 -or $counts.unexempted -gt $counts.diffs) {
+            throw "Incomplete session-diff counts: $scope"
+        }
+        $unexempted += $counts.unexempted
+        "$scope $($counts.diffs)/$($counts.unexempted)"
+    }
+    $equal = $unexempted -eq 0
+    if ($Report.summary.pass -isnot [bool] -or $Report.summary.pass -ne $equal -or (($ExitCode -eq 0) -ne $equal)) {
+        throw 'session-diff exit, summary and scope counts disagree'
+    }
+}
+
+# The actual AMS sample has 16 project-relative directories, one scalar ID and a
+# conditional PSI folder. Pin the audited batch file; never execute custom evars
+# to infer where it would write. New samples need an explicit separate audit.
+function Assert-ProjectParityLiveEvars([string]$ProjectCopy, [string]$ProjectsRoot, [string]$Code) {
+    $leaf = Split-Path $ProjectCopy -Leaf
+    if ($Code -cne 'AMS' -or $leaf -cne 'AvevaMarineSample') { throw 'Live fixture is not the audited AMS project' }
+    $expected = [IO.Path]::GetFullPath((Join-Path $ProjectsRoot $leaf))
+    if ([IO.Path]::GetFullPath($ProjectCopy) -ine $expected) { throw 'Live project is not under the designated sandbox root' }
+    $path = Join-Path $ProjectCopy "evars$leaf.bat"
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne '6C72D8EEF6A03515B295EB3AE99EEB01030C6AC37B87526F4C7035F0D96B69E3') {
+        throw 'Unverified project evars: the live runner was not launched'
+    }
+    $rootSetting = @([IO.File]::ReadAllLines($path) | Where-Object { $_ -cmatch '^set AMS000=%projects_dir%AvevaMarineSample\\ams000$' })
+    if ($rootSetting.Count -ne 1 -or -not (Test-Path -LiteralPath (Join-Path $expected 'ams000\amssys') -PathType Leaf)) { throw 'AMS000 is not the expected sandbox database folder' }
+}

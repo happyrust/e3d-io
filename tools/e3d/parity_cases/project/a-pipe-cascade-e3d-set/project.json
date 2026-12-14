@@ -1,0 +1,4 @@
+{
+  "target": "{{SETUP0}}",
+  "ops_file": "ops.json"
+}
