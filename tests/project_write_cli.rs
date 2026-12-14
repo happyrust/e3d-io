@@ -9,41 +9,11 @@ use e3d_io::RefNo;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-const ORIGINAL_AMS: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample";
-const ORIGINAL_ROOT: &str = r"D:\AVEVA\Projects\E3D3.1";
-
-const SANDBOX_FILES: &[&str] = &[
-    "amssys",
-    "amscom",
-    "ams1112_0001",
-    "ams5052_0001",
-    "ams5053_0001",
-    "ams5054_0001",
-    "ams6890_0001",
-    "ams7000_0001",
-    "ams7326_0001",
-    "ams7327_0001",
-    "ams7742_0001",
-    "ams7997_0001",
-    "ams7998_0001",
-    "ams7999_0001",
-    "ams8000_0001",
-];
+#[path = "common/project_write_fixture.rs"]
+mod project_write_fixture;
 
 fn setup_sandbox() -> Option<(tempfile::TempDir, PathBuf)> {
-    let src = Path::new(ORIGINAL_AMS);
-    if !src.join("ams000/amssys").exists() {
-        return None;
-    }
-    let dir = tempfile::tempdir().ok()?;
-    let ams000 = dir.path().join("AvevaMarineSample").join("ams000");
-    fs::create_dir_all(&ams000).ok()?;
-    for name in SANDBOX_FILES {
-        let from = src.join("ams000").join(name);
-        if from.exists() {
-            fs::copy(&from, ams000.join(name)).ok()?;
-        }
-    }
+    let dir = project_write_fixture::legacy_sandbox()?;
     let schema = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schema/e3d31");
     Some((dir, schema))
 }
@@ -72,12 +42,11 @@ fn run_project_apply(
     fs::write(&ops_path, serde_json::to_string_pretty(ops).unwrap()).unwrap();
 
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_e3d-write"));
-    cmd.arg("project-apply")
-        .arg("--root")
-        .arg(sandbox_root)
-        .arg("--root")
-        .arg(ORIGINAL_ROOT)
-        .arg("--project")
+    cmd.arg("project-apply");
+    for root in project_write_fixture::project_roots(sandbox_root) {
+        cmd.arg("--root").arg(root);
+    }
+    cmd.arg("--project")
         .arg("AMS")
         .arg("--mdb")
         .arg("/ALL")
@@ -293,7 +262,7 @@ fn cli_dry_run_and_real_commit_write_branch_members_and_peer_cref() {
     };
 
     let cfg = ProjectOpenConfig::new(
-        vec![dir.path().to_path_buf(), PathBuf::from(ORIGINAL_ROOT)],
+        project_write_fixture::project_roots(dir.path()),
         "AMS",
         "/ALL",
         schema.clone(),
@@ -445,4 +414,253 @@ fn cli_supports_kind_batch_array_batch_and_rejects_bad_field_types() {
     }
     assert_eq!(sha256(&db7999), before_7999);
     assert_eq!(sha256(&db8000), before_bad_query_8000);
+}
+
+mod phase3_refusals {
+    use super::{
+        fs, json, Command, DescriptorValue, DesignTarget, PageFile, Path, PathBuf, ProjectContext,
+        ProjectOpenConfig, RefNo, Value,
+    };
+    use e3d_io::record::template::TemplateProvider;
+    use e3d_io::spatial::SpatialPolicy;
+    use e3d_io::write::{
+        BranchCreateSpec, BranchEndSpec, ProjectWriteError, SessionRequest, Transaction,
+        TransactionError, WriteError,
+    };
+
+    const PIPE: RefNo = RefNo::new(24383, 66458);
+    const TEE: RefNo = RefNo::new(24381, 179315);
+    const PRIMARY: &str = "ams7999_0001";
+    const PEER: &str = "ams7997_0001";
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        config: ProjectOpenConfig,
+        source: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            // Frozen parity corpus, never the installed project. In particular the CLI gets
+            // no second root that could resolve a missing writable DB to the live project.
+            let (dir, source) = super::project_write_fixture::phase3_sandbox(&[
+                "amssys",
+                PRIMARY,
+                PEER,
+                "ams5052_0001",
+                "ams5053_0001",
+            ]);
+            let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/e3d31");
+            let config = ProjectOpenConfig::new(vec![dir.path().into()], "AMS", "/ALL", schema);
+            Self {
+                dir,
+                config,
+                source,
+            }
+        }
+
+        fn db(&self, name: &str) -> PathBuf {
+            self.dir.path().join("AvevaMarineSample/ams000").join(name)
+        }
+
+        fn verify_unchanged(&self) {
+            for name in [PRIMARY, PEER] {
+                // Compare every byte, including physical EOF and any appended staging pages.
+                // Avoid assert_eq! on large byte arrays: it would dump the entire DB on failure.
+                assert!(
+                    fs::read(self.db(name)).unwrap() == fs::read(self.source.join(name)).unwrap(),
+                    "{name} differs from its frozen input after refusal"
+                );
+            }
+        }
+
+        fn assert_cli_refused(&self, expected: &ProjectWriteError) {
+            let ops = self.dir.path().join("ops.json");
+            let report = self.dir.path().join("report.json");
+            fs::write(
+                &ops,
+                json!({"kind":"create_branch","name":"/E3DIO-X2-REFUSED"}).to_string(),
+            )
+            .unwrap();
+            let output = Command::new(env!("CARGO_BIN_EXE_e3d-write"))
+                .arg("project-apply")
+                .arg("--root")
+                .arg(self.dir.path())
+                .args([
+                    "--project",
+                    "AMS",
+                    "--mdb",
+                    "/ALL",
+                    "--target",
+                    "24383/66458",
+                    "--schema",
+                ])
+                .arg(&self.config.schema)
+                .arg("--ops")
+                .arg(ops)
+                .arg("--report")
+                .arg(&report)
+                .output()
+                .expect("start e3d-write project-apply");
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let report: Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+            assert_eq!(report["error"]["message"], expected.to_string());
+            assert!(report["error"]["op"].is_null());
+        }
+    }
+
+    fn request() -> SessionRequest<'static> {
+        SessionRequest {
+            user: "e3dio",
+            comment: "phase-3 refusal regression",
+            clock: None,
+        }
+    }
+
+    fn primary_refusal(ctx: &ProjectContext, fixture: &Fixture) -> ProjectWriteError {
+        ctx.create_branch(
+            &DesignTarget::RefNo(PIPE),
+            &BranchCreateSpec {
+                name: Some("/E3DIO-X2-REFUSED".into()),
+                ..Default::default()
+            },
+            &fixture.config,
+            &request(),
+            false,
+        )
+        .expect_err("primary database must refuse a real commit")
+    }
+
+    #[cfg(windows)] // The sentinel is a LockFileEx lock, not implemented on other platforms.
+    #[test]
+    fn locked_tee_tail_refuses_both_databases() {
+        let fixture = Fixture::new();
+        let ctx = ProjectContext::open(&fixture.config).unwrap();
+        assert_eq!(
+            ctx.db_set.element(TEE).element_type().unwrap().trim(),
+            "TEE"
+        );
+        let peer = fixture.db(PEER);
+        let mut lock = PageFile::open(&peer).unwrap();
+        lock.lock_for_write().unwrap();
+        // The P3 TEE and P-points match the native d-conn-pt-tee parity case.
+        let spec = BranchCreateSpec {
+            name: Some("/E3DIO-X2-LOCKED-TEE".into()),
+            head: BranchEndSpec::Explicit {
+                pos_mm: [42643.72, -19357.3, 1602.31],
+                dir: [0.0, 0.0, -1.0],
+                bore_mm: 65.0,
+                connection: Some("FBD".into()),
+            },
+            tail: BranchEndSpec::ConnectTo {
+                target: DesignTarget::RefNo(TEE),
+                ppoint: Some(3),
+                write_peer_cref: true,
+            },
+            ..Default::default()
+        };
+        let err = ctx
+            .create_branch(
+                &DesignTarget::RefNo(PIPE),
+                &spec,
+                &fixture.config,
+                &request(),
+                false,
+            )
+            .expect_err("RequireBoth must roll back a locked TEE tail");
+        assert!(
+            matches!(&err, ProjectWriteError::Transaction(TransactionError::Write(
+            WriteError::Locked { path })) if path == &peer),
+            "unexpected refusal: {err:?}"
+        );
+        fixture.verify_unchanged();
+    }
+
+    #[cfg(windows)] // Windows enforces this bit for a write-mode open.
+    #[test]
+    fn project_apply_refuses_readonly_target() {
+        let fixture = Fixture::new();
+        let mut ctx = ProjectContext::open(&fixture.config).unwrap();
+        let binding = ctx
+            .binding
+            .databases
+            .iter_mut()
+            .find(|db| db.declared.dbno == PIPE.dbno())
+            .unwrap();
+        assert!(binding.declared.access.writable());
+        // Exercise the logical ACCESSDB=Read gate separately from the physical file bit.
+        binding.declared.access.access = Some("Read".to_owned());
+        let logical = primary_refusal(&ctx, &fixture);
+        assert!(
+            matches!(&logical, ProjectWriteError::ReadOnlyDb { dbno, .. } if *dbno == PIPE.dbno()),
+            "unexpected logical refusal: {logical:?}"
+        );
+        fixture.verify_unchanged();
+        let ctx = ProjectContext::open(&fixture.config).unwrap();
+        let path = fixture.db(PRIMARY);
+        let original = fs::metadata(&path).unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&path, readonly).unwrap();
+        // Reset even on panic so the temporary project can be removed on Windows.
+        struct Restore(PathBuf, fs::Permissions);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, self.1.clone());
+            }
+        }
+        let _restore = Restore(path.clone(), original);
+        let err = primary_refusal(&ctx, &fixture);
+        assert!(
+            matches!(&err, ProjectWriteError::Transaction(TransactionError::Write(
+            WriteError::Io { path: p, source })) if p == &path && source.kind() == std::io::ErrorKind::PermissionDenied),
+            "unexpected physical read-only refusal: {err:?}"
+        );
+        fixture.assert_cli_refused(&err);
+        fixture.verify_unchanged();
+    }
+
+    #[cfg_attr(
+        not(windows),
+        ignore = "requires frozen AMS and the E3D 3.1 schema binaries"
+    )]
+    #[test]
+    fn project_apply_refuses_lrefo_target() {
+        let fixture = Fixture::new();
+        let ctx = ProjectContext::open(&fixture.config).unwrap();
+        let db = &ctx.binding.bound_db(PIPE.dbno()).unwrap().declared;
+        assert!(db.access.writable());
+        let db_element = db.element;
+        let sys_template = ctx.schema.template("SYST").unwrap();
+        drop(ctx);
+        // Persist the DB declaration in the disposable SYS, not just an in-memory flag:
+        // the CLI is a separate process and must rediscover LREFO itself.
+        let mut templates = TemplateProvider::open(&sys_template, None).unwrap();
+        let mut tx = Transaction::open(fixture.db("amssys"), &mut templates)
+            .unwrap()
+            .with_spatial(SpatialPolicy::Off);
+        tx.set_value(db_element, "LREFO", &DescriptorValue::Bool(true))
+            .unwrap();
+        tx.commit(&request()).expect("set LREFO on disposable SYS");
+        let ctx = ProjectContext::open(&fixture.config).unwrap();
+        let db = &ctx.binding.bound_db(PIPE.dbno()).unwrap().declared;
+        assert!(
+            db.access.reference_only && db.access.access.is_none(),
+            "{:?}",
+            db.access
+        );
+        let err = primary_refusal(&ctx, &fixture);
+        assert!(
+            matches!(&err, ProjectWriteError::ReadOnlyDb { dbno, name }
+            if *dbno == PIPE.dbno() && name == &db.name),
+            "unexpected LREFO refusal: {err:?}"
+        );
+        fixture.assert_cli_refused(&err);
+        fixture.verify_unchanged();
+    }
 }
