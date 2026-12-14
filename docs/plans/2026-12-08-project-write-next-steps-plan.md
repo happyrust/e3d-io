@@ -1,6 +1,6 @@
 # e3d-io 写入实现：下一步开发计划
 
-- 日期：2026-12-08。状态：已按 Plannotator Q1–Q4 裁决更新执行路线（W0–W5）。
+- 日期：2026-12-08。状态：W0–W5 已提交并合入 `main`；下列原型状态按 `cb6c2c9` 核对。
 - 基线：`main` 的 `b4f2735`（`v0.9.7`）。
 - 来源：接 Factory Droid 会话 `3a16cf19`（写入实现，12 月 3 日到 6 日）。我读了它的首尾消息、两份计划文档和仓库现状，没有读它的全部 190 条消息。
 
@@ -8,7 +8,7 @@
 
 把「项目级写入与 BRAN 创建」从「离线测试通过」推进到「真机 E3D 3.1 验收通过」。做法是先补 12-07 计划阶段 1 的五项真机原型，再跑阶段 6 的真机门禁。这份文档只是计划，没有代码改动。
 
-## 1. 现状（实测，2026-12-08）
+## 1. 初始快照（2026-12-08；不是 W5 完成后的状态）
 
 | 事项 | 状态 | 依据 |
 |---|---|---|
@@ -23,7 +23,7 @@
 | 阶段 5（GUI，`vendor/e3d-studio`） | 没看 | 门禁脚本要求 `e3d-studio.exe` 存在 |
 | 被挡的对拍场景 | 剩 1 组 | `tools/e3d/parity_cases_blocked/gmre-less-bend` |
 
-今天的验证：`cargo check --all-targets` 通过。`cargo test --lib --bin e3d-write --test project_write --test project_write_cli` 749 条通过，2 条忽略。
+当天的验证：`cargo check --all-targets` 通过。`cargo test --lib --bin e3d-write --test project_write --test project_write_cli` 749 条通过，2 条忽略。
 
 两处不一致：
 
@@ -56,19 +56,19 @@ N1 到 N4 没有共同文件。真机 E3D 同一时刻只能跑一个，所以 N
 
 ### N0 对账
 
-- [ ] 依赖：无。
-- [ ] 改动：12-07 计划的状态行改成实际进度，文末加执行记录，写明阶段 2 到 4 已有实现、阶段 1 还没做。
-- [ ] 结果：计划与代码一致。
-- [ ] 验证：逐条对 6 个出口标准，每条标「满足」「不满足」「没验」，附测试名或证据文件。
+- [x] 依赖：无。
+- [x] 改动：12-07 计划的状态行改成实际进度，文末加执行记录，写明阶段 2 到 4 已有实现、阶段 1 还没做。
+- [x] 结果：计划与代码一致。
+- [x] 验证：逐条对 6 个出口标准，每条标「满足」「不满足」「没验」，附测试名或证据文件。
 
 ### N1 原型 A 与 D
 
-- [ ] 依赖：N0。
-- [ ] 改动：两组对拍场景。A 是在 `wide` 与 `compact` 布局的存量 `PIPE` 下各建一个 `BRAN`。D 是跨库 `CONN PH TO /NOZZ` 与 `CONN PT TO /TEE`。
-- [ ] 结果：两份证据文档。写明 E3D 是否展宽 `compact` 记录，本库 `BRAN` 被写了哪些属性，对端库的 `CREF` 怎么写，两本库的 `SPAMAP` 是否联动。
-- [ ] 验证，单测：场景自检通过。
-- [ ] 验证，真机：`parity_matrix.ps1` 跑这两组，逐字段比 E3D 与 `e3d-write project-apply` 写出的会话。通过标准是零差异，或每条差异开成一个 NF。
-- [ ] 验证，性能：不适用。
+- [x] 依赖：N0。
+- [x] 改动：已覆盖 A 的 `wide PIPE` 场景，以及 D 的跨库 `CONN PH TO /NOZZ`、`CONN PT TO /TEE`。A 的 `compact PIPE` 按 Q5 标为 **AMS 无样本，不验**。
+- [x] 结果：A、D 两份证据已落档（见下）；只对有样本的布局报告结论，不推断 `compact` 会否展宽。
+- [x] 验证，自检：`parity_matrix_selfcheck.ps1` 已通过；这不等于替身已能离线建 `BRAN`。
+- [x] D 真机：`project_parity.ps1` 经 `project-apply` 对拍两库，`NOZZ` / `TEE` 对端 `CREF` 有记录；NF-1、NF-3、NF-4 见下文。
+- [ ] A 的项目入口：原型 A 的历史真机对拍走 `apply`，不能据此关闭 `project-apply` 验收；交 X3。性能不适用。
 
 进度（2026-12-08）：
 
@@ -79,24 +79,24 @@ N1 到 N4 没有共同文件。真机 E3D 同一时刻只能跑一个，所以 N
 
 ### N2 原型 B
 
-- [ ] 依赖：N0。
-- [ ] 改动：两个 `SPAMAP` 探针，空 `BRAN` 与含 `FTUB` / `ELBO` 的 `BRAN`。
-- [ ] 结果：证据文档，写明 11 个字是否逐字相同。
-- [ ] 验证，真机：`e3d-descriptor spamap-check --rules confirmed` 零反例。有未坐实的规则分支时先取证，不在 `src/write/` 里写启发式。
+- [x] 依赖：N0。
+- [x] 改动：两个 `SPAMAP` 探针，空 `BRAN` 与含 `FTUB` / `ELBO` 的 `BRAN`。
+- [x] 结果：证据文档，写明 11 个字是否逐字相同。
+- [x] 验证，真机：`e3d-descriptor spamap-check --rules confirmed` 零反例。有未坐实的规则分支时先取证，不在 `src/write/` 里写启发式。
 
 ### N3 原型 C
 
-- [ ] 依赖：N0。
-- [ ] 改动：一个探针，量 AMS `/ALL` 全部 `CATA` 库全量挂载与按引用惰性挂载的耗时和内存。
-- [ ] 结果：证据文档，附每种策略 5 次运行的中位数和范围，以及未挂载外部库时的报错。
-- [ ] 验证，性能：先量现在代码用的策略作基线。另一种策略慢于基线 2 倍以上就不换。
+- [x] 依赖：N0。
+- [x] 改动：一个探针，量 AMS `/ALL` 全部 `CATA` 库全量挂载与按引用惰性挂载的耗时和内存。
+- [x] 结果：证据文档，附每种策略 5 次运行的中位数和范围，以及未挂载外部库时的报错。
+- [x] 验证，性能：先量现在代码用的策略作基线。另一种策略慢于基线 2 倍以上就不换。
 
 ### N4 原型 E
 
-- [ ] 依赖：N0。
-- [ ] 改动：一个只读探针，统计 AMS 常用管道 `SPEC` 的 `SELE` 到 `SPCO` 树里出现的全部 `QUES` 类型和 `TANS` / `ANSW` / `MAXA` / `DANS` 用法。
-- [ ] 结果：证据文档，列出 `spec_select.rs` 已支持和没支持的 `QUES`。
-- [ ] 验证，单测：没支持的 `QUES` 在选型时显式报错，有测试。
+- [x] 依赖：N0。
+- [x] 改动：一个只读探针，统计 AMS 常用管道 `SPEC` 的 `SELE` 到 `SPCO` 树里出现的全部 `QUES` 类型和 `TANS` / `ANSW` / `MAXA` / `DANS` 用法。
+- [x] 结果：证据文档，列出 `spec_select.rs` 已支持和没支持的 `QUES`。
+- [x] 验证，单测：`selects_a1a_tube_and_elbow_on_real_ams_spec` 对 `STYP`、缺 `QUES`、`LIMB` 的未解多子分支断言 `Ambiguous`；不等于覆盖 24 类问题的所有分支。
 
 ### NF-n 修复
 
@@ -133,7 +133,7 @@ N1 到 N4 没有共同文件。真机 E3D 同一时刻只能跑一个，所以 N
 - [ ] 依赖：N5。
 - [ ] 本轮按 Q2 暂不开展，后续单独排期核实 `vendor/e3d-studio`。
 
-## 4. 已确认决策与 W0..W3 进度（2026-12-09）
+## 4. 已确认决策与 W0–W5 进度（2026-12-09）
 
 经 Plannotator 审批确认：
 1. **Q1（NF-2 / NF-1 范围）**：本轮修 **NF-2**（同会话新设多显式属性顺序），NF-1 维持仅在 `project-apply`（`create_branch`）生效，不改动 `e3d-write apply` 的 `insert`。
@@ -141,13 +141,13 @@ N1 到 N4 没有共同文件。真机 E3D 同一时刻只能跑一个，所以 N
 3. **Q3（`gmre-less-bend`）**：不纳入本轮，继续按 D7 拒写。
 4. **Q4（15 个旧工作树）**：本轮先保留，新建 `D:/work/plant-code/old/vendor/e3d-io-write`（分支 `wp/project-write-next`）开展开发。
 
-2026-12-09 W0–W3（工作树 + 取证 + 修复）：
+2026-12-09 W0–W5（工作树、取证、修复与门禁）：
 - **W0**（`3908e3a`）：建 Forge 工作树，`status-matrix.ps1` 修复（exit 0），补 NF-1/3/4 离线单测。
 - **W1**（`3f5db4d`）：原型 B 真机 11 字 `SPAMAP` 逐字对拍通过。
 - **W2**（`a4d0147`）：原型 C 性能评测与原型 E `SPEC` `QUES` 普查取证并补单测。
 - **W3**（`f3aa55b`）：修复 NF-2 与 `create_branch` 新建成员 `DELDSG` 继承，`a-pipe-cascade-e3d-set` 与 `b-fitted-bran-spamap` 真机对拍均达 `0/0`。
 - **W4**（`e848c43`）：重整 `tools/e3d/project_write_gate.ps1` 为默认仅 CLI 并通过阶段 6 真机门禁。
-- **W5**（当前工作区提交前对账）：完成独立初审全部 9 项（H1/H2/M1–M4/L1–L3）及 3 项既有测试基线修复，按 Option B 对齐 Step 2 `cli_conn` 几何位姿并保持 `entries >= 2` 严格门禁，顺序通过全部 4 项真机 E3D 3.1 门控与全量 `forge.exe test`（`1348` 通过/`0` 失败），提交后移交 Plan Mode（`gemini-4-neon-high`）执行独立复审并合入 `main`。
+- **W5**：已提交 `cb6c2c9` 并合入 `main`。历史门禁与全量测试记录于 `docs/evidence/2026-12-08-n5-project-write-gate.md`（1348 通过、0 失败、35 忽略）。合入后的独立复审、门禁边界和按 NF 留给 X5 的项目见 `docs/evidence/2026-12-09-w5-independent-review.md`；不是合入前签核。
 
 ## 5. 还没有证明的事
 
