@@ -325,6 +325,31 @@ pub enum ProjectWriteError {
     Write(#[from] WriteError),
     #[error("文件 I/O 失败：{0}")]
     Io(#[from] std::io::Error),
+    #[error("{scope} 中属性键 {first:?} 与 {second:?} 大小写不同但指向同一属性，拒绝写入")]
+    DuplicateExtraAttr {
+        scope: String,
+        first: String,
+        second: String,
+    },
+}
+
+/// Reject keys that differ only in case: they resolve to one attribute, so the stored value
+/// would depend on map iteration order rather than on anything the caller chose.
+pub fn check_extra_attr_keys(
+    scope: &str,
+    attrs: &BTreeMap<String, String>,
+) -> Result<(), ProjectWriteError> {
+    let mut seen: HashMap<u32, &str> = HashMap::new();
+    for key in attrs.keys() {
+        if let Some(first) = seen.insert(db1_hash(key), key) {
+            return Err(ProjectWriteError::DuplicateExtraAttr {
+                scope: scope.to_string(),
+                first: first.to_string(),
+                second: key.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Bound E3D project + MDB context ready for project-level read routing and writes.
@@ -509,6 +534,10 @@ impl ProjectContext {
         request: &SessionRequest<'_>,
         dry_run: bool,
     ) -> Result<ProjectBranchReport, ProjectWriteError> {
+        check_extra_attr_keys("extra_attrs", &spec.extra_attrs)?;
+        for (idx, member) in spec.members.iter().enumerate() {
+            check_extra_attr_keys(&format!("members[{idx}].extra_attrs"), &member.extra_attrs)?;
+        }
         let resolved_parent = self.resolve_target(parent)?;
         let parent_refno = resolved_parent.refno;
         let primary_db = resolved_parent.db;
