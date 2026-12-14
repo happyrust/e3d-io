@@ -154,3 +154,28 @@ N1 到 N4 没有共同文件。真机 E3D 同一时刻只能跑一个，所以 N
 - `b-empty-bran-spamap` 上 E3D 写 `CACHID = [3072, 20765113]` 而 `b-fitted-bran-spamap` 不产生该差异的 `core.dll` 触发条件（按无启发式原则保留待查）。
 - `vendor/e3d-studio` GUI（按 Q2 单独排期核实）。
 - `tools/e3d/parity_cases_blocked/gmre-less-bend`（按 Q3 继续按 D7 拒写）。
+
+## 6. 执行记录
+
+2026-12-14，分支 wp/project-write-next，基线 `cb6c2c9`（W5）之上 7 个本地提交，均未 push：
+
+| 提交 | 范围 |
+|---|---|
+| `4c09679` docs(x0) | 记录 W5 独立复审，对齐各期计划 |
+| `31fc2ad` test(x2) | 跨库 `TEE` 锁、只读与 `LREFO` 拒写测试 |
+| `47a6a45` test(x4) | `parity_matrix -StandIn` 挂载 catalogue 库 |
+| `1df995b` ci(gate) | 门禁拒绝非空或重叠的 `WorkRoot` 以及缺失的完整性脚本 |
+| `8ffd5d4` docs(x5) | 空 `BRAN` 的 `CACHID` 静态审查与实验设计 |
+| `7dfcc92` fix(nf) | 写入前拒绝大小写冲突的重复 `extra_attrs` 键 |
+| `9a93d14` test(x3) | 原型 A 四组项目级对拍用例、`project_parity.ps1 -PrepareOnly` 离线路径、历史回放脚本与 fixture 契约测试 |
+
+验证证据（离线，未启动 E3D）：
+
+- nf 5/5、`project_write` 13/13、`project_write_cli` 7/7。
+- `tools/mission/status-matrix.ps1` PASS（68 行，93 个有结果的用例）。
+- `tools/mission/compare-doc-xrefs.ps1` missing=0。
+- X3：`tools/e3d/test_project_parity_fixtures.ps1` 退出码 0，四组用例 OK；`project_parity.ps1 -PrepareOnly` 在新建空 Scratch 上对四组用例各跑一次，都输出 `PREPARED`，退出码 0。这一步只跑 `project-apply --dry-run`，不给出 E3D 对拍结论。
+
+X1 审计结论：无需抢救。
+
+未完成：X3 四组用例的真机对拍需要启动 E3D，不在本轮范围。
