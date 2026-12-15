@@ -1014,7 +1014,13 @@ mod tests {
         let mut draft = draft();
         let before = draft.encode(1, 0, 0).bytes;
 
-        for value in [DescriptorValue::RawWords(vec![7, 9]), DescriptorValue::Int(3), DescriptorValue::RawWords(vec![0])] {
+        for value in [
+            DescriptorValue::RawWords(vec![7, 9]),
+            DescriptorValue::Int(3),
+            DescriptorValue::RawWords(vec![0]),
+            // 开头那条记录长度为 1：只有长度字，没有 key。
+            DescriptorValue::RawWords(vec![1, 2, 5]),
+        ] {
             let err = draft.set_attribute(&template, hash, &value, TextFormat::Utf8).unwrap_err();
             assert!(matches!(err, AttributeWriteError::SetValueRefused { hash: h } if h == hash), "{value:?}: {err}");
         }

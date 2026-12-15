@@ -640,14 +640,15 @@ fn anchor_slot(merged: &[RefNo], working: &[RefNo], at: usize) -> usize {
 /// A type-18 field's data as its records: a sequence of length-prefixed
 /// entries `[len][key][payload…]` where `len` counts itself (`sub_5B0BF60`
 /// walks the buffer the same way, summing the length words). `None` when
-/// the data does not parse as such a sequence — a zero length or a record
-/// running past the end — so callers can fall back to whole-field merging.
-fn set_records(data: &[u32]) -> Option<Vec<&[u32]>> {
+/// the data does not parse as such a sequence — a length below 2, which
+/// leaves no room for the key, or a record running past the end — so callers
+/// can fall back to whole-field merging.
+pub(crate) fn set_records(data: &[u32]) -> Option<Vec<&[u32]>> {
     let mut records = Vec::new();
     let mut offset = 0;
     while offset < data.len() {
         let len = data[offset] as usize;
-        if len == 0 || offset + len > data.len() {
+        if len < 2 || offset + len > data.len() {
             return None;
         }
         records.push(&data[offset..offset + len]);
@@ -676,7 +677,7 @@ fn merge_set_field(base: &[u32], latest: &[u32], working: &[u32]) -> Option<Vec<
             a[1..end] == b[1..end]
         }
     };
-    let key = |record: &[u32]| if record.len() > 1 { record[1] } else { record[0] };
+    let key = |record: &[u32]| record[1];
 
     let my_adds: Vec<&[u32]> = working
         .iter()
