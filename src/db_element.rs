@@ -68,12 +68,12 @@ pub struct DbFilePin {
 
 /// E3D 的模板命名法：通常是库类型前三字母小写 + `vir.dat`。
 ///
-/// Global DB 是安装格式里的唯一历史例外：文件头/模板类型自报 `GLOB`，但 AVEVA
-/// 发布的文件名是 `glbvir.dat`，不是机械截断得到的 `glovir.dat`。其余类型仍派生，
-/// 不维护一张会在新类型上静默退成 DESI 的不完整表。
+/// GLOB 和 NSEQ 使用安装包中的缩写 glb、nsq，其余类型仍按前三字母派生。
 pub fn template_file_for(template_dir: &Path, db_type: &str) -> Result<PathBuf, DbElementError> {
     let stem = if db_type.eq_ignore_ascii_case("GLOB") {
         "glb".to_string()
+    } else if db_type.eq_ignore_ascii_case("NSEQ") {
+        "nsq".to_string()
     } else {
         db_type.chars().take(3).collect::<String>().to_lowercase()
     };
@@ -1824,7 +1824,7 @@ mod tests {
         assert!(!element.exists().unwrap());
     }
 
-    /// 模板文件名从库类型派生；GLOB 保留 AVEVA 的历史文件名 glbvir.dat。
+    /// 模板文件名兼容安装包中的特殊缩写。
     #[test]
     fn a_template_file_is_named_after_the_db_type() {
         let dir = Path::new("dir");
@@ -1840,6 +1840,12 @@ mod tests {
             template_file_for(dir, "GLOB").unwrap(),
             dir.join("glbvir.dat")
         );
+        for db_type in ["NSEQ", "nseq", "NsEq"] {
+            assert_eq!(
+                template_file_for(dir, db_type).unwrap(),
+                dir.join("nsqvir.dat")
+            );
+        }
         assert!(template_file_for(dir, "DI").is_err());
     }
 
