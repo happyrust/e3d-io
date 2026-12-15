@@ -10,43 +10,13 @@ use e3d_io::write::{
 use e3d_io::{ReadOnlyEngine, RefNo};
 use sha2::{Digest, Sha256};
 
-const ORIGINAL_AMS: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample";
-const ORIGINAL_ROOT: &str = r"D:\AVEVA\Projects\E3D3.1";
-
-const SANDBOX_FILES: &[&str] = &[
-    "amssys",
-    "amscom",
-    "ams1112_0001",
-    "ams5052_0001",
-    "ams5053_0001",
-    "ams5054_0001",
-    "ams6890_0001",
-    "ams7000_0001",
-    "ams7326_0001",
-    "ams7327_0001",
-    "ams7742_0001",
-    "ams7997_0001",
-    "ams7998_0001",
-    "ams7999_0001",
-    "ams8000_0001",
-];
+#[path = "common/project_write_fixture.rs"]
+mod project_write_fixture;
 
 fn setup_sandbox() -> Option<(tempfile::TempDir, ProjectOpenConfig)> {
-    let src = Path::new(ORIGINAL_AMS);
-    if !src.join("ams000/amssys").exists() {
-        return None;
-    }
-    let dir = tempfile::tempdir().ok()?;
-    let ams000 = dir.path().join("AvevaMarineSample").join("ams000");
-    fs::create_dir_all(&ams000).ok()?;
-    for name in SANDBOX_FILES {
-        let from = src.join("ams000").join(name);
-        if from.exists() {
-            fs::copy(&from, ams000.join(name)).ok()?;
-        }
-    }
+    let dir = project_write_fixture::legacy_sandbox()?;
     let config = ProjectOpenConfig::new(
-        vec![dir.path().to_path_buf(), PathBuf::from(ORIGINAL_ROOT)],
+        project_write_fixture::project_roots(dir.path()),
         "AMS",
         "/ALL",
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schema/e3d31"),

@@ -50,7 +50,9 @@ use crate::record::template::{NounTemplate, TemplateAttr};
 use crate::refno::RefNo;
 
 use super::keyed_cow::{KeyedEdit, KeyedEditKind, KeyedKey};
+use super::merge::record_merge::set_records;
 use super::record::{RecordDraft, KEYED_TYPE_CODE, REFERENCE_ARRAY_TYPE_CODE};
+use super::WriteError;
 
 /// Storage type of a single-reference attribute that files a reverse table.
 pub const REFERENCE_STORAGE_TYPE: u32 = 16;
@@ -66,6 +68,17 @@ pub fn typex_table_hash() -> u32 {
     db1_hash("TYPEX")
 }
 
+/// Storage type of a set attribute (UDASTB).
+pub const SET_STORAGE_TYPE: u32 = 18;
+
+/// The entry keys of a type-18 set, in stored order: the data is a run of
+/// [len][key][payload…] records whose len counts itself, as sub_5B0BF60
+/// walks it ([`set_records`]); a record's key is its second word.
+/// None when the data does not parse as such a run.
+pub(crate) fn set_record_keys(data: &[u32]) -> Option<Vec<u32>> {
+    set_records(data).map(|records| records.iter().map(|record| record[1]).collect())
+}
+
 /// One key an element contributes: which table, and the key itself.
 pub type TableKey = (u32, KeyedKey);
 
@@ -77,7 +90,10 @@ pub type TableKey = (u32, KeyedKey);
 /// one is read at its descriptor's word offset in the record's layout, an
 /// explicit one by its hash in the stream; a type-17 array files one key per
 /// entry. A null reference (both words zero) and an unset marker make no key.
-pub fn table_keys(draft: &RecordDraft, template: &NounTemplate) -> BTreeSet<TableKey> {
+///
+/// 类型 18 集合字段的数据切不成记录串时报 [`WriteError::UnparsableSet`]，不当空集：
+/// 提交时按前后键集做差，旧记录的键集一空，这个元素已有的集合键就会被删掉。
+pub fn table_keys(draft: &RecordDraft, template: &NounTemplate) -> Result<BTreeSet<TableKey>, WriteError> {
     let mut keys = BTreeSet::new();
     let me = draft.refno;
 
@@ -104,10 +120,21 @@ pub fn table_keys(draft: &RecordDraft, template: &NounTemplate) -> BTreeSet<Tabl
                     keys.insert((attr.hash, [target.word0, target.word1, me.word0, me.word1]));
                 }
             }
+            SET_STORAGE_TYPE => {
+                // 未经样本/真机验证的推断：sub_5B01340 以字段哈希为表、按条目 key 建索引；
+                // 键形照 TYPEX 取 [条目 key, 本元素 refno, 序号]，没有 core.dll 证据，见 issue #29。
+                if let Some((_, data)) = draft.explicit_words(attr.hash) {
+                    let entries =
+                        set_record_keys(&data).ok_or(WriteError::UnparsableSet { refno: me, hash: attr.hash })?;
+                    for (k, key) in entries.into_iter().enumerate() {
+                        keys.insert((attr.hash, [key, me.word0, me.word1, k as u32]));
+                    }
+                }
+            }
             _ => {}
         }
     }
-    keys
+    Ok(keys)
 }
 
 fn array_attr(template: &NounTemplate, hash: u32) -> Option<&TemplateAttr> {
@@ -378,10 +405,19 @@ mod tests {
     }
 
     #[test]
+    fn set_record_keys_walk_length_prefixed_records() {
+        assert_eq!(set_record_keys(&[3, 41, 7, 4, 42, 8, 9]), Some(vec![41, 42]));
+        assert_eq!(set_record_keys(&[1, 2, 5]), None, "a record holds at least its length and its key");
+        assert_eq!(set_record_keys(&[]), Some(vec![]));
+        assert_eq!(set_record_keys(&[0, 1]), None, "a zero length never ends the walk");
+        assert_eq!(set_record_keys(&[3, 1]), None, "a record may not run past the data");
+    }
+
+    #[test]
     fn keys_come_from_typex_and_table_reference_values_only() {
         let template = template();
         let mut draft = draft();
-        assert!(table_keys(&draft, &template).is_empty(), "nothing set, nothing filed");
+        assert!(table_keys(&draft, &template).unwrap().is_empty(), "nothing set, nothing filed");
 
         assert!(ensure_typex(&mut draft, &template));
         assert!(!ensure_typex(&mut draft, &template), "a second call changes nothing");
@@ -396,7 +432,7 @@ mod tests {
         assert_eq!(draft.implicit()[30..32], [13_245, 918_008], "ISPE went to its implicit slot");
         assert_eq!(draft.explicit_words(SPRE), Some((REFERENCE_TYPE_CODE, vec![13_244, 108_564])));
 
-        let keys = table_keys(&draft, &template);
+        let keys = table_keys(&draft, &template).unwrap();
         assert_eq!(
             keys,
             BTreeSet::from([
@@ -410,8 +446,39 @@ mod tests {
         assert!(set_reference(&mut draft, &template, SPRE, RefNo::new(0, 0)));
         assert!(draft.explicit_words(SPRE).is_none());
         *draft.implicit_word_mut(30).unwrap() = 0x8000_0001;
-        let keys = table_keys(&draft, &template);
+        let keys = table_keys(&draft, &template).unwrap();
         assert_eq!(keys, BTreeSet::from([(typex_table_hash(), [ZONE, 24_384, 47, 0])]));
+    }
+
+    #[test]
+    fn a_set_files_one_key_per_record_numbered_from_zero() {
+        use crate::write::record::SET_TYPE_CODE;
+        let udastb = db1_hash("UDASTB");
+        let mut template = template();
+        template.attrs.push(attr(udastb, SET_STORAGE_TYPE, 0));
+        let mut draft = draft();
+        draft.set_explicit_words(udastb, SET_TYPE_CODE, vec![3, 41, 7, 4, 42, 8, 9]);
+        // 序号与 TYPEX 一样从 0 起。
+        assert_eq!(
+            table_keys(&draft, &template).unwrap(),
+            BTreeSet::from([(udastb, [41, 24_384, 47, 0]), (udastb, [42, 24_384, 47, 1])])
+        );
+    }
+
+    #[test]
+    fn an_unparsable_set_is_an_error_not_an_empty_set() {
+        use crate::write::record::SET_TYPE_CODE;
+        let udastb = db1_hash("UDASTB");
+        let mut template = template();
+        template.attrs.push(attr(udastb, SET_STORAGE_TYPE, 0));
+        let mut draft = draft();
+        // 长度字说 3，数据只有 2 个字。
+        draft.set_explicit_words(udastb, SET_TYPE_CODE, vec![3, 1]);
+        let refused = table_keys(&draft, &template);
+        assert!(
+            matches!(&refused, Err(WriteError::UnparsableSet { refno, hash }) if *refno == draft.refno && *hash == udastb),
+            "{refused:?}"
+        );
     }
 
     /// A type-17 descriptor: `storage_words` is the slot's size (count word
@@ -442,7 +509,7 @@ mod tests {
         let mut draft = RecordDraft::new(me, db1_hash("CWBRAN"), RefNo::new(2_013_287_686, 3), implicit, vec![], vec![]).unwrap();
         assert_eq!(reference_array(&draft, &template, hcref), None, "no field, not set");
         assert_eq!(reference_array(&draft, &template, deslnk), None, "count 0, not set");
-        assert!(table_keys(&draft, &template).is_empty());
+        assert!(table_keys(&draft, &template).unwrap().is_empty());
 
         // Explicit: `[count][pairs]` under `17 << 10` at the descriptor's
         // full width, the unused pairs zero, one key per entry.
@@ -465,7 +532,7 @@ mod tests {
         assert_eq!(draft.implicit()[30..37], [1, t3.word0, t3.word1, 0, 0, 0, 0], "a refused set changes nothing");
         assert!(!set_reference_array(&mut draft, &template, SPRE, &[t1]), "a type-16 attribute is not an array");
 
-        let keys = table_keys(&draft, &template);
+        let keys = table_keys(&draft, &template).unwrap();
         assert_eq!(
             keys,
             BTreeSet::from([
@@ -484,7 +551,7 @@ mod tests {
             vec![3, t1.word0, t1.word1, 0, 0, 0x8000_0001, 7, t2.word0, t2.word1, 9, 9],
         );
         assert_eq!(reference_array(&draft, &template, hcref), Some(vec![t1]), "count 3: t1, a null, an unset marker");
-        let keys = table_keys(&draft, &template);
+        let keys = table_keys(&draft, &template).unwrap();
         assert!(keys.contains(&(hcref, [t1.word0, t1.word1, me.word0, me.word1])));
         assert!(!keys.contains(&(hcref, [t2.word0, t2.word1, me.word0, me.word1])), "past the count");
 
@@ -494,7 +561,7 @@ mod tests {
         assert!(draft.explicit_words(hcref).is_none());
         assert!(set_reference_array(&mut draft, &template, deslnk, &[]));
         assert_eq!(draft.implicit()[30..37], [0; 7]);
-        assert!(table_keys(&draft, &template).is_empty());
+        assert!(table_keys(&draft, &template).unwrap().is_empty());
     }
 
     /// The field E3D 3.1 wrote for `MDSYSF =<SYS1>` on EQUI 24384/24776
@@ -531,7 +598,7 @@ mod tests {
         .unwrap();
         assert!(!ensure_typex(&mut draft, &template));
         assert!(draft.explicit_words(typex_table_hash()).is_none());
-        assert!(table_keys(&draft, &template).is_empty());
+        assert!(table_keys(&draft, &template).unwrap().is_empty());
     }
 
     #[test]

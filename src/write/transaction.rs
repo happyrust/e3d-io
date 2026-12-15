@@ -1790,9 +1790,9 @@ impl<'a> Transaction<'a> {
         let (_, _, _, pinned) = super::read_base(&mut file)?;
         let latest = pinned.sesno;
         // Under the sentinel lock no other writer moves page 1 before this
-        // staging commits or rolls back. One that cannot be read stays as it
-        // is, as the allocator leaves it.
-        let page1 = file.read_page(1).ok();
+        // staging commits or rolls back.
+        let physical = file.physical_page_count()?;
+        let page1 = page1_if_present(physical, || file.read_page(1))?;
         let mut snapshot = None;
         if latest != prepared.base_sesno {
             let latest_engine =
@@ -1858,7 +1858,7 @@ impl<'a> Transaction<'a> {
             Some(page) => {
                 let descriptor = pinned_engine.descriptor().clone();
                 let added = if prepared.multiwrite {
-                    super::bucket::new_buckets(&page, descriptor.primary_extent_ref, &inserted).unwrap_or_default()
+                    super::bucket::new_buckets(&page, descriptor.primary_extent_ref, &inserted)?
                 } else {
                     Vec::new()
                 };
@@ -2614,6 +2614,19 @@ impl<'a> Transaction<'a> {
     }
 }
 
+/// page 1，按文件页数判定有没有：只有一页的文件没有 page 1，返回 `None`，page 1 不动。
+/// 页数说有、读却失败的是错误：当成没有 page 1，这一批的 bucket 计数不升、新 bucket 不登记，
+/// E3D 之后会重发这些号，或在已有元素上重开 bucket。
+fn page1_if_present(
+    physical_pages: u32,
+    read: impl FnOnce() -> Result<Vec<u8>, WriteError>,
+) -> Result<Option<Vec<u8>>, WriteError> {
+    if physical_pages < 2 {
+        return Ok(None);
+    }
+    read().map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2642,5 +2655,20 @@ mod tests {
         // Once E2 is also deleted, /A resolves to absent.
         names.retain(|edit| edit.refno != e2);
         assert_eq!(Transaction::resolve_pending_name(&names, fmt, "/A"), Some(None));
+    }
+
+    #[test]
+    fn a_file_without_page_1_has_no_page_1_to_read() {
+        let page1 = page1_if_present(1, || unreachable!("a one-page file has no page 1"));
+        assert!(matches!(page1, Ok(None)));
+    }
+
+    #[test]
+    fn a_page_1_that_cannot_be_read_is_an_error() {
+        let failed = page1_if_present(2, || {
+            Err(WriteError::io_page(Path::new("db"), 1, std::io::ErrorKind::UnexpectedEof.into()))
+        });
+        assert!(matches!(failed, Err(WriteError::IoPage { page_no: 1, .. })), "{failed:?}");
+        assert!(matches!(page1_if_present(2, || Ok(vec![7])), Ok(Some(page)) if page == [7]));
     }
 }

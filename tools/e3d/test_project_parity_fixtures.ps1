@@ -1,0 +1,57 @@
+# Offline contract tests; no sample writes, external runner, or build.
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'project_parity_fixture.ps1')
+function Assert([bool]$ok, [string]$message) { if (-not $ok) { throw $message } }
+$root = Join-Path $PSScriptRoot 'parity_cases/project'
+foreach ($name in 'a-wide-pipe-1-member', 'a-wide-pipe-20-members', 'a-pipe-cascade-observe', 'a-pipe-cascade-e3d-set') {
+    $case = Join-Path $root $name
+    $dbs = @(Get-ProjectParityRelativePaths (Join-Path $case 'dbs.txt'))
+    Assert ($dbs.Count -eq 1 -and $dbs[0] -ceq 'ams000\ams8000_0001') "$name wrong comparison database"
+    $catalogues = @(Get-ProjectParityRelativePaths (Join-Path $case 'catalogues.txt'))
+    Assert ($catalogues.Count -eq 4) "$name missing catalogue fixture"
+    $fill = @{}
+    if (Test-Path -LiteralPath (Join-Path $case 'setup.json')) {
+        $rejected = $false
+        try { $null = Resolve-ProjectParityFixture $case @{} } catch { if ($_.Exception.Message -match 'unbound placeholder') { $rejected = $true } else { throw } }
+        Assert $rejected "$name accepted an unbound setup refno"
+        $fill.SETUP0 = '24384/98123'
+    }
+    $fixture = Resolve-ProjectParityFixture $case $fill
+    $pml = @($fixture.Pml | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('--') })
+    Assert ($pml[0] -ceq ('=' + $fixture.Target)) "$name project target does not match E3D"
+    $ops = $fixture.Ops | ConvertFrom-Json
+    if ($name -eq 'a-pipe-cascade-e3d-set') {
+        Assert ($ops.ops.Count -eq 2 -and $ops.ops[0].op -ceq 'set' -and $ops.ops[1].op -ceq 'insert') "$name must stay one two-operation batch"
+        Assert ($ops.ops[0].refno -ceq $fixture.Target -and $ops.ops[1].owner -ceq $fixture.Target) "$name lost fixture owner"
+        Assert (($ops.ops[0].attrs.PSObject.Properties.Name -join ',') -ceq 'TPRESS,PLANU') "$name changed explicit attribute order"
+        Assert ($pml.Count -eq 4 -and $pml[1] -ceq 'TPRESS 6.5' -and $pml[2] -ceq "PLANU 'N1-PLANU'") "$name changed E3D operation order"
+        $branch = $ops.ops[1].attrs.NAME
+    } else {
+        Assert ($ops.kind -ceq 'create_branch') "$name no longer tests native create_branch"
+        $branch = $ops.name
+    }
+    Assert ($pml[-1] -ceq "NEW BRAN $branch") "$name E3D and writer branches differ"
+    Write-Output "OK $name"
+}
+foreach ($case in Get-ChildItem -Directory -LiteralPath (Join-Path $PSScriptRoot 'project_parity_cases')) {
+    $fixture = Resolve-ProjectParityFixture $case.FullName @{}
+    Assert ([bool]($fixture.Ops | ConvertFrom-Json).kind) "$($case.Name) existing manifest lost its project operation"
+}
+# Exempted session/page0 differences are not identical bytes. Keep both counts visible.
+$counts = [ordered]@{}
+foreach ($scope in 'session', 'page0', 'base', 'elements', 'record', 'table', 'page1') { $counts[$scope] = @{ diffs = 0; unexempted = 0 } }
+$counts.page0.diffs = 1
+$report = @{ summary = @{ scopes = $counts; pass = $true } }
+$rows = @(Get-ProjectParityScopes $report 0)
+Assert ($rows.Count -eq 7 -and $rows -contains 'page0 1/0') 'lost a scope or conflated raw/exempted counts'
+$counts.record.diffs = 1; $counts.record.unexempted = 1; $report.summary.pass = $false
+$rows = @(Get-ProjectParityScopes $report 1)
+Assert ($rows -contains 'record 1/1') 'ordinary unexempted difference not visible'
+$mismatch = $false
+try { $null = Get-ProjectParityScopes $report 0 } catch { $mismatch = $_.Exception.Message -match 'disagree' }
+Assert $mismatch 'accepted contradictory exit code'
+$counts.Remove('page0')
+$missing = $false
+try { $null = Get-ProjectParityScopes $report 1 } catch { $missing = $_.Exception.Message -match 'Incomplete' }
+Assert $missing 'accepted truncated report'
+Write-Output 'Project parity fixture contracts and seven-scope verdict checks passed (no E3D run).'

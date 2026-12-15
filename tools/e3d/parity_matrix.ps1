@@ -51,8 +51,8 @@
   1 when any failed, 2 when none failed but one could not be judged (ERROR or INVALID).
 
   -StandIn runs without E3D: its half is e3d-write apply of the case's standin.json (or
-  ops.json) under the user 'standin'. That proves the runner, the setup, the diff and the
-  verdicts offline; parity_matrix_selfcheck.ps1 uses it.
+  ops.json) under the user 'standin', with the same catalogue mounts as the compared apply.
+  This checks the runner, setup, diff and verdicts offline, not parity with a live E3D.
 
   -RediffOnly <dir> runs step 5 alone on the outputs of an earlier run: every <dir>\<case>\
   that holds e3d_db and e3dio_db is compared again with the current e3d-descriptor, at the
@@ -550,7 +550,7 @@ foreach ($caseDir in $caseDirs) {
                 if (-not (Test-Path -LiteralPath $standInOps)) { $standInOps = Join-Path $caseDir.FullName 'ops.json' }
                 $standInRendered = Join-Path $dir 'standin.json'
                 [IO.File]::WriteAllText($standInRendered, (Expand-Placeholders ([IO.File]::ReadAllText($standInOps, $utf8)) $fill "$name/standin.json"), $utf8)
-                Invoke-Apply $e3dWork $standInRendered (Join-Path $dir 'standin.report.json') @('--user', 'standin', '--comment', "parity stand-in $name")
+                Invoke-Apply $e3dWork $standInRendered (Join-Path $dir 'standin.report.json') (@('--user', 'standin', '--comment', "parity stand-in $name") + $catArgs)
                 $e3dSes = Get-NewestSession $e3dWork
             } else {
                 $half = Invoke-E3dHalf $name $dir $e3dWork $preRunSes $macroPath $caseLog

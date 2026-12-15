@@ -74,9 +74,10 @@ UDASTB 可校验其必要性，记未决。
 ## 5. e3d-io 采用的等价模型
 
 ```
-set_records(data)  : [len][…] 切分；len==0 或越界 → None（回退整字段逻辑）
+set_records(data)  : [len][…] 切分；len<2 或越界 → None（回退整字段逻辑）
+                     len<2 的记录没有 key 的位置，见 GitHub #30
 same(a, b)         : len 相等 ∧ 前 max(1, len-2) payload 字相等（trailer 不比对）
-key(r)             : r[1]（len≥2），否则 r[0]
+key(r)             : r[1]（len≥2 恒成立；写入与按键索引都走 set_records）
 result             : latest 序遍历，丢「in base ∧ not in working」者（writer 删）；
                      再按 working 序追加 base 中定位不到的记录，key 去重（committed 先占位赢）
 result 为空        : 字段整体不写（等价删除）

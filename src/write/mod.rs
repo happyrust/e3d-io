@@ -235,6 +235,13 @@ pub enum WriteError {
          a new reverse-reference table cannot be listed"
     )]
     TableDirectoryFull { count: u32, room: u32 },
+    /// 类型 18 集合字段的数据切不成 `[len][key][payload…]` 记录串，派生不出它的按键索引。
+    /// 当成空集会让提交时的差分删掉这个元素已有的集合键，所以整笔拒绝，什么都没写。
+    #[error(
+        "{refno}: the type-18 set field {hash:#x} does not parse as [len][key][payload…] records; \
+         its keys cannot be derived, nothing was written"
+    )]
+    UnparsableSet { refno: RefNo, hash: u32 },
     #[error(
         "a record's header and implicit region are {words} words, more than a {page_words}-word \
          page can hold; the implicit region cannot span pages (only the tail blocks do)"
@@ -466,15 +473,10 @@ impl StagedSession {
     /// Give the appended bytes back: truncate the file to its length before
     /// staging. Page 0 and page 1 were never touched, so the file is
     /// byte-identical to what it was.
-    pub fn rollback(self) -> Result<(), WriteError> {
-        let path = self.file.path().to_path_buf();
-        drop(self.file);
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .map_err(|source| WriteError::io(&path, source))?;
-        file.set_len(self.old_len_bytes)
-            .map_err(|source| WriteError::io(&path, source))
+    ///
+    /// 写锁在截断之后才随 `self` 释放。
+    pub fn rollback(mut self) -> Result<(), WriteError> {
+        self.file.truncate(self.old_len_bytes)
     }
 }
 
@@ -633,7 +635,7 @@ fn plan_side_tables(
         draft: &RecordDraft,
     ) -> Result<std::collections::BTreeSet<reverse::TableKey>, WriteError> {
         Ok(match templates.template_for(draft.noun_hash)? {
-            Some(template) => reverse::table_keys(draft, template),
+            Some(template) => reverse::table_keys(draft, template)?,
             None => std::collections::BTreeSet::new(),
         })
     }
@@ -1435,12 +1437,7 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
     appended.push((session_page.page, page));
 
     // --- write every new page and sync; page 0 is left for the commit ---
-    // The file's length before the append, so a rollback can trim back to it.
-    let old_len_bytes = u64::from(file.physical_page_count()?) * file.page_size().bytes() as u64;
-    for (page_no, bytes) in &appended {
-        file.write_page(*page_no, bytes)?;
-    }
-    file.sync()?;
+    let old_len_bytes = file.append_pages(&appended)?;
 
     // Prepare page 0 (LSPGNO → the new session, TMPLVN negated when positive,
     // A6.4) but do not write it: that is the commit point.

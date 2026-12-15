@@ -8,10 +8,12 @@
 //! side. Words are big-endian on disk, which is the caller's business: this
 //! type moves bytes.
 //!
-//! It never truncates. A page written past the current end extends the file;
+//! A page written past the current end extends the file;
 //! the pages between the old end and the new one, if any, are left to the
 //! caller, who allocates page numbers contiguously and so never leaves a hole
 //! (A7: "文件只在尾部增长、无洞").
+//!
+//! 截断只用于交还暂存追加的页（[`PageFile::truncate`]）。
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -139,6 +141,32 @@ impl PageFile {
         self.file
             .sync_all()
             .map_err(|source| WriteError::io(&self.path, source))
+    }
+
+    /// 把文件截回 `len_bytes` 并同步。截断在持锁的这个句柄上做：先放锁再截，
+    /// 别的写入者可能在两步之间追加，它的页会被一起截掉。
+    pub fn truncate(&mut self, len_bytes: u64) -> Result<(), WriteError> {
+        self.file
+            .set_len(len_bytes)
+            .and_then(|()| self.file.sync_all())
+            .map_err(|source| WriteError::io(&self.path, source))
+    }
+
+    /// 写下暂存追加的 `pages` 并同步，返回写之前的长度，供回滚截回。中途失败时先截回这个
+    /// 长度再报原错误：失败的暂存交不出 [`StagedSession`](super::StagedSession)，已经写下的页
+    /// 没有别的机会交还。
+    pub fn append_pages(&mut self, pages: &[(u32, Vec<u8>)]) -> Result<u64, WriteError> {
+        let old_len_bytes = u64::from(self.physical_page_count()?) * self.size.bytes() as u64;
+        let written = pages
+            .iter()
+            .try_for_each(|(page_no, page)| self.write_page(*page_no, page))
+            .and_then(|()| self.sync());
+        if written.is_err() {
+            // 截回也失败时仍报原错误：留下的尾页没有会话指向，和追加中途崩溃留下的一样，
+            // core.dll 按 LASTSP 而不是文件长度定界（写路径笔记 §4.2）。
+            let _ = self.truncate(old_len_bytes);
+        }
+        written.map(|()| old_len_bytes)
     }
 }
 
@@ -284,5 +312,37 @@ mod tests {
         // Dropping the first releases it; the second can then take it.
         drop(first);
         second.lock_for_write().expect("the lock is free once the first handle drops");
+    }
+
+    #[test]
+    fn truncate_gives_appended_pages_back_without_releasing_the_lock() {
+        let (_dir, path) = one_page_file();
+        let mut first = PageFile::open(&path).expect("open first");
+        first.lock_for_write().expect("first takes the lock");
+        first.write_page(1, &[0u8; 2048]).expect("append page 1");
+
+        first.truncate(2048).expect("truncate back to one page");
+        assert_eq!(std::fs::metadata(&path).expect("metadata").len(), 2048);
+        let mut second = PageFile::open(&path).expect("open second");
+        assert!(
+            matches!(second.lock_for_write(), Err(WriteError::Locked { .. })),
+            "the truncating handle still holds the lock"
+        );
+    }
+
+    #[test]
+    fn a_failed_append_gives_back_the_pages_it_wrote() {
+        let (_dir, path) = one_page_file();
+        let mut file = PageFile::open(&path).expect("open");
+        file.lock_for_write().expect("lock");
+        let page = vec![0u8; 2048];
+
+        // 第二页长度不对：第一页已经写到盘上，第二页才失败。
+        let failed = file.append_pages(&[(1, page.clone()), (2, vec![0u8; 16])]);
+        assert!(matches!(failed, Err(WriteError::PageLength { page_no: 2, .. })), "{failed:?}");
+        assert_eq!(std::fs::metadata(&path).expect("metadata").len(), 2048, "page 1 was given back");
+
+        assert_eq!(file.append_pages(&[(1, page)]).expect("append"), 2048, "the length before the append");
+        assert_eq!(std::fs::metadata(&path).expect("metadata").len(), 4096);
     }
 }

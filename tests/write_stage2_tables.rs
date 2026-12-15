@@ -24,11 +24,11 @@ use e3d_io::record::element::ParsedElement;
 use e3d_io::record::explicit::ExplicitValue;
 use e3d_io::record::template::{NounTemplate, TemplateProvider};
 use e3d_io::session::{DbView, SessionDate, SessionSelector};
-use e3d_io::write::record::{KEYED_TYPE_CODE, REFERENCE_ARRAY_TYPE_CODE, REFERENCE_TYPE_CODE};
+use e3d_io::write::record::{KEYED_TYPE_CODE, REFERENCE_ARRAY_TYPE_CODE, REFERENCE_TYPE_CODE, SET_TYPE_CODE};
 use e3d_io::write::{
     reference_array, reference_value, set_reference, set_reference_array, table_keys, typex_table_hash,
     write_element_session, write_element_session_with, ElementWrite, RecordDraft, SessionClock, SessionRequest,
-    WriteOptions,
+    WriteError, WriteOptions,
 };
 use e3d_io::{ReadOnlyEngine, RefNo};
 
@@ -263,7 +263,7 @@ fn a_new_zone_files_its_typex_key_and_its_reference_edges_and_builds_a_missing_t
     let written = RecordDraft::from_record_bytes(&record.raw_bytes).unwrap();
     assert_eq!(reference_value(&written, &zone_template, ispe), Some(ispe_target));
     assert_eq!(
-        table_keys(&written, &zone_template),
+        table_keys(&written, &zone_template).expect("keys"),
         BTreeSet::from([(typex_table_hash(), typex_key), (ispe, ispe_key), (spcref, spcref_key)])
     );
     let (_, _, count_after) = survey(&mut engine, "SITE");
@@ -302,7 +302,7 @@ fn changing_a_reference_moves_its_edge_and_deleting_the_element_withdraws_all_it
     let r_draft = draft_of(&mut engine, r);
     let r_template = template(&mut provider, r_draft.noun_hash);
     assert_eq!(reference_value(&r_draft, &r_template, spre), Some(a), "the edge says what the record says");
-    let r_keys_before = table_keys(&r_draft, &r_template);
+    let r_keys_before = table_keys(&r_draft, &r_template).expect("keys");
     assert!(r_keys_before.contains(&(spre, *first)));
     let r_has_typex = r_keys_before.iter().any(|(table, _)| *table == typex_table_hash());
     // Every key R makes is in its table now.
@@ -443,7 +443,7 @@ fn a_reference_array_moves_one_edge_per_entry_and_a_deleted_referrer_withdraws_t
 
     // Every key R makes is in its table now — HCREF and TCREF edges, one per
     // entry, and the TYPEX key.
-    let r_keys_before = table_keys(&r_draft, &r_template);
+    let r_keys_before = table_keys(&r_draft, &r_template).expect("keys");
     for target in &hcref_targets {
         assert!(r_keys_before.contains(&(hcref, [target.word0, target.word1, r.word0, r.word1])));
     }
@@ -657,4 +657,58 @@ fn a_noun_without_typex_gets_no_key_and_a_write_without_templates_moves_no_table
         !parsed.explicit_attributes.iter().any(|a| a.hash == typex_table_hash()),
         "a draft not made from the template carries no TYPEX, and nothing adds one"
     );
+}
+
+/// 旧记录的类型 18 集合字段解析不成记录串时，带模板的更新整笔拒绝，文件一字不动。
+/// 按键索引从集合条目派生，把解析不了的数据当成空集，差分就会删错或漏删键。
+#[test]
+fn an_update_over_an_unparsable_set_field_is_refused_and_writes_nothing() {
+    if common::missing(&[AMS8000, DESVIR]) {
+        return;
+    }
+    let copy = DbCopy::of(AMS8000);
+    let mut provider = templates();
+    let udastb = db1_hash("UDASTB");
+
+    let mut engine = ReadOnlyEngine::open(&copy.path).expect("open");
+    let (refno, _) = common::first_element_with_noun(&mut engine, |noun| {
+        provider
+            .template_for(noun)
+            .ok()
+            .flatten()
+            .is_some_and(|t| t.attrs.iter().any(|a| a.hash == udastb && a.storage_type_code == 18))
+    })
+    .expect("a noun whose template lists UDASTB as a set");
+    let original = draft_of(&mut engine, refno);
+    drop(engine);
+    assert!(original.explicit_words(udastb).is_none(), "the sample sets no UDASTB");
+
+    // 不带模板的写入不派生按键索引，畸形字段原样落盘：长度字说 3，数据只有 2 个字。
+    let mut malformed = original.clone();
+    malformed.set_explicit_words(udastb, SET_TYPE_CODE, vec![3, 1]);
+    write_element_session(
+        &copy.path,
+        &SessionRequest { user: "e3dio", comment: "e3d-io tables: an unparsable set", clock: Some(clock()) },
+        &[ElementWrite::Update(malformed)],
+        &[],
+    )
+    .expect("a write without templates derives no keys");
+    let mut engine = ReadOnlyEngine::open(&copy.path).expect("reopen");
+    assert_eq!(draft_of(&mut engine, refno).explicit_words(udastb), Some((SET_TYPE_CODE, vec![3, 1])));
+    drop(engine);
+
+    // 带模板清掉这个集合：旧记录的键派生不出来，整笔拒绝。
+    let before = copy.current_bytes();
+    let refused = write_element_session_with(
+        &copy.path,
+        &SessionRequest { user: "e3dio", comment: "e3d-io tables: clear the set", clock: Some(clock()) },
+        &[ElementWrite::Update(original)],
+        &[],
+        WriteOptions { templates: Some(&mut provider) },
+    );
+    assert!(
+        matches!(&refused, Err(WriteError::UnparsableSet { refno: r, hash }) if *r == refno && *hash == udastb),
+        "the old record's set cannot be keyed: {refused:?}"
+    );
+    assert_eq!(copy.current_bytes(), before, "a refused write leaves the file as it was");
 }

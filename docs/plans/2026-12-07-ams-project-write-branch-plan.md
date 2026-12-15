@@ -2,7 +2,7 @@
 
 日期：2026-12-07
 范围：`e3d-io` 项目级读写闭环（Rust 库 API + `e3d-write` CLI + 独立 `vendor/e3d-studio` GUI），覆盖打开 `AMS` 项目与 MDB、定位目标 `PIPE`、`SPEC` 自动选型、跨库 `HREF`/`TREF` 自动连接、创建 `BRAN` 与管件成员、锁冲突与旧基线合并、以及真 E3D 3.1 验收。
-状态：已定稿（Q1 至 Q6 全部经 Plannotator 两轮审阅确认）。2026-12-08 对账：阶段 2 至 4 已有实现与离线测试，阶段 1 的五项真机原型还没有做，阶段 5、6 没有验收记录。执行记录见文末，后续安排见 `docs/plans/2026-12-08-project-write-next-steps-plan.md`。
+状态：已定稿。2026-12-08 的初查和 W5 `cb6c2c9` 的分阶段核验分别保留在文末；阶段 3/4 的三项拒写测试在 W5 基线仍缺，阶段 5（GUI）延后。历史执行路线见 `docs/plans/2026-12-08-project-write-next-steps-plan.md`。
 
 ## 1. 目标定义
 
@@ -175,13 +175,23 @@
 
   当天验证：`cargo check --all-targets` 通过；`cargo test --lib --bin e3d-write --test project_write --test project_write_cli` 749 条通过、2 条忽略。「按用例名」的判断没有读用例内容。
 
-- 2026-12-09：W0–W5 收口对账（分支 `wp/project-write-next`）：
+- 2026-12-09：W0–W5 收口对账（基线 `cb6c2c9`，已合入 `main`；X0 按源代码与历史证据复核）：
 
   | 阶段 | 状态 | 依据 |
   |---|---|---|
-  | 1 | 已满足 | `docs/evidence/2026-12-08-n{1,2,3,4}*.md` 补齐原型 A–E（AMS 无 `compact` `PIPE`、`CACHID` 留白与全量 `CATA` 策略均已裁决记录） |
+  | 1 | 已有 A–E 证据，有限定 | A 的 `wide PIPE` 走单库 `apply`，项目入口归 X3；`compact PIPE` 在 AMS 无样本、不验。D 的 `d-conn-ph-nozz` / `d-conn-pt-tee` 是成功连接；B 的 `SPAMAP` 11 字相同不等于 `CACHID` 已解释。见 12-08 计划 N1–N4。 |
   | 2 | 已满足 | `tests/project_write.rs`、`tests/core_rules_registry.rs`、`tests/sample_roots.rs` 及全量 `forge.exe test`（`1348` 通过/`0` 失败）全部通过 |
-  | 3 | 已满足 | `b-fitted-bran-spamap` 与 `project_write_gate.ps1` 验证跨库 `NOZZ`/`TEE`、`DELDSG` 继承、NF-2 键序保留与双库预提交 |
-  | 4 | 已满足 | `tests/project_write_cli.rs` 与 `project_write_gate.ps1`（含 `0x7FFFFFF2FFFFFFFF` 哨兵锁拒写）通过 |
+  | 3 | 部分满足 | `creates_branch_with_spec_members_and_cross_db_nozz_connection` 验证 `NOZZ`，`d-conn-pt-tee` 是 `TEE` 成功对拍；`rolls_back_primary_when_peer_is_locked_under_require_both` 注入的是 `NOZZ` 对端锁。不能据此认定 `TEE` 失败路径零脏写。 |
+  | 4 | 部分满足 | `cli_refuses_zone_ambiguous_multi_extent_and_bad_spec_cleanly`、`cli_refuses_active_lock_and_respects_peer_policy` 均不等价于真实只读或 `LREFO` 目标拒写。精确缺项见 R7。 |
   | 5 | 按 Q2 延后 | 独立 `vendor/e3d-studio` GUI 从本次 CLI 主门禁拆出，单独排期 |
-  | 6（CLI） | 已满足（待最终独立复审） | 四项真机 E3D 3.1 门控（`project_write_gate.ps1`、`project_parity.ps1 -Case b-fitted-bran-spamap`、`write_gate.ps1`、`alternate_write_gate.ps1 -Rounds 3`）及 `check-samples.ps1`（`575/575`）全部通过，记录于 `docs/evidence/2026-12-08-n5-project-write-gate.md` |
+  | 6（CLI） | 历史真机门禁通过；独立复审已补 | W5 四门禁与 `575/575` 摘要见 `docs/evidence/2026-12-08-n5-project-write-gate.md`；X0 未重跑，门禁断言未覆盖的范围见 `docs/evidence/2026-12-09-w5-independent-review.md`。 |
+
+  **R7：W5 基线的拒写覆盖（锁、文件只读和 `LREFO` 是不同条件）**
+
+  | 要求 | `cb6c2c9` 的精确用例 | 已有但不能替代的覆盖 |
+  |---|---|---|
+  | 跨库 `TEE` 对端预提交失败，主/对端两库无改动 | **缺** | `d-conn-pt-tee` 是成功场景；`rolls_back_primary_when_peer_is_locked_under_require_both` 锁的是 `NOZZ` 对端。 |
+  | 真实只读目标库拒写，校验原始库字节 | **缺** | `allows_one_way_connection_when_peer_is_locked_or_readonly` 实际只取得文件锁；`cli_refuses_active_lock_and_respects_peer_policy` 同样测的是锁。 |
+  | `LREFO` 目标库拒写，校验原始库字节 | **缺** | 上述两个用例均未构造 `LREFO` 目标。 |
+
+  以上是 X2 **之前**的覆盖，不提前登记后续实现为通过。

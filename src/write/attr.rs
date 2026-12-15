@@ -92,6 +92,8 @@ pub enum AttributeWriteError {
     BitIndex { hash: u32, bit: u32 },
     #[error("attribute {hash:#x}: a type-14 record of {words} words is not a whole number of {stride}-word elements")]
     RecordStride { hash: u32, words: usize, stride: u32 },
+    #[error("attribute {hash:#x}: a type-18 set takes raw words forming [len][key][payload] records, each len counting itself")]
+    SetValueRefused { hash: u32 },
     #[error(transparent)]
     Record(#[from] RecordEncodeError),
 }
@@ -215,6 +217,20 @@ pub fn set_attribute(
     }
     let implicit = attr.wide.location.word_offset() != 0;
 
+    // 类型 18 集合（UDASTB）：数据须是 sub_5B0BF60 遍历的 [len][key][payload…] 记录串；
+    // 按键索引（sub_5B01340）在提交时由 reverse::table_keys 派生。
+    // 未经样本/真机验证：语料里没有一个设了值的 UDASTB 可核对字节布局与索引键形。
+    if attr.storage_type_code == 18 {
+        let well_formed = match value {
+            DescriptorValue::Unset => true,
+            DescriptorValue::RawWords(words) => words.is_empty() || super::reverse::set_record_keys(words).is_some(),
+            _ => false,
+        };
+        if !well_formed {
+            return Err(AttributeWriteError::SetValueRefused { hash });
+        }
+    }
+
     // An attribute the record keeps out of the record: its explicit field is
     // a hunk directory entry, which the read side hands over as the five raw
     // words it is. Handed back, it is re-emitted as it stands — address and
@@ -231,7 +247,8 @@ pub fn set_attribute(
     // An empty string list reaches `4SCEA` as a value of length 0, which
     // unsets the attribute — the same as handing over `Unset`.
     let empty_list = matches!(value, DescriptorValue::TextList(items) if items.is_empty());
-    if matches!(value, DescriptorValue::Unset) || empty_list {
+    let empty_set = attr.storage_type_code == 18 && matches!(value, DescriptorValue::RawWords(words) if words.is_empty());
+    if matches!(value, DescriptorValue::Unset) || empty_list || empty_set {
         if implicit {
             let offset = attr.wide.location.word_offset() as usize;
             if attr.storage_type_code == 5 {
@@ -974,5 +991,43 @@ mod tests {
         // 显式流落入哨兵值或零 refno 均判空
         draft.set_explicit_refno(db1_hash("SPRE"), RefNo::new(UNSET_SENTINELS[0], 0));
         assert_eq!(read_reference_attribute(&draft, &template, db1_hash("SPRE")), None);
+    }
+
+    #[test]
+    fn a_type_18_set_takes_well_formed_records_and_reads_them_back() {
+        let hash = db1_hash("UDASTB");
+        let mut template = template();
+        template.attrs.push(attr(hash, 18, 1, 0, 2));
+        let mut draft = draft();
+        let data = vec![3, 41, 7, 4, 42, 8, 9];
+        draft.set_attribute(&template, hash, &DescriptorValue::RawWords(data.clone()), TextFormat::Utf8).unwrap();
+        assert_eq!(draft.explicit_words(hash).map(|(_, words)| words), Some(data.clone()));
+        let reread = RecordDraft::from_record_bytes(&draft.encode(1, 0, 0).bytes).unwrap();
+        assert_eq!(reread.explicit_words(hash).map(|(_, words)| words), Some(data), "the records read back word for word");
+    }
+
+    #[test]
+    fn a_type_18_set_refuses_malformed_records_and_can_be_cleared() {
+        let hash = db1_hash("UDASTB");
+        let mut template = template();
+        template.attrs.push(attr(hash, 18, 1, 0, 2));
+        let mut draft = draft();
+        let before = draft.encode(1, 0, 0).bytes;
+
+        for value in [
+            DescriptorValue::RawWords(vec![7, 9]),
+            DescriptorValue::Int(3),
+            DescriptorValue::RawWords(vec![0]),
+            // 开头那条记录长度为 1：只有长度字，没有 key。
+            DescriptorValue::RawWords(vec![1, 2, 5]),
+        ] {
+            let err = draft.set_attribute(&template, hash, &value, TextFormat::Utf8).unwrap_err();
+            assert!(matches!(err, AttributeWriteError::SetValueRefused { hash: h } if h == hash), "{value:?}: {err}");
+        }
+        assert_eq!(draft.encode(1, 0, 0).bytes, before, "a refused set leaves the record as it was");
+
+        draft.set_attribute(&template, hash, &DescriptorValue::Unset, TextFormat::Utf8).unwrap();
+        draft.set_attribute(&template, hash, &DescriptorValue::RawWords(vec![]), TextFormat::Utf8).unwrap();
+        assert!(draft.explicit_words(hash).is_none(), "clearing leaves no explicit field");
     }
 }

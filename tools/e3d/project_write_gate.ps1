@@ -27,6 +27,20 @@ $checkSamplesScript = Join-Path $repoRoot "tools\mission\check-samples.ps1"
 $normalizedOriginal = [System.IO.Path]::GetFullPath($OriginalProject).TrimEnd('\')
 $usesFrozenSamples = $normalizedOriginal.StartsWith("D:\work\plant-code\e3d-io-samples", [System.StringComparison]::OrdinalIgnoreCase)
 
+function Test-PathOverlap([string]$a, [string]$b) {
+    $a = [IO.Path]::GetFullPath($a).TrimEnd('\') + '\'
+    $b = [IO.Path]::GetFullPath($b).TrimEnd('\') + '\'
+    $a.StartsWith($b, [StringComparison]::OrdinalIgnoreCase) -or $b.StartsWith($a, [StringComparison]::OrdinalIgnoreCase)
+}
+$WorkRoot = [IO.Path]::GetFullPath($WorkRoot)
+foreach ($protected in @($normalizedOriginal, $repoRoot)) {
+    if (Test-PathOverlap $WorkRoot $protected) {
+        throw "WorkRoot overlaps a protected directory; refusing to delete: WorkRoot=$WorkRoot protected=$protected"
+    }
+}
+if ((Test-Path -LiteralPath $WorkRoot) -and @(Get-ChildItem -LiteralPath $WorkRoot -Force | Select-Object -First 1).Count) {
+    throw "WorkRoot is not empty; refusing to delete it. Use a new empty directory: $WorkRoot"
+}
 if (-not (Test-Path -LiteralPath $OriginalProject)) {
     throw "Original project missing: $OriginalProject"
 }
@@ -37,7 +51,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $E3dInstallDir "des.exe"))) {
     throw "Required E3D des.exe missing under: $E3dInstallDir"
 }
 
-if ($usesFrozenSamples -and (Test-Path -LiteralPath $checkSamplesScript)) {
+if ($usesFrozenSamples -and -not (Test-Path -LiteralPath $checkSamplesScript)) {
+    throw "Frozen sample integrity script missing: $checkSamplesScript"
+}
+if ($usesFrozenSamples) {
     Write-Host "[gate] Pre-check: verifying frozen samples via check-samples.ps1"
     & pwsh -NoProfile -File $checkSamplesScript
     if ($LASTEXITCODE -ne 0) {
@@ -120,9 +137,7 @@ foreach ($rel in $protectedFiles) {
 Write-Host "[gate] recorded original AMS SHA-256 baseline"
 
 $sandboxProject = Join-Path $WorkRoot "AvevaMarineSample"
-if (Test-Path $WorkRoot) {
-    Remove-Item -Recurse -Force $WorkRoot
-}
+
 New-Item -ItemType Directory -Path $sandboxProject -Force | Out-Null
 $robocopyArgs = @($OriginalProject, $sandboxProject, "/E", "/XD", "amspic", "amsdrg", "/NFL", "/NDL", "/NJH", "/NJS", "/NC", "/NS", "/NP")
 & robocopy @robocopyArgs | Out-Null
@@ -547,7 +562,10 @@ foreach ($rel in $protectedFiles) {
         throw "PROTECTED ORIGINAL SAMPLE MODIFIED: $rel"
     }
 }
-if ($usesFrozenSamples -and (Test-Path -LiteralPath $checkSamplesScript)) {
+if ($usesFrozenSamples -and -not (Test-Path -LiteralPath $checkSamplesScript)) {
+    throw "Frozen sample integrity script missing: $checkSamplesScript"
+}
+if ($usesFrozenSamples) {
     Write-Host "[gate] Post-check: verifying frozen samples via check-samples.ps1"
     & pwsh -NoProfile -File $checkSamplesScript
     if ($LASTEXITCODE -ne 0) {

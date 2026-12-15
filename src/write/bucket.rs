@@ -70,18 +70,25 @@ pub(crate) fn bucket_number(word0: u32) -> u32 {
 /// primary one aside, in bucket order: a bucket the session opened, and the
 /// extents of refnos a caller gave (`Transaction::insert_with_refno`) — each
 /// needs its entry, or E3D's next session would open that bucket again over
-/// the elements already in it. `None` when page 1 does not read as a bucket
-/// table.
-pub(crate) fn new_buckets(page1: &[u8], primary: u32, inserted: &[RefNo]) -> Option<Vec<u32>> {
-    let table = BucketTable::parse(page1).ok()?;
-    let mut added: Vec<u32> = inserted
-        .iter()
-        .map(|r| r.word0)
-        .filter(|&w| w != primary && table.next_word1(w).is_none())
-        .collect();
+/// the elements already in it.
+///
+/// 这批插入有落在主 extent 之外的，page 1 却读不成 bucket 表时报错：返回空表就等于不给
+/// 这些 bucket 登记。只往主 extent 插入时用不到这张表，不报错。
+pub(crate) fn new_buckets(
+    page1: &[u8],
+    primary: u32,
+    inserted: &[RefNo],
+) -> Result<Vec<u32>, TransactionError> {
+    let mut added: Vec<u32> = inserted.iter().map(|r| r.word0).filter(|&w| w != primary).collect();
+    if added.is_empty() {
+        return Ok(added);
+    }
+    let table = BucketTable::parse(page1)
+        .map_err(|e| TransactionError::NoBucket { detail: format!("page 1: {e}") })?;
+    added.retain(|&w| table.next_word1(w).is_none());
     added.sort_unstable_by_key(|&w| (bucket_number(w), w));
     added.dedup();
-    Some(added)
+    Ok(added)
 }
 
 /// [`raised_page1`] for the extents page 1 already lists.
@@ -210,5 +217,21 @@ mod tests {
         let mut not_a_bucket = AMS8000;
         not_a_bucket[0] = 0;
         assert_eq!(raise(&page(&not_a_bucket), &BTreeMap::from([(24_384, 30_000)])), None);
+    }
+
+    #[test]
+    fn a_page_1_that_is_not_a_bucket_table_refuses_an_extent_it_would_have_to_list() {
+        let mut not_a_bucket = AMS8000;
+        not_a_bucket[0] = 0;
+        let not_a_table = page(&not_a_bucket);
+        assert!(matches!(
+            new_buckets(&not_a_table, 24_384, &[RefNo::new(16_192, 1)]),
+            Err(TransactionError::NoBucket { .. })
+        ));
+        assert_eq!(
+            new_buckets(&not_a_table, 24_384, &[RefNo::new(24_384, 900)]).expect("no table is needed"),
+            Vec::<u32>::new(),
+            "an insert into the primary extent needs no entry"
+        );
     }
 }

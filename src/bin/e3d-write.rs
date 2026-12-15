@@ -1262,6 +1262,7 @@ fn parse_extra_attrs(
     field: &str,
 ) -> Result<BTreeMap<String, String>, Failure> {
     let mut out = BTreeMap::new();
+    let mut seen: BTreeMap<u32, String> = BTreeMap::new();
     let Some(val) = val else {
         return Ok(out);
     };
@@ -1279,6 +1280,11 @@ fn parse_extra_attrs(
                 )))
             }
         };
+        if let Some(first) = seen.insert(e3d_attlib::db1_hash(k), k.clone()) {
+            return Err(Failure::Setup(format!(
+                "{field}: keys {first:?} and {k:?} differ only in case and name the same attribute"
+            )));
+        }
         out.insert(k.clone(), text);
     }
     Ok(out)
