@@ -267,6 +267,10 @@ pub enum ProjectWriteError {
     NotASpec { refno: RefNo, noun: String },
     #[error("计算父节点 {parent} 的世界坐标系失败：{detail}")]
     ParentFrame { parent: RefNo, detail: String },
+    /// 多库提交不是原子的：主库先落盘，对端随后逐个提交，任一后续提交失败就停在这里。
+    /// 已落盘的库不会回滚，字段给人工修复用：主库号与会话号、已提交的对端库、失败库与原因。
+    /// `project-apply` 的 ops 由调用方持有，按这些信息对失败的库单独重放即可收敛
+    /// （docs/evidence/2026-12-15-partial-commit-not-atomic.md）。
     #[error("双库提交发生部分提交：主库 {primary_dbno} 已写入会话 {primary_sesno}，已提交对端库 {committed_peers:?}，对端库 {failed_peer_dbno} 提交失败：{detail}")]
     PartialCommit {
         primary_dbno: u32,
