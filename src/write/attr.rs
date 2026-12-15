@@ -92,7 +92,7 @@ pub enum AttributeWriteError {
     BitIndex { hash: u32, bit: u32 },
     #[error("attribute {hash:#x}: a type-14 record of {words} words is not a whole number of {stride}-word elements")]
     RecordStride { hash: u32, words: usize, stride: u32 },
-    #[error("attribute {hash:#x}: setting a type-18 set is refused: core.dll also keeps a per-key B+ tree index for its entries (`sub_5B01340`) whose layout no sample shows")]
+    #[error("attribute {hash:#x}: a type-18 set takes raw words forming [len][key][payload] records, each len counting itself")]
     SetValueRefused { hash: u32 },
     #[error(transparent)]
     Record(#[from] RecordEncodeError),
@@ -217,16 +217,18 @@ pub fn set_attribute(
     }
     let implicit = attr.wide.location.word_offset() != 0;
 
-    // A type-18 set (`UDASTB`) may only be cleared. Giving it entries also
-    // needs the per-key index core.dll writes beside the field, and no
-    // database has ever stored one to copy the layout from.
-    let clears = match value {
-        DescriptorValue::Unset => true,
-        DescriptorValue::RawWords(words) => words.is_empty(),
-        _ => false,
-    };
-    if attr.storage_type_code == 18 && !clears {
-        return Err(AttributeWriteError::SetValueRefused { hash });
+    // 类型 18 集合（UDASTB）：数据须是 sub_5B0BF60 遍历的 [len][key][payload…] 记录串；
+    // 按键索引（sub_5B01340）在提交时由 reverse::table_keys 派生。
+    // 未经样本/真机验证：语料里没有一个设了值的 UDASTB 可核对字节布局与索引键形。
+    if attr.storage_type_code == 18 {
+        let well_formed = match value {
+            DescriptorValue::Unset => true,
+            DescriptorValue::RawWords(words) => words.is_empty() || super::reverse::set_record_keys(words).is_some(),
+            _ => false,
+        };
+        if !well_formed {
+            return Err(AttributeWriteError::SetValueRefused { hash });
+        }
     }
 
     // An attribute the record keeps out of the record: its explicit field is
@@ -245,7 +247,7 @@ pub fn set_attribute(
     // An empty string list reaches `4SCEA` as a value of length 0, which
     // unsets the attribute — the same as handing over `Unset`.
     let empty_list = matches!(value, DescriptorValue::TextList(items) if items.is_empty());
-    let empty_set = attr.storage_type_code == 18 && clears;
+    let empty_set = attr.storage_type_code == 18 && matches!(value, DescriptorValue::RawWords(words) if words.is_empty());
     if matches!(value, DescriptorValue::Unset) || empty_list || empty_set {
         if implicit {
             let offset = attr.wide.location.word_offset() as usize;
@@ -992,7 +994,20 @@ mod tests {
     }
 
     #[test]
-    fn a_type_18_set_can_be_cleared_but_not_given_entries() {
+    fn a_type_18_set_takes_well_formed_records_and_reads_them_back() {
+        let hash = db1_hash("UDASTB");
+        let mut template = template();
+        template.attrs.push(attr(hash, 18, 1, 0, 2));
+        let mut draft = draft();
+        let data = vec![3, 41, 7, 4, 42, 8, 9];
+        draft.set_attribute(&template, hash, &DescriptorValue::RawWords(data.clone()), TextFormat::Utf8).unwrap();
+        assert_eq!(draft.explicit_words(hash).map(|(_, words)| words), Some(data.clone()));
+        let reread = RecordDraft::from_record_bytes(&draft.encode(1, 0, 0).bytes).unwrap();
+        assert_eq!(reread.explicit_words(hash).map(|(_, words)| words), Some(data), "the records read back word for word");
+    }
+
+    #[test]
+    fn a_type_18_set_refuses_malformed_records_and_can_be_cleared() {
         let hash = db1_hash("UDASTB");
         let mut template = template();
         template.attrs.push(attr(hash, 18, 1, 0, 2));

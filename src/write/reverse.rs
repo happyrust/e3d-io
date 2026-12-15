@@ -66,6 +66,27 @@ pub fn typex_table_hash() -> u32 {
     db1_hash("TYPEX")
 }
 
+/// Storage type of a set attribute (UDASTB).
+pub const SET_STORAGE_TYPE: u32 = 18;
+
+/// The entry keys of a type-18 set, in stored order: the data is a run of
+/// [len][key][payload…] records whose len counts itself, as sub_5B0BF60
+/// walks it; a record's key is its second word (its only word when len is 1).
+/// None when the data does not parse as such a run.
+pub(crate) fn set_record_keys(data: &[u32]) -> Option<Vec<u32>> {
+    let mut keys = Vec::new();
+    let mut offset = 0;
+    while offset < data.len() {
+        let len = data[offset] as usize;
+        if len == 0 || offset + len > data.len() {
+            return None;
+        }
+        keys.push(if len >= 2 { data[offset + 1] } else { data[offset] });
+        offset += len;
+    }
+    Some(keys)
+}
+
 /// One key an element contributes: which table, and the key itself.
 pub type TableKey = (u32, KeyedKey);
 
@@ -102,6 +123,15 @@ pub fn table_keys(draft: &RecordDraft, template: &NounTemplate) -> BTreeSet<Tabl
             REFERENCE_ARRAY_STORAGE_TYPE => {
                 for target in reference_array(draft, template, attr.hash).unwrap_or_default() {
                     keys.insert((attr.hash, [target.word0, target.word1, me.word0, me.word1]));
+                }
+            }
+            SET_STORAGE_TYPE => {
+                // 未经样本/真机验证的推断：sub_5B01340 以字段哈希为表、按条目 key 建索引；
+                // 键形照 TYPEX 取 [条目 key, 本元素 refno, 序号]。
+                if let Some((_, data)) = draft.explicit_words(attr.hash) {
+                    for (k, key) in set_record_keys(&data).unwrap_or_default().into_iter().enumerate() {
+                        keys.insert((attr.hash, [key, me.word0, me.word1, k as u32]));
+                    }
                 }
             }
             _ => {}
@@ -375,6 +405,15 @@ mod tests {
     #[test]
     fn typex_hash_is_the_constant_core_compares_against() {
         assert_eq!(typex_table_hash(), 13_396_799);
+    }
+
+    #[test]
+    fn set_record_keys_walk_length_prefixed_records() {
+        assert_eq!(set_record_keys(&[3, 41, 7, 4, 42, 8, 9]), Some(vec![41, 42]));
+        assert_eq!(set_record_keys(&[1, 2, 5]), Some(vec![1, 5]));
+        assert_eq!(set_record_keys(&[]), Some(vec![]));
+        assert_eq!(set_record_keys(&[0, 1]), None, "a zero length never ends the walk");
+        assert_eq!(set_record_keys(&[3, 1]), None, "a record may not run past the data");
     }
 
     #[test]
