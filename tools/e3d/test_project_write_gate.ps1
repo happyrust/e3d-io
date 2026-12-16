@@ -131,3 +131,54 @@ try {
 } finally {
     Remove-Item -LiteralPath $install -Force -Recurse
 }
+
+# These are the two result shapes emitted by spamap-check --rules confirmed.
+$top = @{agree=1; total=1; waiting=0; first=@()}
+$branch = @{agree=1; total=1; waiting=0; counterexamples=0; misses=@()}
+$id = '24383/101743'
+$path = Join-Path ([IO.Path]::GetTempPath()) 'ams7999_0001'
+$valid = @{
+    rules='confirmed'; errors=@()
+    databases=@(@{
+        path=$path; refno=$id; sesno=243; entries=1; authored_elements=1; unreadable_records=@()
+        key0=$top; entries_k=$top; flags=$top; built_in_aabb=$top; coverage=$top
+        branch=@{
+            catalogue_unreachable=@{count=0; first=@()}
+            entries_k=$branch; head=$branch; member_built_in=$branch; member_given=$branch; tube=$branch
+        }
+    })
+} | ConvertTo-Json -Depth 8
+Assert-ProjectSpamap ($valid | ConvertFrom-Json) $path $id 243 1
+$invalid = @{
+    wrongBranch={ $db.refno='24383/101745' }
+    wrongPath={ $db.path=$path+'-other' }
+    wrongRules={ $report.rules='unknown' }
+    wrongSession={ $db.sesno=242 }
+    wrongCount={ $db.entries=0 }
+    noBranch={ $db.PSObject.Properties.Remove('refno') }
+    emptyTube={ $db.branch.tube=[pscustomobject]@{} }
+    missingCounter={ $db.branch.head.PSObject.Properties.Remove('counterexamples') }
+    missingWaiting={ $db.coverage.PSObject.Properties.Remove('waiting') }
+    invalidCount={ $db.branch.head.waiting='0' }
+    negative={ $db.key0.total=-1; $db.key0.agree=-1 }
+    emptyStats={ $db.entries_k.total=0; $db.entries_k.agree=0 }
+    missingTotal={ $db.branch.head.PSObject.Properties.Remove('total') }
+    missingAgree={ $db.branch.head.PSObject.Properties.Remove('agree') }
+    missingList={ $db.branch.tube.PSObject.Properties.Remove('misses') }
+    unreadable={ $db.unreadable_records=@('bad record') }
+    missedTube={ $db.branch.tube.misses=@('missing') }
+    failedCheck={ $db.branch.member_given.counterexamples=1 }
+    unreachable={ $db.branch.catalogue_unreachable.count=1 }
+    wrongType={ $report.errors=''; $db.unreadable_records=$null }
+}
+foreach ($name in $invalid.Keys) {
+    $report = $valid | ConvertFrom-Json
+    $db = $report.databases[0]
+    & $invalid[$name]
+    try { Assert-ProjectSpamap $report $path $id 243 1 } catch {
+        if ($_.Exception.Message -notlike 'SPAMAP*') { throw }
+        continue
+    }
+    throw "SPAMAP accepted $name"
+}
+Write-Output "PASS SPAMAP control and $($invalid.Count) refusals"
