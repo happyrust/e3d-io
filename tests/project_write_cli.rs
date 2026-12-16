@@ -620,6 +620,9 @@ mod phase3_refusals {
                 .contains(report["error"]["message"].as_str().unwrap()));
             let recovery = &report["recovery"];
             assert_eq!(recovery["primary_dbno"], 7999, "{report}");
+            assert_eq!(recovery["parent_pipe"], "24383/66458");
+            assert_eq!(recovery["head_connection"]["target"], "24381/57710");
+            assert_eq!(recovery["tail_connection"], Value::Null);
             assert_eq!(
                 Path::new(recovery["primary_path"].as_str().unwrap()),
                 primary
@@ -721,6 +724,9 @@ mod phase3_refusals {
         let recovery = &report["recovery"];
         assert_eq!(recovery["kind"], "partial_commit");
         assert_eq!(recovery["branch"], success["branch"]);
+        for key in ["parent_pipe", "head_connection", "tail_connection"] {
+            assert_eq!(recovery[key], success[key], "{key}");
+        }
         assert_eq!(
             recovery["primary_sesno"],
             success["commit"]["written"]["sesno"]

@@ -1258,6 +1258,7 @@ fn only_one_writer_can_claim_a_report_path() {
     assert_ne!(left.status.success(), right.status.success());
     let data: serde_json::Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
     assert_eq!(data["commit"]["written"]["sesno"], 3);
+    assert_eq!(data["primary_dbno"], 1234);
     assert!(data["error"].is_null());
     for (dir, result) in [(a.path(), left), (b.path(), right)] {
         let db = dir.join("scratch.db");
