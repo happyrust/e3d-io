@@ -587,6 +587,75 @@ mod phase3_refusals {
     }
 
     #[test]
+    fn batch_tracks_attr_names_through_set_delete_and_reuse() {
+        use e3d_io::ReadOnlyEngine;
+
+        let fixture = Fixture::new();
+        let ops = json!({"ops":[
+            {"op":"insert","owner":PIPE.to_string(),"noun":"BRAN","attrs":{"NAME":"/E3DIO-LIVE-A"}},
+            {"op":"set","refno":"/E3DIO-LIVE-A","attrs":{"NAME":"/E3DIO-LIVE-B"}},
+            {"op":"delete","refno":"/E3DIO-LIVE-B"},
+            {"op":"insert","id":"b","owner":PIPE.to_string(),"noun":"BRAN"},
+            {"op":"set","refno":"@b","attrs":{"name":"  |/E3DIO-LIVE-A|  "}},
+            {"op":"rename","refno":"/E3DIO-LIVE-A","name":"/E3DIO-LIVE-C"}
+        ]});
+        let dry = fixture.apply(&ops, &["--dry-run"]);
+        assert_eq!(dry.code, 0, "{}", dry.stderr);
+        fixture.verify_unchanged();
+
+        let run = fixture.apply(&ops, &[]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let report = run.report.unwrap();
+        let ops = &report["ops"];
+        assert_eq!(ops[0]["refno"], ops[1]["refno"]);
+        assert_eq!(ops[0]["refno"], ops[2]["refno"]);
+        assert_eq!(ops[3]["refno"], ops[4]["refno"]);
+        assert_eq!(ops[3]["refno"], ops[5]["refno"]);
+        let mut db = ReadOnlyEngine::open(fixture.db(PRIMARY)).unwrap();
+        assert_eq!(
+            db.session().sesno,
+            report["commit"]["previous"]["sesno"].as_u64().unwrap() as u32 + 1
+        );
+        assert!(db.find_by_name("/E3DIO-LIVE-A").unwrap().is_none());
+        assert!(db.find_by_name("/E3DIO-LIVE-B").unwrap().is_none());
+        let branch = db.find_by_name("/E3DIO-LIVE-C").unwrap().unwrap();
+        assert_eq!(branch.to_string(), ops[3]["refno"]);
+        assert_eq!(
+            db.find_element(branch).unwrap().unwrap().header().owner,
+            PIPE
+        );
+        assert_eq!(
+            super::sha256(&fixture.db(PEER)),
+            super::sha256(&fixture.source.join(PEER))
+        );
+    }
+
+    #[test]
+    fn batch_attr_names_preserve_hierarchy_and_retire_old_names() {
+        let fixture = Fixture::new();
+        for (last, expected) in [
+            (
+                json!({"op":"insert","owner":"/E3DIO-LIVE-B","noun":"BRAN"}),
+                "不能挂在 BRAN 下",
+            ),
+            (
+                json!({"op":"delete","refno":"/E3DIO-LIVE-A"}),
+                "/E3DIO-LIVE-A",
+            ),
+        ] {
+            let ops = json!({"ops":[
+                {"op":"insert","id":"b","owner":PIPE.to_string(),"noun":"BRAN","name":"/E3DIO-LIVE-A"},
+                {"op":"set","refno":"@b","attrs":{"NAME":"/E3DIO-LIVE-B"}},
+                last
+            ]});
+            let run = fixture.apply(&ops, &[]);
+            assert_eq!(run.code, 1, "{}", run.stderr);
+            assert!(run.stderr.contains(expected), "{}", run.stderr);
+            fixture.verify_unchanged();
+        }
+    }
+
+    #[test]
     fn batch_deletes_a_new_elbow_before_publishing_the_branch() {
         use e3d_io::record::element::ParsedElement;
         use e3d_io::ReadOnlyEngine;
