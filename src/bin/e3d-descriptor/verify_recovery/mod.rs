@@ -209,11 +209,9 @@ impl Reader {
         }
         let mut local = Vec::new();
         let mut unreported = Vec::new();
-        for target in actual
-            .into_iter()
-            .flatten()
-            .filter(|id| !targets.contains(id))
-        {
+        let mut connections = actual.into_iter().flatten().collect::<Vec<_>>();
+        connections.dedup();
+        for target in connections.into_iter().filter(|id| !targets.contains(id)) {
             if target.dbno() == expected.primary.dbno {
                 local.push(self.target(&mut engine, target, expected.branch));
             } else {

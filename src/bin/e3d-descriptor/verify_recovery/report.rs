@@ -182,17 +182,22 @@ pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
         one_way.push((target, Some(string(item, "reason")?)));
     }
     if let Some(ends) = ends {
+        let mut requests = std::collections::BTreeMap::new();
         for (key, target) in ["head_connection", "tail_connection"].into_iter().zip(ends) {
             let Some(target) = target else { continue };
-            match data[key].get("write_peer_cref") {
-                None | Some(Value::Bool(true)) => continue,
-                Some(Value::Bool(false)) => {}
+            let requested = match data[key].get("write_peer_cref") {
+                None => true,
+                Some(Value::Bool(value)) => *value,
                 _ => return Err(format!("invalid {key}.write_peer_cref")),
+            };
+            *requests.entry(target).or_insert(false) |= requested;
+        }
+        for (target, requested) in requests {
+            if requested {
+                continue;
             }
             if peers.iter().any(|p| p.targets.contains(&target))
-                || one_way
-                    .iter()
-                    .any(|(id, reason)| *id == target && reason.is_some())
+                || one_way.iter().any(|(id, _)| *id == target)
             {
                 return Err(format!("conflicting CREF request for {target}"));
             }
