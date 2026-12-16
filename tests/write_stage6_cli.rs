@@ -1205,6 +1205,24 @@ fn report_conflicts_never_touch_an_input_even_on_parse_error() {
     assert_eq!(latest(&db), 2);
 }
 
+#[cfg(windows)]
+#[test]
+fn report_rejects_devices_and_alternate_streams_before_committing() {
+    let dir = scratch_database();
+    let db = dir.path().join("scratch.db");
+    for report in ["NUL", r"\\.\NUL", "scratch.db:extra", "ops.json:report"] {
+        let output = scratch_apply(dir.path())
+            .args(["--report", report])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{report}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("No database write attempted"));
+        assert_eq!(latest(&db), 2);
+    }
+    assert!(fs::File::open(dir.path().join("scratch.db:extra")).is_err());
+    assert!(fs::File::open(dir.path().join("ops.json:report")).is_err());
+}
+
 #[test]
 fn report_setup_failure_prevents_a_commit() {
     let dir = scratch_database();

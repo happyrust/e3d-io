@@ -179,15 +179,21 @@ fn connected_branch() -> Value {
 
 #[test]
 fn report_conflicts_refuse_both_project_databases_before_staging() {
-    let Some((dir, schema)) = setup_sandbox() else {
-        return;
-    };
+    let (dir, _) = project_write_fixture::phase3_sandbox(&[
+        "amssys",
+        "ams7999_0001",
+        "ams7997_0001",
+        "ams5052_0001",
+        "ams5053_0001",
+    ]);
     let primary = dir.path().join("AvevaMarineSample/ams000/ams7999_0001");
     let peer = dir.path().join("AvevaMarineSample/ams000/ams7997_0001");
     let ops = dir.path().join("ops.json");
     fs::write(&ops, connected_branch().to_string()).unwrap();
     let before = [sha256(&primary), sha256(&peer)];
-    for report in [&primary, &peer, &ops] {
+    let hard_link = dir.path().join("peer.json");
+    fs::hard_link(&peer, &hard_link).unwrap();
+    let check = |report: &Path| {
         let output = Command::new(env!("CARGO_BIN_EXE_e3d-write"))
             .arg("project-apply")
             .arg("--root")
@@ -200,8 +206,6 @@ fn report_conflicts_refuse_both_project_databases_before_staging() {
                 "--target",
                 "24383/66458",
             ])
-            .arg("--schema")
-            .arg(&schema)
             .arg("--ops")
             .arg(&ops)
             .arg("--dry-run")
@@ -210,12 +214,21 @@ fn report_conflicts_refuse_both_project_databases_before_staging() {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(1), "{}", report.display());
-        assert!(String::from_utf8_lossy(&output.stderr).contains(&*report.to_string_lossy()));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(&*report.to_string_lossy()), "{stderr}");
+        assert!(stderr.contains("No database write attempted"), "{stderr}");
+    };
+    for report in [&primary, &peer, &hard_link, &ops] {
+        check(report);
     }
     assert_eq!(
         fs::read_to_string(&ops).unwrap(),
         connected_branch().to_string()
     );
+    fs::write(&ops, "{").unwrap();
+    check(&primary);
+    check(&peer);
+    assert_eq!(fs::read_to_string(&ops).unwrap(), "{");
     assert_eq!([sha256(&primary), sha256(&peer)], before);
 }
 
