@@ -19,6 +19,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'project_write_checks.ps1')
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $manifest = Join-Path $repoRoot "Cargo.toml"
@@ -157,9 +158,10 @@ function Invoke-ProjectApply {
         [object]$OpsObj,
         [string[]]$ExtraArgs = @()
     )
-    $opsFile = Join-Path $gateTemp "$Name.ops.json"
-    $repFile = Join-Path $gateTemp "$Name.report.json"
-    ($OpsObj | ConvertTo-Json -Depth 10) | Set-Content -Path $opsFile -Encoding UTF8
+    $run = "$Name.$([guid]::NewGuid().ToString('N'))"
+    $opsFile = Join-Path $gateTemp "$run.ops.json"
+    $repFile = Join-Path $gateTemp "$run.report.json"
+    ($OpsObj | ConvertTo-Json -Depth 10) | Set-Content -LiteralPath $opsFile -Encoding UTF8
     $args = @(
         "project-apply",
         "--root", $WorkRoot,
@@ -178,7 +180,7 @@ function Invoke-ProjectApply {
     if ($code -ne 0) {
         throw "project-apply [$Name] failed with exit code $code (see $repFile)"
     }
-    return (Get-Content -Raw $repFile | ConvertFrom-Json)
+    return (Get-Content -Raw -LiteralPath $repFile | ConvertFrom-Json)
 }
 
 Write-Host "[gate] Step 1: CLI empty BRAN in ams8000_0001"
@@ -353,10 +355,12 @@ $macroLines = @(
     "Q HBOR",
     "Q HCON",
     "Q LHEA",
+    "`$P GATE-CHECK-CONN-BEGIN",
     "CHECK CE",
     "handle any",
     "  `$P CHECK-CONN-ERR `$!!error.text",
     "endhandle",
+    "`$P GATE-CHECK-CONN-END",
     "=${cliConnElbo}",
     "handle any",
     "  `$P NAV-ELBO-ERR `$!!error.text",
@@ -369,10 +373,12 @@ $macroLines = @(
     "  `$P NAV-NOZZ-ERR `$!!error.text",
     "endhandle",
     "Q CREF",
+    "`$P GATE-CHECK-NOZZ-BEGIN",
     "CHECK CE",
     "handle any",
     "  `$P CHECK-NOZZ-ERR `$!!error.text",
     "endhandle",
+    "`$P GATE-CHECK-NOZZ-END",
     "`$P GATE-CONN-END",
     "ALPHA LOG END",
     "",
@@ -441,51 +447,18 @@ if ($LASTEXITCODE -ne 0) {
     throw "Real E3D TTY exited with code $LASTEXITCODE"
 }
 
-$t1 = Get-Content -Raw (Join-Path $gateTemp "tty_empty.log")
-$t2 = Get-Content -Raw (Join-Path $gateTemp "tty_conn.log")
-$t3 = Get-Content -Raw (Join-Path $gateTemp "tty_merged.log")
-$t5 = Get-Content -Raw (Join-Path $gateTemp "tty_savework.log")
-$ttyLogs = @($t1, $t2, $t3, $t5)
+$ttyLogs = @{
+    Empty = Get-Content -Raw -LiteralPath $log1
+    Conn = Get-Content -Raw -LiteralPath $log2
+    Merged = Get-Content -Raw -LiteralPath $log3
+    Save = Get-Content -Raw -LiteralPath $log5
+}
+if ($IncludeGui) { $ttyLogs.Gui = Get-Content -Raw -LiteralPath $log4 }
 Write-Host "=== E3D TTY Readback Samples ==="
-Write-Host $t1
-Write-Host $t2
-Write-Host $t3
-if ($IncludeGui) {
-    $t4 = Get-Content -Raw (Join-Path $gateTemp "tty_gui.log")
-    $ttyLogs += $t4
-    Write-Host $t4
+foreach ($name in 'Empty', 'Conn', 'Merged', 'Gui', 'Save') {
+    if ($ttyLogs.ContainsKey($name)) { Write-Host $ttyLogs[$name] }
 }
-Write-Host $t5
-
-foreach ($logText in $ttyLogs) {
-    if ($logText -match "NAV-.*-ERR|CHECK-.*-ERR") {
-        throw "E3D TTY log reported navigation or CHECK error: $logText"
-    }
-}
-$expectedPairs = @(
-    @($t1, "/GATE-CLI-EMPTY"),
-    @($t2, "/GATE-CLI-CONN"),
-    @($t2, "Href NOZZLE 1"),
-    @($t2, "Cref /GATE-CLI-CONN"),
-    @($t2, "FBD"),
-    @($t2, "ELBO"),
-    @($t3, "/GATE-CLI-MERGED"),
-    @($t5, "E3D-GATE-TOUCHED")
-)
-if ($IncludeGui) {
-    $expectedPairs += ,@($t4, "/GATE-GUI-BRAN")
-}
-foreach ($pair in $expectedPairs) {
-    if ($pair[0] -notmatch [regex]::Escape($pair[1])) {
-        throw "E3D TTY log missing expected text '$($pair[1])'"
-    }
-}
-if ($t1 -notmatch "65(\.00)?mm" -or $t2 -notmatch "true") {
-    throw "E3D TTY log failed bore/LHEA check"
-}
-if ($t5 -match "not saved|Database locked") {
-    throw "E3D SAVEWORK log contains error: $t5"
-}
+Assert-ProjectWriteLogs $ttyLogs
 
 Write-Host "[gate] Step 7: spamap-check --rules confirmed on all created BRANs"
 $catArgs = @(
