@@ -10,7 +10,7 @@
 //!                 [--dry-run]
 //!                 [--no-dictionary]
 //!                 [--user <name>] [--comment <text>]
-//!                 [--report <report.json>]
+//!                 [--report <new-report.json>]
 //! e3d-write load --db <file> --dump <stream.jsonl> [--catalogue <file>...]
 //!                 [--schema <dir>] [--spatial require|skip|off]
 //!                 [--renumber] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>]
@@ -27,12 +27,13 @@
 //!                         [--peer-policy require-both|allow-one-way]
 //!                         [--dry-run] [--no-dictionary]
 //!                         [--user <name>] [--comment <text>]
-//!                         [--report <report.json>]
+//!                         [--report <new-report.json>]
 //! ```
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -57,10 +58,10 @@ use e3d_io::{ReadOnlyEngine, RefNo};
 const DEFAULT_SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31");
 const DEFAULT_USER: &str = "e3dio";
 const APPLY_USAGE: &str = "usage: e3d-write apply --db <file> --ops <ops.json> [--catalogue <file>...] [--schema <dir>] [--base <sesno>] \
-[--on-clash refuse|writer-wins] [--spatial require|skip|off] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <report.json>]";
+[--on-clash refuse|writer-wins] [--spatial require|skip|off] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <new-report.json>]";
 const PROJECT_USAGE: &str = "usage: e3d-write project-apply --root <dir>... --project <code|dir> --mdb <name> --ops <ops.json> \
 [--target <refno|/NAME>] [--schema <dir>] [--base <sesno>] [--on-clash refuse|writer-wins] [--spatial require|skip|off] \
-[--peer-policy require-both|allow-one-way] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <report.json>]";
+[--peer-policy require-both|allow-one-way] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <new-report.json>]";
 const USAGE: &str = "usage: e3d-write <apply|load|create|project-apply> ...";
 
 #[derive(Debug)]
@@ -163,7 +164,7 @@ impl CommonArgs {
             "--no-dictionary" => self.dictionary = false,
             "--user" => self.user = Some(next_value("a user name")?),
             "--comment" => self.comment = Some(next_value("a session comment")?),
-            "--report" => self.report = Some(PathBuf::from(next_value("a file to write")?)),
+            "--report" => self.report = Some(PathBuf::from(next_value("a new report file")?)),
             _ => return Ok(false),
         }
         Ok(true)
@@ -1982,7 +1983,19 @@ fn main() -> ExitCode {
         applied: AppliedBatch::default(),
         lines: Vec::new(),
     };
-    let report_path = command.report_path().cloned();
+    let report_file = match command.report_path() {
+        Some(path) => match fs::OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(file) => Some((path, file)),
+            Err(error) => {
+                eprintln!(
+                    "e3d-write: cannot create new report {}: {error}. No database write attempted.",
+                    path.display()
+                );
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
     let outcome = match &command {
         Command::Apply(args) => run(args, &mut out),
         Command::ProjectApply(args) => run_project(args, &mut out),
@@ -2014,10 +2027,10 @@ fn main() -> ExitCode {
         let _ = writeln!(text, "{line}");
     }
     print!("{text}");
-    if let Some(path) = &report_path {
-        match serde_json::to_string_pretty(&Value::Object(report))
+    if let Some((path, mut file)) = report_file {
+        match serde_json::to_string_pretty(&report)
             .map_err(|e| e.to_string())
-            .and_then(|json| fs::write(path, json + "\n").map_err(|e| e.to_string()))
+            .and_then(|json| writeln!(file, "{json}").map_err(|e| e.to_string()))
         {
             Ok(()) => println!("  report           : {}", path.display()),
             Err(error) => {
