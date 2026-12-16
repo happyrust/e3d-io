@@ -1271,3 +1271,38 @@ fn only_one_writer_can_claim_a_report_path() {
         }
     }
 }
+
+#[test]
+fn closed_stdout_does_not_lose_a_committed_report() {
+    let dir = scratch_database();
+    let ops: Vec<_> = (0..512)
+        .map(|i| serde_json::json!({"op":"insert","owner":"/*","noun":"SITE","name":format!("/OUTPUT-{i}")}))
+        .collect();
+    fs::write(
+        dir.path().join("ops.json"),
+        serde_json::to_vec(&ops).unwrap(),
+    )
+    .unwrap();
+    let mut child = scratch_apply(dir.path())
+        .args(["--report", "new.json"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let result = child.wait_with_output().unwrap();
+    assert_eq!(latest(&dir.path().join("scratch.db")), 3);
+    let data = fs::read(dir.path().join("new.json")).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&data).unwrap_or_else(|e| {
+        panic!(
+            "bad report: {e}, stderr: {}",
+            String::from_utf8_lossy(&result.stderr)
+        )
+    });
+    assert_eq!(report["commit"]["written"]["sesno"], 3);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
