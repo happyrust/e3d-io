@@ -1624,8 +1624,12 @@ fn commit_json(commit: &e3d_io::write::TransactionCommit) -> Value {
     })
 }
 
-fn conn_point_json(cp: &e3d_io::write::ResolvedConnectionPoint) -> Value {
+fn conn_point_json(
+    cp: &e3d_io::write::ResolvedConnectionPoint,
+    end: &BranchEndSpec,
+) -> Value {
     json!({
+        "write_peer_cref": matches!(end, BranchEndSpec::ConnectTo { write_peer_cref: true, .. }),
         "target": cp.target.to_string(),
         "dbno": cp.dbno,
         "noun": cp.noun,
@@ -1684,7 +1688,7 @@ fn rollback_failure_json(failure: &RollbackFailure) -> Value {
     })
 }
 
-fn recovery_json(error: &ProjectWriteError) -> Option<Value> {
+fn recovery_json(error: &ProjectWriteError, spec: Option<&BranchCreateSpec>) -> Option<Value> {
     use ProjectWriteError::{PartialCommit, PrimaryCommitUncertain, Rollback};
 
     let (kind, status, dbno, sesno, detail, recovery) = match error {
@@ -1706,8 +1710,8 @@ fn recovery_json(error: &ProjectWriteError) -> Option<Value> {
         "detail": detail,
         "branch": recovery.branch.to_string(),
         "parent_pipe": recovery.parent_pipe.to_string(),
-        "head_connection": recovery.head_connection.as_ref().map(conn_point_json),
-        "tail_connection": recovery.tail_connection.as_ref().map(conn_point_json),
+        "head_connection": recovery.head_connection.as_ref().zip(spec).map(|(cp, s)| conn_point_json(cp, &s.head)),
+        "tail_connection": recovery.tail_connection.as_ref().zip(spec).map(|(cp, s)| conn_point_json(cp, &s.tail)),
         "primary_dbno": dbno,
         "primary_sesno": sesno,
         "primary_path": recovery.primary_path.to_string_lossy(),
@@ -1720,8 +1724,12 @@ fn recovery_json(error: &ProjectWriteError) -> Option<Value> {
     }))
 }
 
-fn project_failure(report: &mut Map<String, Value>, err: ProjectWriteError) -> Failure {
-    if let Some(recovery) = recovery_json(&err) {
+fn project_failure(
+    report: &mut Map<String, Value>,
+    err: ProjectWriteError,
+    spec: Option<&BranchCreateSpec>,
+) -> Failure {
+    if let Some(recovery) = recovery_json(&err, spec) {
         report.insert("recovery".into(), recovery);
     }
     Failure::Refused {
@@ -1733,7 +1741,11 @@ fn project_failure(report: &mut Map<String, Value>, err: ProjectWriteError) -> F
     }
 }
 
-fn populate_branch_report(report: &mut Map<String, Value>, r: &ProjectBranchReport) {
+fn populate_branch_report(
+    report: &mut Map<String, Value>,
+    r: &ProjectBranchReport,
+    spec: &BranchCreateSpec,
+) {
     report.insert("primary_dbno".into(), json!(r.primary_dbno));
     report.insert(
         "primary_path".into(),
@@ -1771,13 +1783,13 @@ fn populate_branch_report(report: &mut Map<String, Value>, r: &ProjectBranchRepo
         "head_connection".into(),
         r.head_connection
             .as_ref()
-            .map_or(Value::Null, conn_point_json),
+            .map_or(Value::Null, |cp| conn_point_json(cp, &spec.head)),
     );
     report.insert(
         "tail_connection".into(),
         r.tail_connection
             .as_ref()
-            .map_or(Value::Null, conn_point_json),
+            .map_or(Value::Null, |cp| conn_point_json(cp, &spec.tail)),
     );
     report.insert(
         "catalogues_mounted".into(),
@@ -1899,8 +1911,8 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
         ProjectPayload::CreateBranch { parent, spec, .. } => {
             let report = ctx
                 .create_branch(&parent, &spec, &config, &req, args.dry_run)
-                .map_err(|e| project_failure(&mut out.report, e))?;
-            populate_branch_report(&mut out.report, &report);
+                .map_err(|e| project_failure(&mut out.report, e, Some(&spec)))?;
+            populate_branch_report(&mut out.report, &report, &spec);
             out.say(format!(
                 "e3d-write project-apply: {} {} under PIPE {} (db {})",
                 if report.dry_run { "dry-run" } else { "created" },
@@ -1935,7 +1947,7 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
         ProjectPayload::Batch { batch } => {
             let report = ctx
                 .apply_batch(args.target.as_ref(), &batch, &config, &req, args.dry_run)
-                .map_err(|e| project_failure(&mut out.report, e))?;
+                .map_err(|e| project_failure(&mut out.report, e, None))?;
             populate_batch_report(&mut out.report, &report, &mut out.applied);
             out.say(format!(
                 "e3d-write project-apply: batch {} instruction(s) on db {}",
@@ -2075,7 +2087,7 @@ mod recovery_tests {
     fn failure_json(error: ProjectWriteError) -> Value {
         let message = error.to_string();
         let mut report = Map::new();
-        let failure = project_failure(&mut report, error);
+        let failure = project_failure(&mut report, error, None);
         assert_eq!(failure.message(), message);
         assert!(matches!(failure, Failure::Refused { op: None, .. }));
         assert_eq!(failure.exit_code(), ExitCode::FAILURE);

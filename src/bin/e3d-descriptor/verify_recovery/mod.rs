@@ -80,9 +80,16 @@ fn inspect(options: &HashMap<String, String>) -> Result<Value, String> {
         .iter()
         .map(|p| reader.peer(p, branch.branch))
         .collect();
-    let one_way: Vec<_> = branch.one_way.iter().map(|(target,reason)|
-        json!({"status":"allowed_one_way", "target":target.to_string(), "dbno":target.dbno(), "reason":reason})
-    ).collect();
+    let one_way: Vec<_> = branch
+        .one_way
+        .iter()
+        .map(|(target, reason)| {
+            json!({
+                "status": if reason.is_some() { "allowed_one_way" } else { "not_requested" },
+                "target": target.to_string(), "dbno": target.dbno(), "reason": reason
+            })
+        })
+        .collect();
     let verified = failures.is_empty()
         && primary["status"] == "matched"
         && peers.iter().all(|p| p["status"] == "matched");

@@ -20,7 +20,7 @@ pub struct Branch<'a> {
     pub session_page: Option<u32>,
     pub ends: Option<[Option<RefNo>; 2]>,
     pub peers: Vec<Peer<'a>>,
-    pub one_way: Vec<(RefNo, &'a str)>,
+    pub one_way: Vec<(RefNo, Option<&'a str>)>,
 }
 
 pub fn number(item: &Value, key: &str) -> Result<u32, String> {
@@ -179,7 +179,25 @@ pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
         {
             return Err(format!("inconsistent one-way notice for {target}"));
         }
-        one_way.push((target, string(item, "reason")?));
+        one_way.push((target, Some(string(item, "reason")?)));
+    }
+    if let Some(ends) = ends {
+        for (key, target) in ["head_connection", "tail_connection"].into_iter().zip(ends) {
+            let Some(target) = target else { continue };
+            match data[key].get("write_peer_cref") {
+                None | Some(Value::Bool(true)) => continue,
+                Some(Value::Bool(false)) => {}
+                _ => return Err(format!("invalid {key}.write_peer_cref")),
+            }
+            if peers.iter().any(|p| p.targets.contains(&target))
+                || one_way
+                    .iter()
+                    .any(|(id, reason)| *id == target && reason.is_some())
+            {
+                return Err(format!("conflicting CREF request for {target}"));
+            }
+            one_way.push((target, None));
+        }
     }
     if peers.iter().any(|p| p.database.dbno == dbno)
         || peers
