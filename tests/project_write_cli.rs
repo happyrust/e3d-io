@@ -586,6 +586,32 @@ mod phase3_refusals {
         }
     }
 
+    #[test]
+    fn explicitly_omitted_peer_is_reported_without_touching_it() {
+        let fixture = Fixture::new();
+        let peer = fixture.db(PEER);
+        let before = super::sha256(&peer);
+        let mut ops = super::connected_branch();
+        ops["head"]["write_peer_cref"] = json!(false);
+        let run = fixture.apply(&ops, &[]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let report = run.report.unwrap();
+        assert_eq!(report["head_connection"]["write_peer_cref"], false);
+        assert_eq!(report["peer_commits"], json!([]));
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_e3d-descriptor"))
+            .arg("verify-recovery")
+            .arg("--root")
+            .arg(fixture.dir.path())
+            .arg("--report")
+            .arg(fixture.dir.path().join("report.json"))
+            .output()
+            .unwrap();
+        let verified: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert!(result.status.success(), "{verified}");
+        assert_eq!(verified["one_way_notices"][0]["status"], "not_requested");
+        assert_eq!(super::sha256(&peer), before);
+    }
+
     #[cfg(windows)]
     #[test]
     fn cli_reports_primary_and_peer_page_zero_write_failures() {

@@ -437,3 +437,21 @@ fn inconsistent_or_incomplete_reports_are_not_accepted() {
     let result = verify(root.path(), &report, false);
     assert_eq!(result["rollback_failures"][0]["actual_sesno"], 3);
 }
+
+#[test]
+fn explicitly_omitted_cref_is_distinct_from_a_missing_peer_report() {
+    let root = fixture(None);
+    let mut report = success();
+    report["peer_commits"] = json!([peer(HEAD)]);
+    report["tail_connection"]["write_peer_cref"] = json!(false);
+    let result = verify(root.path(), &report, true);
+    assert_eq!(result["one_way_notices"][0]["status"], "not_requested");
+    assert_eq!(result["one_way_notices"][0]["target"], TAIL.to_string());
+    report["tail_connection"]["write_peer_cref"] = json!(true);
+    verify(root.path(), &report, false);
+    report["tail_connection"]["write_peer_cref"] = json!("false");
+    verify(root.path(), &report, false);
+    report["tail_connection"]["write_peer_cref"] = json!(false);
+    report["peer_commits"] = json!([peer(HEAD), peer(TAIL)]);
+    verify(root.path(), &report, false);
+}
