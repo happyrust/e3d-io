@@ -987,6 +987,85 @@ mod phase3_refusals {
     }
 
     #[test]
+    fn explicit_branch_ends_must_have_a_usable_direction() {
+        let fixture = Fixture::new();
+        for (side, flags) in [("head", &["--dry-run"][..]), ("tail", &[])] {
+            let mut ops = super::connected_branch();
+            ops[side] = json!({"mode":"explicit","pos":[10000.0,9341.29,-4004.8],
+                "dir":[0,0,0],"bore":65.0,"con":"FBD"});
+            let run = fixture.apply(&ops, flags);
+            assert_eq!(run.code, 1, "accepted {side} with a zero direction");
+            assert!(
+                run.stderr.contains(&format!("{side}.dir")),
+                "{}",
+                run.stderr
+            );
+            fixture.verify_unchanged();
+        }
+        let mut ops = super::connected_branch();
+        ops["tail"]["dir"] = json!([-4, 0, 0]);
+        let run = fixture.apply(&ops, &["--dry-run"]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        fixture.verify_unchanged();
+    }
+
+    #[test]
+    fn explicit_branch_geometry_is_validated_for_rust_callers_without_spatial_checks() {
+        let mut fixture = Fixture::new();
+        fixture.config.spatial = SpatialPolicy::Off;
+        let ctx = ProjectContext::open(&fixture.config).unwrap();
+        let mut spec = BranchCreateSpec::default();
+        for (field, pos, dir, bore) in [
+            ("pos", [0., f64::NAN, 1.], [1., 0., 0.], 65.0),
+            ("dir", [0.; 3], [0., f64::INFINITY, 0.], 65.0),
+            ("dir", [0.; 3], [0.; 3], 65.0),
+            ("bore", [0.; 3], [1., 0., 0.], -1.0),
+            ("bore", [0.; 3], [1., 0., 0.], f64::NAN),
+        ] {
+            spec.tail = BranchEndSpec::Explicit {
+                pos_mm: pos,
+                dir,
+                bore_mm: bore,
+                connection: None,
+            };
+            let err = ctx
+                .create_branch(
+                    &DesignTarget::RefNo(PIPE),
+                    &spec,
+                    &fixture.config,
+                    &request(),
+                    false,
+                )
+                .expect_err("invalid explicit tail geometry");
+            assert!(err.to_string().contains(&format!("tail.{field}")), "{err}");
+        }
+        spec.tail = BranchEndSpec::Unset;
+        let mut member = e3d_io::write::BranchMemberSpec::new("ELBO", [f64::NAN, 0., 0.]);
+        for (field, pos, ori) in [
+            ("pos", [f64::NAN, 0., 0.], None),
+            ("ori", [0.; 3], Some([0., f64::INFINITY, 0.])),
+        ] {
+            member.pos_mm = pos;
+            member.ori_deg = ori;
+            spec.members = vec![member.clone()];
+            let err = ctx
+                .create_branch(
+                    &DesignTarget::RefNo(PIPE),
+                    &spec,
+                    &fixture.config,
+                    &request(),
+                    false,
+                )
+                .expect_err("invalid member geometry");
+            assert!(
+                err.to_string().contains(&format!("members[0].{field}")),
+                "{err}"
+            );
+        }
+        fixture.verify_unchanged();
+    }
+
+    #[test]
     fn occupied_cref_refuses_a_second_branch_in_both_policies() {
         let fixture = Fixture::new();
         let mut ops = super::connected_branch();
