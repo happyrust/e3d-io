@@ -51,6 +51,7 @@ param(
 $ErrorActionPreference = 'Stop'
 trap { [Console]::Error.WriteLine("UNJUDGED: $($_.Exception.Message)"); exit 2 }
 . (Join-Path $PSScriptRoot 'project_parity_fixture.ps1')
+. (Join-Path $PSScriptRoot 'project_runtime.ps1')
 . (Join-Path $PSScriptRoot 'write_output.ps1')
 if ($PassThru -and -not $PrepareOnly) { throw '-PassThru requires -PrepareOnly' }
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
@@ -80,18 +81,9 @@ $Scratch = [IO.Path]::GetFullPath($Scratch)
 if ((Test-PathOverlap $Project $Scratch) -or (Test-PathOverlap $crate $Scratch)) { throw 'Scratch must be separate from the sample and checkout' }
 Assert-NoReparse $Scratch
 $required = @($ExemptFile, (Join-Path $caseDir 'e3d.pml'), (Join-Path $caseDir 'project.json'), (Join-Path $caseDir 'dbs.txt'))
-function Assert-VendorRuntime {
-    foreach ($vendorFile in 'des.exe', 'core.dll') {
-        $path = Join-Path $InstallDir $vendorFile
-        $signature = Get-AuthenticodeSignature -FilePath $path
-        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?i)\b(?:CN|O)=AVEVA\b') {
-            throw "Live E3D requires verified AVEVA binaries: $vendorFile ($($signature.Status)). Use -InstallDir with a verified installation, or -PrepareOnly."
-        }
-    }
-}
 if (-not $PrepareOnly) {
     $required += $Runner
-    Assert-VendorRuntime
+    Assert-ProjectWriteRuntime $InstallDir
     if (@(Get-Process -Name des -ErrorAction SilentlyContinue).Count) { throw 'An E3D design session is already running; no process was started or stopped.' }
 }
 foreach ($path in $required) { if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "missing: $path" } }
@@ -273,7 +265,7 @@ $pidArtifact = Join-Path $out ("runner-$runToken.pid")
 Assert-NoReparse $pidArtifact
 if (Test-Path -LiteralPath $pidArtifact) { throw 'Refusing an existing PID artifact' }
 $env:L3_E3D_PID_FILE = $pidArtifact
-Assert-VendorRuntime
+Assert-ProjectWriteRuntime $InstallDir
 if (@(Get-Process -Name des -ErrorAction SilentlyContinue).Count) { throw 'An E3D session appeared during preparation; the runner was not launched.' }
 & cmd /c $Runner ($macroPath -replace '\\', '/') *> (Join-Path $out 'e3d.runner.txt')
 $runnerExit = $LASTEXITCODE

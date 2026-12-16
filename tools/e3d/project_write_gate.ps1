@@ -20,6 +20,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot 'project_write_checks.ps1')
+. (Join-Path $PSScriptRoot 'project_runtime.ps1')
+. (Join-Path $PSScriptRoot 'project_parity_fixture.ps1')
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $manifest = Join-Path $repoRoot "Cargo.toml"
@@ -48,9 +50,8 @@ if (-not (Test-Path -LiteralPath $OriginalProject)) {
 if (-not (Test-Path -LiteralPath $E3dRunner)) {
     throw "Required E3D runner script missing: $E3dRunner"
 }
-if (-not (Test-Path -LiteralPath (Join-Path $E3dInstallDir "des.exe"))) {
-    throw "Required E3D des.exe missing under: $E3dInstallDir"
-}
+Assert-ProjectWriteRuntime $E3dInstallDir
+if (Get-Process -Name des -ErrorAction SilentlyContinue) { throw 'An E3D design session is already running.' }
 
 if ($usesFrozenSamples -and -not (Test-Path -LiteralPath $checkSamplesScript)) {
     throw "Frozen sample integrity script missing: $checkSamplesScript"
@@ -442,6 +443,10 @@ $env:L3_E3D_PROJECT_NAME = "AvevaMarineSample"
 $env:L3_E3D_LOGIN = "SYSTEM/XXXXXX"
 $env:L3_E3D_MDB = "/ALL"
 $env:L3_E3D_PROJECT_EVAR = (Join-Path $sandboxProject "evarsAvevaMarineSample.bat")
+Assert-ProjectParityLiveEvars $sandboxProject $WorkRoot 'AMS'
+Assert-ProjectWriteRuntime $E3dInstallDir
+if (Get-Process -Name des -ErrorAction SilentlyContinue) { throw 'An E3D session appeared during preparation.' }
+$env:L3_E3D_PID_FILE = Join-Path $gateTemp 'runner.pid'
 & cmd /c $E3dRunner ($macroPath -replace '\\', '/')
 if ($LASTEXITCODE -ne 0) {
     throw "Real E3D TTY exited with code $LASTEXITCODE"
