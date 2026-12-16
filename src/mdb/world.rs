@@ -9,7 +9,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::binding::{descriptor, BoundDb, MdbBinding};
+use super::binding::{BoundDb, MdbBinding};
 use super::io_pool::run_bounded_indexed;
 use crate::db_element::{DbElementError, DbSet};
 use crate::refno::RefNo;
