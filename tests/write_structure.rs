@@ -263,8 +263,14 @@ fn cancelling_a_new_subtree_with_references_leaves_no_names_or_members() {
             .item();
         tx.add_reference_member(grou, child, MemberPosition::Last)
             .unwrap();
+        tx.add_reference_member(grou, item, MemberPosition::Last)
+            .unwrap();
+        let indirect = tx
+            .insert_gpset_member(set, item, MemberPosition::Last)
+            .unwrap()
+            .item();
         tx.delete(eq).unwrap();
-        cancelled = vec![eq, child, item];
+        cancelled = vec![eq, child, item, indirect];
         group = Some((grou, set));
         for &id in &cancelled {
             assert!(!tx.contains(id).unwrap());
