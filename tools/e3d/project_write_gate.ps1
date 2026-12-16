@@ -33,12 +33,9 @@ $checkSamplesScript = Join-Path $repoRoot "tools\mission\check-samples.ps1"
 $normalizedOriginal = [System.IO.Path]::GetFullPath($OriginalProject).TrimEnd('\')
 $usesFrozenSamples = $normalizedOriginal.StartsWith("D:\work\plant-code\e3d-io-samples", [System.StringComparison]::OrdinalIgnoreCase)
 
-function Test-PathOverlap([string]$a, [string]$b) {
-    $a = [IO.Path]::GetFullPath($a).TrimEnd('\') + '\'
-    $b = [IO.Path]::GetFullPath($b).TrimEnd('\') + '\'
-    $a.StartsWith($b, [StringComparison]::OrdinalIgnoreCase) -or $b.StartsWith($a, [StringComparison]::OrdinalIgnoreCase)
-}
 $WorkRoot = [IO.Path]::GetFullPath($WorkRoot)
+Assert-NoReparse $WorkRoot
+Assert-NoReparse $normalizedOriginal
 foreach ($protected in @($normalizedOriginal, $repoRoot)) {
     if (Test-PathOverlap $WorkRoot $protected) {
         throw "WorkRoot overlaps a protected directory; refusing to delete: WorkRoot=$WorkRoot protected=$protected"
@@ -146,14 +143,15 @@ Write-Host "[gate] recorded original AMS SHA-256 baseline"
 
 $sandboxProject = Join-Path $WorkRoot "AvevaMarineSample"
 
-New-Item -ItemType Directory -Path $sandboxProject -Force | Out-Null
+Assert-NoReparse $sandboxProject
+New-Item -ItemType Directory -Path $sandboxProject | Out-Null
 $robocopyArgs = @($OriginalProject, $sandboxProject, "/E", "/XJ", "/R:1", "/W:1", "/XD", "amspic", "amsdrg", "/NFL", "/NDL", "/NJH", "/NJS", "/NC", "/NS", "/NP")
 & robocopy @robocopyArgs | Out-Null
 if ($LASTEXITCODE -ge 8) {
     throw "robocopy sandbox failed with exit code $LASTEXITCODE"
 }
 $gateTemp = Join-Path $WorkRoot "gate_artifacts"
-New-Item -ItemType Directory -Path $gateTemp -Force | Out-Null
+New-Item -ItemType Directory -Path $gateTemp | Out-Null
 
 $db8000 = Join-Path $sandboxProject "ams000\ams8000_0001"
 $db7999 = Join-Path $sandboxProject "ams000\ams7999_0001"

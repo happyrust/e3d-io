@@ -55,16 +55,6 @@ trap { [Console]::Error.WriteLine("UNJUDGED: $($_.Exception.Message)"); exit 2 }
 . (Join-Path $PSScriptRoot 'write_output.ps1')
 if ($PassThru -and -not $PrepareOnly) { throw '-PassThru requires -PrepareOnly' }
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-function Assert-NoReparse([string]$path) {
-    for ($p = [IO.Path]::GetFullPath($path); $p; $p = Split-Path -Path $p -Parent) {
-        if ((Test-Path -LiteralPath $p) -and ((Get-Item -Force -LiteralPath $p).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Reparse point not permitted: $p" }
-    }
-}
-function Test-PathOverlap([string]$a, [string]$b) {
-    $a = [IO.Path]::GetFullPath($a).TrimEnd('\') + '\'
-    $b = [IO.Path]::GetFullPath($b).TrimEnd('\') + '\'
-    $a.StartsWith($b, [StringComparison]::OrdinalIgnoreCase) -or $b.StartsWith($a, [StringComparison]::OrdinalIgnoreCase)
-}
 function Confirm-Frozen {
     foreach ($relative in $frozen.Keys) {
         if ((Get-FileHash -LiteralPath (Join-Path $Project $relative)).Hash -ne $frozen[$relative]) { throw "the frozen sample changed: $relative" }
@@ -80,6 +70,7 @@ $Project = (Resolve-Path -LiteralPath $Project).ProviderPath
 $Scratch = [IO.Path]::GetFullPath($Scratch)
 if ((Test-PathOverlap $Project $Scratch) -or (Test-PathOverlap $crate $Scratch)) { throw 'Scratch must be separate from the sample and checkout' }
 Assert-NoReparse $Scratch
+Assert-NoReparse $Project
 $required = @($ExemptFile, (Join-Path $caseDir 'e3d.pml'), (Join-Path $caseDir 'project.json'), (Join-Path $caseDir 'dbs.txt'))
 if (-not $PrepareOnly) {
     $required += $Runner
@@ -146,8 +137,13 @@ foreach ($side in $sides) {
     $copy = Join-Path (Join-Path $Scratch $side) $leaf
     Assert-NoReparse $copy
     $ready = Join-Path (Join-Path $Scratch $side) '.copy-complete'
-    if (-not (Test-Path -LiteralPath $ready -PathType Leaf)) {
-        New-Item -ItemType Directory -Force $copy | Out-Null
+    Assert-NoReparse $ready
+    if (Test-Path -LiteralPath $ready -PathType Leaf) {
+        if ([IO.File]::ReadAllText($ready) -cne $owner) { throw "Copy belongs to a different sample: $copy" }
+        if (-not (Test-Path -LiteralPath $copy -PathType Container)) { throw "Missing project copy: $copy" }
+    } else {
+        if (Test-Path -LiteralPath $copy) { throw "Refusing an incomplete copy. Use a new Scratch: $copy" }
+        New-Item -ItemType Directory -Path $copy | Out-Null
         robocopy $Project $copy /E /XJ /XD "$($code)pic" "$($code)drg" /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "robocopy to $copy failed with $LASTEXITCODE" }
         [IO.File]::WriteAllText($ready, $owner, $utf8)

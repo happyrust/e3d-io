@@ -1,6 +1,20 @@
 # Fixture materialization and verdicts. Loading this file does not start E3D or open a database.
 . (Join-Path $PSScriptRoot 'project_write_checks.ps1')
 
+function Assert-NoReparse([string]$path) {
+    for ($p = [IO.Path]::GetFullPath($path); $p; $p = Split-Path -Path $p -Parent) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $item = Get-Item -Force -LiteralPath $p
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Reparse point not permitted: $p" }
+        if (-not $item.PSIsContainer -and $item.LinkType -eq 'HardLink') { throw "Hard link not permitted: $p" }
+    }
+}
+function Test-PathOverlap([string]$a, [string]$b) {
+    $a = [IO.Path]::GetFullPath($a).TrimEnd('\') + '\'
+    $b = [IO.Path]::GetFullPath($b).TrimEnd('\') + '\'
+    $a.StartsWith($b, [StringComparison]::OrdinalIgnoreCase) -or $b.StartsWith($a, [StringComparison]::OrdinalIgnoreCase)
+}
+
 function Resolve-ProjectParityFixture([string]$CaseDirectory, [hashtable]$Bindings) {
     $utf8 = [Text.UTF8Encoding]::new($false, $true)
     function Expand-FixtureText([string]$text, [string]$source) {
