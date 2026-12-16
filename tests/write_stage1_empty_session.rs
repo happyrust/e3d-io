@@ -315,6 +315,62 @@ fn rollback_restores_the_file_byte_for_byte() {
 }
 
 #[test]
+fn rollback_preserves_bytes_past_the_last_session() {
+    if common::missing(&[AMS5100]) {
+        return;
+    }
+    let copy = DbCopy::of(AMS5100);
+    let request = SessionRequest {
+        user: "e3dio",
+        comment: "dry run over an abandoned tail",
+        clock: Some(fixed_clock()),
+    };
+    let page_bytes = e3d_io::write::PageFile::open(&copy.path)
+        .unwrap()
+        .page_size()
+        .bytes();
+    for tail_len in [page_bytes, 17, page_bytes * 2 + 17] {
+        let mut before = copy.original.clone();
+        before.resize(before.len() + tail_len, 0xa5);
+        std::fs::write(&copy.path, &before).unwrap();
+        let staged = stage_empty_session(&copy.path, &request).expect("stage");
+        assert_eq!(staged.staged().page.page, staged.previous().end.page + 1);
+        assert!(copy.current_bytes() != before, "stage must exercise the existing tail");
+        staged.rollback().expect("rollback");
+        let after = copy.current_bytes();
+        assert_eq!(after.len(), before.len(), "tail length {tail_len}");
+        assert!(after == before, "rollback changed the {tail_len}-byte tail");
+    }
+}
+
+#[test]
+fn commit_reuses_an_abandoned_session_page_without_shifting_the_new_session() {
+    if common::missing(&[AMS5100]) {
+        return;
+    }
+    let copy = DbCopy::of(AMS5100);
+    let request = SessionRequest {
+        user: "e3dio",
+        comment: "replacement",
+        clock: Some(fixed_clock()),
+    };
+    let staged = stage_empty_session(&copy.path, &SessionRequest {
+        comment: "abandoned",
+        ..request
+    }).unwrap();
+    let abandoned = staged.staged();
+    drop(staged);
+    let before = copy.current_bytes();
+    let report = write_empty_session(&copy.path, &request).unwrap();
+    let after = copy.current_bytes();
+    assert_eq!(report.written, abandoned);
+    assert_eq!(report.appended_pages, [abandoned.page.page]);
+    assert_eq!(after.len(), before.len());
+    assert_eq!(snapshot(&copy.path).sesno, report.written.sesno);
+    assert_eq!(DbView::open(&copy.path).unwrap().session().comment, request.comment);
+}
+
+#[test]
 fn commit_refuses_when_page_0_moved_under_it() {
     if common::missing(&[AMS5100]) {
         return;

@@ -11,6 +11,9 @@ use sha2::{Digest, Sha256};
 
 #[path = "common/project_write_fixture.rs"]
 mod project_write_fixture;
+#[cfg(windows)]
+#[path = "common/windows_byte_lock.rs"]
+mod windows_byte_lock;
 
 fn setup_sandbox() -> Option<(tempfile::TempDir, PathBuf)> {
     let dir = project_write_fixture::legacy_sandbox()?;
@@ -19,7 +22,7 @@ fn setup_sandbox() -> Option<(tempfile::TempDir, PathBuf)> {
 }
 
 fn sha256(path: &Path) -> Vec<u8> {
-    Sha256::digest(&fs::read(path).expect("read db bytes")).to_vec()
+    Sha256::digest(fs::read(path).expect("read db bytes")).to_vec()
 }
 
 struct CliRun {
@@ -36,6 +39,23 @@ fn run_project_apply(
     ops: &Value,
     extra: &[&str],
 ) -> CliRun {
+    run_project_apply_in(
+        &project_write_fixture::project_roots(sandbox_root),
+        schema,
+        target,
+        ops,
+        extra,
+    )
+}
+
+fn run_project_apply_in(
+    roots: &[PathBuf],
+    schema: &Path,
+    target: Option<&str>,
+    ops: &Value,
+    extra: &[&str],
+) -> CliRun {
+    let sandbox_root = &roots[0];
     let ops_path = sandbox_root.join("ops.json");
     let report_path = sandbox_root.join("report.json");
     let _ = fs::remove_file(&report_path);
@@ -43,7 +63,7 @@ fn run_project_apply(
 
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_e3d-write"));
     cmd.arg("project-apply");
-    for root in project_write_fixture::project_roots(sandbox_root) {
+    for root in roots {
         cmd.arg("--root").arg(root);
     }
     cmd.arg("--project")
@@ -148,6 +168,15 @@ fn cli_refuses_zone_ambiguous_multi_extent_and_bad_spec_cleanly() {
     assert_eq!(sha256(&db8000), before_8000);
 }
 
+fn connected_branch() -> Value {
+    json!({
+        "kind": "create_branch",
+        "name": "/CLI-PEER-LOCK-TEST",
+        "head": { "mode": "connect_to", "target": "24381/57710", "ppoint": 1, "write_peer_cref": true },
+        "tail": { "mode": "explicit", "pos": [12000.0, 9341.29, -4004.8], "dir": [-1.0, 0.0, 0.0], "bore": 65.0, "con": "FBD" }
+    })
+}
+
 #[test]
 fn cli_refuses_active_lock_and_respects_peer_policy() {
     let Some((dir, schema)) = setup_sandbox() else {
@@ -173,12 +202,7 @@ fn cli_refuses_active_lock_and_respects_peer_policy() {
     assert_eq!(locked_primary.code, 1);
     assert_eq!(sha256(&db8000), before_8000);
 
-    let conn_ops = json!({
-        "kind": "create_branch",
-        "name": "/CLI-PEER-LOCK-TEST",
-        "head": { "mode": "connect_to", "target": "24381/57710", "ppoint": 1, "write_peer_cref": true },
-        "tail": { "mode": "explicit", "pos": [12000.0, 9341.29, -4004.8], "dir": [-1.0, 0.0, 0.0], "bore": 65.0, "con": "FBD" }
-    });
+    let conn_ops = connected_branch();
     let mut lock_7997 = PageFile::open(&db7997).unwrap();
     lock_7997.lock_for_write().unwrap();
 
@@ -214,6 +238,17 @@ fn cli_dry_run_and_real_commit_write_branch_members_and_peer_cref() {
     };
     let db7999 = dir.path().join("AvevaMarineSample/ams000/ams7999_0001");
     let db7997 = dir.path().join("AvevaMarineSample/ams000/ams7997_0001");
+    // A previous writer may have left bytes after LASTSP in either file.
+    // Exercise both rollback and a real commit against exactly that state.
+    for (path, len) in [(&db7999, 2048 + 17), (&db7997, 2048)] {
+        use std::io::Write;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(&vec![0xa5; len])
+            .unwrap();
+    }
     let before_7999 = sha256(&db7999);
     let before_7997 = sha256(&db7997);
 
@@ -418,7 +453,7 @@ fn cli_supports_kind_batch_array_batch_and_rejects_bad_field_types() {
 
 mod phase3_refusals {
     use super::{
-        fs, json, Command, DescriptorValue, DesignTarget, PageFile, Path, PathBuf, ProjectContext,
+        fs, json, DescriptorValue, DesignTarget, PageFile, Path, PathBuf, ProjectContext,
         ProjectOpenConfig, RefNo, Value,
     };
     use e3d_io::record::template::TemplateProvider;
@@ -474,43 +509,219 @@ mod phase3_refusals {
             }
         }
 
-        fn assert_cli_refused(&self, expected: &ProjectWriteError) {
-            let ops = self.dir.path().join("ops.json");
-            let report = self.dir.path().join("report.json");
-            fs::write(
-                &ops,
-                json!({"kind":"create_branch","name":"/E3DIO-X2-REFUSED"}).to_string(),
+        fn apply(&self, ops: &Value, extra: &[&str]) -> super::CliRun {
+            super::run_project_apply_in(
+                &self.config.roots,
+                &self.config.schema,
+                Some("24383/66458"),
+                ops,
+                extra,
             )
-            .unwrap();
-            let output = Command::new(env!("CARGO_BIN_EXE_e3d-write"))
-                .arg("project-apply")
-                .arg("--root")
-                .arg(self.dir.path())
-                .args([
-                    "--project",
-                    "AMS",
-                    "--mdb",
-                    "/ALL",
-                    "--target",
-                    "24383/66458",
-                    "--schema",
-                ])
-                .arg(&self.config.schema)
-                .arg("--ops")
-                .arg(ops)
-                .arg("--report")
-                .arg(&report)
-                .output()
-                .expect("start e3d-write project-apply");
-            assert_eq!(
-                output.status.code(),
-                Some(1),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
+        }
+
+        fn assert_cli_refused(&self, expected: &ProjectWriteError) {
+            let run = self.apply(
+                &json!({"kind":"create_branch","name":"/E3DIO-X2-REFUSED"}),
+                &[],
             );
-            let report: Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+            assert_eq!(run.code, 1, "{}", run.stderr);
+            let report = run.report.unwrap();
             assert_eq!(report["error"]["message"], expected.to_string());
             assert!(report["error"]["op"].is_null());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cli_reports_primary_and_peer_page_zero_write_failures() {
+        use super::windows_byte_lock::RawByteLock;
+        use e3d_io::session::DbView;
+
+        let fixture = Fixture::new();
+        let primary = fixture.db(PRIMARY);
+        let peer = fixture.db(PEER);
+        let target = RefNo::new(24381, 57710);
+        let before_cref = ProjectContext::open(&fixture.config)
+            .unwrap()
+            .db_set
+            .element(target)
+            .attribute("CREF")
+            .unwrap();
+        let latest = |path: &Path| DbView::open(path).unwrap().session().sesno;
+        let base = latest(&primary);
+        let peer_base = latest(&peer);
+        let before_peer = super::sha256(&peer);
+
+        // A shared lock on one byte of LSPGNO allows the sentinel, staging,
+        // and page-0 reads. Only publishing the chosen file is refused.
+        let fail_publish = |path: &Path| {
+            let _lock = RawByteLock::acquire(path, 0x28, false);
+            let run = fixture.apply(&super::connected_branch(), &[]);
+            assert_eq!(run.code, 1, "{}", run.stderr);
+            let report = run.report.unwrap();
+            assert!(report["error"]["op"].is_null());
+            assert!(run
+                .stderr
+                .contains(report["error"]["message"].as_str().unwrap()));
+            let recovery = &report["recovery"];
+            assert_eq!(recovery["primary_dbno"], 7999, "{report}");
+            assert_eq!(
+                Path::new(recovery["primary_path"].as_str().unwrap()),
+                primary
+            );
+            assert_eq!(recovery["primary_sesno"], base + 1);
+            assert_eq!(recovery["rollback_failures"], json!([]));
+            assert_eq!(recovery["committed_peers"], json!([]));
+            recovery.clone()
+        };
+        let uncertain = fail_publish(&primary);
+        assert_eq!(uncertain["kind"], "primary_commit_uncertain");
+        assert_eq!(uncertain["primary_status"], "verify");
+        assert!(uncertain["failed_peer"].is_null());
+        assert_eq!(
+            uncertain["unattempted_peers"][0]["targets"],
+            json!(["24381/57710"])
+        );
+        assert_eq!(latest(&primary), base);
+        assert_eq!(super::sha256(&peer), before_peer);
+
+        let partial = fail_publish(&peer);
+        assert_eq!(partial["kind"], "partial_commit");
+        assert_eq!(partial["primary_status"], "committed");
+        assert_eq!(partial["failed_peer"]["dbno"], 7997);
+        assert_eq!(
+            Path::new(partial["failed_peer"]["path"].as_str().unwrap()),
+            peer
+        );
+        assert_eq!(partial["failed_peer"]["staged_sesno"], peer_base + 1);
+        assert_eq!(partial["failed_peer"]["targets"], json!(["24381/57710"]));
+        assert_eq!(partial["unattempted_peers"], json!([]));
+        assert_eq!(latest(&primary), base + 1);
+        assert_eq!(latest(&peer), peer_base);
+        let actual = DesignTarget::parse(partial["branch"].as_str().unwrap()).unwrap();
+        let DesignTarget::RefNo(branch) = actual else {
+            panic!("expected BRAN RefNo")
+        };
+        let ctx = ProjectContext::open(&fixture.config).unwrap();
+        assert_eq!(
+            ctx.db_set.element(branch).attribute("HREF").unwrap(),
+            Some(DescriptorValue::RefNo(target))
+        );
+        assert_ne!(before_cref, Some(DescriptorValue::RefNo(branch)));
+        assert_eq!(
+            ctx.db_set.element(target).attribute("CREF").unwrap(),
+            before_cref
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_peer_reports_the_reminted_branch_from_a_historical_base() {
+        use super::windows_byte_lock::RawByteLock;
+
+        let fixture = Fixture::new();
+        let primary = fixture.db(PRIMARY);
+        let peer = fixture.db(PEER);
+        let original_bucket = PageFile::open(&primary).unwrap().read_page(1).unwrap();
+        let first = fixture.apply(
+            &json!({"kind": "create_branch", "name": "/CLI-TAKEN-BRAN"}),
+            &["--spatial", "off"],
+        );
+        assert_eq!(first.code, 0, "{}", first.stderr);
+        let first = first.report.unwrap();
+        let base = first["commit"]["previous"]["sesno"]
+            .as_u64()
+            .unwrap()
+            .to_string();
+        // Recreate a stale allocator only on this disposable copy: the base
+        // would issue the same number that the first branch now occupies.
+        {
+            let mut file = PageFile::open(&primary).unwrap();
+            file.lock_for_write().unwrap();
+            assert_ne!(file.read_page(1).unwrap(), original_bucket);
+            file.write_page(1, &original_bucket).unwrap();
+            file.sync().unwrap();
+        }
+        let snapshot = fixture.dir.path().join("pre-merge");
+        fs::copy(&primary, &snapshot).unwrap();
+        let apply = || fixture.apply(&super::connected_branch(), &["--base", &base]);
+        let success = apply();
+        assert_eq!(success.code, 0, "{}", success.stderr);
+        let success = success.report.unwrap();
+        assert_ne!(success["branch"], first["branch"]);
+        assert_eq!(
+            success["commit"]["reminted"],
+            json!([{
+                "given": first["branch"], "written": success["branch"]
+            }])
+        );
+
+        // Same starting bytes, this time with the peer's publication blocked.
+        fs::copy(snapshot, &primary).unwrap();
+        fs::copy(fixture.source.join(PEER), &peer).unwrap();
+        let _lock = RawByteLock::acquire(&peer, 0x28, false);
+        let failed = apply();
+        assert_eq!(failed.code, 1, "{}", failed.stderr);
+        let report = failed.report.unwrap();
+        let recovery = &report["recovery"];
+        assert_eq!(recovery["kind"], "partial_commit");
+        assert_eq!(recovery["branch"], success["branch"]);
+        assert_eq!(
+            recovery["primary_sesno"],
+            success["commit"]["written"]["sesno"]
+        );
+        let DesignTarget::RefNo(actual) =
+            DesignTarget::parse(recovery["branch"].as_str().unwrap()).unwrap()
+        else {
+            panic!("expected BRAN RefNo")
+        };
+        let ctx = ProjectContext::open(&fixture.config).unwrap();
+        assert_eq!(
+            ctx.db_set.element(actual).stored_name().unwrap().as_deref(),
+            Some("/CLI-PEER-LOCK-TEST")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_peer_restore_is_fatal_even_when_one_way_writes_are_allowed() {
+        use super::windows_byte_lock::RawByteLock;
+        use e3d_io::session::DbView;
+
+        let fixture = Fixture::new();
+        let primary = fixture.db(PRIMARY);
+        let peer = fixture.db(PEER);
+        let page = DbView::open(&peer).unwrap().session().end.page + 2;
+        let size = PageFile::open(&peer).unwrap().page_size().bytes();
+        // The shared lock permits saving the old bytes but blocks both the
+        // second staged page and its restoration. Earlier writes must be undone.
+        let offset = u64::from(page) * size as u64;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&peer)
+            .unwrap()
+            .set_len(offset + 17)
+            .unwrap();
+        let before = super::sha256(&peer);
+        let _lock = RawByteLock::acquire(&peer, offset, false);
+        for policy in ["allow-one-way", "require-both"] {
+            let run = fixture.apply(&super::connected_branch(), &["--peer-policy", policy]);
+            assert_eq!(run.code, 1, "{policy}: {}", run.stderr);
+            let report = run.report.unwrap();
+            let recovery = &report["recovery"];
+            assert_eq!(recovery["kind"], "rollback_failed", "{report}");
+            let page_label = format!("page {page}:");
+            assert!(recovery["cause"].as_str().unwrap().contains(&page_label));
+            let failures = recovery["rollback_failures"].as_array().unwrap();
+            assert_eq!(failures.len(), 1);
+            assert_eq!(failures[0]["dbno"], 7997);
+            assert_eq!(Path::new(failures[0]["path"].as_str().unwrap()), peer);
+            assert!(failures[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(&page_label));
+            assert_eq!(super::sha256(&peer), before);
+            assert!(fs::read(&primary).unwrap() == fs::read(fixture.source.join(PRIMARY)).unwrap());
         }
     }
 

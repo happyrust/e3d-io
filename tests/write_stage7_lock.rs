@@ -11,6 +11,8 @@
 #![cfg(windows)]
 
 mod common;
+#[path = "common/windows_byte_lock.rs"]
+mod windows_byte_lock;
 
 use common::write_fixture::{DbCopy, AMS8000};
 use e3d_io::session::DbView;
@@ -83,86 +85,10 @@ fn staging_holds_the_lock_until_it_commits() {
 
 #[test]
 fn raw_windows_lock_at_qxmo_offset_refuses_write_and_brief_offset_does_not() {
-    use std::fs::OpenOptions;
-    use std::os::windows::io::{AsRawHandle, RawHandle};
+    use windows_byte_lock::RawByteLock;
 
     const QXMO_OFFSET: u64 = 0x7FFF_FFF2_FFFF_FFFF;
     const BRIEF_OFFSET: u64 = 0x7FFF_FFF6_FFFF_FFFF;
-    const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x0000_0001;
-    const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x0000_0002;
-
-    #[repr(C)]
-    struct Overlapped {
-        internal: usize,
-        internal_high: usize,
-        offset: u32,
-        offset_high: u32,
-        h_event: RawHandle,
-    }
-
-    extern "system" {
-        fn LockFileEx(
-            file: RawHandle,
-            flags: u32,
-            reserved: u32,
-            bytes_low: u32,
-            bytes_high: u32,
-            overlapped: *mut Overlapped,
-        ) -> i32;
-        fn UnlockFileEx(
-            file: RawHandle,
-            reserved: u32,
-            bytes_low: u32,
-            bytes_high: u32,
-            overlapped: *mut Overlapped,
-        ) -> i32;
-    }
-
-    struct RawByteLock {
-        file: std::fs::File,
-        offset: u64,
-    }
-
-    impl RawByteLock {
-        fn exclusive(path: &std::path::Path, offset: u64) -> Self {
-            let file = OpenOptions::new().read(true).write(true).open(path).expect("open raw handle");
-            let mut ov = Overlapped {
-                internal: 0,
-                internal_high: 0,
-                offset: offset as u32,
-                offset_high: (offset >> 32) as u32,
-                h_event: std::ptr::null_mut(),
-            };
-            let ok = unsafe {
-                LockFileEx(
-                    file.as_raw_handle(),
-                    LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
-                    0,
-                    1,
-                    0,
-                    &mut ov,
-                )
-            };
-            assert_ne!(ok, 0, "LockFileEx at {offset:#x} must succeed");
-            Self { file, offset }
-        }
-    }
-
-    impl Drop for RawByteLock {
-        fn drop(&mut self) {
-            let mut ov = Overlapped {
-                internal: 0,
-                internal_high: 0,
-                offset: self.offset as u32,
-                offset_high: (self.offset >> 32) as u32,
-                h_event: std::ptr::null_mut(),
-            };
-            unsafe {
-                UnlockFileEx(self.file.as_raw_handle(), 0, 1, 0, &mut ov);
-            }
-        }
-    }
-
     if common::missing(&[AMS8000]) {
         return;
     }
@@ -171,14 +97,14 @@ fn raw_windows_lock_at_qxmo_offset_refuses_write_and_brief_offset_does_not() {
     let base_sesno = DbView::open(&copy.path).unwrap().session().sesno;
 
     // A lock on `FHLOCK (BRIEF)` (`0x7FFFFFF6FFFFFFFF`) must not block writes.
-    let brief_lock = RawByteLock::exclusive(&copy.path, BRIEF_OFFSET);
+    let brief_lock = RawByteLock::acquire(&copy.path, BRIEF_OFFSET, true);
     let first = write_empty_session(&copy.path, &request).expect("BRIEF offset does not block writes");
     assert_eq!(first.written.sesno, base_sesno + 1);
     drop(brief_lock);
 
     // An exclusive lock on `FHSWIT` `QXMO` (`0x7FFFFFF2FFFFFFFF`) must block writes immediately.
     let after_first = copy.current_bytes();
-    let qxmo_lock = RawByteLock::exclusive(&copy.path, QXMO_OFFSET);
+    let qxmo_lock = RawByteLock::acquire(&copy.path, QXMO_OFFSET, true);
     match write_empty_session(&copy.path, &request) {
         Err(WriteError::Locked { .. }) => {}
         other => panic!("QXMO offset lock must refuse write as Locked, got {other:?}"),

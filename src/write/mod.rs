@@ -1,15 +1,15 @@
 //! Writing to a dabacon file: append a session, commit it through page 0.
 //!
 //! The shape is `core.dll`'s (`docs/evidence/2026-09-20-core-dll-dabacon-write-path-algorithms.md`,
-//! A4–A7): pages already on disk are never modified (page 1 aside, below), new
+//! A4–A7): committed data pages are never modified (page 1 aside, below), new
 //! pages take the page numbers after the last one the newest session wrote and
 //! are appended in order, and the only word that turns them into "the
 //! database" is page 0's `LSPGNO` (+0x28/+0x2C), written last. A crash anywhere
 //! before that write leaves a file every reader still sees as the previous
 //! session.
 //!
-//! Physical page 1, `core.dll`'s bucket table, is the one other page on disk
-//! this crate rewrites: E3D reads it in place, not through page 0, so a
+//! Physical page 1, `core.dll`'s bucket table, is the other committed page
+//! this crate rewrites. E3D reads it in place, so a
 //! [`Transaction`] whose batch needs a counter raised writes it there
 //! (`bucket.rs`, `docs/adr/0003-page-1-in-place-bucket-write.md`) — at the
 //! commit, synced on its own just before page 0. A crash between the two
@@ -35,9 +35,9 @@
 //! [`PageFile::lock_for_write`] — so a file a real E3D (or another instance of
 //! this crate) is writing is refused at once with [`WriteError::Locked`],
 //! nothing written; the lock is held until the [`StagedSession`] commits or
-//! rolls back. [`StagedSession::commit`] also re-reads page 0 and refuses when
-//! `LSPGNO` moved since staging ([`WriteError::Moved`]), which is the whole
-//! guard on a platform without `LockFileEx`, where the lock is a no-op.
+//! rolls back. Commit and explicit rollback both re-read page 0 to check the
+//! latest session page and extent. On platforms without `LockFileEx` callers
+//! must serialize writers themselves.
 
 pub mod attr;
 pub(crate) mod alloc;
@@ -128,9 +128,9 @@ pub use batch::{
 pub use group::GpsetMember;
 pub use hierarchy::{validate_parent_child, HierarchyError};
 pub use project::{
-    BranchCreateSpec, BranchEndSpec, BranchMemberSpec, OneWayPeerNotice, PeerCommitRecord,
-    PeerWritePolicy, ProjectBatchReport, ProjectBranchReport, ProjectContext, ProjectOpenConfig,
-    ProjectWriteError, ResolvedConnectionPoint,
+    BranchCreateSpec, BranchEndSpec, BranchMemberSpec, BranchRecovery, OneWayPeerNotice,
+    PeerCommitRecord, PeerWritePolicy, PendingPeer, ProjectBatchReport, ProjectBranchReport,
+    ProjectContext, ProjectOpenConfig, ProjectWriteError, ResolvedConnectionPoint, RollbackFailure,
 };
 pub use spamap::SpamapFallback;
 pub use spec_select::{
@@ -139,10 +139,22 @@ pub use spec_select::{
 pub use transaction::{MemberPosition, Transaction, TransactionCommit, TransactionError};
 pub use value::{parse_value, ValueParseError};
 
-/// Why a write did not happen. Nothing in this enum is returned after page 0
-/// has been written: past that point the session is committed.
+/// A failure while preparing, publishing or rolling back a session.
+/// If writing or syncing page 0 fails, check the file before retrying.
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
+    #[error("session {sesno}: page 0 write or sync failed, verify the session before retrying: {source}")]
+    CommitUncertain {
+        sesno: u32,
+        #[source]
+        source: Box<WriteError>,
+    },
+    #[error("staging failed: {append}; restoring the original file also failed: {rollback}")]
+    AppendRollback {
+        #[source]
+        append: Box<WriteError>,
+        rollback: Box<WriteError>,
+    },
     #[error("{path}: {source}")]
     Io {
         path: PathBuf,
@@ -197,7 +209,7 @@ pub enum WriteError {
     Locked { path: PathBuf },
     #[error(
         "{path}: page 0 moved while staging — LSPGNO was {expected}, is {found}; \
-         another writer committed, nothing was changed"
+         refusing to publish or roll back this staging"
     )]
     Moved {
         path: PathBuf,
@@ -324,7 +336,7 @@ pub struct SessionRequest<'a> {
 /// Dropping this without committing leaves the file exactly as readable as
 /// before: the appended pages are past the newest session's `end` and no
 /// pointer reaches them, which is what a crash between the two syncs would
-/// leave. [`StagedSession::rollback`] trims them off again. Page 1 is not
+/// leave. [`StagedSession::rollback`] restores the original tail. Page 1 is not
 /// touched either: a raised bucket table waits for the commit.
 #[derive(Debug)]
 pub struct StagedSession {
@@ -335,7 +347,7 @@ pub struct StagedSession {
     /// Page 1 with the batch's bucket counters raised, read under the
     /// sentinel lock this staging holds; `None` leaves page 1 as it is.
     page1: Option<Vec<u8>>,
-    old_len_bytes: u64,
+    undo: pages::AppendUndo,
     appended_pages: Vec<u32>,
     spatial: crate::spatial::SpatialReport,
 }
@@ -432,17 +444,15 @@ impl StagedSession {
         &self.spatial
     }
 
-    /// Write page 1 if the batch raised a bucket counter and sync, then page 0
-    /// and sync: page 0 is the commit point.
-    ///
-    /// Page 0 is re-read first; if its `LSPGNO` no longer names the session
-    /// this write was staged on, another writer got there and nothing is
-    /// written ([`WriteError::Moved`]). The staged pages stay on disk,
-    /// unreachable, exactly as a crashed `core.dll` would leave them. A failure
-    /// after page 1 and before page 0 leaves the counters raised and the
-    /// previous session readable: numbers skipped, none reused.
-    pub fn commit(mut self) -> Result<CommitReport, WriteError> {
+    fn check_base(&mut self) -> Result<(), WriteError> {
         let current = self.file.read_page(0)?;
+        let ext = pages::be_word(&current, page0::EXT_NO);
+        if ext != u32::from(PageId::PRIMARY) {
+            return Err(WriteError::MultiExtent {
+                path: self.file.path().to_path_buf(),
+                ext,
+            });
+        }
         let found = pages::be_word(&current, page0::LATEST_SES_PGNO);
         if found != self.previous.page.page {
             return Err(WriteError::Moved {
@@ -451,6 +461,20 @@ impl StagedSession {
                 found,
             });
         }
+        Ok(())
+    }
+
+    /// Write page 1 if the batch raised a bucket counter and sync, then page 0
+    /// and sync: page 0 is the commit point.
+    ///
+    /// Re-read page 0 first. If its latest session page or extent changed,
+    /// leave the file alone. A failure between page 1 and page 0 leaves the
+    /// counters raised and the previous session readable. Some numbers
+    /// may be skipped. If page 0 fails to write or sync, read back the
+    /// file before retrying
+    /// ([`WriteError::CommitUncertain`]).
+    pub fn commit(mut self) -> Result<CommitReport, WriteError> {
+        self.check_base()?;
         debug_assert_eq!(
             PageType::from_raw(pages::be_word(&self.page0, page0::PAGE_TYPE)),
             PageType::Descriptor
@@ -460,8 +484,13 @@ impl StagedSession {
             self.file.write_page(1, page1)?;
             self.file.sync()?;
         }
-        self.file.write_page(0, &self.page0)?;
-        self.file.sync()?;
+        self.file
+            .write_page(0, &self.page0)
+            .and_then(|()| self.file.sync())
+            .map_err(|source| WriteError::CommitUncertain {
+                sesno: self.written.sesno,
+                source: Box::new(source),
+            })?;
         Ok(CommitReport {
             path: self.file.path().to_path_buf(),
             previous: self.previous,
@@ -470,13 +499,12 @@ impl StagedSession {
         })
     }
 
-    /// Give the appended bytes back: truncate the file to its length before
-    /// staging. Page 0 and page 1 were never touched, so the file is
-    /// byte-identical to what it was.
-    ///
-    /// 写锁在截断之后才随 `self` 释放。
+    /// Restore the original bytes past LASTSP and the exact file length
+    /// before releasing the write lock. If page 0 moved, those bytes may
+    /// belong to a later session, so leave them alone.
     pub fn rollback(mut self) -> Result<(), WriteError> {
-        self.file.truncate(self.old_len_bytes)
+        self.check_base()?;
+        self.file.restore_pages(self.undo)
     }
 }
 
@@ -1437,7 +1465,7 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
     appended.push((session_page.page, page));
 
     // --- write every new page and sync; page 0 is left for the commit ---
-    let old_len_bytes = file.append_pages(&appended)?;
+    let undo = file.stage_pages(&appended)?;
 
     // Prepare page 0 (LSPGNO → the new session, TMPLVN negated when positive,
     // A6.4) but do not write it: that is the commit point.
@@ -1480,7 +1508,7 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
         },
         page0,
         page1,
-        old_len_bytes,
+        undo,
         appended_pages,
         spatial: spatial_report,
     })

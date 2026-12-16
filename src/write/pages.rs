@@ -13,8 +13,10 @@
 //! caller, who allocates page numbers contiguously and so never leaves a hole
 //! (A7: "文件只在尾部增长、无洞").
 //!
-//! 截断只用于交还暂存追加的页（[`PageFile::truncate`]）。
+//! The session end can precede physical EOF. A rollback must restore the
+//! bytes reused after that end as well as remove any newly appended bytes.
 
+use std::collections::{btree_map::Entry, BTreeMap};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -33,6 +35,16 @@ pub struct PageFile {
     /// always `false` elsewhere, where it is unread). Released on drop.
     #[cfg_attr(not(windows), allow(dead_code))]
     locked: bool,
+    #[cfg(test)]
+    pub(super) fail_next_sync: bool,
+}
+
+/// Before-images for the part of a staged write that was already on disk.
+/// Ordinary appends have an empty map. The final page may be incomplete.
+#[derive(Debug)]
+pub(super) struct AppendUndo {
+    original_len: u64,
+    overwritten: BTreeMap<u32, Vec<u8>>,
 }
 
 impl PageFile {
@@ -56,7 +68,14 @@ impl PageFile {
             words,
             detail: source.to_string(),
         })?;
-        Ok(Self { path, file, size, locked: false })
+        Ok(Self {
+            path,
+            file,
+            size,
+            locked: false,
+            #[cfg(test)]
+            fail_next_sync: false,
+        })
     }
 
     /// Take `core.dll`'s write-mode sentinel lock before appending anything:
@@ -98,17 +117,23 @@ impl PageFile {
 
     /// Whole pages the file holds right now, by its length.
     pub fn physical_page_count(&self) -> Result<u32, WriteError> {
-        let len = self
-            .file
+        Ok((self.len_bytes()? / self.size.bytes() as u64) as u32)
+    }
+
+    fn len_bytes(&self) -> Result<u64, WriteError> {
+        self.file
             .metadata()
-            .map_err(|source| WriteError::io(&self.path, source))?
-            .len();
-        Ok((len / self.size.bytes() as u64) as u32)
+            .map(|metadata| metadata.len())
+            .map_err(|source| WriteError::io(&self.path, source))
     }
 
     /// One page, exactly `page_size` bytes.
     pub fn read_page(&mut self, page_no: u32) -> Result<Vec<u8>, WriteError> {
-        let mut page = vec![0u8; self.size.bytes()];
+        self.read_page_prefix(page_no, self.size.bytes())
+    }
+
+    fn read_page_prefix(&mut self, page_no: u32, len: usize) -> Result<Vec<u8>, WriteError> {
+        let mut page = vec![0u8; len];
         let offset = u64::from(page_no) * self.size.bytes() as u64;
         self.file
             .seek(SeekFrom::Start(offset))
@@ -127,6 +152,10 @@ impl PageFile {
                 want: self.size.bytes(),
             });
         }
+        self.write_page_prefix(page_no, page)
+    }
+
+    fn write_page_prefix(&mut self, page_no: u32, page: &[u8]) -> Result<(), WriteError> {
         let offset = u64::from(page_no) * self.size.bytes() as u64;
         self.file
             .seek(SeekFrom::Start(offset))
@@ -134,10 +163,13 @@ impl PageFile {
             .map_err(|source| WriteError::io_page(&self.path, page_no, source))
     }
 
-    /// Push everything to the disk. `core.dll` does this when it leaves write
-    /// mode (`FlushFileBuffers` in `FHSWIT`); the commit sequence calls it once
-    /// after the new pages and once after page 0, so the two never reorder.
+    /// Flush staged pages, any bucket-table update, and finally page 0
+    /// separately to preserve publication order.
     pub fn sync(&mut self) -> Result<(), WriteError> {
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_next_sync) {
+            return Err(WriteError::io(&self.path, std::io::Error::other("injected sync failure")));
+        }
         self.file
             .sync_all()
             .map_err(|source| WriteError::io(&self.path, source))
@@ -146,27 +178,64 @@ impl PageFile {
     /// 把文件截回 `len_bytes` 并同步。截断在持锁的这个句柄上做：先放锁再截，
     /// 别的写入者可能在两步之间追加，它的页会被一起截掉。
     pub fn truncate(&mut self, len_bytes: u64) -> Result<(), WriteError> {
-        self.file
+        let truncated = self.file
             .set_len(len_bytes)
-            .and_then(|()| self.file.sync_all())
-            .map_err(|source| WriteError::io(&self.path, source))
+            .map_err(|source| WriteError::io(&self.path, source));
+        // Even a failed truncate may follow successful before-image writes.
+        truncated.and(self.sync())
     }
 
-    /// 写下暂存追加的 `pages` 并同步，返回写之前的长度，供回滚截回。中途失败时先截回这个
-    /// 长度再报原错误：失败的暂存交不出 [`StagedSession`](super::StagedSession)，已经写下的页
-    /// 没有别的机会交还。
+    /// Write and sync the pages, returning the exact previous length. On
+    /// failure, restore any bytes overwritten before the physical end too.
+    /// Truncation alone only undoes a successful append starting at EOF.
     pub fn append_pages(&mut self, pages: &[(u32, Vec<u8>)]) -> Result<u64, WriteError> {
-        let old_len_bytes = u64::from(self.physical_page_count()?) * self.size.bytes() as u64;
-        let written = pages
-            .iter()
-            .try_for_each(|(page_no, page)| self.write_page(*page_no, page))
-            .and_then(|()| self.sync());
-        if written.is_err() {
-            // 截回也失败时仍报原错误：留下的尾页没有会话指向，和追加中途崩溃留下的一样，
-            // core.dll 按 LASTSP 而不是文件长度定界（写路径笔记 §4.2）。
-            let _ = self.truncate(old_len_bytes);
+        self.stage_pages(pages).map(|undo| undo.original_len)
+    }
+
+    pub(super) fn stage_pages(
+        &mut self,
+        pages: &[(u32, Vec<u8>)],
+    ) -> Result<AppendUndo, WriteError> {
+        let mut undo = AppendUndo {
+            original_len: self.len_bytes()?,
+            overwritten: BTreeMap::new(),
+        };
+        let size = self.size.bytes() as u64;
+        let write = (|| {
+            for (page_no, page) in pages {
+                let offset = u64::from(*page_no) * size;
+                if offset < undo.original_len {
+                    // Only the first write to this page sees its original bytes.
+                    if let Entry::Vacant(slot) = undo.overwritten.entry(*page_no) {
+                        let len = (undo.original_len - offset).min(size) as usize;
+                        slot.insert(self.read_page_prefix(*page_no, len)?);
+                    }
+                }
+                self.write_page(*page_no, page)?;
+            }
+            self.sync()
+        })();
+        if let Err(append) = write {
+            // No StagedSession will reach the caller to handle this rollback.
+            return match self.restore_pages(undo) {
+                Ok(()) => Err(append),
+                Err(rollback) => Err(WriteError::AppendRollback {
+                    append: Box::new(append),
+                    rollback: Box::new(rollback),
+                }),
+            };
         }
-        written.map(|()| old_len_bytes)
+        Ok(undo)
+    }
+
+    pub(super) fn restore_pages(&mut self, undo: AppendUndo) -> Result<(), WriteError> {
+        // Result::and evaluates each step eagerly and retains this file's
+        // first error, including when later writes, truncation or sync fail.
+        let mut result = Ok(());
+        for (page_no, bytes) in undo.overwritten {
+            result = result.and(self.write_page_prefix(page_no, &bytes));
+        }
+        result.and(self.truncate(undo.original_len))
     }
 }
 
@@ -277,7 +346,7 @@ mod sentinel {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
@@ -296,6 +365,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn the_write_lock_is_exclusive_and_released_on_drop() {
         let (_dir, path) = one_page_file();
 
@@ -315,6 +385,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn truncate_gives_appended_pages_back_without_releasing_the_lock() {
         let (_dir, path) = one_page_file();
         let mut first = PageFile::open(&path).expect("open first");
@@ -328,6 +399,47 @@ mod tests {
             matches!(second.lock_for_write(), Err(WriteError::Locked { .. })),
             "the truncating handle still holds the lock"
         );
+    }
+
+    #[test]
+    fn failed_append_restores_overwritten_pages_and_partial_tail() {
+        let (_dir, path) = one_page_file();
+        let mut original = std::fs::read(&path).unwrap();
+        original.extend(vec![0xab; 2048 + 17]);
+        std::fs::write(&path, &original).unwrap();
+        let mut file = PageFile::open(&path).unwrap();
+        file.lock_for_write().unwrap();
+
+        // Not all writes are ordered. A repeated page must restore its first image.
+        let result = file.append_pages(&[
+            (2, vec![2; 2048]),
+            (1, vec![1; 2048]),
+            (2, vec![3; 2048]),
+            (3, vec![4; 2048]),
+            (4, vec![0; 16]),
+        ]);
+        assert!(matches!(result, Err(WriteError::PageLength { page_no: 4, .. })));
+        let after = std::fs::read(&path).unwrap();
+        assert_eq!(after.len(), original.len());
+        assert!(after == original, "the pre-existing tail changed");
+    }
+
+    #[test]
+    fn append_sync_failure_restores_original_bytes_and_reports_failed_cleanup() {
+        let (_dir, path) = one_page_file();
+        let mut file = PageFile::open(&path).unwrap();
+        file.lock_for_write().unwrap();
+        let before = std::fs::read(&path).unwrap();
+        file.fail_next_sync = true;
+        let error = file.append_pages(&[(0, vec![1; 2048]), (1, vec![2; 2048])]).unwrap_err();
+        assert!(matches!(error, WriteError::Io { .. }));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        file.fail_next_sync = true;
+        let error = file.append_pages(&[(1, vec![1; 2048]), (2, vec![2; 16])]).unwrap_err();
+        let WriteError::AppendRollback { append, rollback } = error else { panic!("{error}") };
+        assert!(matches!(*append, WriteError::PageLength { page_no: 2, .. }));
+        assert!(matches!(*rollback, WriteError::Io { .. }));
     }
 
     #[test]

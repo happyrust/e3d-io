@@ -1,6 +1,10 @@
 //! Project-level write coordinator (`AMS` / MDB routing, hierarchy validation,
-//! `SPEC` auto-selection, cross-DB `HREF`/`TREF` connection, and two-phase
-//! multi-DB staging/commit).
+//! `SPEC` auto-selection, cross-DB `HREF`/`TREF` connection, and ordered
+//! multi-DB commits after staging).
+
+mod staged;
+pub use staged::{BranchRecovery, PendingPeer, RollbackFailure};
+use staged::StagedBranch;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -60,6 +64,7 @@ pub enum PeerWritePolicy {
     RequireBoth,
     /// If the peer DB cannot be written (read-only, `LREFO`, locked, etc.),
     /// still write `HREF`/`TREF` on the branch side and emit a notice.
+    /// A failed rollback is always an error, even under this policy.
     AllowOneWay,
 }
 
@@ -267,17 +272,30 @@ pub enum ProjectWriteError {
     NotASpec { refno: RefNo, noun: String },
     #[error("计算父节点 {parent} 的世界坐标系失败：{detail}")]
     ParentFrame { parent: RefNo, detail: String },
-    /// 多库提交不是原子的：主库先落盘，对端随后逐个提交，任一后续提交失败就停在这里。
-    /// 已落盘的库不会回滚，字段给人工修复用：主库号与会话号、已提交的对端库、失败库与原因。
-    /// `project-apply` 的 ops 由调用方持有，按这些信息对失败的库单独重放即可收敛
-    /// （docs/evidence/2026-12-15-partial-commit-not-atomic.md）。
-    #[error("双库提交发生部分提交：主库 {primary_dbno} 已写入会话 {primary_sesno}，已提交对端库 {committed_peers:?}，对端库 {failed_peer_dbno} 提交失败：{detail}")]
+    /// Read back the failed peer before repairing any missing CREF. Replaying
+    /// create_branch would attempt to create another BRAN.
+    #[error("多库部分提交：主库 {primary_dbno} 已写入会话 {primary_sesno}，已提交对端库 {committed_peers:?}，对端库 {failed_peer_dbno} 提交失败，需核实：{detail}。{recovery}")]
     PartialCommit {
         primary_dbno: u32,
         primary_sesno: u32,
         committed_peers: Vec<u32>,
         failed_peer_dbno: u32,
         detail: String,
+        recovery: Box<BranchRecovery>,
+    },
+    #[error("主库 {primary_dbno} 的会话 {primary_sesno} 提交结果待核实：{source}。{recovery}")]
+    PrimaryCommitUncertain {
+        primary_dbno: u32,
+        primary_sesno: u32,
+        #[source]
+        source: WriteError,
+        recovery: Box<BranchRecovery>,
+    },
+    #[error("{}，回滚失败：{}", .cause.as_deref().map(ToString::to_string).unwrap_or_else(|| "dry-run".into()), staged::describe_failures(.failures))]
+    Rollback {
+        #[source]
+        cause: Option<Box<ProjectWriteError>>,
+        failures: Vec<RollbackFailure>,
     },
     #[error("库 {dbno}（{name}）为只读或 reference-only，禁止写入")]
     ReadOnlyDb { dbno: u32, name: String },
@@ -529,7 +547,7 @@ impl ProjectContext {
 
     /// Create a `BRAN` (with optional `SPEC` selection, cross-DB `HREF`/`TREF` auto-connection,
     /// and member components) under `parent` (`PIPE`), strictly validating hierarchy and
-    /// coordinating two-phase multi-DB staging/commit when peer `CREF` lies in another DB.
+    /// staging all writable peers before committing the primary, then each peer in DB number order.
     pub fn create_branch(
         &self,
         parent: &DesignTarget,
@@ -833,14 +851,16 @@ impl ProjectContext {
         }
 
         let base_sesno = primary_tx.base_sesno();
-        let (primary_staged, reminted) = primary_tx.stage_reporting(request)?;
+        let (primary_staged, reminted) = primary_tx.stage_reporting(request).map_err(|err| {
+            ProjectWriteError::transaction_failed(primary_db.declared.dbno, &primary_path, err)
+        })?;
         let final_bran = remap_refno(bran_refno, &reminted);
         let final_members: Vec<(RefNo, String)> = created_members
             .into_iter()
             .map(|(r, n)| (remap_refno(r, &reminted), n))
             .collect();
 
-        let mut staged_peers: Vec<(u32, PathBuf, Vec<RefNo>, StagedSession)> = Vec::new();
+        let mut staged = StagedBranch::new(primary_db.declared.dbno, final_bran, primary_staged);
         for (peer_dbno, (peer_path, targets)) in cross_db_peers_by_db {
             let peer_res = (|| -> Result<StagedSession, ProjectWriteError> {
                 let mut peer_templates = TemplateProvider::open(&desvir, None)?;
@@ -860,101 +880,49 @@ impl ProjectContext {
                     }
                     peer_tx.set_value(t, "CREF", &DescriptorValue::RefNo(final_bran))?;
                 }
-                Ok(peer_tx.stage(request)?)
+                peer_tx.stage(request).map_err(|err| {
+                    ProjectWriteError::transaction_failed(peer_dbno, &peer_path, err)
+                })
             })();
 
             match peer_res {
                 Ok(staged_peer) => {
-                    staged_peers.push((peer_dbno, peer_path, targets, staged_peer));
-                }
-                Err(err) => match config.peer_policy {
-                    PeerWritePolicy::RequireBoth => {
-                        rollback_staged_peers(staged_peers);
-                        let _ = primary_staged.rollback();
-                        return Err(err);
-                    }
-                    PeerWritePolicy::AllowOneWay => {
-                        for t in targets {
-                            one_way_notices.push(OneWayPeerNotice {
-                                target: t,
-                                dbno: peer_dbno,
-                                reason: err.to_string(),
-                            });
-                        }
-                    }
-                },
-            }
-        }
-
-        if dry_run {
-            let spatial = primary_staged.spatial().clone();
-            rollback_staged_peers(staged_peers);
-            primary_staged.rollback()?;
-            return Ok(ProjectBranchReport {
-                primary_dbno: primary_db.declared.dbno,
-                primary_path,
-                parent_pipe: parent_refno,
-                branch: final_bran,
-                members: final_members,
-                pspe,
-                selected_hstu,
-                selected_members,
-                head_connection: head_conn,
-                tail_connection: tail_conn,
-                catalogues_mounted: self.catalogue_paths.clone(),
-                primary_commit: None,
-                staged_spatial: Some(spatial),
-                peer_commits: Vec::new(),
-                one_way_notices,
-                dry_run: true,
-            });
-        }
-
-        let primary_previous = primary_staged.previous();
-        let primary_spatial = primary_staged.spatial().clone();
-        let primary_report = match primary_staged.commit() {
-            Ok(report) => report,
-            Err(err) => {
-                rollback_staged_peers(staged_peers);
-                return Err(err.into());
-            }
-        };
-        let primary_sesno = primary_report.written.sesno;
-        let primary_commit = TransactionCommit {
-            report: primary_report,
-            base_sesno,
-            merged_onto: (primary_previous.sesno != base_sesno).then_some(primary_previous.sesno),
-            reminted,
-            retried_after_move: false,
-            spatial: primary_spatial,
-        };
-
-        let mut peer_commits = Vec::with_capacity(staged_peers.len());
-        let mut peer_iter = staged_peers.into_iter();
-        while let Some((peer_dbno, peer_path, targets, staged_peer)) = peer_iter.next() {
-            match staged_peer.commit() {
-                Ok(report) => {
-                    peer_commits.push(PeerCommitRecord {
-                        dbno: peer_dbno,
-                        path: peer_path,
-                        targets,
-                        commit: report,
-                    });
+                    staged.add_peer(peer_dbno, targets, staged_peer);
                 }
                 Err(err) => {
-                    for (_, _, _, remaining) in peer_iter {
-                        let _ = remaining.rollback();
+                    if config.peer_policy == PeerWritePolicy::RequireBoth
+                        || matches!(err, ProjectWriteError::Rollback { .. })
+                    {
+                        return staged.rollback(Err(err));
                     }
-                    return Err(ProjectWriteError::PartialCommit {
-                        primary_dbno: primary_db.declared.dbno,
-                        primary_sesno,
-                        committed_peers: peer_commits.iter().map(|p| p.dbno).collect(),
-                        failed_peer_dbno: peer_dbno,
-                        detail: err.to_string(),
-                    });
+                    for target in targets {
+                        one_way_notices.push(OneWayPeerNotice {
+                            target,
+                            dbno: peer_dbno,
+                            reason: err.to_string(),
+                        });
+                    }
                 }
             }
         }
+
+        let spatial = staged.primary.spatial().clone();
+        let (primary_commit, staged_spatial, peer_commits) = if dry_run {
+            staged.rollback(Ok(()))?;
+            (None, Some(spatial), Vec::new())
+        } else {
+            let (report, peers) = staged.commit(&one_way_notices)?;
+            let previous = report.previous.sesno;
+            let commit = TransactionCommit {
+                report,
+                base_sesno,
+                merged_onto: (previous != base_sesno).then_some(previous),
+                reminted,
+                retried_after_move: false,
+                spatial,
+            };
+            (Some(commit), None, peers)
+        };
 
         Ok(ProjectBranchReport {
             primary_dbno: primary_db.declared.dbno,
@@ -968,11 +936,11 @@ impl ProjectContext {
             head_connection: head_conn,
             tail_connection: tail_conn,
             catalogues_mounted: self.catalogue_paths.clone(),
-            primary_commit: Some(primary_commit),
-            staged_spatial: None,
+            primary_commit,
+            staged_spatial,
             peer_commits,
             one_way_notices,
-            dry_run: false,
+            dry_run,
         })
     }
 
@@ -1049,11 +1017,15 @@ impl ProjectContext {
         let mut applied = AppliedBatch::default();
         apply_batch_into(&mut tx, &batch.ops, &mut applied)?;
 
+        let failed = |err| ProjectWriteError::transaction_failed(dbno, &db_path, err);
         if dry_run {
-            let (staged, reminted) = tx.stage_reporting(request)?;
+            let (staged, reminted) = tx.stage_reporting(request).map_err(failed)?;
             applied.apply_reminting(&reminted);
             let spatial = staged.spatial().clone();
-            staged.rollback()?;
+            staged.rollback().map_err(|error| ProjectWriteError::Rollback {
+                cause: None,
+                failures: vec![RollbackFailure { dbno, path: db_path.clone(), error }],
+            })?;
             return Ok(ProjectBatchReport {
                 dbno,
                 path: db_path,
@@ -1065,7 +1037,7 @@ impl ProjectContext {
             });
         }
 
-        let commit = tx.commit_reporting(request)?;
+        let commit = tx.commit_reporting(request).map_err(failed)?;
         applied.apply_reminting(&commit.reminted);
         Ok(ProjectBatchReport {
             dbno,
@@ -1470,12 +1442,6 @@ struct ResolvedEndOutcome {
     connection: Option<ResolvedConnectionPoint>,
     peer_request: Option<(RefNo, u32, PathBuf)>,
     one_way_notice: Option<OneWayPeerNotice>,
-}
-
-fn rollback_staged_peers(peers: Vec<(u32, PathBuf, Vec<RefNo>, StagedSession)>) {
-    for (_, _, _, staged) in peers {
-        let _ = staged.rollback();
-    }
 }
 
 struct ResolvedEndAttrs {

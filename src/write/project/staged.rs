@@ -1,0 +1,256 @@
+//! A BRAN and its cross-database CREFs are staged together. A commit consumes
+//! the session even on error: only sessions still pending may be rolled back.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use super::{
+    CommitReport, OneWayPeerNotice, PeerCommitRecord, ProjectWriteError, RefNo, StagedSession,
+    TransactionError, WriteError,
+};
+
+/// Where a CREF was meant to be written. The staged number is not proof of a commit.
+#[derive(Debug)]
+pub struct PendingPeer {
+    pub dbno: u32,
+    pub path: PathBuf,
+    pub targets: Vec<RefNo>,
+    pub staged_sesno: u32,
+}
+
+impl fmt::Display for PendingPeer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "库 {} 的 CREF 目标", self.dbno)?;
+        for target in &self.targets {
+            write!(f, " {target}")?;
+        }
+        Ok(())
+    }
+}
+
+/// The error encountered while restoring one database after staging.
+#[derive(Debug)]
+pub struct RollbackFailure {
+    pub dbno: u32,
+    pub path: PathBuf,
+    pub error: WriteError,
+}
+
+/// The actual BRAN after reminting, plus evidence for read-back after a commit error.
+#[derive(Debug)]
+pub struct BranchRecovery {
+    pub branch: RefNo,
+    pub primary_path: PathBuf,
+    pub committed_peers: Vec<PeerCommitRecord>,
+    pub failed_peer: Option<PendingPeer>,
+    pub unattempted_peers: Vec<PendingPeer>,
+    pub rollback_failures: Vec<RollbackFailure>,
+    pub one_way_notices: Vec<OneWayPeerNotice>,
+}
+
+impl fmt::Display for BranchRecovery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "BRAN {}，请读回核对，勿重放 create_branch", self.branch)?;
+        if let Some(peer) = &self.failed_peer {
+            write!(f, "，待核实{peer}")?;
+        }
+        for peer in &self.unattempted_peers {
+            write!(f, "，未尝试提交{peer}")?;
+        }
+        if !self.rollback_failures.is_empty() {
+            write!(
+                f,
+                "，回滚失败：{}",
+                describe_failures(&self.rollback_failures)
+            )?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn describe_failures(failures: &[RollbackFailure]) -> String {
+    failures
+        .iter()
+        .map(|failure| {
+            format!(
+                "库 {} ({}) {}",
+                failure.dbno,
+                failure.path.display(),
+                failure.error
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("，")
+}
+
+impl ProjectWriteError {
+    // A failed stage returns no StagedSession. Include its failed undo in
+    // the same list as any later failures while rolling back other files.
+    pub(super) fn transaction_failed(dbno: u32, path: &Path, error: TransactionError) -> Self {
+        match error {
+            TransactionError::Write(WriteError::AppendRollback { append, rollback }) => {
+                Self::Rollback {
+                    cause: Some(Box::new(Self::Transaction((*append).into()))),
+                    failures: vec![RollbackFailure {
+                        dbno,
+                        path: path.to_owned(),
+                        error: *rollback,
+                    }],
+                }
+            }
+            other => Self::Transaction(other),
+        }
+    }
+}
+
+pub(super) struct StagedBranch {
+    primary_dbno: u32,
+    branch: RefNo,
+    pub(super) primary: StagedSession,
+    peers: Vec<(PendingPeer, StagedSession)>,
+}
+
+impl StagedBranch {
+    pub(super) fn new(primary_dbno: u32, branch: RefNo, primary: StagedSession) -> Self {
+        Self {
+            primary_dbno,
+            branch,
+            primary,
+            peers: Vec::new(),
+        }
+    }
+
+    pub(super) fn add_peer(&mut self, dbno: u32, targets: Vec<RefNo>, session: StagedSession) {
+        let peer = PendingPeer {
+            dbno,
+            path: session.file.path().to_owned(),
+            targets,
+            staged_sesno: session.staged().sesno,
+        };
+        self.peers.push((peer, session));
+    }
+
+    pub(super) fn rollback<T>(
+        self,
+        outcome: Result<T, ProjectWriteError>,
+    ) -> Result<T, ProjectWriteError> {
+        let peers = self
+            .peers
+            .into_iter()
+            .map(|(peer, session)| (peer.dbno, session));
+        let failures = rollback_all(peers.chain([(self.primary_dbno, self.primary)]));
+        with_failures(outcome, failures)
+    }
+
+    pub(super) fn commit(
+        self,
+        notices: &[OneWayPeerNotice],
+    ) -> Result<(CommitReport, Vec<PeerCommitRecord>), ProjectWriteError> {
+        let Self {
+            primary_dbno,
+            branch,
+            primary,
+            peers,
+        } = self;
+        let primary_path = primary.file.path().to_owned();
+        let primary_sesno = primary.staged().sesno;
+        let mut peers = peers.into_iter();
+        let recover =
+            |committed_peers,
+             failed_peer,
+             remaining: std::vec::IntoIter<(PendingPeer, StagedSession)>| {
+                let mut unattempted_peers = Vec::with_capacity(remaining.len());
+                let rollback_failures = rollback_all(remaining.map(|(peer, session)| {
+                    let dbno = peer.dbno;
+                    unattempted_peers.push(peer);
+                    (dbno, session)
+                }));
+                Box::new(BranchRecovery {
+                    branch,
+                    primary_path,
+                    committed_peers,
+                    failed_peer,
+                    unattempted_peers,
+                    rollback_failures,
+                    one_way_notices: notices.to_vec(),
+                })
+            };
+        let primary_report = match primary.commit() {
+            Ok(report) => report,
+            Err(source @ WriteError::CommitUncertain { .. }) => {
+                return Err(ProjectWriteError::PrimaryCommitUncertain {
+                    primary_dbno,
+                    primary_sesno,
+                    source,
+                    recovery: recover(Vec::new(), None, peers),
+                });
+            }
+            Err(err) => {
+                let failures = rollback_all(peers.map(|(peer, session)| (peer.dbno, session)));
+                return with_failures(Err(err.into()), failures);
+            }
+        };
+
+        let mut committed = Vec::with_capacity(peers.len());
+        while let Some((peer, session)) = peers.next() {
+            match session.commit() {
+                Ok(commit) => committed.push(PeerCommitRecord {
+                    dbno: peer.dbno,
+                    path: peer.path,
+                    targets: peer.targets,
+                    commit,
+                }),
+                Err(err) => {
+                    return Err(ProjectWriteError::PartialCommit {
+                        primary_dbno,
+                        primary_sesno,
+                        committed_peers: committed.iter().map(|p| p.dbno).collect(),
+                        failed_peer_dbno: peer.dbno,
+                        detail: err.to_string(),
+                        recovery: recover(committed, Some(peer), peers),
+                    });
+                }
+            }
+        }
+        Ok((primary_report, committed))
+    }
+}
+
+fn rollback_all(sessions: impl IntoIterator<Item = (u32, StagedSession)>) -> Vec<RollbackFailure> {
+    let mut failures = Vec::new();
+    for (dbno, session) in sessions {
+        let path = session.file.path().to_owned();
+        if let Err(error) = session.rollback() {
+            failures.push(RollbackFailure { dbno, path, error });
+        }
+    }
+    failures
+}
+
+fn with_failures<T>(
+    outcome: Result<T, ProjectWriteError>,
+    failures: Vec<RollbackFailure>,
+) -> Result<T, ProjectWriteError> {
+    if failures.is_empty() {
+        return outcome;
+    }
+    match outcome {
+        Err(ProjectWriteError::Rollback {
+            cause,
+            failures: mut previous,
+        }) => {
+            previous.extend(failures);
+            Err(ProjectWriteError::Rollback {
+                cause,
+                failures: previous,
+            })
+        }
+        other => Err(ProjectWriteError::Rollback {
+            cause: other.err().map(Box::new),
+            failures,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests;

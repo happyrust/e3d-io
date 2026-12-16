@@ -1,0 +1,387 @@
+use super::*;
+use crate::meta::descriptor::at::{EXT_NO, LATEST_SES_PGNO};
+use crate::page::PageSize;
+use crate::session::DbView;
+use crate::write::{
+    create_database, stage_empty_session, CreateRequest, SessionClock, SessionRequest,
+};
+use std::fs;
+use std::path::Path;
+
+const BRANCH: RefNo = RefNo::new(8202, 17);
+
+fn stage(dir: &Path, dbno: u32) -> StagedSession {
+    let path = dir.join(dbno.to_string());
+    let clock = SessionClock::now(0);
+    create_database(
+        &path,
+        &CreateRequest {
+            db_type: "DESI",
+            dbno,
+            page_size: PageSize::from_header_words(512).unwrap(),
+            format: 1,
+            sub_type: 0,
+            user: "test",
+            creation_info: "test",
+            created: clock,
+            initial_elements: clock,
+        },
+    )
+    .unwrap();
+    stage_empty_session(
+        path,
+        &SessionRequest {
+            user: "test",
+            comment: "staged",
+            clock: Some(clock),
+        },
+    )
+    .unwrap()
+}
+
+fn staged(dir: &Path) -> StagedBranch {
+    let mut branch = StagedBranch::new(10, BRANCH, stage(dir, 10));
+    for dbno in [20, 30] {
+        branch.add_peer(dbno, vec![RefNo::new(8192 + dbno, 42)], stage(dir, dbno));
+    }
+    branch
+}
+
+// Simulate a different writer publishing a session after staging. The new
+// pointer must prevent both commit and rollback from changing that file.
+fn move_page_zero(dir: &Path, dbno: u32) -> Vec<u8> {
+    let path = dir.join(dbno.to_string());
+    let mut bytes = fs::read(&path).unwrap();
+    let page = (bytes.len() / 2048 - 1) as u32;
+    bytes[LATEST_SES_PGNO..LATEST_SES_PGNO + 4].copy_from_slice(&page.to_be_bytes());
+    fs::write(path, &bytes).unwrap();
+    bytes
+}
+
+fn session(dir: &Path, dbno: u32) -> u32 {
+    DbView::open(dir.join(dbno.to_string()))
+        .unwrap()
+        .session()
+        .sesno
+}
+
+#[test]
+fn changed_extent_blocks_commit_and_rollback_even_with_the_same_page_number() {
+    for commit in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let staged = stage(tmp.path(), 10);
+        let path = tmp.path().join("10");
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[EXT_NO..EXT_NO + 4].copy_from_slice(&2u32.to_be_bytes());
+        fs::write(&path, &bytes).unwrap();
+
+        let result = if commit {
+            staged.commit().map(|_| ())
+        } else {
+            staged.rollback()
+        };
+        assert!(matches!(
+            result,
+            Err(WriteError::MultiExtent { ext: 2, .. })
+        ));
+        assert!(fs::read(&path).unwrap() == bytes);
+    }
+}
+
+#[test]
+fn dry_run_keeps_going_after_peer_rollback_failure_and_reports_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let branch = staged(dir);
+    let moved = move_page_zero(dir, 20);
+    let err = branch.rollback(Ok(())).unwrap_err();
+    let ProjectWriteError::Rollback {
+        cause: None,
+        failures,
+    } = err
+    else {
+        panic!("{err}")
+    };
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].dbno, 20);
+    assert_eq!(failures[0].path, dir.join("20"));
+    assert!(matches!(failures[0].error, WriteError::Moved { .. }));
+    assert!(fs::read(dir.join("20")).unwrap() == moved);
+    for dbno in [10, 30] {
+        assert_eq!(session(dir, dbno), 2);
+        assert_eq!(
+            fs::metadata(dir.join(dbno.to_string())).unwrap().len(),
+            (moved.len() - 2048) as u64
+        );
+    }
+}
+
+#[test]
+fn refused_stage_preserves_the_cause_and_all_failed_rollbacks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let branch = staged(dir);
+    move_page_zero(dir, 20);
+    move_page_zero(dir, 10);
+    let original = ProjectWriteError::DbUnbound {
+        dbno: 40,
+        name: "refused".into(),
+    };
+    let err = branch.rollback::<()>(Err(original)).unwrap_err();
+    let text = err.to_string();
+    assert!(
+        text.contains("refused") && text.contains("库 20") && text.contains("库 10"),
+        "{text}"
+    );
+    let ProjectWriteError::Rollback {
+        cause: Some(cause),
+        failures,
+    } = err
+    else {
+        panic!("{err}")
+    };
+    assert!(matches!(
+        *cause,
+        ProjectWriteError::DbUnbound { dbno: 40, .. }
+    ));
+    assert_eq!(
+        failures.iter().map(|f| f.dbno).collect::<Vec<_>>(),
+        [20, 10]
+    );
+    assert_eq!(session(dir, 30), 2);
+}
+
+#[test]
+fn failed_append_and_peer_rollback_share_one_failure_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut branch = staged(dir);
+    branch.primary.file.fail_next_sync = true;
+    let path = dir.join("40");
+    let io = |why| WriteError::Io {
+        path: path.clone(),
+        source: std::io::Error::other(why),
+    };
+    let failure = ProjectWriteError::transaction_failed(
+        40,
+        &path,
+        TransactionError::Write(WriteError::AppendRollback {
+            append: Box::new(io("append failed")),
+            rollback: Box::new(io("restore failed")),
+        }),
+    );
+    let err = branch.rollback::<()>(Err(failure)).unwrap_err();
+    let ProjectWriteError::Rollback {
+        cause: Some(cause),
+        failures,
+    } = err
+    else {
+        panic!("{err}")
+    };
+    assert!(matches!(
+        *cause,
+        ProjectWriteError::Transaction(TransactionError::Write(WriteError::Io { .. }))
+    ));
+    assert!(cause.to_string().contains("append failed"));
+    assert_eq!(
+        failures.iter().map(|f| f.dbno).collect::<Vec<_>>(),
+        [40, 10]
+    );
+    assert!(failures[0].error.to_string().contains("restore failed"));
+    assert!(failures[1]
+        .error
+        .to_string()
+        .contains("injected sync failure"));
+}
+
+#[test]
+fn primary_failure_rolls_back_only_peers_and_preserves_the_primary_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let branch = staged(dir);
+    let primary = move_page_zero(dir, 10);
+    let err = branch.commit(&[]).unwrap_err();
+    assert!(matches!(
+        err,
+        ProjectWriteError::Write(WriteError::Moved { .. })
+    ));
+    assert!(fs::read(dir.join("10")).unwrap() == primary);
+    for name in ["20", "30"] {
+        assert_eq!(
+            fs::metadata(dir.join(name)).unwrap().len(),
+            (primary.len() - 2048) as u64
+        );
+    }
+}
+
+#[test]
+fn bucket_sync_failure_leaves_page_zero_and_all_peers_unpublished() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut branch = staged(dir);
+    // Force the same two-sync path as a transaction raising a bucket.
+    branch.primary.page1 = Some(branch.primary.file.read_page(1).unwrap());
+    branch.primary.file.fail_next_sync = true;
+    let err = branch.commit(&[]).unwrap_err();
+    assert!(matches!(
+        err,
+        ProjectWriteError::Write(WriteError::Io { .. })
+    ));
+    for dbno in [10, 20, 30] {
+        assert_eq!(session(dir, dbno), 2);
+    }
+}
+
+#[test]
+fn primary_sync_error_can_leave_a_visible_session_but_no_peer_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut branch = staged(dir);
+    branch.primary.file.fail_next_sync = true;
+    let error = branch.commit(&[]).unwrap_err();
+    let ProjectWriteError::PrimaryCommitUncertain {
+        primary_dbno: 10,
+        primary_sesno: 3,
+        source,
+        recovery,
+    } = error
+    else {
+        panic!("{error}")
+    };
+    assert!(matches!(
+        source,
+        WriteError::CommitUncertain { sesno: 3, .. }
+    ));
+    assert_eq!(session(dir, 10), 3, "page 0 is already visible");
+    assert!(recovery.failed_peer.is_none());
+    assert!(recovery.committed_peers.is_empty());
+    assert_eq!(
+        recovery
+            .unattempted_peers
+            .iter()
+            .map(|p| p.dbno)
+            .collect::<Vec<_>>(),
+        [20, 30]
+    );
+    for dbno in [20, 30] {
+        assert_eq!(session(dir, dbno), 2);
+    }
+}
+
+#[test]
+fn peer_sync_error_leaves_its_published_session_intact_and_reports_skipped_connections() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut branch = staged(dir);
+    branch.peers[0].1.file.fail_next_sync = true;
+    let notice = OneWayPeerNotice {
+        target: RefNo::new(8232, 42),
+        dbno: 40,
+        reason: "locked".into(),
+    };
+    let error = branch.commit(std::slice::from_ref(&notice)).unwrap_err();
+    let ProjectWriteError::PartialCommit {
+        failed_peer_dbno: 20,
+        recovery,
+        detail,
+        ..
+    } = error
+    else {
+        panic!("{error}")
+    };
+    assert!(detail.contains("injected sync failure"));
+    assert_eq!(recovery.one_way_notices, [notice]);
+    assert_eq!(session(dir, 10), 3);
+    assert_eq!(session(dir, 20), 3, "page 0 is already visible");
+    assert_eq!(session(dir, 30), 2);
+}
+
+#[test]
+fn peer_rollback_sync_error_is_reported_even_after_successful_truncation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut branch = staged(dir);
+    branch.peers[0].1.file.fail_next_sync = true;
+    let err = branch.rollback(Ok(())).unwrap_err();
+    assert!(err.to_string().contains("injected sync failure"));
+    let ProjectWriteError::Rollback { failures, .. } = err else {
+        panic!("{err}")
+    };
+    assert_eq!(failures[0].dbno, 20);
+    for dbno in [10, 20, 30] {
+        assert_eq!(session(dir, dbno), 2);
+    }
+}
+
+#[test]
+fn first_peer_failure_reports_the_unattempted_peer_and_any_cleanup_error() {
+    for fail_rollback in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let branch = staged(dir);
+        let failed = move_page_zero(dir, 20);
+        if fail_rollback {
+            move_page_zero(dir, 30);
+        }
+        let err = branch.commit(&[]).unwrap_err();
+        let ProjectWriteError::PartialCommit {
+            primary_dbno: 10,
+            primary_sesno: 3,
+            committed_peers,
+            failed_peer_dbno: 20,
+            recovery,
+            ..
+        } = err
+        else {
+            panic!("{err}")
+        };
+        assert!(committed_peers.is_empty());
+        assert_eq!(session(dir, 10), 3);
+        assert!(fs::read(dir.join("20")).unwrap() == failed);
+        assert_eq!(recovery.branch, BRANCH);
+        let peer = recovery.failed_peer.unwrap();
+        assert_eq!(peer.targets, [RefNo::new(8212, 42)]);
+        assert_eq!(peer.staged_sesno, 3);
+        assert_eq!(recovery.unattempted_peers.len(), 1);
+        assert_eq!(recovery.unattempted_peers[0].dbno, 30);
+        assert_eq!(
+            recovery.unattempted_peers[0].targets,
+            [RefNo::new(8222, 42)]
+        );
+        if fail_rollback {
+            assert_eq!(recovery.rollback_failures[0].dbno, 30);
+        } else {
+            assert!(recovery.rollback_failures.is_empty());
+            assert_eq!(session(dir, 30), 2);
+            assert_eq!(
+                fs::metadata(dir.join("30")).unwrap().len(),
+                (failed.len() - 2048) as u64
+            );
+        }
+    }
+}
+
+#[test]
+fn second_peer_failure_retains_the_first_peer_commit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let branch = staged(dir);
+    move_page_zero(dir, 30);
+    let err = branch.commit(&[]).unwrap_err();
+    let ProjectWriteError::PartialCommit {
+        committed_peers,
+        failed_peer_dbno: 30,
+        recovery,
+        ..
+    } = err
+    else {
+        panic!("{err}")
+    };
+    assert_eq!(committed_peers, [20]);
+    assert_eq!(recovery.committed_peers[0].commit.written.sesno, 3);
+    assert_eq!(recovery.committed_peers[0].targets, [RefNo::new(8212, 42)]);
+    assert_eq!(session(dir, 10), 3);
+    assert_eq!(session(dir, 20), 3);
+    assert!(recovery.unattempted_peers.is_empty());
+    assert!(recovery.rollback_failures.is_empty());
+}

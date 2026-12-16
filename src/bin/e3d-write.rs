@@ -44,11 +44,13 @@ use e3d_io::record::template::TemplateProvider;
 use e3d_io::session::{SessionDate, SessionSelector};
 use e3d_io::spatial::{CatalogueMountError, SpatialError, SpatialPolicy, SpatialReport};
 use e3d_io::write::{
-    apply_batch_into, attribute_source_ops, create_database, load_stream, AppliedBatch, AppliedOp, AppliedOpDetail,
-    BatchParseError, BatchSpec, BranchCreateSpec, BranchEndSpec, BranchMemberSpec, CreateRequest, Dictionary,
-    ElementStream, LoadOptions, MemberPosition, OnClash, PeerWritePolicy, ProjectBatchReport, ProjectBranchReport,
-    ProjectContext, ProjectOpenConfig, SessionClock, SessionRequest, SpecAnswer, SpecQuery, Transaction,
-    TransactionError,
+    apply_batch_into, attribute_source_ops, create_database, load_stream, AppliedBatch, AppliedOp,
+    AppliedOpDetail, BatchParseError, BatchSpec, BranchCreateSpec, BranchEndSpec, BranchMemberSpec,
+    CreateRequest, Dictionary, ElementStream, LoadOptions, MemberPosition, OnClash, OneWayPeerNotice,
+    PeerCommitRecord, PeerWritePolicy, PendingPeer, ProjectBatchReport, ProjectBranchReport,
+    ProjectContext, ProjectOpenConfig,
+    ProjectWriteError, RollbackFailure, SessionClock, SessionRequest, SpecAnswer, SpecQuery,
+    Transaction, TransactionError,
 };
 use e3d_io::{ReadOnlyEngine, RefNo};
 
@@ -1662,6 +1664,83 @@ fn peer_policy_name(policy: PeerWritePolicy) -> &'static str {
     }
 }
 
+fn peer_commit_json(peer: &PeerCommitRecord) -> Value {
+    json!({
+        "dbno": peer.dbno,
+        "path": peer.path.to_string_lossy(),
+        "targets": peer.targets.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "written_sesno": peer.commit.written.sesno,
+        "previous_sesno": peer.commit.previous.sesno,
+    })
+}
+
+fn one_way_json(notice: &OneWayPeerNotice) -> Value {
+    json!({ "target": notice.target.to_string(), "dbno": notice.dbno, "reason": notice.reason })
+}
+
+fn pending_peer_json(peer: &PendingPeer) -> Value {
+    json!({
+        "dbno": peer.dbno,
+        "path": peer.path.to_string_lossy(),
+        "targets": peer.targets.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "staged_sesno": peer.staged_sesno,
+    })
+}
+
+fn rollback_failure_json(failure: &RollbackFailure) -> Value {
+    json!({
+        "dbno": failure.dbno,
+        "path": failure.path.to_string_lossy(),
+        "message": failure.error.to_string(),
+    })
+}
+
+fn recovery_json(error: &ProjectWriteError) -> Option<Value> {
+    use ProjectWriteError::{PartialCommit, PrimaryCommitUncertain, Rollback};
+
+    let (kind, status, dbno, sesno, detail, recovery) = match error {
+        PartialCommit { primary_dbno, primary_sesno, detail, recovery, .. } => (
+            "partial_commit", "committed", primary_dbno, primary_sesno, detail.clone(), recovery,
+        ),
+        PrimaryCommitUncertain { primary_dbno, primary_sesno, source, recovery } => (
+            "primary_commit_uncertain", "verify", primary_dbno, primary_sesno, source.to_string(), recovery,
+        ),
+        Rollback { cause, failures } => return Some(json!({
+            "kind": "rollback_failed",
+            "cause": cause.as_deref().map(ToString::to_string),
+            "rollback_failures": failures.iter().map(rollback_failure_json).collect::<Vec<_>>(),
+        })),
+        _ => return None,
+    };
+    Some(json!({
+        "kind": kind,
+        "detail": detail,
+        "branch": recovery.branch.to_string(),
+        "primary_dbno": dbno,
+        "primary_sesno": sesno,
+        "primary_path": recovery.primary_path.to_string_lossy(),
+        "primary_status": status,
+        "committed_peers": recovery.committed_peers.iter().map(peer_commit_json).collect::<Vec<_>>(),
+        "failed_peer": recovery.failed_peer.as_ref().map(pending_peer_json),
+        "unattempted_peers": recovery.unattempted_peers.iter().map(pending_peer_json).collect::<Vec<_>>(),
+        "rollback_failures": recovery.rollback_failures.iter().map(rollback_failure_json).collect::<Vec<_>>(),
+        "one_way_notices": recovery.one_way_notices.iter().map(one_way_json).collect::<Vec<_>>(),
+    }))
+}
+
+fn project_failure(report: &mut Map<String, Value>, err: ProjectWriteError) -> Failure {
+    if let Some(recovery) = recovery_json(&err) {
+        report.insert("recovery".into(), recovery);
+    }
+    Failure::Refused {
+        op: match &err {
+            ProjectWriteError::Batch(batch) => Some(batch.op),
+            _ => None,
+        },
+        message: err.to_string(),
+    }
+}
+
 fn populate_branch_report(report: &mut Map<String, Value>, r: &ProjectBranchReport) {
     report.insert("primary_dbno".into(), json!(r.primary_dbno));
     report.insert(
@@ -1719,35 +1798,11 @@ fn populate_branch_report(report: &mut Map<String, Value>, r: &ProjectBranchRepo
     );
     report.insert(
         "peer_commits".into(),
-        Value::Array(
-            r.peer_commits
-                .iter()
-                .map(|p| {
-                    json!({
-                        "dbno": p.dbno,
-                        "path": p.path.to_string_lossy(),
-                        "targets": p.targets.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                        "written_sesno": p.commit.written.sesno,
-                        "previous_sesno": p.commit.previous.sesno,
-                    })
-                })
-                .collect(),
-        ),
+        Value::Array(r.peer_commits.iter().map(peer_commit_json).collect()),
     );
     report.insert(
         "one_way_notices".into(),
-        Value::Array(
-            r.one_way_notices
-                .iter()
-                .map(|n| {
-                    json!({
-                        "target": n.target.to_string(),
-                        "dbno": n.dbno,
-                        "reason": n.reason,
-                    })
-                })
-                .collect(),
-        ),
+        Value::Array(r.one_way_notices.iter().map(one_way_json).collect()),
     );
     if let Some(commit) = &r.primary_commit {
         report.insert("commit".into(), commit_json(commit));
@@ -1852,10 +1907,7 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
         ProjectPayload::CreateBranch { parent, spec, .. } => {
             let report = ctx
                 .create_branch(&parent, &spec, &config, &req, args.dry_run)
-                .map_err(|e| Failure::Refused {
-                    op: None,
-                    message: e.to_string(),
-                })?;
+                .map_err(|e| project_failure(&mut out.report, e))?;
             populate_branch_report(&mut out.report, &report);
             out.say(format!(
                 "e3d-write project-apply: {} {} under PIPE {} (db {})",
@@ -1891,16 +1943,7 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
         ProjectPayload::Batch { batch } => {
             let report = ctx
                 .apply_batch(args.target.as_ref(), &batch, &config, &req, args.dry_run)
-                .map_err(|e| {
-                    let op = match &e {
-                        e3d_io::write::ProjectWriteError::Batch(b) => Some(b.op),
-                        _ => None,
-                    };
-                    Failure::Refused {
-                        op,
-                        message: e.to_string(),
-                    }
-                })?;
+                .map_err(|e| project_failure(&mut out.report, e))?;
             populate_batch_report(&mut out.report, &report, &mut out.applied);
             out.say(format!(
                 "e3d-write project-apply: batch {} instruction(s) on db {}",
@@ -1989,6 +2032,108 @@ fn main() -> ExitCode {
         eprintln!("e3d-write: {}", failure.message());
     }
     code
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use e3d_io::write::{BranchRecovery, WriteError};
+
+    fn peer(dbno: u32) -> PendingPeer {
+        PendingPeer {
+            dbno,
+            path: PathBuf::from(format!("ams{dbno}")),
+            targets: vec![RefNo::new(16384 + dbno, 57710)],
+            staged_sesno: 12,
+        }
+    }
+
+    fn recovery() -> Box<BranchRecovery> {
+        Box::new(BranchRecovery {
+            branch: RefNo::new(24383, 66459),
+            primary_path: "ams7999".into(),
+            committed_peers: vec![],
+            failed_peer: None,
+            unattempted_peers: vec![peer(7998)],
+            rollback_failures: vec![],
+            one_way_notices: vec![],
+        })
+    }
+
+    fn failure_json(error: ProjectWriteError) -> Value {
+        let message = error.to_string();
+        let mut report = Map::new();
+        let failure = project_failure(&mut report, error);
+        assert_eq!(failure.message(), message);
+        assert!(matches!(failure, Failure::Refused { op: None, .. }));
+        assert_eq!(failure.exit_code(), ExitCode::FAILURE);
+        Value::Object(report)
+    }
+
+    #[test]
+    fn partial_commit_lists_the_actual_branch_and_every_pending_target() {
+        let mut recovery = recovery();
+        recovery.failed_peer = Some(peer(7997));
+        let report = failure_json(ProjectWriteError::PartialCommit {
+            primary_dbno: 7999,
+            primary_sesno: 16,
+            committed_peers: vec![],
+            failed_peer_dbno: 7997,
+            detail: "sync failed".into(),
+            recovery,
+        });
+        let r = &report["recovery"];
+        assert_eq!(r["kind"], "partial_commit");
+        assert_eq!(r["detail"], "sync failed");
+        assert_eq!(r["primary_status"], "committed");
+        assert_eq!(r["primary_dbno"], 7999);
+        assert_eq!(r["primary_sesno"], 16);
+        assert_eq!(r["branch"], "24383/66459");
+        assert_eq!(r["failed_peer"]["targets"], json!(["24381/57710"]));
+        assert_eq!(r["failed_peer"]["staged_sesno"], 12);
+        assert_eq!(r["unattempted_peers"][0]["dbno"], 7998);
+        assert_eq!(r["unattempted_peers"][0]["targets"], json!(["24382/57710"]));
+        assert_eq!(r["committed_peers"], json!([]));
+    }
+
+    #[test]
+    fn primary_io_error_does_not_claim_a_commit() {
+        let report = failure_json(ProjectWriteError::PrimaryCommitUncertain {
+            primary_dbno: 7999,
+            primary_sesno: 16,
+            source: WriteError::CommitUncertain {
+                sesno: 16,
+                source: Box::new(WriteError::Io {
+                    path: "ams7999".into(),
+                    source: std::io::Error::other("sync failed"),
+                }),
+            },
+            recovery: recovery(),
+        });
+        let r = &report["recovery"];
+        assert_eq!(r["kind"], "primary_commit_uncertain");
+        assert_eq!(r["primary_status"], "verify");
+        assert_eq!(r["failed_peer"], Value::Null);
+        assert_eq!(r["unattempted_peers"][0]["dbno"], 7998);
+    }
+
+    #[test]
+    fn rollback_failure_includes_the_original_refusal_and_file() {
+        let report = failure_json(ProjectWriteError::Rollback {
+            cause: Some(Box::new(ProjectWriteError::DbUnbound { dbno: 1, name: "missing".into() })),
+            failures: vec![RollbackFailure {
+                dbno: 7997,
+                path: "ams7997".into(),
+                error: WriteError::Moved { path: "ams7997".into(), expected: 8, found: 9 },
+            }],
+        });
+        let r = &report["recovery"];
+        assert_eq!(r["kind"], "rollback_failed");
+        assert!(r["cause"].as_str().unwrap().contains("missing"));
+        assert_eq!(r["rollback_failures"][0]["dbno"], 7997);
+        assert_eq!(r["rollback_failures"][0]["path"], "ams7997");
+        assert!(r["rollback_failures"][0]["message"].as_str().unwrap().contains("LSPGNO"));
+    }
 }
 
 #[cfg(test)]
