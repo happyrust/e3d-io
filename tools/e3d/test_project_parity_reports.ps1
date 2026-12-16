@@ -73,6 +73,49 @@ try {
         }
     }
     Write-Output 'OK runs kept separate files. Refused and missing dry-run reports yielded no replay input.'
+    # All failure probes use tiny, private files. The invalid switch pair stops
+    # a gate missing the overlap check before it can build or copy anything.
+    $alias = Join-Path $root 'alias'
+    $null = New-Item -ItemType Junction -Path $alias -Target $project
+    $work = Join-Path $alias 'inside-project'
+    $gate = Join-Path $PSScriptRoot 'project_write_gate.ps1'
+    $result = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File $gate -WorkRoot $work -OriginalProject $project -Offline -IncludeGui 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -or $result -notmatch 'Reparse point not permitted' -or (Test-Path -LiteralPath $work)) {
+        throw "Gate did not reject the junction before other checks: $result"
+    }
+    Write-Output 'OK gate refused a junction above WorkRoot.'
+    $side = Join-Path $scratch 'io'
+    $ready = Join-Path $side '.copy-complete'
+    $token = [IO.File]::ReadAllText($ready)
+    $sandboxDb = Join-Path $side 'TinyProject\ams000\ams8000_0001'
+    $sentinel = Join-Path $root 'outside-copy'
+    [IO.File]::WriteAllText($sentinel, 'keep these bytes')
+    $scenario = 'success'
+    foreach ($issue in 'wrong owner', 'incomplete copy', 'hard link') {
+        if ($issue -eq 'wrong owner') {
+            [IO.File]::WriteAllText($ready, 'another project')
+            $expected = 'different sample'
+        } elseif ($issue -eq 'incomplete copy') {
+            Move-Item -LiteralPath $ready -Destination (Join-Path $root 'previous-marker')
+            $expected = 'incomplete copy'
+        } else {
+            [IO.File]::WriteAllText($ready, $token)
+            Move-Item -LiteralPath $sandboxDb -Destination (Join-Path $root 'original-copy')
+            $null = New-Item -ItemType HardLink -Path $sandboxDb -Target $sentinel
+            $expected = 'Hard link not permitted'
+        }
+        $stderr = [Console]::Error
+        $diagnostic = [IO.StringWriter]::new()
+        try {
+            [Console]::SetError($diagnostic)
+            $prepared = & $runner -Case $case -Project $project -Scratch $scratch -PrepareOnly -PassThru
+        } finally { [Console]::SetError($stderr) }
+        if ($LASTEXITCODE -ne 2 -or $prepared -or $diagnostic.ToString() -notmatch $expected) {
+            throw "Failed to refuse $issue before copying: $diagnostic"
+        }
+        if ([IO.File]::ReadAllText($sentinel) -cne 'keep these bytes') { throw "Modified $sentinel" }
+        Write-Output "OK scratch refused $issue."
+    }
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
 }
