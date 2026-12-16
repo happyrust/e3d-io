@@ -587,6 +587,59 @@ mod phase3_refusals {
     }
 
     #[test]
+    fn copied_report_must_match_the_actual_session_bytes() {
+        let fixture = Fixture::new();
+        let root = fixture.dir.path();
+        let original = fixture.apply(&super::connected_branch(), &[]);
+        assert_eq!(original.code, 0, "{}", original.stderr);
+        let report = original.report.unwrap();
+        let saved = root.join("original.json");
+        fs::write(&saved, report.to_string()).unwrap();
+        let check = |path: &Path, ok: bool| {
+            let result = std::process::Command::new(env!("CARGO_BIN_EXE_e3d-descriptor"))
+                .arg("verify-recovery")
+                .arg("--root")
+                .arg(root)
+                .arg("--report")
+                .arg(path)
+                .output()
+                .unwrap();
+            let evidence: Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(result.status.success(), ok, "{evidence}");
+            evidence
+        };
+        check(&saved, true);
+        for db in [PRIMARY, PEER] {
+            fs::copy(fixture.source.join(db), fixture.db(db)).unwrap();
+        }
+        let mut changed = super::connected_branch();
+        changed["tail"]["pos"][0] = json!(12100.0);
+        let second = fixture.apply(&changed, &[]);
+        assert_eq!(second.code, 0, "{}", second.stderr);
+        let new_report = second.report.unwrap();
+        assert_eq!(report["branch"], new_report["branch"]);
+        assert_eq!(report["commit"]["written"], new_report["commit"]["written"]);
+        let verified = check(&root.join("report.json"), true);
+        let mismatch = check(&saved, false);
+        assert_eq!(mismatch["primary"]["session_status"], "content_mismatch");
+        assert_eq!(
+            verified["primary"]["actual_sha256"],
+            new_report["primary_appended_sha256"]
+        );
+        assert_eq!(
+            verified["peers"][0]["actual_sha256"],
+            new_report["peer_commits"][0]["appended_sha256"]
+        );
+        let mut bad_peer = new_report;
+        bad_peer["peer_commits"][0]["appended_sha256"] = json!("0".repeat(64));
+        fs::write(&saved, bad_peer.to_string()).unwrap();
+        assert_eq!(
+            check(&saved, false)["peers"][0]["session_status"],
+            "content_mismatch"
+        );
+    }
+
+    #[test]
     fn explicitly_omitted_peer_is_reported_without_touching_it() {
         let fixture = Fixture::new();
         let peer = fixture.db(PEER);
