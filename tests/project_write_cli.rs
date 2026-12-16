@@ -987,6 +987,43 @@ mod phase3_refusals {
     }
 
     #[test]
+    fn occupied_cref_refuses_a_second_branch_in_both_policies() {
+        let fixture = Fixture::new();
+        let mut ops = super::connected_branch();
+        let first = fixture.apply(&ops, &[]);
+        assert_eq!(first.code, 0, "{}", first.stderr);
+        let report = first.report.unwrap();
+        let branch = report["branch"].as_str().unwrap();
+        let base = report["commit"]["previous"]["sesno"].to_string();
+        let hashes = || [PRIMARY, PEER].map(|name| super::sha256(&fixture.db(name)));
+        let before = hashes();
+        ops["name"] = json!("/E3DIO-SECOND-BRANCH");
+        for options in [
+            &["--dry-run"][..],
+            &[],
+            &["--peer-policy", "allow-one-way"],
+            &["--base", &base, "--on-clash", "writer-wins"],
+        ] {
+            let run = fixture.apply(&ops, options);
+            assert_eq!(run.code, 1, "accepted {options:?}: {}", run.stdout);
+            assert!(
+                run.stderr.contains("CREF")
+                    && run.stderr.contains("24381/57710")
+                    && run.stderr.contains(branch),
+                "{}",
+                run.stderr
+            );
+            assert_eq!(hashes(), before);
+        }
+        // The caller can explicitly opt out of the reciprocal update.
+        ops["head"]["write_peer_cref"] = json!(false);
+        let skip = fixture.apply(&ops, &[]);
+        assert_eq!(skip.code, 0, "{}", skip.stderr);
+        assert_eq!(skip.report.unwrap()["peer_commits"], json!([]));
+        assert_eq!(super::sha256(&fixture.db(PEER)), before[1]);
+    }
+
+    #[test]
     fn explicitly_omitted_peer_is_reported_without_touching_it() {
         let fixture = Fixture::new();
         let peer = fixture.db(PEER);

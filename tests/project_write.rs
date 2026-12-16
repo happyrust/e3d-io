@@ -697,6 +697,22 @@ fn connects_to_same_db_nozz_and_merges_old_base_cleanly() {
     assert_eq!(commit.base_sesno, pre_sesno);
     assert!(commit.merged_onto.is_some());
 
+    let branch = report.branch;
+    let db = ctx.binding.bound_db(7999).unwrap().path.as_ref().unwrap();
+    let before = file_sha256(db);
+    let mut other = conn_spec;
+    other.name = Some("/E3DIO-SAME-DB-TAKEN".into());
+    config.on_clash = e3d_io::write::merge::OnClash::WriterWins;
+    let refusal = ctx
+        .create_branch(&pipe_target, &other, &config, &req2, false)
+        .expect_err("an older base cannot take a CREF from a newer branch");
+    let message = refusal.to_string();
+    assert!(
+        message.contains("CREF") && message.contains(&branch.to_string()),
+        "{message}"
+    );
+    assert_eq!(file_sha256(db), before);
+
     let ctx_after = ProjectContext::open(&ProjectOpenConfig {
         base_sesno: None,
         ..config
