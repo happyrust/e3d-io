@@ -90,11 +90,14 @@ fn peer<'a>(item: &'a Value, phase: &'static str) -> Result<Peer<'a>, String> {
 }
 
 pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
-    if report["dry_run"] == true {
+    if report["dry_run"] != false {
         return Err("a dry run does not publish a branch".into());
     }
     let mut peers = Vec::new();
-    let (data, kind, sesno, ends) = if let Some(recovery) = report.get("recovery") {
+    let (data, kind, sesno) = if let Some(recovery) = report.get("recovery") {
+        if !report["error"]["message"].is_string() || !report["commit"].is_null() {
+            return Err("recovery needs the original error and no successful commit".into());
+        }
         let kind = match string(recovery, "kind")? {
             "partial_commit" if recovery["primary_status"] == "committed" => "partial_commit",
             "primary_commit_uncertain" if recovery["primary_status"] == "verify" => {
@@ -117,31 +120,31 @@ pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
         for item in list(recovery, "unattempted_peers")? {
             peers.push(peer(item, "unattempted")?);
         }
-        (recovery, kind, number(recovery, "primary_sesno")?, None)
+        (recovery, kind, number(recovery, "primary_sesno")?)
     } else {
-        if report.get("error") != Some(&Value::Null)
-            || report["dry_run"] != false
-            || report["branch"].is_null()
-        {
+        if report.get("error") != Some(&Value::Null) || report["branch"].is_null() {
             return Err("expected a committed create_branch report or a recovery record".into());
         }
         for item in list(report, "peer_commits")? {
             peers.push(peer(item, "committed")?);
         }
-        let ends = [
-            connection(report, "head_connection")?,
-            connection(report, "tail_connection")?,
-        ];
         (
             report,
             "create_branch",
             number(&report["commit"]["written"], "sesno")?,
-            Some(ends),
         )
     };
     let dbno = number(data, "primary_dbno")?;
     let branch = reference(&data["branch"], dbno)?;
-    let session_page = if ends.is_some() {
+    let ends = if data.get("head_connection").is_some() || data.get("tail_connection").is_some() {
+        Some([
+            connection(data, "head_connection")?,
+            connection(data, "tail_connection")?,
+        ])
+    } else {
+        None
+    };
+    let session_page = if kind == "create_branch" {
         let commit = &data["commit"];
         if let Some(reminted) = commit.get("reminted") {
             let mut given = false;

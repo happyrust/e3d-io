@@ -173,22 +173,23 @@ impl Reader {
             .flat_map(|p| p.targets.iter().copied())
             .chain(expected.one_way.iter().map(|(t, _)| *t))
             .collect();
-        if let Some(ends) = expected.ends {
-            row["expected_href"] = json!(ends[0].map(|id| id.to_string()));
-            row["expected_tref"] = json!(ends[1].map(|id| id.to_string()));
-            if actual != ends {
-                row["status"] = json!(if ends
-                    .iter()
-                    .zip(actual)
-                    .any(|(a, b)| a.is_some() && b.is_none())
-                {
-                    "missing"
-                } else {
-                    "conflict"
-                });
-                row["reason"] = json!("HREF or TREF differs from the report");
-                return Ok(());
-            }
+        let ends = expected
+            .ends
+            .ok_or("report lacks head_connection and tail_connection, cannot verify HREF/TREF")?;
+        row["expected_href"] = json!(ends[0].map(|id| id.to_string()));
+        row["expected_tref"] = json!(ends[1].map(|id| id.to_string()));
+        if actual != ends {
+            row["status"] = json!(if ends
+                .iter()
+                .zip(actual)
+                .any(|(a, b)| a.is_some() && b.is_none())
+            {
+                "missing"
+            } else {
+                "conflict"
+            });
+            row["reason"] = json!("HREF or TREF differs from the report");
+            return Ok(());
         }
         if targets.iter().any(|t| !actual.contains(&Some(*t))) {
             row["status"] = json!(if actual.contains(&None) {
