@@ -1126,3 +1126,129 @@ fn a_base_behind_the_newest_session_merges_and_reports_the_reminting() {
     assert_ne!(copy.current_bytes(), bytes, "D went through");
     assert_eq!(latest(&copy.path), s2 + 2, "E did not");
 }
+
+fn scratch_apply(dir: &Path) -> Command {
+    let mut command = Command::new(EXE);
+    command.current_dir(dir).args([
+        "apply",
+        "--db",
+        "scratch.db",
+        "--ops",
+        "ops.json",
+        "--no-dictionary",
+        "--spatial",
+        "off",
+    ]);
+    command
+}
+
+fn scratch_database() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new(EXE)
+        .current_dir(dir.path())
+        .args(["create", "--db", "scratch.db", "--dbno", "1234"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::write(
+        dir.path().join("ops.json"),
+        r#"[{"op":"insert","owner":"/*","noun":"SITE","name":"/REPORT-CHECK"}]"#,
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn report_conflicts_never_touch_an_input_even_on_parse_error() {
+    let dir = scratch_database();
+    let root = dir.path();
+    let db = root.join("scratch.db");
+    let ops = root.join("ops.json");
+    let before = fs::read(&db).unwrap();
+    fs::hard_link(&db, root.join("link.json")).unwrap();
+    fs::write(root.join("existing.json"), b"earlier report").unwrap();
+    let reports = [
+        "scratch.db",
+        "./scratch.db",
+        "link.json",
+        "ops.json",
+        "existing.json",
+        #[cfg(windows)]
+        "SCRATCH.DB",
+    ];
+    for report in reports {
+        let input = fs::read(&ops).unwrap();
+        let output = scratch_apply(root)
+            .args(["--dry-run", "--report", report])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{report}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(report));
+        assert!(fs::read(&db).unwrap() == before, "{report}");
+        assert_eq!(fs::read(&ops).unwrap(), input);
+        assert_eq!(
+            fs::read(root.join("existing.json")).unwrap(),
+            b"earlier report"
+        );
+    }
+    fs::write(&ops, "{").unwrap();
+    let output = scratch_apply(root)
+        .args(["--report", "scratch.db"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(fs::read(&db).unwrap() == before);
+    assert_eq!(latest(&db), 2);
+}
+
+#[test]
+fn report_setup_failure_prevents_a_commit() {
+    let dir = scratch_database();
+    let db = dir.path().join("scratch.db");
+    let before = fs::read(&db).unwrap();
+    for report in [".", "missing/report.json"] {
+        let output = scratch_apply(dir.path())
+            .args(["--report", report])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(latest(&db), 2, "{report}");
+        assert!(fs::read(&db).unwrap() == before);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("report"));
+    }
+}
+
+#[test]
+fn only_one_writer_can_claim_a_report_path() {
+    let a = scratch_database();
+    let b = scratch_database();
+    let report = a.path().join("shared.json");
+    let children = [a.path(), b.path()].map(|root| {
+        scratch_apply(root)
+            .arg("--report")
+            .arg(&report)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    });
+    let [left, right] = children.map(|child| child.wait_with_output().unwrap());
+    assert_ne!(left.status.success(), right.status.success());
+    let data: serde_json::Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    assert_eq!(data["commit"]["written"]["sesno"], 3);
+    assert!(data["error"].is_null());
+    for (dir, result) in [(a.path(), left), (b.path(), right)] {
+        let db = dir.join("scratch.db");
+        if result.status.success() {
+            assert_eq!(latest(&db), 3);
+            assert!(named(&db, "/REPORT-CHECK").is_some());
+        } else {
+            assert_eq!(latest(&db), 2);
+            assert!(String::from_utf8_lossy(&result.stderr).contains("shared.json"));
+        }
+    }
+}

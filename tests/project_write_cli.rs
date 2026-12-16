@@ -178,6 +178,48 @@ fn connected_branch() -> Value {
 }
 
 #[test]
+fn report_conflicts_refuse_both_project_databases_before_staging() {
+    let Some((dir, schema)) = setup_sandbox() else {
+        return;
+    };
+    let primary = dir.path().join("AvevaMarineSample/ams000/ams7999_0001");
+    let peer = dir.path().join("AvevaMarineSample/ams000/ams7997_0001");
+    let ops = dir.path().join("ops.json");
+    fs::write(&ops, connected_branch().to_string()).unwrap();
+    let before = [sha256(&primary), sha256(&peer)];
+    for report in [&primary, &peer, &ops] {
+        let output = Command::new(env!("CARGO_BIN_EXE_e3d-write"))
+            .arg("project-apply")
+            .arg("--root")
+            .arg(dir.path())
+            .args([
+                "--project",
+                "AMS",
+                "--mdb",
+                "/ALL",
+                "--target",
+                "24383/66458",
+            ])
+            .arg("--schema")
+            .arg(&schema)
+            .arg("--ops")
+            .arg(&ops)
+            .arg("--dry-run")
+            .arg("--report")
+            .arg(report)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{}", report.display());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(&*report.to_string_lossy()));
+    }
+    assert_eq!(
+        fs::read_to_string(&ops).unwrap(),
+        connected_branch().to_string()
+    );
+    assert_eq!([sha256(&primary), sha256(&peer)], before);
+}
+
+#[test]
 fn cli_refuses_active_lock_and_respects_peer_policy() {
     let Some((dir, schema)) = setup_sandbox() else {
         return;
