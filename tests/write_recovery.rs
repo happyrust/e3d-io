@@ -1,4 +1,3 @@
-//! Read-only verification of copied project databases, without a live project.
 use e3d_attlib::db1_hash;
 use e3d_io::page::PageSize;
 use e3d_io::record::{descriptor::DescriptorValue, template::TemplateProvider};
@@ -17,7 +16,7 @@ const OLD: RefNo = RefNo::new(24383, 101743);
 const HEAD: RefNo = RefNo::new(24381, 57710);
 const TAIL: RefNo = RefNo::new(24382, 57711);
 
-fn database(dir: &Path, dbno: u32, build: impl FnOnce(&mut Transaction<'_>, RefNo)) {
+fn database(dir: &Path, dbno: u32, build: impl FnOnce(&mut Transaction<'_>, RefNo)) -> String {
     let path = dir.join(format!("ams{dbno}_0001"));
     let clock = SessionClock::now(0);
     let world = create_database(
@@ -48,19 +47,26 @@ fn database(dir: &Path, dbno: u32, build: impl FnOnce(&mut Transaction<'_>, RefN
         .unwrap()
         .with_spatial(SpatialPolicy::Off);
     build(&mut tx, world);
-    tx.commit(&SessionRequest {
-        user: "test",
-        comment: "test",
-        clock: Some(clock),
-    })
-    .unwrap();
+    let commit = tx
+        .commit(&SessionRequest {
+            user: "test",
+            comment: "test",
+            clock: Some(clock),
+        })
+        .unwrap();
+    let bytes = fs::read(&commit.path).unwrap();
+    let start = (commit.previous.end.page as usize + 1) * 2048;
+    let end = (commit.written.end.page as usize + 1) * 2048;
+    let digest = format!("{:x}", Sha256::digest(&bytes[start..end]));
+    assert_eq!(commit.appended_sha256, digest);
+    digest
 }
 
-fn fixture(tail: Option<RefNo>) -> tempfile::TempDir {
+fn fixture(tail: Option<RefNo>) -> (tempfile::TempDir, Value) {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("copy/ams000");
     fs::create_dir_all(&dir).unwrap();
-    database(&dir, 7999, |tx, world| {
+    let primary = database(&dir, 7999, |tx, world| {
         tx.insert_with_refno(world, db1_hash("PIPE"), None, PIPE, |_, _| Ok(()))
             .unwrap();
         for id in [OLD, BRANCH] {
@@ -72,8 +78,9 @@ fn fixture(tail: Option<RefNo>) -> tempfile::TempDir {
         tx.set_value(BRANCH, "TREF", &DescriptorValue::RefNo(TAIL))
             .unwrap();
     });
+    let mut peers = Vec::new();
     for (id, cref) in [(HEAD, Some(BRANCH)), (TAIL, tail)] {
-        database(&dir, id.dbno(), |tx, world| {
+        let hash = database(&dir, id.dbno(), |tx, world| {
             tx.insert_with_refno(world, db1_hash("NOZZ"), None, id, |_, _| Ok(()))
                 .unwrap();
             if let Some(cref) = cref {
@@ -81,24 +88,25 @@ fn fixture(tail: Option<RefNo>) -> tempfile::TempDir {
                     .unwrap();
             }
         });
+        peers.push(peer(id, hash));
     }
-    root
+    (root, success(primary, peers))
 }
 
-fn peer(id: RefNo) -> Value {
+fn peer(id: RefNo, hash: String) -> Value {
     json!({"dbno": id.dbno(), "path": format!(r"C:\original\ams000\ams{}_0001", id.dbno()),
-           "targets": [id.to_string()], "written_sesno": 3, "previous_sesno": 2})
+           "appended_sha256":hash, "targets": [id.to_string()], "written_sesno": 3, "previous_sesno": 2})
 }
 
-fn success() -> Value {
+fn success(primary: String, peers: Vec<Value>) -> Value {
     json!({
         "error": null, "dry_run": false, "peer_policy": "require-both",
-        "primary_dbno": 7999, "primary_path": "/original/ams000/ams7999_0001",
+        "primary_dbno": 7999, "primary_appended_sha256":primary, "primary_path": "/original/ams000/ams7999_0001",
         "branch": BRANCH.to_string(), "parent_pipe": PIPE.to_string(),
         "commit": {"written":{"sesno":3}, "reminted": [{"given":OLD.to_string(),"written":BRANCH.to_string()}]},
         "head_connection": {"target":HEAD.to_string(), "dbno":7997},
         "tail_connection": {"target":TAIL.to_string(), "dbno":7998},
-        "peer_commits": [peer(HEAD),peer(TAIL)], "one_way_notices":[]
+        "peer_commits": peers, "one_way_notices":[]
     })
 }
 
@@ -126,14 +134,14 @@ fn verify(root: &Path, report: &Value, expected_success: bool) -> Value {
 
 #[test]
 fn copied_project_uses_the_final_branch_and_stays_byte_identical() {
-    let root = fixture(Some(BRANCH));
+    let (root, committed) = fixture(Some(BRANCH));
     let hashes = || {
         [7997, 7998, 7999].map(|n| {
             Sha256::digest(fs::read(root.path().join(format!("copy/ams000/ams{n}_0001"))).unwrap())
         })
     };
     let before = hashes();
-    let result = verify(root.path(), &success(), true);
+    let result = verify(root.path(), &committed, true);
     assert_eq!(result["primary"]["branch"], "24383/101744");
     assert_eq!(result["primary"]["actual_parent_pipe"], "24383/66458");
     assert_eq!(result["primary"]["href"], "24381/57710");
@@ -143,37 +151,54 @@ fn copied_project_uses_the_final_branch_and_stays_byte_identical() {
         "24383/101744"
     );
     assert_eq!(result["peers"][1]["targets"][0]["status"], "matched");
-    assert_eq!(verify(root.path(), &success(), true), result);
+    assert_eq!(verify(root.path(), &committed, true), result);
     assert_eq!(hashes(), before);
 }
 
-fn pending(id: RefNo) -> Value {
-    json!({"dbno":id.dbno(), "path":format!("ams{}_0001",id.dbno()), "targets":[id.to_string()], "staged_sesno":3})
+fn pending(commit: &Value) -> Value {
+    let mut item = commit.clone();
+    let fields = item.as_object_mut().unwrap();
+    fields.remove("previous_sesno");
+    let sesno = fields.remove("written_sesno").unwrap();
+    fields.insert("staged_sesno".into(), sesno);
+    item
 }
 
-fn recovery(kind: &str) -> Value {
+fn recovery(success: &Value, kind: &str) -> Value {
     let uncertain = kind == "primary_commit_uncertain";
+    let peers = &success["peer_commits"];
     json!({
         "dry_run":false, "peer_policy":"require-both",
         "error":{"op":null,"message":"publish failed"},
         "recovery":{
             "kind":kind, "primary_status":if uncertain {"verify"} else {"committed"},
             "primary_dbno":7999, "primary_path":"ams7999_0001", "primary_sesno":3,
+            "primary_appended_sha256":success["primary_appended_sha256"],
             "branch":BRANCH.to_string(), "parent_pipe":PIPE.to_string(),
-            "head_connection": {"target":HEAD.to_string(), "dbno":7997},
-            "tail_connection": {"target":TAIL.to_string(), "dbno":7998},
+            "head_connection":success["head_connection"],
+            "tail_connection":success["tail_connection"],
             "committed_peers":[],
-            "failed_peer":if uncertain {Value::Null} else {pending(HEAD)},
-            "unattempted_peers":if uncertain {vec![pending(HEAD), pending(TAIL)]} else {vec![pending(TAIL)]},
+            "failed_peer":if uncertain {Value::Null} else {pending(&peers[0])},
+            "unattempted_peers":if uncertain {vec![pending(&peers[0]), pending(&peers[1])]} else {vec![pending(&peers[1])]},
             "one_way_notices":[], "rollback_failures":[]
         }
     })
 }
 
+fn second_peer_failure(success: &Value) -> Value {
+    let mut report = recovery(success, "partial_commit");
+    let data = &mut report["recovery"];
+    let peers = &success["peer_commits"];
+    data["committed_peers"] = json!([peers[0]]);
+    data["failed_peer"] = pending(&peers[1]);
+    data["unattempted_peers"] = json!([]);
+    report
+}
+
 #[test]
 fn primary_uncertainty_does_not_assume_an_attempt_published_a_session() {
-    let root = fixture(None);
-    let mut report = recovery("primary_commit_uncertain");
+    let (root, committed) = fixture(None);
+    let mut report = recovery(&committed, "primary_commit_uncertain");
     report["recovery"]["primary_sesno"] = json!(4);
     report["recovery"]["branch"] = json!("24383/101745");
     let result = verify(root.path(), &report, false);
@@ -201,8 +226,8 @@ fn primary_uncertainty_does_not_assume_an_attempt_published_a_session() {
 
 #[test]
 fn first_and_later_peer_failure_show_each_cref_and_the_last_published_session() {
-    let root = fixture(Some(OLD));
-    let mut report = recovery("partial_commit");
+    let (root, committed) = fixture(Some(OLD));
+    let mut report = recovery(&committed, "partial_commit");
     report["recovery"]["unattempted_peers"][0]["staged_sesno"] = json!(4);
     let result = verify(root.path(), &report, false);
     assert_eq!(result["primary"]["status"], "matched");
@@ -215,14 +240,13 @@ fn first_and_later_peer_failure_show_each_cref_and_the_last_published_session() 
         result["peers"][1]["targets"][0]["actual_cref"],
         "24383/101743"
     );
-    report["recovery"]["committed_peers"] = json!([peer(HEAD)]);
-    report["recovery"]["failed_peer"] = pending(TAIL);
-    report["recovery"]["unattempted_peers"] = json!([]);
+    let report = second_peer_failure(&committed);
     let result = verify(root.path(), &report, false);
     assert_eq!(result["peers"][0]["phase"], "committed");
     assert_eq!(result["peers"][1]["phase"], "failed");
     assert_eq!(result["peers"][1]["targets"][0]["status"], "conflict");
-    let matching = fixture(Some(BRANCH));
+    let (matching, matching_commit) = fixture(Some(BRANCH));
+    let mut report = second_peer_failure(&matching_commit);
     verify(matching.path(), &report, true);
     report["recovery"]
         .as_object_mut()
@@ -238,14 +262,11 @@ fn first_and_later_peer_failure_show_each_cref_and_the_last_published_session() 
 
 #[test]
 fn recovery_needs_directional_evidence_even_if_all_peer_crefs_match() {
-    let root = fixture(Some(BRANCH));
-    let mut report = recovery("partial_commit");
+    let (root, committed) = fixture(Some(BRANCH));
+    let mut report = second_peer_failure(&committed);
     let data = &mut report["recovery"];
-    data["committed_peers"] = json!([peer(HEAD)]);
-    data["failed_peer"] = pending(TAIL);
-    data["unattempted_peers"] = json!([]);
-    data["head_connection"] = success()["tail_connection"].clone();
-    data["tail_connection"] = success()["head_connection"].clone();
+    data["head_connection"] = committed["tail_connection"].clone();
+    data["tail_connection"] = committed["head_connection"].clone();
     let result = verify(root.path(), &report, false);
     assert_eq!(result["primary"]["status"], "conflict");
     for key in ["head_connection", "tail_connection"] {
@@ -256,7 +277,7 @@ fn recovery_needs_directional_evidence_even_if_all_peer_crefs_match() {
 
 #[test]
 fn rollback_only_reports_databases_and_never_guesses_a_branch() {
-    let root = fixture(None);
+    let (root, _) = fixture(None);
     let rollback = json!({"kind":"rollback_failed","cause":null, "rollback_failures":[
         {"dbno":7998, "path":"ams7998_0001","message":"rollback failed"},
         {"dbno":7997, "path":"unavailable","message":"rollback failed"}
@@ -274,14 +295,14 @@ fn rollback_only_reports_databases_and_never_guesses_a_branch() {
 
 #[test]
 fn wrong_or_ambiguous_paths_and_db_numbers_cannot_verify() {
-    let root = fixture(Some(BRANCH));
+    let (root, committed) = fixture(Some(BRANCH));
     for path in [
         "missing_file",
         "../ams7999_0001",
         r"..\ams7999_0001",
         "ams7998_0001",
     ] {
-        let mut report = success();
+        let mut report = committed.clone();
         report["primary_path"] = json!(path);
         let result = verify(root.path(), &report, false);
         assert_eq!(result["primary"]["status"], "indeterminate");
@@ -289,27 +310,27 @@ fn wrong_or_ambiguous_paths_and_db_numbers_cannot_verify() {
     }
     let dir = root.path().join("copy/ams000");
     fs::copy(dir.join("ams7999_0001"), root.path().join("ams7999_0001")).unwrap();
-    let result = verify(root.path(), &success(), false);
+    let result = verify(root.path(), &committed, false);
     assert_eq!(result["primary"]["status"], "indeterminate");
-    let mut wrong = success();
+    let mut wrong = committed.clone();
     wrong["peer_commits"][0]["dbno"] = json!(7998);
     assert_eq!(verify(&dir, &wrong, false)["status"], "indeterminate");
     fs::write(dir.join("ams7997_0002"), b"invalid extent").unwrap();
-    let result = verify(&dir, &success(), false);
+    let result = verify(&dir, &committed, false);
     assert_eq!(result["peers"][0]["targets"][0]["status"], "indeterminate");
 }
 
 #[test]
 fn advanced_sessions_owners_and_swapped_ends_cannot_pass_on_a_matching_cref() {
-    let root = fixture(Some(BRANCH));
+    let (root, committed) = fixture(Some(BRANCH));
     for (key, id) in [("parent_pipe", OLD), ("branch", OLD)] {
-        let mut report = success();
+        let mut report = committed.clone();
         report[key] = json!(id.to_string());
         verify(root.path(), &report, false);
     }
-    let mut report = success();
-    report["head_connection"] = success()["tail_connection"].clone();
-    report["tail_connection"] = success()["head_connection"].clone();
+    let mut report = committed.clone();
+    report["head_connection"] = committed["tail_connection"].clone();
+    report["tail_connection"] = committed["head_connection"].clone();
     let result = verify(root.path(), &report, false);
     assert_eq!(result["primary"]["status"], "conflict");
     for dbno in [7999, 7997] {
@@ -323,7 +344,7 @@ fn advanced_sessions_owners_and_swapped_ends_cannot_pass_on_a_matching_cref() {
         )
         .unwrap();
     }
-    let result = verify(root.path(), &success(), false);
+    let result = verify(root.path(), &committed, false);
     assert_eq!(result["primary"]["actual_sesno"], 4);
     assert_eq!(result["peers"][0]["actual_sesno"], 4);
     assert_eq!(result["primary"]["session_status"], "advanced");
@@ -348,7 +369,7 @@ fn invalid_and_dry_run_reports_are_not_success_evidence() {
 fn local_connections_and_empty_branches_do_not_require_external_peers() {
     let root = tempfile::tempdir().unwrap();
     let local = [RefNo::new(24383, 201), RefNo::new(24383, 202)];
-    database(root.path(), 7999, |tx, world| {
+    let primary = database(root.path(), 7999, |tx, world| {
         tx.insert_with_refno(world, db1_hash("PIPE"), None, PIPE, |_, _| Ok(()))
             .unwrap();
         for id in [OLD, BRANCH] {
@@ -364,8 +385,7 @@ fn local_connections_and_empty_branches_do_not_require_external_peers() {
                 .unwrap();
         }
     });
-    let mut report = success();
-    report["peer_commits"] = json!([]);
+    let mut report = success(primary, vec![]);
     for (key, id) in ["head_connection", "tail_connection"]
         .into_iter()
         .zip(local)
@@ -387,9 +407,9 @@ fn local_connections_and_empty_branches_do_not_require_external_peers() {
 
 #[test]
 fn paths_in_the_report_do_not_grant_access_to_another_project() {
-    let outside = fixture(Some(BRANCH));
+    let (outside, committed) = fixture(Some(BRANCH));
     let empty = tempfile::tempdir().unwrap();
-    let mut report = success();
+    let mut report = committed.clone();
     report["primary_path"] = json!(outside.path().join("copy/ams000/ams7999_0001"));
     for (idx, dbno) in [7997, 7998].into_iter().enumerate() {
         report["peer_commits"][idx]["path"] =
@@ -412,25 +432,22 @@ fn paths_in_the_report_do_not_grant_access_to_another_project() {
 
 #[test]
 fn inconsistent_or_incomplete_reports_are_not_accepted() {
-    let root = fixture(Some(BRANCH));
-    let mut report = success();
+    let (root, committed) = fixture(Some(BRANCH));
+    let mut report = committed.clone();
     report["commit"]["written"]["page"] = json!(999);
     verify(root.path(), &report, false);
-    let mut report = success();
+    let mut report = committed.clone();
     report["commit"]["reminted"][0]["given"] = json!(BRANCH.to_string());
     report["commit"]["reminted"][0]["written"] = json!(OLD.to_string());
     verify(root.path(), &report, false);
-    let mut report = success();
-    report["peer_commits"] = json!([peer(HEAD)]);
+    let mut report = committed.clone();
+    report["peer_commits"] = json!([committed["peer_commits"][0]]);
     let result = verify(root.path(), &report, false);
     assert_eq!(
         result["primary"]["unreported_targets"],
         json!(["24382/57711"])
     );
-    let mut report = recovery("partial_commit");
-    report["recovery"]["committed_peers"] = json!([peer(HEAD)]);
-    report["recovery"]["failed_peer"] = pending(TAIL);
-    report["recovery"]["unattempted_peers"] = json!([]);
+    let mut report = second_peer_failure(&committed);
     report["recovery"]["rollback_failures"] = json!([
         {"dbno":7998,"path":"ams7998_0001","message":"cleanup failed"}
     ]);
@@ -440,9 +457,9 @@ fn inconsistent_or_incomplete_reports_are_not_accepted() {
 
 #[test]
 fn explicitly_omitted_cref_is_distinct_from_a_missing_peer_report() {
-    let root = fixture(None);
-    let mut report = success();
-    report["peer_commits"] = json!([peer(HEAD)]);
+    let (root, committed) = fixture(None);
+    let mut report = committed.clone();
+    report["peer_commits"] = json!([committed["peer_commits"][0]]);
     report["tail_connection"]["write_peer_cref"] = json!(false);
     let result = verify(root.path(), &report, true);
     assert_eq!(result["one_way_notices"][0]["status"], "not_requested");
@@ -452,7 +469,7 @@ fn explicitly_omitted_cref_is_distinct_from_a_missing_peer_report() {
     report["tail_connection"]["write_peer_cref"] = json!("false");
     verify(root.path(), &report, false);
     report["tail_connection"]["write_peer_cref"] = json!(false);
-    report["peer_commits"] = json!([peer(HEAD), peer(TAIL)]);
+    report["peer_commits"] = committed["peer_commits"].clone();
     verify(root.path(), &report, false);
 }
 
@@ -470,7 +487,7 @@ fn same_target_needs_a_cref_if_either_end_requests_it() {
                         .unwrap();
                 }
             };
-            database(dir.path(), 7999, |tx, world| {
+            let primary = database(dir.path(), 7999, |tx, world| {
                 tx.insert_with_refno(world, db1_hash("PIPE"), None, PIPE, |_, _| Ok(()))
                     .unwrap();
                 tx.insert_with_refno(PIPE, db1_hash("BRAN"), None, BRANCH, |_, _| Ok(()))
@@ -483,16 +500,14 @@ fn same_target_needs_a_cref_if_either_end_requests_it() {
                     add_nozzle(tx, world);
                 }
             });
-            if !local {
-                database(dir.path(), 7997, add_nozzle);
-            }
+            let peers = if local {
+                Vec::new()
+            } else {
+                vec![peer(HEAD, database(dir.path(), 7997, add_nozzle))]
+            };
+            let committed = success(primary, peers);
             for requested in [true, false] {
-                let mut report = success();
-                report["peer_commits"] = if local {
-                    json!([])
-                } else {
-                    json!([peer(HEAD)])
-                };
+                let mut report = committed.clone();
                 for (key, request) in [
                     ("head_connection", requested),
                     ("tail_connection", !requested),
@@ -509,5 +524,40 @@ fn same_target_needs_a_cref_if_either_end_requests_it() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn missing_or_invalid_session_digests_never_verify_a_logical_match() {
+    let (root, committed) = fixture(Some(BRANCH));
+    for mut report in [committed.clone(), second_peer_failure(&committed)] {
+        let (data, peer) = if report.get("recovery").is_some() {
+            (&mut report["recovery"], "committed_peers")
+        } else {
+            (&mut report, "peer_commits")
+        };
+        data[peer][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("appended_sha256");
+        let missing_peer = verify(root.path(), &report, false);
+        assert_eq!(missing_peer["primary"]["content_status"], "matched");
+        assert_eq!(missing_peer["peers"][0]["content_status"], "not_recorded");
+        assert_eq!(missing_peer["peers"][0]["targets"][0]["status"], "matched");
+    }
+    let mut legacy = committed;
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("primary_appended_sha256");
+    let result = verify(root.path(), &legacy, false);
+    assert_eq!(result["primary"]["content_status"], "not_recorded");
+    assert_eq!(result["primary"]["actual_parent_pipe"], PIPE.to_string());
+    for invalid in [json!(null), json!("0".repeat(63)), json!("z".repeat(64))] {
+        legacy["primary_appended_sha256"] = invalid;
+        assert_eq!(
+            verify(root.path(), &legacy, false)["status"],
+            "indeterminate"
+        );
     }
 }

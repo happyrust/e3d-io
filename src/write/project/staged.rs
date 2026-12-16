@@ -16,6 +16,7 @@ pub struct PendingPeer {
     pub path: PathBuf,
     pub targets: Vec<RefNo>,
     pub staged_sesno: u32,
+    pub appended_sha256: String,
 }
 
 impl fmt::Display for PendingPeer {
@@ -44,6 +45,7 @@ pub struct BranchRecovery {
     pub head_connection: Option<ResolvedConnectionPoint>,
     pub tail_connection: Option<ResolvedConnectionPoint>,
     pub primary_path: PathBuf,
+    pub primary_appended_sha256: String,
     pub committed_peers: Vec<PeerCommitRecord>,
     pub failed_peer: Option<PendingPeer>,
     pub unattempted_peers: Vec<PendingPeer>,
@@ -129,6 +131,7 @@ impl StagedBranch {
             path: session.file.path().to_owned(),
             targets,
             staged_sesno: session.staged().sesno,
+            appended_sha256: session.appended_sha256.clone(),
         };
         self.peers.push((peer, session));
     }
@@ -160,6 +163,7 @@ impl StagedBranch {
         } = self;
         let primary_path = primary.file.path().to_owned();
         let primary_sesno = primary.staged().sesno;
+        let primary_appended_sha256 = primary.appended_sha256.clone();
         let mut peers = peers.into_iter();
         let recover =
             |committed_peers,
@@ -177,6 +181,7 @@ impl StagedBranch {
                     head_connection: head.cloned(),
                     tail_connection: tail.cloned(),
                     primary_path,
+                    primary_appended_sha256,
                     committed_peers,
                     failed_peer,
                     unattempted_peers,

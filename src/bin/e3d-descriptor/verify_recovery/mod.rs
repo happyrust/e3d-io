@@ -1,4 +1,3 @@
-//! Inspect a frozen project copy. No report-provided path is opened directly.
 mod files;
 mod report;
 
@@ -92,7 +91,10 @@ fn inspect(options: &HashMap<String, String>) -> Result<Value, String> {
         .collect();
     let verified = failures.is_empty()
         && primary["status"] == "matched"
-        && peers.iter().all(|p| p["status"] == "matched");
+        && primary["content_status"] == "matched"
+        && peers
+            .iter()
+            .all(|p| p["status"] == "matched" && p["content_status"] == "matched");
     Ok(json!({
         "kind":branch.kind, "status":if verified {"verified"} else {"unverified"},
         "primary":primary, "peers":peers, "one_way_notices":one_way, "rollback_failures":failures,
@@ -109,7 +111,7 @@ impl Reader {
     fn database(&self, db: &Database<'_>, row: &mut Value) -> Result<ReadOnlyEngine, String> {
         let path = self.files.locate(db.path)?;
         row["path"] = json!(path);
-        let engine = files::open(&path, db.dbno)?;
+        let mut engine = files::open(&path, db.dbno)?;
         row["actual_page"] = json!(engine.session().page.page);
         let actual = engine.session().sesno;
         row["actual_sesno"] = json!(actual);
@@ -118,6 +120,21 @@ impl Reader {
             std::cmp::Ordering::Less => "behind",
             std::cmp::Ordering::Greater => "advanced",
         });
+        row["content_status"] = json!("not_recorded");
+        if let Some(expected) = db.appended_sha256 {
+            row["expected_sha256"] = json!(expected);
+            row["content_status"] = json!("not_checked");
+            if actual == db.sesno {
+                let digest = appended_sha256(&mut engine)?;
+                row["actual_sha256"] = json!(digest);
+                if digest.eq_ignore_ascii_case(expected) {
+                    row["content_status"] = json!("matched");
+                } else {
+                    row["content_status"] = json!("mismatch");
+                    row["session_status"] = json!("content_mismatch");
+                }
+            }
+        }
         Ok(engine)
     }
 
@@ -228,7 +245,7 @@ impl Reader {
             return Err("same-database CREF not verified".into());
         }
         if row["session_status"] != "matched" {
-            return Err("latest primary session differs from the report".into());
+            return Err("latest primary session or its contents differ from the report".into());
         }
         row["status"] = json!("matched");
         Ok(())
@@ -289,6 +306,37 @@ impl Reader {
         }
         row
     }
+}
+
+fn appended_sha256(engine: &mut ReadOnlyEngine) -> Result<String, String> {
+    use e3d_io::page::PageId;
+    use e3d_io::session::SessionPage;
+    use sha2::{Digest, Sha256};
+    let current = engine.session();
+    let end = current.end;
+    let previous = current.previous.ok_or("no previous session")?;
+    if previous.ext != PageId::PRIMARY
+        || end != current.page
+        || end.ext != PageId::PRIMARY
+        || previous.page >= end.page
+        || end.page >= engine.readable_page_count()
+    {
+        return Err("invalid session boundaries".into());
+    }
+    let format = engine.text_format();
+    let bytes = engine.read_page(previous.page).map_err(|e| e.to_string())?;
+    let prior = SessionPage::parse_as(previous, bytes, format).map_err(|e| e.to_string())?;
+    if prior.end.ext != PageId::PRIMARY
+        || prior.end.page < previous.page
+        || prior.end.page >= end.page
+    {
+        return Err("invalid previous end page".into());
+    }
+    let mut digest = Sha256::new();
+    for page in prior.end.page + 1..=end.page {
+        digest.update(engine.read_page(page).map_err(|e| e.to_string())?);
+    }
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 fn reference(element: &ElementExtraction, name: &str) -> Result<Option<RefNo>, String> {

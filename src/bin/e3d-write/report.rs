@@ -103,6 +103,7 @@ pub(super) fn failure(mut stderr: impl Write, path: &Path, error: io::Error, mut
                     | "dry_run"
                     | "database"
                     | "primary_dbno"
+                    | "primary_appended_sha256"
                     | "primary_path"
                     | "branch"
                     | "parent_pipe"
@@ -153,7 +154,8 @@ mod tests {
             json!({"dry_run":true,"error":null,"commit":null}),
             json!({"error":{"op":2,"message":"bad operation"},"dry_run":false}),
             json!({"error":null,"primary_dbno":7999, "branch":"24383/101744","parent_pipe":"24383/66458",
-              "commit":{"written":{"sesno":16}}, "peer_commits":[{"dbno":7997,"written_sesno":12}]}),
+              "primary_appended_sha256":"a".repeat(64), "commit":{"written":{"sesno":16}},
+              "peer_commits":[{"dbno":7997,"written_sesno":12,"appended_sha256":"b".repeat(64)}]}),
             json!({"error":{"op":null,"message":"sync failed"},"recovery":{"kind":"primary_commit_uncertain","primary_status":"verify","unattempted_peers":[{"dbno":7997}]}}),
             json!({"error":{"op":null,"message":"peer failed"},"recovery":{"kind":"partial_commit","committed_peers":[{"dbno":7997,"written_sesno":12}],"failed_peer":{"dbno":7998},"one_way_notices":[{"reason":"locked"}]}}),
             json!({"error":{"op":null,"message":"rollback failed"},"recovery":{"kind":"rollback_failed","cause":"cannot append","rollback_failures":[{"dbno":7997}]}}),

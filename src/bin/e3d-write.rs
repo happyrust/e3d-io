@@ -1663,6 +1663,7 @@ fn peer_commit_json(peer: &PeerCommitRecord) -> Value {
         "path": peer.path.to_string_lossy(),
         "targets": peer.targets.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "written_sesno": peer.commit.written.sesno,
+        "appended_sha256": peer.commit.appended_sha256,
         "previous_sesno": peer.commit.previous.sesno,
     })
 }
@@ -1677,6 +1678,7 @@ fn pending_peer_json(peer: &PendingPeer) -> Value {
         "path": peer.path.to_string_lossy(),
         "targets": peer.targets.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "staged_sesno": peer.staged_sesno,
+        "appended_sha256": peer.appended_sha256,
     })
 }
 
@@ -1716,6 +1718,7 @@ fn recovery_json(error: &ProjectWriteError, spec: Option<&BranchCreateSpec>) -> 
         "primary_sesno": sesno,
         "primary_path": recovery.primary_path.to_string_lossy(),
         "primary_status": status,
+        "primary_appended_sha256": recovery.primary_appended_sha256,
         "committed_peers": recovery.committed_peers.iter().map(peer_commit_json).collect::<Vec<_>>(),
         "failed_peer": recovery.failed_peer.as_ref().map(pending_peer_json),
         "unattempted_peers": recovery.unattempted_peers.iter().map(pending_peer_json).collect::<Vec<_>>(),
@@ -1809,6 +1812,10 @@ fn populate_branch_report(
         Value::Array(r.one_way_notices.iter().map(one_way_json).collect()),
     );
     if let Some(commit) = &r.primary_commit {
+        report.insert(
+            "primary_appended_sha256".into(),
+            json!(commit.report.appended_sha256),
+        );
         report.insert("commit".into(), commit_json(commit));
         report.insert("spatial".into(), spatial_report_json(&commit.spatial));
         report.insert(
@@ -2066,6 +2073,7 @@ mod recovery_tests {
             path: PathBuf::from(format!("ams{dbno}")),
             targets: vec![RefNo::new(16384 + dbno, 57710)],
             staged_sesno: 12,
+            appended_sha256: "a".repeat(64),
         }
     }
 
@@ -2076,6 +2084,7 @@ mod recovery_tests {
             head_connection: None,
             tail_connection: None,
             primary_path: "ams7999".into(),
+            primary_appended_sha256: "b".repeat(64),
             committed_peers: vec![],
             failed_peer: None,
             unattempted_peers: vec![peer(7998)],

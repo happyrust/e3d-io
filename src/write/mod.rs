@@ -75,6 +75,8 @@ pub mod value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 use crate::error::SessionError;
 use crate::meta::descriptor::at as page0;
 use crate::meta::DbDescriptor;
@@ -349,6 +351,7 @@ pub struct StagedSession {
     page1: Option<Vec<u8>>,
     undo: pages::AppendUndo,
     appended_pages: Vec<u32>,
+    appended_sha256: String,
     spatial: crate::spatial::SpatialReport,
 }
 
@@ -366,9 +369,10 @@ pub struct CommitReport {
     pub path: PathBuf,
     pub previous: SessionSummary,
     pub written: SessionSummary,
-    /// Pages this commit appended, in the order they were written; page 0, and
-    /// page 1 when a bucket counter rose, are rewritten in place and not listed.
+    /// Appended page numbers in ascending order. Pages 0 and 1 are updated in place.
     pub appended_pages: Vec<u32>,
+    /// SHA-256 of the full appended pages in ascending page order, excluding pages 0 and 1.
+    pub appended_sha256: String,
 }
 
 /// Read page 0 and the newest session page, refusing anything stage 1 cannot
@@ -496,6 +500,7 @@ impl StagedSession {
             previous: self.previous,
             written: self.written,
             appended_pages: self.appended_pages,
+            appended_sha256: self.appended_sha256,
         })
     }
 
@@ -1492,8 +1497,13 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
         pages::put_be_word(&mut page0, page0::NXTBKT, next_bucket);
     }
 
-    let mut appended_pages: Vec<u32> = appended.iter().map(|(page_no, _)| *page_no).collect();
-    appended_pages.sort_unstable();
+    appended.sort_unstable_by_key(|(page_no, _)| *page_no);
+    let mut digest = Sha256::new();
+    let mut appended_pages = Vec::with_capacity(appended.len());
+    for (page_no, bytes) in &appended {
+        appended_pages.push(*page_no);
+        digest.update(bytes);
+    }
     Ok(StagedSession {
         file,
         previous: SessionSummary {
@@ -1510,6 +1520,7 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
         page1,
         undo,
         appended_pages,
+        appended_sha256: format!("{:x}", digest.finalize()),
         spatial: spatial_report,
     })
 }

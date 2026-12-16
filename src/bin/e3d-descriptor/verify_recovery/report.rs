@@ -4,6 +4,7 @@ pub struct Database<'a> {
     pub dbno: u32,
     pub path: &'a str,
     pub sesno: u32,
+    pub appended_sha256: Option<&'a str>,
 }
 
 pub struct Peer<'a> {
@@ -61,6 +62,17 @@ fn connection(item: &Value, key: &str) -> Result<Option<RefNo>, String> {
     }
 }
 
+fn digest<'a>(item: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    if item.get(key).is_none() {
+        return Ok(None);
+    }
+    let hash = string(item, key)?;
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("invalid {key}"));
+    }
+    Ok(Some(hash))
+}
+
 fn peer<'a>(item: &'a Value, phase: &'static str) -> Result<Peer<'a>, String> {
     let dbno = number(item, "dbno")?;
     let targets = list(item, "targets")?
@@ -83,6 +95,7 @@ fn peer<'a>(item: &'a Value, phase: &'static str) -> Result<Peer<'a>, String> {
             dbno,
             path: string(item, "path")?,
             sesno,
+            appended_sha256: digest(item, "appended_sha256")?,
         },
         phase,
         targets,
@@ -217,6 +230,7 @@ pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
             dbno,
             path: string(data, "primary_path")?,
             sesno,
+            appended_sha256: digest(data, "primary_appended_sha256")?,
         },
         branch,
         session_page,
