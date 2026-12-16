@@ -630,6 +630,57 @@ mod phase3_refusals {
         let record = ParsedElement::parse_as(&raw, db.text_format()).unwrap();
         assert_eq!(record.owner, PIPE);
         assert!(record.members.is_empty());
+        let draft = e3d_io::write::record::RecordDraft::from_record_bytes(&raw).unwrap();
+        assert!(draft
+            .explicit_words(e3d_attlib::db1_hash("CACHID"))
+            .is_none());
+    }
+
+    #[test]
+    fn committed_elbow_then_delete_advances_the_branch_cachid() {
+        use e3d_io::write::record::RecordDraft;
+        use e3d_io::ReadOnlyEngine;
+
+        let fixture = Fixture::new();
+        let catalogue = "ams7000_0001";
+        fs::copy(fixture.source.join(catalogue), fixture.db(catalogue)).unwrap();
+        let ops = json!({"ops":[
+            {"op":"insert","id":"b","owner":PIPE.to_string(),"noun":"BRAN","name":"/E3DIO-X5-FIT-BRAN",
+             "attrs":{"HPOS":"10000 9341.29 -4004.8","HDIR":"1 0 0","HBOR":"65","HCON":"FBD",
+                      "TPOS":"12000 9341.29 -4004.8","TDIR":"-1 0 0","TBOR":"65","TCON":"FBD","HSTU":"=13245/838807"}},
+            {"op":"insert","id":"e","owner":"@b","noun":"ELBO","name":"/E3DIO-X5-FIT-ELBO",
+             "attrs":{"SPRE":"=13245/838941","LSTU":"=13245/838807","ARRI":"1","LEAV":"2",
+                      "POS":"10800 9341.29 -4004.8","ORI":"0 0 0"}}
+        ]});
+        let run = fixture.apply(&ops, &[]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let report = run.report.unwrap();
+        let first = report["commit"]["written"]["sesno"].as_u64().unwrap() as u32;
+        let read_branch = |sesno| {
+            let mut db = ReadOnlyEngine::open(fixture.db(PRIMARY)).unwrap();
+            assert_eq!(db.session().sesno, sesno);
+            let branch = db.find_by_name("/E3DIO-X5-FIT-BRAN").unwrap().unwrap();
+            assert_eq!(report["ops"][0]["refno"], branch.to_string());
+            let raw = db.find_element(branch).unwrap().unwrap().raw_bytes;
+            let record = RecordDraft::from_record_bytes(&raw).unwrap();
+            assert_eq!(record.owner, PIPE);
+            let cache = record.explicit_words(e3d_attlib::db1_hash("CACHID"));
+            (record.members().to_vec(), cache, db)
+        };
+        let (members, cache, mut db) = read_branch(first);
+        let elbow = db.find_by_name("/E3DIO-X5-FIT-ELBO").unwrap().unwrap();
+        assert_eq!(members, [elbow]);
+        assert_eq!(cache, Some((0x0C00, vec![1])));
+        drop(db);
+
+        let delete = json!({"ops":[{"op":"delete","refno":elbow.to_string()}]});
+        let run = fixture.apply(&delete, &[]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let (members, cache, mut db) = read_branch(first + 1);
+        assert!(members.is_empty());
+        assert!(db.find_by_name("/E3DIO-X5-FIT-ELBO").unwrap().is_none());
+        assert!(db.find_element(elbow).unwrap().is_none());
+        assert_eq!(cache, Some((0x0C00, vec![2])));
     }
 
     #[test]
