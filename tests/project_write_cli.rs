@@ -808,6 +808,84 @@ mod phase3_refusals {
             .is_none());
     }
 
+    fn x5_ends() -> Value {
+        json!({"HPOS":"10000 9341.29 -4004.8","HDIR":"1 0 0","HBOR":"65","HCON":"FBD",
+               "TPOS":"12000 9341.29 -4004.8","TDIR":"-1 0 0","TBOR":"65","TCON":"FBD","HSTU":"=13245/838807"})
+    }
+
+    fn x5_elbow(label: &str) -> Value {
+        json!({"op":"insert","id":"e","owner":"@b","noun":"ELBO","name":format!("/E3DIO-X5-{label}-ELBO"),
+               "attrs":{"SPRE":"=13245/838941","LSTU":"=13245/838807","ARRI":"1","LEAV":"2",
+                        "POS":"10800 9341.29 -4004.8","ORI":"0 0 0"}})
+    }
+
+    #[test]
+    fn x5_empty_branches_without_and_with_cancelled_members() {
+        use e3d_io::write::record::RecordDraft;
+        use e3d_io::ReadOnlyEngine;
+
+        let fixture = Fixture::new();
+        let catalogue = "ams7000_0001";
+        fs::copy(fixture.source.join(catalogue), fixture.db(catalogue)).unwrap();
+        let mut no_tube = x5_ends();
+        no_tube.as_object_mut().unwrap().remove("HSTU");
+        let mut empty_header = None;
+        for (label, attrs, cancel) in [
+            ("V1", json!({}), false),
+            ("V2", x5_ends(), false),
+            ("V2H", no_tube, false),
+            ("V3A", x5_ends(), true),
+            ("V3B", json!({}), true),
+        ] {
+            fs::copy(fixture.source.join(PRIMARY), fixture.db(PRIMARY)).unwrap();
+            let name = format!("/E3DIO-X5-{label}-BRAN");
+            let mut ops = vec![json!({"op":"insert","id":"b","owner":PIPE.to_string(),
+                                     "noun":"BRAN","name":name,"attrs":attrs})];
+            if cancel {
+                ops.extend([x5_elbow(label), json!({"op":"delete","refno":"@e"})]);
+            }
+            let ops = json!({"ops":ops});
+            let dry = fixture.apply(&ops, &["--dry-run"]);
+            assert_eq!(dry.code, 0, "{label}: {}", dry.stderr);
+            fixture.verify_unchanged();
+            let run = fixture.apply(&ops, &[]);
+            assert_eq!(run.code, 0, "{label}: {}", run.stderr);
+            let report = run.report.unwrap();
+            let mut db = ReadOnlyEngine::open(fixture.db(PRIMARY)).unwrap();
+            assert_eq!(report["commit"]["written"]["sesno"], db.session().sesno);
+            let branch = db.find_by_name(&name).unwrap().unwrap();
+            assert_eq!(report["ops"][0]["refno"], branch.to_string());
+            let raw = db.find_element(branch).unwrap().unwrap().raw_bytes;
+            let record = RecordDraft::from_record_bytes(&raw).unwrap();
+            assert_eq!(record.owner, PIPE);
+            assert!(record.members().is_empty(), "{label}");
+            assert!(
+                record
+                    .explicit_words(e3d_attlib::db1_hash("CACHID"))
+                    .is_none(),
+                "{label}"
+            );
+            let header = record.implicit()[10];
+            assert_eq!(header & 0x3fff, 0, "{label}");
+            assert_eq!(header, *empty_header.get_or_insert(header), "{label}");
+            let ctx = ProjectContext::open(&fixture.config).unwrap();
+            let tube = ctx.db_set.element(branch).attribute("HSTU").unwrap();
+            let expected = if attrs.get("HSTU").is_some() {
+                RefNo::new(13245, 838807)
+            } else {
+                RefNo::new(0, 0)
+            };
+            assert_eq!(tube, Some(DescriptorValue::RefNo(expected)), "{label}");
+            if cancel {
+                assert_eq!(report["ops"][1]["refno"], report["ops"][2]["refno"]);
+                assert!(db
+                    .find_by_name(&format!("/E3DIO-X5-{label}-ELBO"))
+                    .unwrap()
+                    .is_none());
+            }
+        }
+    }
+
     #[test]
     fn committed_elbow_then_delete_advances_the_branch_cachid() {
         use e3d_io::write::record::RecordDraft;
@@ -818,11 +896,8 @@ mod phase3_refusals {
         fs::copy(fixture.source.join(catalogue), fixture.db(catalogue)).unwrap();
         let ops = json!({"ops":[
             {"op":"insert","id":"b","owner":PIPE.to_string(),"noun":"BRAN","name":"/E3DIO-X5-FIT-BRAN",
-             "attrs":{"HPOS":"10000 9341.29 -4004.8","HDIR":"1 0 0","HBOR":"65","HCON":"FBD",
-                      "TPOS":"12000 9341.29 -4004.8","TDIR":"-1 0 0","TBOR":"65","TCON":"FBD","HSTU":"=13245/838807"}},
-            {"op":"insert","id":"e","owner":"@b","noun":"ELBO","name":"/E3DIO-X5-FIT-ELBO",
-             "attrs":{"SPRE":"=13245/838941","LSTU":"=13245/838807","ARRI":"1","LEAV":"2",
-                      "POS":"10800 9341.29 -4004.8","ORI":"0 0 0"}}
+             "attrs":x5_ends()},
+            x5_elbow("FIT")
         ]});
         let run = fixture.apply(&ops, &[]);
         assert_eq!(run.code, 0, "{}", run.stderr);
