@@ -455,3 +455,59 @@ fn explicitly_omitted_cref_is_distinct_from_a_missing_peer_report() {
     report["peer_commits"] = json!([peer(HEAD), peer(TAIL)]);
     verify(root.path(), &report, false);
 }
+
+#[test]
+fn same_target_needs_a_cref_if_either_end_requests_it() {
+    for local in [true, false] {
+        let target = if local { RefNo::new(24383, 201) } else { HEAD };
+        for missing in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let add_nozzle = |tx: &mut Transaction<'_>, owner| {
+                tx.insert_with_refno(owner, db1_hash("NOZZ"), None, target, |_, _| Ok(()))
+                    .unwrap();
+                if !missing {
+                    tx.set_value(target, "CREF", &DescriptorValue::RefNo(BRANCH))
+                        .unwrap();
+                }
+            };
+            database(dir.path(), 7999, |tx, world| {
+                tx.insert_with_refno(world, db1_hash("PIPE"), None, PIPE, |_, _| Ok(()))
+                    .unwrap();
+                tx.insert_with_refno(PIPE, db1_hash("BRAN"), None, BRANCH, |_, _| Ok(()))
+                    .unwrap();
+                for key in ["HREF", "TREF"] {
+                    tx.set_value(BRANCH, key, &DescriptorValue::RefNo(target))
+                        .unwrap();
+                }
+                if local {
+                    add_nozzle(tx, world);
+                }
+            });
+            if !local {
+                database(dir.path(), 7997, add_nozzle);
+            }
+            for requested in [true, false] {
+                let mut report = success();
+                report["peer_commits"] = if local {
+                    json!([])
+                } else {
+                    json!([peer(HEAD)])
+                };
+                for (key, request) in [
+                    ("head_connection", requested),
+                    ("tail_connection", !requested),
+                ] {
+                    report[key] = json!({"target":target.to_string(),"dbno":target.dbno(),"write_peer_cref":request});
+                }
+                let result = verify(dir.path(), &report, !missing);
+                assert_eq!(result["one_way_notices"], json!([]));
+                if local {
+                    assert_eq!(
+                        result["primary"]["local_targets"].as_array().unwrap().len(),
+                        1
+                    );
+                }
+            }
+        }
+    }
+}
