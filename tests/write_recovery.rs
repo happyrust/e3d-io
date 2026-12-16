@@ -515,6 +515,15 @@ fn same_target_needs_a_cref_if_either_end_requests_it() {
                     report[key] = json!({"target":target.to_string(),"dbno":target.dbno(),"write_peer_cref":request});
                 }
                 let result = verify(dir.path(), &report, !missing);
+                if !local && !missing {
+                    let mut legacy = report.clone();
+                    legacy["head_connection"]["write_peer_cref"] = json!(true);
+                    legacy["tail_connection"]["write_peer_cref"] = json!(true);
+                    legacy["peer_commits"][0]["targets"] =
+                        json!([target.to_string(), target.to_string()]);
+                    let checked = verify(dir.path(), &legacy, true);
+                    assert_eq!(checked["peers"][0]["targets"].as_array().unwrap().len(), 1);
+                }
                 assert_eq!(result["one_way_notices"], json!([]));
                 if local {
                     assert_eq!(
@@ -644,6 +653,12 @@ fn contradictory_session_history_cannot_verify_a_matching_digest() {
         "sesno":2, "page":prior.session().page.page, "end":start-1
     });
     complete["commit"]["appended_pages"] = json!((start..=end).collect::<Vec<_>>());
+    complete["commit"]["base_sesno"] = json!(2);
+    complete["commit"]["merged_onto"] = Value::Null;
+    let mut fake_merge = complete.clone();
+    fake_merge["commit"]["base_sesno"] = json!(1);
+    fake_merge["commit"]["merged_onto"] = json!(2);
+    verify(root.path(), &fake_merge, false);
     verify(root.path(), &complete, true);
     for (key, value) in [
         ("/commit/previous/sesno", json!(1)),
@@ -661,10 +676,16 @@ fn contradictory_session_history_cannot_verify_a_matching_digest() {
         verify(root.path(), &altered, false);
     }
     let mut incomplete = complete.clone();
-    incomplete["commit"]["previous"].as_object_mut().unwrap().remove("end");
+    incomplete["commit"]["previous"]
+        .as_object_mut()
+        .unwrap()
+        .remove("end");
     verify(root.path(), &incomplete, false);
     // The stderr fallback omits the page list, but retains all session bounds.
-    complete["commit"].as_object_mut().unwrap().remove("appended_pages");
+    complete["commit"]
+        .as_object_mut()
+        .unwrap()
+        .remove("appended_pages");
     verify(root.path(), &complete, true);
     let mut partial = second_peer_failure(&committed);
     partial["recovery"]["committed_peers"][0]["previous_sesno"] = json!(9);
