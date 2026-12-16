@@ -358,28 +358,26 @@ fn edge_boxes() -> impl Strategy<Value = WorldAabb> {
 /// where a signed word stops holding one, and a coordinate past it.
 #[test]
 fn edge_boxes_draws_every_edge_it_claims() {
-    use std::cell::RefCell;
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
 
-    use proptest::test_runner::{Config, TestRunner};
-
-    let seen = RefCell::new([false; 4]);
-    let mut runner = TestRunner::new(Config { cases: 256, ..Config::default() });
-    runner
-        .run(&edge_boxes(), |aabb| {
-            let mut tenths: Vec<f64> = aabb.min_mm().to_vec();
-            tenths.extend(aabb.max_mm());
-            let tenths: Vec<i64> = tenths.into_iter().map(|mm| (mm * 10.0).round() as i64).collect();
-            let extents: [i64; 3] = [tenths[3] - tenths[0], tenths[4] - tenths[1], tenths[5] - tenths[2]];
-            let least = *extents.iter().min().expect("three extents");
-            let mut seen = seen.borrow_mut();
-            seen[0] |= extents.iter().filter(|&&extent| extent == least).count() > 1;
-            seen[1] |= extents.contains(&0);
-            seen[2] |= tenths.iter().any(|&tenth| (tenth - i64::from(i32::MAX)).abs() <= 20);
-            seen[3] |= tenths.iter().any(|&tenth| i32::try_from(tenth).is_err());
-            Ok(())
-        })
-        .expect("256 boxes");
-    let [tied, flat, near, past] = *seen.borrow();
+    // Only this coverage check uses a fixed stream. Codec properties keep random inputs.
+    let mut runner = TestRunner::deterministic();
+    let strategy = edge_boxes();
+    let mut seen = [false; 4];
+    for _ in 0..256 {
+        let aabb = strategy.new_tree(&mut runner).expect("edge box").current();
+        let mut tenths: Vec<f64> = aabb.min_mm().to_vec();
+        tenths.extend(aabb.max_mm());
+        let tenths: Vec<i64> = tenths.into_iter().map(|mm| (mm * 10.0).round() as i64).collect();
+        let extents: [i64; 3] = [tenths[3] - tenths[0], tenths[4] - tenths[1], tenths[5] - tenths[2]];
+        let least = *extents.iter().min().expect("three extents");
+        seen[0] |= extents.iter().filter(|&&extent| extent == least).count() > 1;
+        seen[1] |= extents.contains(&0);
+        seen[2] |= tenths.iter().any(|&tenth| (tenth - i64::from(i32::MAX)).abs() <= 20);
+        seen[3] |= tenths.iter().any(|&tenth| i32::try_from(tenth).is_err());
+    }
+    let [tied, flat, near, past] = seen;
     assert!(tied, "no tied shortest axis in 256 boxes");
     assert!(flat, "no flat shortest axis in 256 boxes");
     assert!(near, "no coordinate near a word edge in 256 boxes");
