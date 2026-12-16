@@ -1963,6 +1963,33 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
     Ok(())
 }
 
+fn create_report(path: &Path) -> std::io::Result<fs::File> {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if path.components().any(|component| match component {
+            Component::Prefix(prefix) => {
+                matches!(prefix.kind(), Prefix::DeviceNS(_) | Prefix::Verbatim(_))
+            }
+            Component::Normal(name) => name.as_encoded_bytes().contains(&b':'),
+            _ => false,
+        }) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "report must be a new file, not a device or alternate data stream",
+            ));
+        }
+    }
+    let file = fs::File::create_new(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "report must be a regular file",
+        ));
+    }
+    Ok(file)
+}
+
 fn main() -> ExitCode {
     let mut argv = std::env::args().skip(1).peekable();
     if argv.peek().map(String::as_str) == Some("load") {
@@ -1984,7 +2011,7 @@ fn main() -> ExitCode {
         lines: Vec::new(),
     };
     let report_file = match command.report_path() {
-        Some(path) => match fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Some(path) => match create_report(path) {
             Ok(file) => Some((path, file)),
             Err(error) => {
                 eprintln!(
