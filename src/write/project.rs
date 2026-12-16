@@ -33,7 +33,8 @@ use crate::spatial::{SpatialPolicy, SpatialReport};
 use crate::{ReadOnlyEngine, E3dReaderError};
 
 use super::batch::{
-    apply_batch_checked, AppliedBatch, BatchApplyError, BatchOp, BatchSpec, BatchTarget, ElementRef,
+    apply_batch_checked, AppliedBatch, BatchApplyError, BatchOp, BatchPosition, BatchSpec,
+    BatchTarget, ElementRef,
 };
 use super::dictionary::{Dictionary, DictionaryLoadError};
 use super::hierarchy::{validate_parent_child, HierarchyError};
@@ -975,13 +976,20 @@ impl ProjectContext {
                         let resolved = self.resolve_target(&DesignTarget::RefNo(*refno))?;
                         record_dbno(&mut target_dbno, resolved.db.declared.dbno)?;
                     }
-                    ElementRef::Name(name) if name != "/*" => {
-                        if !batch_defined_names.contains(name.as_str()) {
-                            if let Ok(resolved) =
-                                self.resolve_target(&DesignTarget::Name(name.clone()))
-                            {
-                                record_dbno(&mut target_dbno, resolved.db.declared.dbno)?;
+                    ElementRef::Name(name)
+                        if name != "/*" && !batch_defined_names.contains(name.as_str()) =>
+                    {
+                        match self
+                            .binding
+                            .resolve_design_target(&DesignTarget::Name(name.clone()))
+                        {
+                            Ok(resolved) => {
+                                record_dbno(&mut target_dbno, resolved.db.declared.dbno)?
                             }
+                            // A name in a pinned base may already have changed in the latest session.
+                            Err(TargetResolveError::NotFound { problems, .. })
+                                if config.base_sesno.is_some() && problems.is_empty() => {}
+                            Err(error) => return Err(error.into()),
                         }
                     }
                     ElementRef::Name(_) | ElementRef::Id(_) => {}
@@ -1348,16 +1356,22 @@ fn batch_assigned_name(op: &BatchOp) -> Option<&str> {
     }
 }
 
-fn batch_op_element_refs(op: &BatchOp) -> Vec<&ElementRef> {
-    match op {
-        BatchOp::Insert { owner, .. } => vec![owner],
+fn batch_op_element_refs(op: &BatchOp) -> impl Iterator<Item = &ElementRef> {
+    let (first, second, position) = match op {
+        BatchOp::Insert { owner, at, .. } => (owner, None, at.as_ref()),
         BatchOp::Set { refno, .. } | BatchOp::Rename { refno, .. } | BatchOp::Delete { refno } => {
-            vec![refno]
+            (refno, None, None)
         }
-        BatchOp::Move { refno, owner, .. } => vec![refno, owner],
-        BatchOp::Reorder { refno, .. } => vec![refno],
-        BatchOp::Reference { group, member, .. } | BatchOp::Unreference { group, member } => {
-            vec![group, member]
-        }
-    }
+        BatchOp::Move {
+            refno, owner, at, ..
+        } => (refno, Some(owner), Some(at)),
+        BatchOp::Reorder { refno, at } => (refno, None, Some(at)),
+        BatchOp::Reference { group, member, at } => (group, Some(member), Some(at)),
+        BatchOp::Unreference { group, member } => (group, Some(member), None),
+    };
+    let anchor = match position {
+        Some(BatchPosition::Before(r) | BatchPosition::After(r)) => Some(r),
+        _ => None,
+    };
+    std::iter::once(first).chain(second).chain(anchor)
 }
