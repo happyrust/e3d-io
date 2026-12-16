@@ -926,6 +926,11 @@ pub fn apply_batch_into(
                 let what = format!("set {refno}");
                 let target =
                     resolve_element(tx, &ids, refno).map_err(|r| refused(what.clone(), r))?;
+                // Even a no-op must name an element that still exists in this batch.
+                if attrs.is_empty() && aabb.is_none() {
+                    tx.draft_noun(target, "set")
+                        .map_err(|e| refused(what.clone(), e.to_string()))?;
+                }
                 for attr in attrs {
                     set_attr(tx, target, attr)
                         .map_err(|r| refused(format!("set {target} {}", attr.name), r))?;

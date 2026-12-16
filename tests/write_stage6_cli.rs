@@ -1388,7 +1388,10 @@ fn cancelled_insert_refuses_an_empty_set_without_publishing_a_session() {
     let report: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join("refused.json")).unwrap()).unwrap();
     assert_eq!(report["error"]["op"], 2);
-    assert!(report["error"]["message"].as_str().unwrap().contains("deleted"));
+    assert!(report["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("deleted"));
     assert_eq!(fs::read(&db).unwrap(), before);
 }
 
@@ -1408,7 +1411,11 @@ fn cancelled_insert_chain_leaves_the_owner_untouched_in_either_order() {
         }
         fs::write(root.join("ops.json"), serde_json::to_vec(&ops).unwrap()).unwrap();
         let output = scratch_apply(root).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert_eq!(latest(&db), 3);
         assert_eq!(tally(&db, 2, 3), (0, 0, 0), "{order:?}");
     }
