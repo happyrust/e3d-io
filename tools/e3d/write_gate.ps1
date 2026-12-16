@@ -52,6 +52,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'write_output.ps1')
 $gateClock = [Diagnostics.Stopwatch]::StartNew()
 $sourceHash = (Get-FileHash (Join-Path $Project $DbRelative) -Algorithm SHA256).Hash
 # The driver is a gen-model bin; when the default build is not there (gen-model's main
@@ -126,8 +127,8 @@ try {
 } finally { Pop-Location }
 $exe = Join-Path $targetDir 'debug\e3d-write.exe'
 if (-not (Test-Path $exe)) { throw "e3d-write was built but is not at $exe" }
-New-Item -ItemType Directory -Force $opsOut | Out-Null
-Remove-Item (Join-Path $opsOut '*') -Recurse -Force -ErrorAction SilentlyContinue
+$opsOut = New-E3dRunDirectory $opsOut
+Write-Output "ops and reports: $opsOut"
 $utf8 = New-Object Text.UTF8Encoding($false)
 # Render the instruction file `$name` (from tools/e3d/write_gate_ops, or `$source`) with
 # `$vars` ({{KEY}} -> value) into the scratch ops dir and run `e3d-write apply` on the copy
@@ -135,18 +136,22 @@ $utf8 = New-Object Text.UTF8Encoding($false)
 # session that fails is the caller's to throw on, a refusal the caller's to expect.
 function Invoke-Apply([string]$name, [hashtable]$vars = @{}, [string[]]$extra = @(), [string]$source = '') {
     if (-not $source) { $source = Join-Path $opsDir "$name.json" }
-    $rendered = Join-Path $opsOut ("$name.json" -replace '[\\/]', '_')
+    $stem = $name -replace '[\\/]', '_'
+    if ($extra -contains '--dry-run') { $stem += '.dry-run' }
+    $rendered = Join-Path $opsOut "$stem.json"
     $report = [IO.Path]::ChangeExtension($rendered, '.report.json')
     $outFile = [IO.Path]::ChangeExtension($rendered, '.out.txt')
     $text = [IO.File]::ReadAllText($source, $utf8)
     foreach ($key in $vars.Keys) { $text = $text.Replace("{{$key}}", [string]$vars[$key]) }
     if ($text -match '\{\{[A-Z0-9]+\}\}') { throw "$name still has a placeholder: $($Matches[0])" }
     [IO.File]::WriteAllText($rendered, $text, $utf8)
-    Remove-Item $report -Force -ErrorAction SilentlyContinue
     $policy = if ($name -like 'q13_*' -or $name -like 'q16_*') { @() } else { @('--spatial', 'off') }
     $run = Invoke-Native { & $exe apply --db $copyDb --ops $rendered --report $report @policy @extra }
     [IO.File]::WriteAllText($outFile, $run.Output, $utf8)
-    $parsed = if (Test-Path $report) { [IO.File]::ReadAllText($report, $utf8) | ConvertFrom-Json } else { $null }
+    $expectedRefusal = $run.ExitCode -eq 1 -and $name -like 'refused\*'
+    $parsed = if ($run.ExitCode -eq 0 -or ($expectedRefusal -and (Test-Path -LiteralPath $report -PathType Leaf))) {
+        [IO.File]::ReadAllText($report, $utf8) | ConvertFrom-Json
+    }
     [pscustomobject]@{ Name = $name; ExitCode = $run.ExitCode; Report = $parsed; Output = $run.Output }
 }
 # One gate session: `Invoke-Apply`, thrown on when it fails, its line printed to the host

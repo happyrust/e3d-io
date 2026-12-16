@@ -16,7 +16,7 @@
     V3  no stand-in: the copy's own ams8000_0001. Design: NEW ATTA under BRAN 32576/2,
         whose extent (32576) is the second one page 1 lists, SAVEWORK.
 
-  Kept in $Scratch\out: before\ and after\ (the database file before Design and after
+  Kept in $Scratch\out (run-<id> on reruns): before\ and after\ (the database file before Design and after
   E3D left), words.json (page 0 words that changed, page 1 before and after), sessions.json,
   diff-<a>-<b>.json for every session E3D wrote, mnum.json (MNUM before and after), the
   Design log. The project copy is removed unless -Keep.
@@ -40,6 +40,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'write_output.ps1')
 $crate = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $schema = Join-Path $crate 'schema\e3d31'
 $utf8 = [Text.UTF8Encoding]::new($false)
@@ -138,8 +139,9 @@ $mdbExe = Join-Path $BinDir 'e3d-mdb.exe'
 
 Invoke-SampleGuard 'before the probe'
 try {
-    if (Test-Path -LiteralPath $outDir) { Remove-Item -LiteralPath $outDir -Recurse -Force }
-    New-Item -ItemType Directory -Force $outDir, $copy | Out-Null
+    $outDir = New-E3dRunDirectory $outDir
+    Write-Output "outputs: $outDir"
+    New-Item -ItemType Directory -Force $copy | Out-Null
     robocopy $Project $copy /MIR /XD amspic amsdrg /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed with $LASTEXITCODE" }
     $code = $ProjectCode.ToLowerInvariant()

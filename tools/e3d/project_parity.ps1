@@ -27,7 +27,9 @@
   project_write_gate.ps1 does; e3d-io then runs under the USER and comment of E3D's session
   in the first listed database. project-apply gets -Scratch\io as its only root, so it
   cannot resolve the project anywhere else.
-  Writes -Scratch\<case>\: the macro, E3D's log, e3d-io's report and one diff_<db>.json per
+  Writes under -Scratch\<case>\ (run-<id>\ on reruns). With -PrepareOnly, add -PassThru
+  to return this run's directory, resolved target, ops file and binaries for replay.
+  A live run writes the macro, E3D's log, e3d-io's report and one diff_<db>.json per
   database, and prints one row per database. Exit 0 when every database compares equal,
   1 when one differs, 2 when the run could not be judged. -Project is only read; its
   listed databases are hashed before and after.
@@ -43,11 +45,14 @@ param(
     [string]$ProjectCode = 'AMS',
     [string]$Mdb = '/ALL',
     [switch]$PrepareOnly,
-    [string]$Login = 'SYSTEM/XXXXXX'
+    [string]$Login = 'SYSTEM/XXXXXX',
+    [switch]$PassThru
 )
 $ErrorActionPreference = 'Stop'
 trap { [Console]::Error.WriteLine("UNJUDGED: $($_.Exception.Message)"); exit 2 }
 . (Join-Path $PSScriptRoot 'project_parity_fixture.ps1')
+. (Join-Path $PSScriptRoot 'write_output.ps1')
+if ($PassThru -and -not $PrepareOnly) { throw '-PassThru requires -PrepareOnly' }
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 function Assert-NoReparse([string]$path) {
     for ($p = [IO.Path]::GetFullPath($path); $p; $p = Split-Path -Path $p -Parent) {
@@ -131,17 +136,18 @@ if ($forgeExe) {
     & $forgeExe build --bin e3d-write --bin e3d-descriptor --manifest-path $manifest | Out-Host
     if ($LASTEXITCODE) { throw 'forge build failed' }
 } else {
-    cargo build --quiet --bin e3d-write --bin e3d-descriptor --manifest-path $manifest
+    cargo build --quiet --bin e3d-write --bin e3d-descriptor --manifest-path $manifest | Out-Host
     if ($LASTEXITCODE) { throw 'cargo build failed' }
 }
 $cargoExe = if ($env:FORGE_CARGO -and (Test-Path $env:FORGE_CARGO)) { $env:FORGE_CARGO } else { 'cargo' }
 $targetDir = (& $cargoExe metadata --format-version 1 --no-deps --manifest-path $manifest | ConvertFrom-Json).target_directory
+if ($LASTEXITCODE -or -not $targetDir) { throw 'Cannot locate the binaries just built from this worktree' }
 $writer = Join-Path $targetDir 'debug\e3d-write.exe'
 $descriptor = Join-Path $targetDir 'debug\e3d-descriptor.exe'
 
 $out = Join-Path $Scratch $name
 Assert-NoReparse $out
-New-Item -ItemType Directory -Force $out | Out-Null
+$out = New-E3dRunDirectory $out
 $copies = @{}
 [string[]]$sides = if ($PrepareOnly) { 'io' } else { 'e3d', 'io' }
 foreach ($side in $sides) {
@@ -153,7 +159,7 @@ foreach ($side in $sides) {
         robocopy $Project $copy /E /XJ /XD "$($code)pic" "$($code)drg" /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "robocopy to $copy failed with $LASTEXITCODE" }
         [IO.File]::WriteAllText($ready, $owner, $utf8)
-        Write-Output "project copied to $copy"
+        if (-not $PassThru) { Write-Output "project copied to $copy" }
     }
     $copies[$side] = $copy
 }
@@ -197,7 +203,7 @@ if (Test-Path -LiteralPath $setup) {
     if ($LASTEXITCODE) { throw "project fixture setup failed (exit $LASTEXITCODE); see $out\setup.apply.txt" }
     $setupReport = [IO.File]::ReadAllText($reportPath) | ConvertFrom-Json
     Assert-Primary $setupReport
-    if (-not $setupReport.commit -or $setupReport.error) { throw 'project fixture setup produced no successful commit' }
+    if ($setupReport.dry_run -ne $false -or -not $setupReport.commit -or $setupReport.error) { throw 'project fixture setup produced no successful commit' }
     foreach ($op in $setupReport.ops) {
         if ($op.op -eq 'insert') { $fill["SETUP$($fill.Count)"] = [string]$op.refno }
     }
@@ -223,7 +229,11 @@ foreach ($db in $dbs) {
 }
 if ($PrepareOnly) {
     Confirm-Frozen
-    Write-Output "PREPARED $name (project-apply --dry-run; no E3D run or parity verdict); outputs: $out"
+    if ($PassThru) {
+        [pscustomobject]@{ Directory = $out; Target = $fixture.Target; OpsPath = $opsPath; Writer = $writer; Descriptor = $descriptor }
+    } else {
+        Write-Output "PREPARED $name (project-apply --dry-run; no E3D run or parity verdict); outputs: $out"
+    }
     exit 0
 }
 function Get-Sessions([string]$db) {

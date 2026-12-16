@@ -54,4 +54,6 @@ $counts.Remove('page0')
 $missing = $false
 try { $null = Get-ProjectParityScopes $report 1 } catch { $missing = $_.Exception.Message -match 'Incomplete' }
 Assert $missing 'accepted truncated report'
+& (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'test_project_parity_reports.ps1')
+Assert ($LASTEXITCODE -eq 0) 'failed to isolate project parity runs'
 Write-Output 'Project parity fixture contracts and seven-scope verdict checks passed (no E3D run).'

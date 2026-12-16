@@ -56,6 +56,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'write_output.ps1')
 $crate = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $leaf = Split-Path $Project -Leaf
 $copy = Join-Path $Scratch $leaf
@@ -132,8 +133,8 @@ New-Item -ItemType Directory -Force $logDir | Out-Null
 Remove-Item (Join-Path $logDir '*.log') -Force -ErrorAction SilentlyContinue
 
 # 2. e3d-io writes the Chinese session.
-$report = Join-Path $Scratch 'format0_text.report.json'
-Remove-Item $report -Force -ErrorAction SilentlyContinue
+$report = Get-E3dReportPath $Scratch 'format0_text'
+Write-Output "write report: $report"
 $originalLength = (Get-Item $copyDb).Length
 $apply = Invoke-Native { & $writeExe apply --db $copyDb --ops $opsFile --schema $schema --report $report }
 if ($apply.ExitCode) { Write-Output $apply.Output; throw 'e3d-write apply failed' }

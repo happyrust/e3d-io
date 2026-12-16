@@ -77,9 +77,9 @@ Assert ($smoke.Results.source_sha256_before -eq $smoke.Results.source_sha256_aft
 foreach ($name in @(Get-ChildItem -LiteralPath (Join-Path $caseRoot 'smoke') -Directory).Name) {
     $row = @($smoke.Results.cases | Where-Object case -eq $name)[0]
     Assert ($row.result -eq 'PASS') "stand-in $name PASSes, not $($row.result): $($row.error)"
-    $dryRun = Get-Content -LiteralPath (Join-Path $smokeScratch "$name\dry-run.report.json") -Raw | ConvertFrom-Json
+    $dryRun = Get-Content -LiteralPath (Join-Path $row.artifacts 'dry-run.report.json') -Raw | ConvertFrom-Json
     Assert ($dryRun.dry_run -eq $true) "$name ops.json was dry-run"
-    $macro = Get-Content -LiteralPath (Join-Path $smokeScratch "$name\e3d_macro.mac") -Raw
+    $macro = Get-Content -LiteralPath (Join-Path $row.artifacts 'e3d_macro.mac') -Raw
     Assert ($macro -notmatch '\{\{') "$name macro has no placeholder left"
     Assert ($macro -match '(?m)^SAVEWORK') "$name macro SAVEWORKs"
 }
@@ -100,8 +100,8 @@ foreach ($family in $cataloguedCases.Keys) {
         $row = @($run.Results.cases | Where-Object case -eq $name)[0]
         Assert ($row -and $row.result -eq 'PASS') "stand-in $family/$name did not pass: $($row.result) $($row.error)"
         # Each report records the mounted catalogue paths and their session numbers in order.
-        $standInMounts = (Get-Content -LiteralPath (Join-Path $familyScratch "$name\standin.report.json") -Raw | ConvertFrom-Json).catalogues
-        $ioMounts = (Get-Content -LiteralPath (Join-Path $familyScratch "$name\apply.report.json") -Raw | ConvertFrom-Json).catalogues
+        $standInMounts = (Get-Content -LiteralPath (Join-Path $row.artifacts 'standin.report.json') -Raw | ConvertFrom-Json).catalogues
+        $ioMounts = (Get-Content -LiteralPath (Join-Path $row.artifacts 'apply.report.json') -Raw | ConvertFrom-Json).catalogues
         Assert ($standInMounts.Count -gt 0 -and (ConvertTo-Json -Compress -InputObject $standInMounts) -ceq (ConvertTo-Json -Compress -InputObject $ioMounts)) "$family/$name compared the same nonempty catalogue mounts"
     }
 }
@@ -137,7 +137,7 @@ Assert ($fail.result -eq 'FAIL') "must-fail-desc FAILs, not $($fail.result): $($
 Assert ($fail.scopes.record.unexempted -eq 1 -and @($fail.unexempted).Count -eq 1 -and $fail.unexempted[0] -match 'explicit:DESC') "must-fail-desc fails on its one DESC record: $($fail.unexempted -join '; ')"
 $setup = @($seeded.Results.cases | Where-Object case -eq 'setup-xlen')[0]
 Assert ($setup.result -eq 'PASS') "setup-xlen PASSes, not $($setup.result): $($setup.error)"
-Assert ((Get-Content -LiteralPath (Join-Path $Scratch 'selfcheck\setup-xlen\e3d_macro.mac') -Raw) -match '(?m)^=\d+/\d+') 'setup-xlen macro names the minted BOX by refno'
+Assert ((Get-Content -LiteralPath (Join-Path $setup.artifacts 'e3d_macro.mac') -Raw) -match '(?m)^=\d+/\d+') 'setup-xlen macro names the minted BOX by refno'
 
 $rediffSeeded = Invoke-Rediff (Join-Path $Scratch 'selfcheck') (Join-Path $Scratch 'rediff-selfcheck')
 Assert ($rediffSeeded.ExitCode -eq 1) ("-RediffOnly on a run with a failing case exits 1, not $($rediffSeeded.ExitCode):" + [Environment]::NewLine + $rediffSeeded.Output)
@@ -175,7 +175,7 @@ foreach ($family in @('text', 'text\format0')) {
         $row = @($run.Results.cases | Where-Object case -eq $case.Name)[0]
         $expected = if (Test-Path -LiteralPath (Join-Path $case.FullName 'expect.json')) { 'REFUSED' } else { 'PASS' }
         Assert ($row.result -eq $expected) "stand-in $family/$($case.Name) is $expected, not $($row.result): $($row.error)"
-        $bytes = [IO.File]::ReadAllBytes((Join-Path $familyScratch "$($case.Name)\e3d_macro.mac"))
+        $bytes = [IO.File]::ReadAllBytes((Join-Path $row.artifacts 'e3d_macro.mac'))
         Assert ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) "$family/$($case.Name) macro starts with a UTF-8 BOM"
     }
 }

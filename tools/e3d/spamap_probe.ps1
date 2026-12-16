@@ -43,7 +43,7 @@
      so its elements count as E3D_Authored_Element.
   The whole table is compared as well: every refno whose entries the SAVEWORK session
   rewrote, added or dropped is listed, watched or not.
-  Writes <Scratch>\probe\<name>\result.json and prints a summary. -SelfCheck runs every
+  Writes result.json under <Scratch>\probe\<name>\ (run-<id>\ on reruns). -SelfCheck runs every
   spamap_probes/selfcheck_*.pml, one probe each, the two known cases of 2026-09-22
   (session 648): selfcheck_box_xlen, E3D sets the XLEN of the native BOX 24384/24777,
   whose entry must be rewritten (requirement 5.2); selfcheck_e3dio_box_xlen, E3D sets the
@@ -64,6 +64,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'write_output.ps1')
 # -SelfCheck, or a directory: every probe in it, one run each.
 if ($SelfCheck -or ($ProbeFile -and (Test-Path $ProbeFile -PathType Container))) {
     $probes = if ($SelfCheck) { Get-ChildItem (Join-Path $PSScriptRoot 'spamap_probes') -Filter 'selfcheck_*.pml' } else { Get-ChildItem $ProbeFile -Filter '*.pml' }
@@ -158,8 +159,8 @@ if (-not (Test-Path (Join-Path $copy 'ams000\amssys'))) {
 }
 Copy-Item $Source $copyDb -Force
 $sourceHash = (Get-FileHash $Source -Algorithm SHA256).Hash
-New-Item -ItemType Directory -Force $runDir | Out-Null
-Remove-Item (Join-Path $runDir '*') -Recurse -Force -ErrorAction SilentlyContinue
+$runDir = New-E3dRunDirectory $runDir
+Write-Output "outputs: $runDir"
 
 # The tools, built where cargo puts them (CARGO_TARGET_DIR is honoured).
 Push-Location $crate

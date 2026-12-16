@@ -46,16 +46,17 @@
   5. session-diff with tools/e3d/parity_exempt.tsv. PASS is exit 0, FAIL exit 1; a case
      stopped before a verdict (PML error, no session, failed apply) is ERROR, and one whose
      E3D did not shut down cleanly is INVALID.
-  Writes $Scratch\<case>\ (macro and logs, both databases, diff.json) and
-  $Scratch\results.json, and prints one row per case. Exit 0 when every case passed,
+  Each case row records its artifacts directory for both databases, the macro, logs,
+  reports and diff. The first run uses $Scratch\<case>\ and reruns use run-<id>\ under it.
+  Writes $Scratch\results.json and prints one row per case. Exit 0 when every case passed,
   1 when any failed, 2 when none failed but one could not be judged (ERROR or INVALID).
 
   -StandIn runs without E3D: its half is e3d-write apply of the case's standin.json (or
   ops.json) under the user 'standin', with the same catalogue mounts as the compared apply.
   This checks the runner, setup, diff and verdicts offline, not parity with a live E3D.
 
-  -RediffOnly <dir> runs step 5 alone on the outputs of an earlier run: every <dir>\<case>\
-  that holds e3d_db and e3dio_db is compared again with the current e3d-descriptor, at the
+  -RediffOnly <dir> runs step 5 alone on the outputs of an earlier run. Each case's
+  e3d_db and e3dio_db are compared again with the current e3d-descriptor, at the
   sessions <dir>\results.json recorded (or each copy's newest). The copies are only read;
   diff.json and results.json go to $Scratch. No E3D and no frozen sample are needed.
 
@@ -90,6 +91,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'write_output.ps1')
 # A family directory may carry family.json: the project, database, MDB and macro encoding its
 # cases run on. A parameter given on the command line wins over the file.
 $familyFile = Join-Path $Cases 'family.json'
@@ -172,10 +174,26 @@ $descriptor = Join-Path $targetDir 'debug\e3d-descriptor.exe'
 # pwsh -File passes -Only a,b as the single string 'a,b'.
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 if ($RediffOnly) {
-    $caseDirs = @(Get-ChildItem -LiteralPath $RediffOnly -Directory | Where-Object { (Test-Path -LiteralPath (Join-Path $_.FullName 'e3d_db')) -and (Test-Path -LiteralPath (Join-Path $_.FullName 'e3dio_db')) -and (-not $Only -or $Only -contains $_.Name) } | Sort-Object Name)
-    if (-not $caseDirs) { throw "no case directory with an e3d_db and an e3dio_db under $RediffOnly$(if ($Only) { ' named ' + ($Only -join ', ') })" }
     $savedResults = Join-Path $RediffOnly 'results.json'
     $savedRows = @(if (Test-Path -LiteralPath $savedResults) { (Get-Content -LiteralPath $savedResults -Raw | ConvertFrom-Json).cases })
+    $caseDirs = @(foreach ($folder in Get-ChildItem -LiteralPath $RediffOnly -Directory | Sort-Object Name) {
+        if ($Only -and $Only -notcontains $folder.Name) { continue }
+        $saved = @($savedRows | Where-Object case -eq $folder.Name)[0]
+        if ($savedRows.Count -and -not $saved) { continue }
+        $source = $folder.FullName
+        # A saved run may have been moved. Only accept its generated subdirectory name.
+        if ($saved.artifacts) {
+            $leaf = Split-Path $saved.artifacts -Leaf
+            if ($leaf -ne $folder.Name) {
+                if ($leaf -notmatch '^run-[0-9a-f]{32}$') { throw "Invalid saved run for $($folder.Name)" }
+                $source = Join-Path $source $leaf
+            }
+        }
+        if ((Test-Path -LiteralPath (Join-Path $source 'e3d_db') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $source 'e3dio_db') -PathType Leaf)) {
+            [pscustomobject]@{ Name = $folder.Name; FullName = $source; Saved = $saved }
+        } elseif ($saved) { throw "Missing saved database pair in $source" }
+    })
+    if (-not $caseDirs) { throw "no case directory with an e3d_db and an e3dio_db under $RediffOnly$(if ($Only) { ' named ' + ($Only -join ', ') })" }
 } else {
     $caseDirs = @(Get-ChildItem -LiteralPath $Cases -Directory | Where-Object { (Test-Path -LiteralPath (Join-Path $_.FullName 'ops.json')) -and (-not $Only -or $Only -contains $_.Name) } | Sort-Object Name)
     if (-not $caseDirs) { throw "no case directory with an ops.json under $Cases$(if ($Only) { ' named ' + ($Only -join ', ') })" }
@@ -434,19 +452,18 @@ foreach ($caseDir in $caseDirs) {
     $refusal = $null
     $e3dioRefusal = $null
     try {
+        $dir = New-E3dRunDirectory $dir
+        $row.artifacts = $dir
         if ($RediffOnly) {
             # The saved copies are only read; the diff goes to $dir.
-            $source = Join-Path $RediffOnly $name
+            $source = $caseDir.FullName
             $caseE3d = Join-Path $source 'e3d_db'
             $caseIo = Join-Path $source 'e3dio_db'
-            New-Item -ItemType Directory -Force $dir | Out-Null
-            $saved = @($savedRows | Where-Object case -eq $name)[0]
+            $saved = $caseDir.Saved
             $row.e3d_session = if ($saved -and $saved.e3d_session) { [int]$saved.e3d_session } else { [int](Get-NewestSession $caseE3d).sesno }
             $row.e3dio_session = if ($saved -and $saved.e3dio_session) { [int]$saved.e3dio_session } else { [int](Get-NewestSession $caseIo).sesno }
             if ($saved -and $saved.result -eq 'INVALID') { $row.result = 'INVALID'; $row.error = [string]$saved.error; $row.e3d_shutdown = $saved.e3d_shutdown }
         } else {
-            if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
-            New-Item -ItemType Directory -Force $dir | Out-Null
             $caseE3d = Join-Path $dir 'e3d_db'
             $caseIo = Join-Path $dir 'e3dio_db'
             $e3dWork = if ($StandIn) { $caseE3d } else { Join-Path $projectCopy $DbRelative }

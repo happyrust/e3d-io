@@ -32,7 +32,6 @@ $archiveHashes = [ordered]@{
     'a-pipe-cascade-observe'  = '7E2FD686A6152476DDAF62E61EFD09E2F313F947723698D176B89A63218A80A6'
     'a-pipe-cascade-e3d-set'  = 'FADF21877BFCD64CC6DFC3E1C21DBF291A44B71344976507A737DA2100EB45D5'
 }
-$exe = (Get-Process -Id $PID).Path
 $summary = @()
 $unmatched = $false
 foreach ($name in $archiveHashes.Keys) {
@@ -46,28 +45,16 @@ foreach ($name in $archiveHashes.Keys) {
     $log = @([IO.File]::ReadAllLines((Join-Path $old 'e3d_pml.log')) | ForEach-Object { $_.Trim() })
     if ($log -cnotcontains "PARITY-MATRIX-BEGIN $name" -or $log -cnotcontains 'PARITY-MATRIX-END' -or @($log -match '^PARITY-MATRIX-ERROR\b').Count) { throw "Historical PML evidence missing/failed: $name" }
     $case = Join-Path (Join-Path $PSScriptRoot 'parity_cases\project') $name
-    & $exe -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'project_parity.ps1') -Case $case -Project $Project -Scratch $Scratch -PrepareOnly
-    if ($LASTEXITCODE) { throw "Current project preparation failed: $name" }
-    $cargo = if ($env:FORGE_CARGO) { $env:FORGE_CARGO } else { 'cargo' }
-    $metadata = & $cargo metadata --offline --format-version 1 --no-deps --manifest-path (Join-Path $crate 'Cargo.toml')
-    if ($LASTEXITCODE) { throw 'Cannot locate the binaries just built from this worktree' }
-    $bins = Join-Path (($metadata | ConvertFrom-Json).target_directory) 'debug'
-    $descriptor = Join-Path $bins 'e3d-descriptor.exe'
-    $writer = Join-Path $bins 'e3d-write.exe'
+    $prepared = & (Join-Path $PSScriptRoot 'project_parity.ps1') -Case $case -Project $Project -Scratch $Scratch -PrepareOnly -PassThru
+    if ($LASTEXITCODE -or -not $prepared) { throw "Current project preparation failed: $name" }
+    $out = $prepared.Directory
+    $descriptor = $prepared.Descriptor
+    $writer = $prepared.Writer
     $listing = & $descriptor sessions --db $oracle
     if ($LASTEXITCODE) { throw "Cannot read archived sessions: $name" }
     $sessions = @(($listing | ConvertFrom-Json).sessions)
     $ref = @($sessions | Where-Object { $_.sesno -eq $oldRef -and $_.tail.reason -ne 15 })
     if ($ref.Count -ne 1 -or -not @($sessions | Where-Object { $_.sesno -gt $oldRef -and $_.tail.reason -eq 15 }).Count) { throw "Archive missing SAVEWORK/normal exit sessions: $name" }
-    $out = Join-Path $Scratch $name
-    $fill = @{}
-    $setupReport = Join-Path $out 'setup.report.json'
-    if (Test-Path -LiteralPath $setupReport) {
-        foreach ($op in ([IO.File]::ReadAllText($setupReport) | ConvertFrom-Json).ops) {
-            if ($op.op -eq 'insert') { $fill["SETUP$($fill.Count)"] = [string]$op.refno }
-        }
-    }
-    $fixture = Resolve-ProjectParityFixture $case $fill
     $io = Join-Path (Join-Path (Join-Path $Scratch 'io') (Split-Path $Project -Leaf)) $database
     # Compare the previous sessions as well. In particular, a fixture created by
     # an older writer can already have a different explicit stream order.
@@ -77,7 +64,7 @@ foreach ($name in $archiveHashes.Keys) {
     $before = [IO.File]::ReadAllText($baseline) | ConvertFrom-Json
     if ($null -eq $before.content.record.unexempted_count) { throw "Previous sessions not comparable: $name" }
     $outReport = Join-Path $out 'replay.commit.json'
-    & $writer project-apply --root (Join-Path $Scratch 'io') --project AMS --mdb /ALL --schema (Join-Path $crate 'schema\e3d31') --target $fixture.Target --ops (Join-Path $out 'project.ops.json') --user ([string]$ref[0].user) --comment ([string]$ref[0].comment) --report $outReport *> (Join-Path $out 'replay.commit.txt')
+    & $writer project-apply --root (Join-Path $Scratch 'io') --project AMS --mdb /ALL --schema (Join-Path $crate 'schema\e3d31') --target $prepared.Target --ops $prepared.OpsPath --user ([string]$ref[0].user) --comment ([string]$ref[0].comment) --report $outReport *> (Join-Path $out 'replay.commit.txt')
     if ($LASTEXITCODE) { throw "Current project commit failed: $name" }
     $written = [IO.File]::ReadAllText($outReport) | ConvertFrom-Json
     if ($written.dry_run -ne $false -or $written.error -or $written.commit.written.sesno -ne $oldRef -or

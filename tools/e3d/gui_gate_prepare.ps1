@@ -31,6 +31,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'write_output.ps1')
 . (Join-Path $PSScriptRoot 'regression_checks.ps1')
 if (Test-RegressionOverlap $Scratch $Project) { throw 'Scratch must not overlap the source project' }
 $crate = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -38,10 +39,11 @@ $opsDir = Join-Path $PSScriptRoot 'write_gate_ops'
 $copy = Join-Path $Scratch (Split-Path $Project -Leaf)
 $copyDb = Join-Path $copy $DbRelative
 $evidence = Join-Path $Scratch 'evidence'
-$opsOut = Join-Path $Scratch 'ops'
+$opsOut = New-E3dRunDirectory (Join-Path $Scratch 'ops')
+Write-Output "ops and reports: $opsOut"
 $schema = Join-Path $crate 'schema\e3d31'
 $utf8 = [Text.UTF8Encoding]::new($false)
-New-Item -ItemType Directory -Force $evidence, $opsOut | Out-Null
+New-Item -ItemType Directory -Force $evidence | Out-Null
 
 function Write-Json($Value, [string]$Path) { [IO.File]::WriteAllText($Path, (ConvertTo-Json -InputObject $Value -Depth 12), $utf8) }
 # A refusal e3d-write reports arrives on stderr; fold it into the returned text.
@@ -95,7 +97,6 @@ function Invoke-Batch([string]$Name, [hashtable]$Vars, [string]$Policy) {
     $rendered = Join-Path $opsOut "$Name.json"
     $report = Join-Path $opsOut "$Name.report.json"
     [IO.File]::WriteAllText($rendered, $text, $utf8)
-    Remove-Item -LiteralPath $report -Force -ErrorAction SilentlyContinue
     $run = Invoke-Native { & $write apply --db $copyDb --ops $rendered --report $report --schema $schema --spatial $Policy --user e3dio --comment "10.5 GUI gate $Name" }
     [IO.File]::WriteAllText((Join-Path $opsOut "$Name.out.txt"), $run.Output, $utf8)
     if ($run.ExitCode) { throw "e3d-write apply $Name failed ($($run.ExitCode)):`n$($run.Output)" }

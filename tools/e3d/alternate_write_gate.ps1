@@ -54,6 +54,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'write_output.ps1')
 if (-not (Test-Path $L3Exe)) {
     $fallback = @(
         'D:\Rust\target-l3\debug\l3_suite.exe',
@@ -167,7 +168,7 @@ function NextWord1([int]$extent) {
 # One e3d-io session from an instruction file: its report, or why there is none.
 function Invoke-Apply([string]$name, [string]$opsJson) {
     $opsPath = Join-Path $Scratch "$name.json"
-    $reportPath = Join-Path $Scratch "$name.report.json"
+    $reportPath = Get-E3dReportPath $Scratch $name
     [IO.File]::WriteAllText($opsPath, $opsJson, $utf8)
     $run = Invoke-Native { & $writeExe apply --db $copyDb --ops $opsPath --schema $schema @spatialOff --report $reportPath }
     if ($run.ExitCode) { return [pscustomobject]@{ report = $null; error = "e3d-write $name failed ($($run.ExitCode)): $($run.Output)" } }
@@ -225,9 +226,10 @@ function Invoke-Q15 {
 # Resolve the first ZONE's refno once, through a dry-run that references it by name.
 $probeOps = Join-Path $Scratch 'alt_probe.json'
 [IO.File]::WriteAllText($probeOps, "[{`"op`":`"insert`",`"owner`":`"$ZoneName`",`"noun`":`"EQUI`"}]", $utf8)
-$probe = Invoke-Native { & $builtWriteExe apply --db $copyDb --ops $probeOps --schema $schema --spatial off --dry-run --report (Join-Path $Scratch 'alt_probe.report.json') }
+$probeReport = Get-E3dReportPath $Scratch 'alt_probe'
+$probe = Invoke-Native { & $builtWriteExe apply --db $copyDb --ops $probeOps --schema $schema --spatial off --dry-run --report $probeReport }
 if ($probe.ExitCode) { Write-Output $probe.Output; throw "cannot resolve $ZoneName" }
-$zoneRef = ([IO.File]::ReadAllText((Join-Path $Scratch 'alt_probe.report.json'), $utf8) | ConvertFrom-Json).ops[0].owner
+$zoneRef = ([IO.File]::ReadAllText($probeReport, $utf8) | ConvertFrom-Json).ops[0].owner
 $baseBefore = [int]((Sessions)[0].sesno)
 if ($OnlyQ15) {
     Write-Output "alternate-write gate: Q15 alone on ZONE $ZoneName ($zoneRef), e3d-write $writeExe"
@@ -285,7 +287,7 @@ for ($r = 1; $r -le $Rounds; $r++) {
     $latestAfterE3d = [int]((Sessions | Sort-Object sesno -Descending)[0].sesno)
     $ioOps = Join-Path $Scratch "alt_io_$r.json"
     [IO.File]::WriteAllText($ioOps, "{`"comment`":`"e3d-io T4 alternate round $r`",`"ops`":[{`"op`":`"insert`",`"owner`":`"$ZoneName`",`"noun`":`"EQUI`",`"name`":`"$ioName`",`"attrs`":{`"POS`":`"$($r * 100) 0 0`",`"FUNC`":`"ALT-IO-$r`"}}]}", $utf8)
-    $ioReport = Join-Path $Scratch "alt_io_$r.report.json"
+    $ioReport = Get-E3dReportPath $Scratch "alt_io_$r"
     $io = Invoke-Native { & $writeExe apply --db $copyDb --ops $ioOps --schema $schema @spatialOff --report $ioReport }
     if ($io.ExitCode) { Write-Output "FAIL R$r  e3d-write round $r failed"; Write-Output $io.Output; $failures++; break }
     $rep = [IO.File]::ReadAllText($ioReport, $utf8) | ConvertFrom-Json

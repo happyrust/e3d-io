@@ -53,6 +53,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'write_output.ps1')
 # cmd.exe expands no variable longer than 8191 characters, and E3D's launcher batch
 # then cannot find powershell (measured: exit 9009 with an 8443-character PATH).
 $seen = @{}
@@ -159,7 +160,8 @@ Write-Output "E3D committed session $($e3dSes.sesno): '$($e3dSes.comment)' as '$
 
 # 4. e3d-io's half: the same insert on its copy, under the same login and
 # comment E3D recorded (USER words 30..39 differ by text, not by right).
-$report = Join-Path $Scratch 'parity.report.json'
+$report = Get-E3dReportPath $Scratch 'parity'
+Write-Output "write report: $report"
 $run = Invoke-Native { & $exe apply --db $e3dioDb --ops (Join-Path $PSScriptRoot 'parity_ops.json') --report $report --user $e3dSes.user --comment $e3dSes.comment }
 if ($run.ExitCode) { throw "e3d-write apply failed:`n$($run.Output)" }
 $e3dioSes = (& $descriptor sessions --db $e3dioDb | ConvertFrom-Json).sessions[0].sesno
