@@ -31,7 +31,6 @@
 //! ```
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -54,6 +53,9 @@ use e3d_io::write::{
     Transaction, TransactionError,
 };
 use e3d_io::{ReadOnlyEngine, RefNo};
+
+#[path = "e3d-write/report.rs"]
+mod report;
 
 const DEFAULT_SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31");
 const DEFAULT_USER: &str = "e3dio";
@@ -960,9 +962,7 @@ const CREATE_USAGE: &str = "usage: e3d-write create --db <file> --dbno <1..26214
 fn create_main(input: impl IntoIterator<Item = String>) -> ExitCode {
     match run_create(input) {
         Ok(lines) => {
-            for line in lines {
-                println!("{line}");
-            }
+            print_lines(lines);
             ExitCode::SUCCESS
         }
         Err(failure) => {
@@ -1124,9 +1124,7 @@ const LOAD_USAGE: &str = "usage: e3d-write load --db <file> --dump <stream.jsonl
 fn load_main(input: impl IntoIterator<Item = String>) -> ExitCode {
     match run_load(input) {
         Ok(lines) => {
-            for line in lines {
-                println!("{line}");
-            }
+            print_lines(lines);
             ExitCode::SUCCESS
         }
         Err(failure) => {
@@ -1956,33 +1954,6 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
     Ok(())
 }
 
-fn create_report(path: &Path) -> std::io::Result<fs::File> {
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-        if path.components().any(|component| match component {
-            Component::Prefix(prefix) => {
-                matches!(prefix.kind(), Prefix::DeviceNS(_) | Prefix::Verbatim(_))
-            }
-            Component::Normal(name) => name.as_encoded_bytes().contains(&b':'),
-            _ => false,
-        }) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "report must be a new file, not a device or alternate data stream",
-            ));
-        }
-    }
-    let file = fs::File::create_new(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "report must be a regular file",
-        ));
-    }
-    Ok(file)
-}
-
 fn main() -> ExitCode {
     let mut argv = std::env::args().skip(1).peekable();
     if argv.peek().map(String::as_str) == Some("load") {
@@ -2004,7 +1975,7 @@ fn main() -> ExitCode {
         lines: Vec::new(),
     };
     let report_file = match command.report_path() {
-        Some(path) => match create_report(path) {
+        Some(path) => match report::create(path) {
             Ok(file) => Some((path, file)),
             Err(error) => {
                 eprintln!(
@@ -2025,7 +1996,7 @@ fn main() -> ExitCode {
         "ops".into(),
         Value::Array(out.applied.ops.iter().map(applied_op_json).collect()),
     );
-    let code = match &outcome {
+    let mut code = match &outcome {
         Ok(()) => {
             report.insert("error".into(), Value::Null);
             ExitCode::SUCCESS
@@ -2042,29 +2013,34 @@ fn main() -> ExitCode {
             failure.exit_code()
         }
     };
-    let mut text = String::new();
-    for line in &out.lines {
-        let _ = writeln!(text, "{line}");
-    }
-    print!("{text}");
-    if let Some((path, mut file)) = report_file {
-        match serde_json::to_string_pretty(&report)
-            .map_err(|e| e.to_string())
-            .and_then(|json| writeln!(file, "{json}").map_err(|e| e.to_string()))
-        {
-            Ok(()) => println!("  report           : {}", path.display()),
+    if let Some((path, file)) = report_file {
+        let report = Value::Object(report);
+        match report::save(file, &report) {
+            Ok(()) => out
+                .lines
+                .push(format!("  report           : {}", path.display())),
             Err(error) => {
-                eprintln!("e3d-write: writing the report {}: {error}", path.display());
+                report::failure(std::io::stderr().lock(), path, error, report);
                 if outcome.is_ok() {
-                    return ExitCode::FAILURE;
+                    code = ExitCode::FAILURE;
                 }
             }
         }
     }
     if let Err(failure) = &outcome {
-        eprintln!("e3d-write: {}", failure.message());
+        let _ = writeln!(std::io::stderr().lock(), "e3d-write: {}", failure.message());
     }
+    print_lines(out.lines);
     code
+}
+
+fn print_lines(lines: Vec<String>) {
+    let mut stdout = std::io::stdout().lock();
+    for line in lines {
+        if writeln!(stdout, "{line}").is_err() {
+            break;
+        }
+    }
 }
 
 #[cfg(test)]
