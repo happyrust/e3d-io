@@ -629,3 +629,63 @@ fn a_matching_session_digest_cannot_claim_an_unchanged_peer_as_written() {
     );
     assert_eq!(result["peers"][0]["status"], "unverified");
 }
+
+#[test]
+fn contradictory_session_history_cannot_verify_a_matching_digest() {
+    let (root, committed) = fixture(Some(BRANCH));
+    let path = root.path().join("copy/ams000/ams7999_0001");
+    let current = e3d_io::ReadOnlyEngine::open(&path).unwrap();
+    let prior = e3d_io::ReadOnlyEngine::open_at(&path, 2u32).unwrap();
+    let end = current.session().end.page;
+    let start = prior.session().end.page + 1;
+    let mut complete = committed.clone();
+    complete["commit"]["written"] = json!({"sesno":3, "page":end, "end":end});
+    complete["commit"]["previous"] = json!({
+        "sesno":2, "page":prior.session().page.page, "end":start-1
+    });
+    complete["commit"]["appended_pages"] = json!((start..=end).collect::<Vec<_>>());
+    verify(root.path(), &complete, true);
+    for (key, value) in [
+        ("/commit/previous/sesno", json!(1)),
+        ("/commit/previous/page", json!(1)),
+        ("/commit/previous/end", json!(end)),
+        ("/commit/previous", json!("invalid")),
+        ("/commit/written/end", json!(end - 1)),
+        ("/commit/appended_pages", json!([end])),
+        ("/commit/appended_pages", json!([null])),
+        ("/peer_commits/0/previous_sesno", json!(1)),
+        ("/peer_commits/0/previous_sesno", json!("2")),
+    ] {
+        let mut altered = complete.clone();
+        *altered.pointer_mut(key).unwrap() = value;
+        verify(root.path(), &altered, false);
+    }
+    let mut incomplete = complete.clone();
+    incomplete["commit"]["previous"].as_object_mut().unwrap().remove("end");
+    verify(root.path(), &incomplete, false);
+    // The stderr fallback omits the page list, but retains all session bounds.
+    complete["commit"].as_object_mut().unwrap().remove("appended_pages");
+    verify(root.path(), &complete, true);
+    let mut partial = second_peer_failure(&committed);
+    partial["recovery"]["committed_peers"][0]["previous_sesno"] = json!(9);
+    verify(root.path(), &partial, false);
+}
+
+#[test]
+fn mismatched_endpoint_noun_or_extra_cref_targets_cannot_verify() {
+    let (root, mut report) = fixture(Some(BRANCH));
+    report["head_connection"]["noun"] = json!("NOZZ");
+    verify(root.path(), &report, true);
+    for mut altered in [report.clone(), second_peer_failure(&report)] {
+        let data = if altered.get("recovery").is_some() {
+            &mut altered["recovery"]
+        } else {
+            &mut altered
+        };
+        data["head_connection"]["noun"] = json!("TEE");
+        let result = verify(root.path(), &altered, false);
+        assert_eq!(result["peers"][0]["targets"][0]["status"], "conflict");
+    }
+    report["peer_commits"][0]["targets"] = json!([HEAD.to_string(), HEAD.to_string()]);
+    verify(root.path(), &report, false);
+}
