@@ -656,6 +656,39 @@ mod phase3_refusals {
     }
 
     #[test]
+    fn batch_attr_name_shadows_a_peer_without_routing_writes_to_it() {
+        let fixture = Fixture::new();
+        let other = "ams8000_0001";
+        fs::copy(fixture.source.join(other), fixture.db(other)).unwrap();
+        let alias = "/1RX03-MSUP";
+        let foreign = json!({"ops":[{"op":"set","refno":alias,"attrs":{}}]});
+        let refused = fixture.apply(&foreign, &[]);
+        assert_eq!(refused.code, 1, "{}", refused.stderr);
+        assert!(refused.stderr.contains("多个设计库"), "{}", refused.stderr);
+        fixture.verify_unchanged();
+
+        let ops = json!({"ops":[
+            {"op":"insert","owner":PIPE.to_string(),"noun":"BRAN","attrs":{"name":"  '/1RX03-MSUP' "}},
+            {"op":"rename","refno":alias,"name":"/E3DIO-LOCAL-BRAN"}
+        ]});
+        let run = super::run_project_apply_in(
+            &fixture.config.roots,
+            &fixture.config.schema,
+            None,
+            &ops,
+            &[],
+        );
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let mut db = e3d_io::ReadOnlyEngine::open(fixture.db(PRIMARY)).unwrap();
+        let local = db.find_by_name("/E3DIO-LOCAL-BRAN").unwrap().unwrap();
+        assert_eq!(run.report.unwrap()["ops"][1]["refno"], local.to_string());
+        assert_eq!(
+            super::sha256(&fixture.db(other)),
+            super::sha256(&fixture.source.join(other))
+        );
+    }
+
+    #[test]
     fn batch_deletes_a_new_elbow_before_publishing_the_branch() {
         use e3d_io::record::element::ParsedElement;
         use e3d_io::ReadOnlyEngine;
