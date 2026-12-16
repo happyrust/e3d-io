@@ -122,7 +122,8 @@ pub struct ResolvedConnectionPoint {
 pub enum BranchEndSpec {
     /// No explicit head/tail values set beyond template defaults.
     Unset,
-    /// Caller supplies explicit pose (in owner frame), bore, and optional connection code.
+    /// Caller supplies a finite pose in the owner frame, positive finite bore and
+    /// optional connection code. The direction must have finite, nonzero length.
     Explicit {
         pos_mm: [f64; 3],
         dir: [f64; 3],
@@ -201,6 +202,50 @@ impl Default for BranchCreateSpec {
 }
 
 impl BranchCreateSpec {
+    fn validate_geometry(&self) -> Result<(), ProjectWriteError> {
+        use ProjectWriteError::InvalidGeometry;
+        for (side, end) in [("head", &self.head), ("tail", &self.tail)] {
+            if let BranchEndSpec::Explicit {
+                pos_mm,
+                dir,
+                bore_mm,
+                ..
+            } = end
+            {
+                if !pos_mm.iter().all(|n| n.is_finite()) {
+                    return Err(InvalidGeometry {
+                        field: format!("{side}.pos"),
+                        reason: "坐标必须是有限数",
+                    });
+                }
+                // Match the direction used by the spatial walk, without changing stored values.
+                if crate::spatial::aabb::normalize(*dir, 0.0).is_none() {
+                    return Err(InvalidGeometry {
+                        field: format!("{side}.dir"),
+                        reason: "方向向量必须有非零的有限长度",
+                    });
+                }
+                if !bore_mm.is_finite() || *bore_mm <= 0.0 {
+                    return Err(InvalidGeometry {
+                        field: format!("{side}.bore"),
+                        reason: "孔径必须是有限正数",
+                    });
+                }
+            }
+        }
+        for (i, member) in self.members.iter().enumerate() {
+            for (key, values) in [("pos", Some(member.pos_mm)), ("ori", member.ori_deg)] {
+                if values.is_some_and(|v| v.iter().any(|n| !n.is_finite())) {
+                    return Err(InvalidGeometry {
+                        field: format!("members[{i}].{key}"),
+                        reason: "各分量必须是有限数",
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     // Resolve names exactly as Transaction::set does. A branch reference must come
     // from ConnectTo so the endpoint, peer request and recovery report agree.
     fn validate_extras(&self) -> Result<(), ProjectWriteError> {
@@ -409,6 +454,8 @@ pub enum ProjectWriteError {
     Write(#[from] WriteError),
     #[error("文件 I/O 失败：{0}")]
     Io(#[from] std::io::Error),
+    #[error("{field} 无效，{reason}")]
+    InvalidGeometry { field: String, reason: &'static str },
     #[error("{scope} 中的 {key:?} 与分支或成员的专用字段冲突，请用对应字段设置连接、选型或属性")]
     ConflictingExtraAttr { scope: String, key: String },
     #[error("{scope} 中属性键 {first:?} 与 {second:?} 大小写不同但指向同一属性，拒绝写入")]
@@ -621,6 +668,7 @@ impl ProjectContext {
         dry_run: bool,
     ) -> Result<ProjectBranchReport, ProjectWriteError> {
         spec.validate_extras()?;
+        spec.validate_geometry()?;
         let resolved_parent = self.resolve_target(parent)?;
         let parent_refno = resolved_parent.refno;
         let primary_db = resolved_parent.db;
