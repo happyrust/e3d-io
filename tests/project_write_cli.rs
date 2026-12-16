@@ -689,6 +689,30 @@ mod phase3_refusals {
     }
 
     #[test]
+    fn batch_rejection_identifies_the_op_after_rename_or_cancellation() {
+        let fixture = Fixture::new();
+        for (change, last) in [
+            (
+                json!({"op":"delete","refno":"@b"}),
+                json!({"op":"set","refno":"@b","attrs":{}}),
+            ),
+            (
+                json!({"op":"rename","refno":"@b","name":"/E3DIO-LIVE-B"}),
+                json!({"op":"delete","refno":"/E3DIO-LIVE-A"}),
+            ),
+        ] {
+            let ops = json!({"ops":[
+                {"op":"insert","id":"b","owner":PIPE.to_string(),"noun":"BRAN","name":"/E3DIO-LIVE-A"},
+                change, last
+            ]});
+            let run = fixture.apply(&ops, &[]);
+            assert_eq!(run.code, 1, "{}", run.stderr);
+            assert_eq!(run.report.unwrap()["error"]["op"], 2, "{}", run.stderr);
+            fixture.verify_unchanged();
+        }
+    }
+
+    #[test]
     fn batch_deletes_a_new_elbow_before_publishing_the_branch() {
         use e3d_io::record::element::ParsedElement;
         use e3d_io::ReadOnlyEngine;
