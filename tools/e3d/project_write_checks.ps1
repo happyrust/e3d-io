@@ -1,4 +1,3 @@
-# Shared by the live project gate and its offline TTY replay.
 function Assert-ProjectConnectionCheck([string]$Text) {
     $markers = @(
         'GATE-CONN-BEGIN'
@@ -42,21 +41,20 @@ function Assert-ProjectWriteLogs([hashtable]$Logs) {
         }
     }
     $expected = @{
-        Empty = @('/GATE-CLI-EMPTY')
-        Conn = @('/GATE-CLI-CONN', 'Href NOZZLE 1', 'Cref /GATE-CLI-CONN', 'FBD', 'ELBO')
-        Merged = @('/GATE-CLI-MERGED')
-        Save = @('E3D-GATE-TOUCHED')
+        Empty = @('Name /GATE-CLI-EMPTY', 'Hbore 65(?:\.00)?mm')
+        Conn = @('Name /GATE-CLI-CONN', 'Href NOZZLE 1(?: of .+)?', 'Cref /GATE-CLI-CONN',
+                 'Hconnect FBD', 'Type ELBO', 'Lhead true')
+        Merged = @('Name /GATE-CLI-MERGED')
+        Save = @('Description E3D-GATE-TOUCHED')
     }
-    if ($Logs.ContainsKey('Gui')) { $expected.Gui = @('/GATE-GUI-BRAN') }
+    if ($Logs.ContainsKey('Gui')) { $expected.Gui = @('Name /GATE-GUI-BRAN') }
     foreach ($key in $expected.Keys) {
-        foreach ($value in $expected[$key]) {
-            if ($Logs[$key] -notmatch [regex]::Escape($value)) {
-                throw "E3D TTY $key log missing expected text '$value'"
+        $lines = @($Logs[$key] -split '\r?\n' | ForEach-Object { $_.Trim() -replace '\s+', ' ' })
+        foreach ($field in $expected[$key]) {
+            if (-not ($lines -match "^$field$")) {
+                throw "E3D TTY $key log missing expected field '$field'"
             }
         }
-    }
-    if ($Logs.Empty -notmatch '65(\.00)?mm' -or $Logs.Conn -notmatch 'true') {
-        throw 'E3D TTY log failed bore/LHEA check'
     }
     if ($Logs.Save -match 'not saved|Database locked') {
         throw "E3D SAVEWORK log contains error: $($Logs.Save)"

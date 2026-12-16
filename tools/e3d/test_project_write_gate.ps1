@@ -1,4 +1,3 @@
-# Offline replay of project_write_gate.ps1 Step 6. No E3D, project files, or writer required.
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'project_write_checks.ps1')
 
