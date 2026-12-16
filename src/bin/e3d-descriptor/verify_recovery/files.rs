@@ -1,7 +1,6 @@
 use super::{fs, HashMap, Path, PathBuf, ReadOnlyEngine};
+use e3d_io::page::io::extent_path;
 
-/// Use only names discovered in the supplied copy. The report may refer to
-/// another machine, including an inaccessible drive or a network share.
 pub struct CopyFiles {
     root: PathBuf,
     names: HashMap<String, Vec<PathBuf>>,
@@ -72,21 +71,11 @@ impl CopyFiles {
         if !file.starts_with(&self.root) {
             return Err(format!("{name} resolves outside --root"));
         }
-        // PageReader automatically follows consecutively numbered siblings.
-        // Project writes support single-extent databases only.
-        let actual = file
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or("invalid file name")?;
-        if let Some((stem, digits)) = actual.rsplit_once('_') {
-            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-                let next =
-                    file.with_file_name(format!("{stem}_{:0width$}", 2, width = digits.len()));
-                if digits.parse::<u16>() != Ok(1)
-                    || !matches!(fs::symlink_metadata(next), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-                {
-                    return Err(format!("expected a single primary extent for {name}"));
-                }
+        if let Some(next) = extent_path(&file, 2) {
+            if extent_path(&file, 1).as_ref() != Some(&file)
+                || !matches!(fs::symlink_metadata(next), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Err(format!("expected a single primary extent for {name}"));
             }
         }
         Ok(file)

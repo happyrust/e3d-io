@@ -87,6 +87,12 @@ impl ExtentNaming {
     }
 }
 
+/// Return the conventional sibling file for an extent-numbered path, preserving
+/// its suffix width. Paths without a numeric suffix have no implicit siblings.
+pub fn extent_path(path: &Path, extent: u16) -> Option<PathBuf> {
+    Some(ExtentNaming::detect(path)?.path_for(extent))
+}
+
 impl ExtentSet {
     /// Open `path` and every sibling extent file named by the convention.
     ///

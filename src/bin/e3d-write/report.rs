@@ -21,6 +21,23 @@ pub(super) fn create(path: &Path) -> io::Result<File> {
             ));
         }
     }
+    #[cfg(windows)]
+    let candidate = path.to_string_lossy();
+    #[cfg(windows)]
+    let candidate = Path::new(candidate.trim_end_matches([' ', '.']));
+    #[cfg(not(windows))]
+    let candidate = path;
+    if let Some(primary) = e3d_io::page::io::extent_path(candidate, 1) {
+        if primary != candidate && primary.try_exists()? {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "report would occupy a database extent of {}",
+                    primary.display()
+                ),
+            ));
+        }
+    }
     let file = File::create_new(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(
@@ -77,7 +94,6 @@ pub(super) fn failure(mut stderr: impl Write, path: &Path, error: io::Error, mut
             "Database operation failed. Check the result before retrying."
         );
     }
-    // Keep the fields needed for read-back without dumping a large batch or spatial data.
     if let Some(data) = report.as_object_mut() {
         data.retain(|key, _| {
             matches!(
