@@ -150,6 +150,8 @@ pub struct BranchMemberSpec {
     pub lstu: Option<RefNo>,
     pub arrive: Option<i32>,
     pub leave: Option<i32>,
+    /// Additional member fields. Use `pos_mm` and `lstu` for position and tube
+    /// selection. Explicit member fields and SPEC selection take exclusive ownership.
     pub extra_attrs: BTreeMap<String, String>,
 }
 
@@ -179,6 +181,8 @@ pub struct BranchCreateSpec {
     pub tail: BranchEndSpec,
     pub hstu: Option<RefNo>,
     pub members: Vec<BranchMemberSpec>,
+    /// Additional fields, including overrides of inherited PIPE values. Use the
+    /// dedicated fields for PSPE, HSTU, connections and any configured end.
     pub extra_attrs: BTreeMap<String, String>,
 }
 
@@ -193,6 +197,63 @@ impl Default for BranchCreateSpec {
             members: Vec::new(),
             extra_attrs: BTreeMap::new(),
         }
+    }
+}
+
+impl BranchCreateSpec {
+    // Resolve names exactly as Transaction::set does. A branch reference must come
+    // from ConnectTo so the endpoint, peer request and recovery report agree.
+    fn validate_extras(&self) -> Result<(), ProjectWriteError> {
+        fn check(
+            scope: &str,
+            attrs: &BTreeMap<String, String>,
+            fields: &[(&[&str], bool)],
+        ) -> Result<(), ProjectWriteError> {
+            check_extra_attr_keys(scope, attrs)?;
+            for key in attrs.keys() {
+                let hash = db1_hash(key);
+                if fields.iter().any(|(names, reserved)| {
+                    *reserved && names.iter().any(|name| db1_hash(name) == hash)
+                }) {
+                    return Err(ProjectWriteError::ConflictingExtraAttr {
+                        scope: scope.to_owned(),
+                        key: key.clone(),
+                    });
+                }
+            }
+            Ok(())
+        }
+        check(
+            "extra_attrs",
+            &self.extra_attrs,
+            &[
+                (&["HREF", "TREF", "PSPE", "HSTU"], true),
+                (&["NAME"], self.name.is_some()),
+                (
+                    &["HPOS", "HDIR", "HBOR", "HCON", "LHEA"],
+                    !matches!(self.head, BranchEndSpec::Unset),
+                ),
+                (
+                    &["TPOS", "TDIR", "TBOR", "TCON", "LTAI"],
+                    !matches!(self.tail, BranchEndSpec::Unset),
+                ),
+            ],
+        )?;
+        for (idx, m) in self.members.iter().enumerate() {
+            check(
+                &format!("members[{idx}].extra_attrs"),
+                &m.extra_attrs,
+                &[
+                    (&["POS", "POSI", "LSTU"], true),
+                    (&["NAME"], m.name.is_some()),
+                    (&["ORI", "ORIL"], m.ori_deg.is_some()),
+                    (&["SPRE"], m.spre.is_some() || m.spec_query.is_some()),
+                    (&["ARRI"], m.arrive.is_some()),
+                    (&["LEAV"], m.leave.is_some()),
+                ],
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -348,6 +409,8 @@ pub enum ProjectWriteError {
     Write(#[from] WriteError),
     #[error("文件 I/O 失败：{0}")]
     Io(#[from] std::io::Error),
+    #[error("{scope} 中的 {key:?} 与分支或成员的专用字段冲突，请用对应字段设置连接、选型或属性")]
+    ConflictingExtraAttr { scope: String, key: String },
     #[error("{scope} 中属性键 {first:?} 与 {second:?} 大小写不同但指向同一属性，拒绝写入")]
     DuplicateExtraAttr {
         scope: String,
@@ -557,10 +620,7 @@ impl ProjectContext {
         request: &SessionRequest<'_>,
         dry_run: bool,
     ) -> Result<ProjectBranchReport, ProjectWriteError> {
-        check_extra_attr_keys("extra_attrs", &spec.extra_attrs)?;
-        for (idx, member) in spec.members.iter().enumerate() {
-            check_extra_attr_keys(&format!("members[{idx}].extra_attrs"), &member.extra_attrs)?;
-        }
+        spec.validate_extras()?;
         let resolved_parent = self.resolve_target(parent)?;
         let parent_refno = resolved_parent.refno;
         let primary_db = resolved_parent.db;
@@ -651,6 +711,9 @@ impl ProjectContext {
             one_way_notices.push(notice);
         }
         let tail_values = tail_outcome.attrs;
+        // A shared head and tail need one reciprocal CREF, even if both request it.
+        peer_requests.dedup_by_key(|(target, _, _)| *target);
+        one_way_notices.dedup_by_key(|notice| notice.target);
 
         let (hstu, selected_hstu) = if let Some(explicit) = spec.hstu {
             (Some(explicit), None)
