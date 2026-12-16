@@ -55,6 +55,12 @@ Assert-Rejected 'NOZZ' $conn.Replace($clean, '')
 Assert-Rejected 'CheckErr' "$conn`nCHECK-CONN-ERR"
 Assert-Rejected 'NavErr' "$conn`nNAV-NOZZ-ERR"
 Assert-Rejected 'NoCref' $conn.Replace('Cref /GATE-CLI-CONN', '')
+Assert-Rejected 'Wrong NOZZ number' $conn.Replace('Href NOZZLE 1', 'Href NOZZLE 11')
+Assert-Rejected 'Wrong CREF suffix' $conn.Replace('Cref /GATE-CLI-CONN', 'Cref /GATE-CLI-CONN-OTHER')
+Assert-Rejected 'Wrong branch name' $conn.Replace('Name /GATE-CLI-CONN', 'Name /GATE-CLI-CONN-OTHER')
+Assert-Rejected 'Wrong bore' $logs.Empty.Replace('65mm', '165mm') Empty
+Assert-Rejected 'Unrelated true' $conn.Replace('Lhead true', 'Lhead false other true')
+Assert-Rejected 'Unrelated ELBO' $conn.Replace('Type ELBO', 'Type ELBOW')
 
 Assert-Rejected 'clean verdict on BRAN only' $conn.Replace($clean, '').Replace($tail, $clean)
 Assert-Rejected 'clean verdict outside CHECK' $conn.Replace($clean, '').Replace('GATE-CONN-END', "$clean`nGATE-CONN-END")

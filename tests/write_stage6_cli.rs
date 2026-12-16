@@ -1306,3 +1306,61 @@ fn closed_stdout_does_not_lose_a_committed_report() {
         String::from_utf8_lossy(&result.stderr)
     );
 }
+
+#[test]
+fn report_cannot_become_a_database_extent() {
+    let dir = scratch_database();
+    let db = dir.path().join("design_0001");
+    fs::rename(dir.path().join("scratch.db"), &db).unwrap();
+    let ops = dir.path().join("ops.json");
+    let before = fs::read(&db).unwrap();
+    let attempt = |name: &str, extra: &[&str]| {
+        let output = Command::new(EXE)
+            .current_dir(dir.path())
+            .args([
+                "apply",
+                "--db",
+                "design_0001",
+                "--ops",
+                "ops.json",
+                "--spatial",
+                "off",
+                "--no-dictionary",
+            ])
+            .args(extra)
+            .args(["--report", name])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}");
+        assert!(!dir.path().join(name).exists(), "unexpected extent {name}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("No database write attempted"));
+        assert_eq!(latest(&db), 2);
+        assert!(fs::read(&db).unwrap() == before);
+    };
+    attempt("design_0002", &["--dry-run"]);
+    attempt("design_0002", &[]);
+    #[cfg(windows)]
+    attempt("DESIGN_0002. ", &[]);
+    fs::write(&ops, "{").unwrap();
+    attempt("design_0002", &[]);
+    let output = Command::new(EXE)
+        .current_dir(dir.path())
+        .args([
+            "project-apply",
+            "--root",
+            ".",
+            "--project",
+            "AMS",
+            "--mdb",
+            "/ALL",
+            "--ops",
+            "ops.json",
+            "--report",
+            "design_0002",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!dir.path().join("design_0002").exists());
+    assert_eq!(latest(&db), 2);
+}
