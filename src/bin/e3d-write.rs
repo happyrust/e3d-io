@@ -791,6 +791,7 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
     }
 
     let base = tx.base_sesno();
+    out.report.insert("primary_dbno".into(), json!(tx.dbno()));
     out.report.insert("base_sesno".into(), json!(base));
     out.report
         .insert("latest_before".into(), json!(latest_before));
@@ -921,18 +922,7 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
     );
     out.report
         .insert("spatial".into(), spatial_report_json(&commit.spatial));
-    out.report.insert(
-        "commit".into(),
-        json!({
-            "written": { "sesno": commit.report.written.sesno, "page": commit.report.written.page.page, "end": commit.report.written.end.page },
-            "previous": { "sesno": commit.report.previous.sesno, "page": commit.report.previous.page.page, "end": commit.report.previous.end.page },
-            "appended_pages": commit.report.appended_pages,
-            "base_sesno": commit.base_sesno,
-            "merged_onto": commit.merged_onto,
-            "reminted": commit.reminted.iter().map(|(given, written)| json!({ "given": given.to_string(), "written": written.to_string() })).collect::<Vec<_>>(),
-            "retried_after_move": commit.retried_after_move,
-        }),
-    );
+    out.report.insert("commit".into(), commit_json(&commit));
     out.say(format!(
         "wrote session {} to {db}",
         commit.report.written.sesno
@@ -1717,6 +1707,9 @@ fn recovery_json(error: &ProjectWriteError) -> Option<Value> {
         "kind": kind,
         "detail": detail,
         "branch": recovery.branch.to_string(),
+        "parent_pipe": recovery.parent_pipe.to_string(),
+        "head_connection": recovery.head_connection.as_ref().map(conn_point_json),
+        "tail_connection": recovery.tail_connection.as_ref().map(conn_point_json),
         "primary_dbno": dbno,
         "primary_sesno": sesno,
         "primary_path": recovery.primary_path.to_string_lossy(),
@@ -2091,6 +2084,9 @@ mod recovery_tests {
     fn recovery() -> Box<BranchRecovery> {
         Box::new(BranchRecovery {
             branch: RefNo::new(24383, 66459),
+            parent_pipe: RefNo::new(24383, 66458),
+            head_connection: None,
+            tail_connection: None,
             primary_path: "ams7999".into(),
             committed_peers: vec![],
             failed_peer: None,

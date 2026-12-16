@@ -8,6 +8,7 @@ use crate::write::{
 use std::fs;
 use std::path::Path;
 
+const PIPE: RefNo = RefNo::new(8202, 16);
 const BRANCH: RefNo = RefNo::new(8202, 17);
 
 fn stage(dir: &Path, dbno: u32) -> StagedSession {
@@ -200,7 +201,7 @@ fn primary_failure_rolls_back_only_peers_and_preserves_the_primary_error() {
     let dir = tmp.path();
     let branch = staged(dir);
     let primary = move_page_zero(dir, 10);
-    let err = branch.commit(&[]).unwrap_err();
+    let err = branch.commit(PIPE, None, None, &[]).unwrap_err();
     assert!(matches!(
         err,
         ProjectWriteError::Write(WriteError::Moved { .. })
@@ -222,7 +223,7 @@ fn bucket_sync_failure_leaves_page_zero_and_all_peers_unpublished() {
     // Force the same two-sync path as a transaction raising a bucket.
     branch.primary.page1 = Some(branch.primary.file.read_page(1).unwrap());
     branch.primary.file.fail_next_sync = true;
-    let err = branch.commit(&[]).unwrap_err();
+    let err = branch.commit(PIPE, None, None, &[]).unwrap_err();
     assert!(matches!(
         err,
         ProjectWriteError::Write(WriteError::Io { .. })
@@ -238,7 +239,7 @@ fn primary_sync_error_can_leave_a_visible_session_but_no_peer_commits() {
     let dir = tmp.path();
     let mut branch = staged(dir);
     branch.primary.file.fail_next_sync = true;
-    let error = branch.commit(&[]).unwrap_err();
+    let error = branch.commit(PIPE, None, None, &[]).unwrap_err();
     let ProjectWriteError::PrimaryCommitUncertain {
         primary_dbno: 10,
         primary_sesno: 3,
@@ -279,7 +280,9 @@ fn peer_sync_error_leaves_its_published_session_intact_and_reports_skipped_conne
         dbno: 40,
         reason: "locked".into(),
     };
-    let error = branch.commit(std::slice::from_ref(&notice)).unwrap_err();
+    let error = branch
+        .commit(PIPE, None, None, std::slice::from_ref(&notice))
+        .unwrap_err();
     let ProjectWriteError::PartialCommit {
         failed_peer_dbno: 20,
         recovery,
@@ -323,7 +326,7 @@ fn first_peer_failure_reports_the_unattempted_peer_and_any_cleanup_error() {
         if fail_rollback {
             move_page_zero(dir, 30);
         }
-        let err = branch.commit(&[]).unwrap_err();
+        let err = branch.commit(PIPE, None, None, &[]).unwrap_err();
         let ProjectWriteError::PartialCommit {
             primary_dbno: 10,
             primary_sesno: 3,
@@ -339,6 +342,7 @@ fn first_peer_failure_reports_the_unattempted_peer_and_any_cleanup_error() {
         assert_eq!(session(dir, 10), 3);
         assert!(fs::read(dir.join("20")).unwrap() == failed);
         assert_eq!(recovery.branch, BRANCH);
+        assert_eq!(recovery.parent_pipe, PIPE);
         let peer = recovery.failed_peer.unwrap();
         assert_eq!(peer.targets, [RefNo::new(8212, 42)]);
         assert_eq!(peer.staged_sesno, 3);
@@ -367,7 +371,7 @@ fn second_peer_failure_retains_the_first_peer_commit() {
     let dir = tmp.path();
     let branch = staged(dir);
     move_page_zero(dir, 30);
-    let err = branch.commit(&[]).unwrap_err();
+    let err = branch.commit(PIPE, None, None, &[]).unwrap_err();
     let ProjectWriteError::PartialCommit {
         committed_peers,
         failed_peer_dbno: 30,

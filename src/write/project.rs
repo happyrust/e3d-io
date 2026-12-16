@@ -911,7 +911,12 @@ impl ProjectContext {
             staged.rollback(Ok(()))?;
             (None, Some(spatial), Vec::new())
         } else {
-            let (report, peers) = staged.commit(&one_way_notices)?;
+            let (report, peers) = staged.commit(
+                parent_refno,
+                head_conn.as_ref(),
+                tail_conn.as_ref(),
+                &one_way_notices,
+            )?;
             let previous = report.previous.sesno;
             let commit = TransactionCommit {
                 report,

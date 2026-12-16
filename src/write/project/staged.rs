@@ -5,8 +5,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use super::{
-    CommitReport, OneWayPeerNotice, PeerCommitRecord, ProjectWriteError, RefNo, StagedSession,
-    TransactionError, WriteError,
+    CommitReport, OneWayPeerNotice, PeerCommitRecord, ProjectWriteError, RefNo,
+    ResolvedConnectionPoint, StagedSession, TransactionError, WriteError,
 };
 
 /// Where a CREF was meant to be written. The staged number is not proof of a commit.
@@ -40,6 +40,9 @@ pub struct RollbackFailure {
 #[derive(Debug)]
 pub struct BranchRecovery {
     pub branch: RefNo,
+    pub parent_pipe: RefNo,
+    pub head_connection: Option<ResolvedConnectionPoint>,
+    pub tail_connection: Option<ResolvedConnectionPoint>,
     pub primary_path: PathBuf,
     pub committed_peers: Vec<PeerCommitRecord>,
     pub failed_peer: Option<PendingPeer>,
@@ -144,6 +147,9 @@ impl StagedBranch {
 
     pub(super) fn commit(
         self,
+        parent_pipe: RefNo,
+        head: Option<&ResolvedConnectionPoint>,
+        tail: Option<&ResolvedConnectionPoint>,
         notices: &[OneWayPeerNotice],
     ) -> Result<(CommitReport, Vec<PeerCommitRecord>), ProjectWriteError> {
         let Self {
@@ -167,6 +173,9 @@ impl StagedBranch {
                 }));
                 Box::new(BranchRecovery {
                     branch,
+                    parent_pipe,
+                    head_connection: head.cloned(),
+                    tail_connection: tail.cloned(),
                     primary_path,
                     committed_peers,
                     failed_peer,

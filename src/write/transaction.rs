@@ -475,6 +475,11 @@ impl<'a> Transaction<'a> {
         Ok(Some(refno))
     }
 
+    /// Database number from the descriptor of the opened file.
+    pub fn dbno(&self) -> u32 {
+        self.engine.descriptor().db_mark
+    }
+
     /// The session this transaction was opened at — what its edits are
     /// relative to, and the `BASESN` a merged commit records.
     pub fn base_sesno(&self) -> u32 {
@@ -1096,7 +1101,7 @@ impl<'a> Transaction<'a> {
     /// given to [`Transaction::insert_with_refno`] later even when minted
     /// inserts come first. Refused as `insert_with_refno` refuses.
     pub fn reserve_refno(&mut self, refno: RefNo) -> Result<(), TransactionError> {
-        let this = self.engine.descriptor().db_mark;
+        let this = self.dbno();
         if refno.dbno() != this {
             return Err(TransactionError::ForeignRefno { refno, dbno: refno.dbno(), this });
         }
