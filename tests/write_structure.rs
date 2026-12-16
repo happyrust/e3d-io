@@ -239,3 +239,81 @@ fn deleting_grou_or_ancestor_after_reference_edit_commits_and_keeps_target() {
     assert!(record(&copy.path, g_direct).is_none());
     assert!(record(&copy.path, target).is_some());
 }
+
+#[test]
+fn cancelling_a_new_subtree_with_references_leaves_no_names_or_members() {
+    let mut cancelled = Vec::new();
+    let mut group = None;
+    let Some(copy) = session(|tx| {
+        let world = tx.world().unwrap().unwrap();
+        let gpwl = tx.insert_gpwl(world, "/CANCEL-GPWL").unwrap();
+        let set = tx.insert_gpset(gpwl, "/CANCEL-SET").unwrap();
+        let grou = tx
+            .insert(gpwl, db1_hash("GROU"), None, |_, _| Ok(()))
+            .unwrap();
+        let eq = tx
+            .insert(r(47), db1_hash("EQUI"), Some("/CANCEL-EQ"), |_, _| Ok(()))
+            .unwrap();
+        let child = tx
+            .insert(eq, db1_hash("BOX"), Some("/CANCEL-CHILD"), |_, _| Ok(()))
+            .unwrap();
+        let item = tx
+            .insert_gpset_member(set, child, MemberPosition::Last)
+            .unwrap()
+            .item();
+        tx.add_reference_member(grou, child, MemberPosition::Last)
+            .unwrap();
+        tx.delete(eq).unwrap();
+        cancelled = vec![eq, child, item];
+        group = Some((grou, set));
+        for &id in &cancelled {
+            assert!(!tx.contains(id).unwrap());
+        }
+        assert_eq!(tx.find_by_name("/CANCEL-CHILD").unwrap(), None);
+        assert!(tx.rename(child, "/TOO-LATE").is_err());
+        let replacement = tx
+            .insert(r(47), db1_hash("EQUI"), Some("/CANCEL-EQ"), |_, _| Ok(()))
+            .unwrap();
+        assert_eq!(tx.find_by_name("/CANCEL-EQ").unwrap(), Some(replacement));
+        assert!(!cancelled.contains(&replacement));
+    }) else {
+        return;
+    };
+    let (grou, set) = group.unwrap();
+    for id in cancelled {
+        assert!(record(&copy.path, id).is_none());
+        assert!(!record(&copy.path, r(47)).unwrap().members().contains(&id));
+    }
+    for id in [grou, set] {
+        assert!(record(&copy.path, id).unwrap().members().is_empty());
+    }
+    let mut db = ReadOnlyEngine::open(&copy.path).unwrap();
+    assert!(db.find_by_name("/CANCEL-CHILD").unwrap().is_none());
+    assert!(db.find_by_name("/CANCEL-EQ").unwrap().is_some());
+}
+
+#[test]
+fn cancelling_a_new_anchor_preserves_the_position_of_surviving_siblings() {
+    let mut expected = None;
+    let Some(copy) = session(|tx| {
+        let parent = tx
+            .insert(r(47), db1_hash("EQUI"), None, |_, _| Ok(()))
+            .unwrap();
+        let mut add = || {
+            tx.insert(parent, db1_hash("BOX"), None, |_, _| Ok(()))
+                .unwrap()
+        };
+        let anchor = add();
+        let last = add();
+        let after = add();
+        let before = add();
+        tx.reorder(after, MemberPosition::After(anchor)).unwrap();
+        tx.reorder(before, MemberPosition::Before(anchor)).unwrap();
+        tx.delete(anchor).unwrap();
+        expected = Some((parent, [before, after, last]));
+    }) else {
+        return;
+    };
+    let (parent, members) = expected.unwrap();
+    assert_eq!(record(&copy.path, parent).unwrap().members(), members);
+}

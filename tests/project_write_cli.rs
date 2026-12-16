@@ -587,6 +587,52 @@ mod phase3_refusals {
     }
 
     #[test]
+    fn batch_deletes_a_new_elbow_before_publishing_the_branch() {
+        use e3d_io::record::element::ParsedElement;
+        use e3d_io::ReadOnlyEngine;
+
+        let fixture = Fixture::new();
+        let ops = json!({"ops":[
+            {"op":"insert","id":"b","owner":PIPE.to_string(),"noun":"BRAN","name":"/CANCEL-BRAN"},
+            {"op":"insert","id":"e","owner":"@b","noun":"ELBO","name":"/CANCEL-ELBO",
+             "attrs":{"SPRE":"=13245/838941","LSTU":"=13245/838807","ARRI":"1","LEAV":"2"},
+             "aabb":[0,0,0,10,10,10]},
+            {"op":"delete","refno":"@e"}
+        ]});
+        let dry = fixture.apply(&ops, &["--dry-run"]);
+        assert_eq!(dry.code, 0, "{}", dry.stderr);
+        fixture.verify_unchanged();
+        let run = fixture.apply(&ops, &[]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let report = run.report.unwrap();
+        let id = |index: usize| {
+            let id = report["ops"][index]["refno"].as_str().unwrap();
+            let DesignTarget::RefNo(id) = DesignTarget::parse(id).unwrap() else {
+                panic!("invalid RefNo")
+            };
+            id
+        };
+        let branch = id(0);
+        let elbow = id(1);
+        assert_eq!(id(2), elbow);
+        assert!(report["spatial"]["elements"]
+            .get(elbow.to_string())
+            .is_none());
+        let mut db = ReadOnlyEngine::open(fixture.db(PRIMARY)).unwrap();
+        assert_eq!(
+            db.session().sesno,
+            report["commit"]["previous"]["sesno"].as_u64().unwrap() as u32 + 1
+        );
+        assert_eq!(db.find_by_name("/CANCEL-BRAN").unwrap(), Some(branch));
+        assert!(db.find_by_name("/CANCEL-ELBO").unwrap().is_none());
+        assert!(db.find_element(elbow).unwrap().is_none());
+        let raw = db.find_element(branch).unwrap().unwrap().raw_bytes;
+        let record = ParsedElement::parse_as(&raw, db.text_format()).unwrap();
+        assert_eq!(record.owner, PIPE);
+        assert!(record.members.is_empty());
+    }
+
+    #[test]
     fn copied_report_must_match_the_actual_session_bytes() {
         let fixture = Fixture::new();
         let root = fixture.dir.path();
