@@ -721,6 +721,44 @@ mod phase3_refusals {
     }
 
     #[test]
+    fn batch_refuses_ambiguous_stored_names_even_with_a_routing_hint() {
+        let files = ["amssys", "ams7326_0001", "ams7327_0001"];
+        let (dir, source) = super::project_write_fixture::phase3_sandbox(&files);
+        let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/e3d31");
+        let roots = [dir.path().to_path_buf()];
+        let requested = json!({"op":"set","refno":"/MDS/HANGERS","attrs":{}});
+        let exact = json!({"op":"set","refno":"23710/1","attrs":{}});
+        let dry =
+            super::run_project_apply_in(&roots, &schema, None, &json!([exact]), &["--dry-run"]);
+        assert_eq!(dry.code, 0, "{}", dry.stderr);
+        for (target, ops) in [
+            (None, json!([requested])),
+            (Some("23710/1"), json!([requested])),
+            (None, json!([exact, requested])),
+            (
+                None,
+                json!([{"op":"reorder","refno":"23710/1","at":{"after":"/MDS/HANGERS"}}]),
+            ),
+        ] {
+            let run = super::run_project_apply_in(&roots, &schema, target, &ops, &[]);
+            assert_eq!(run.code, 1, "{}", run.stderr);
+            assert!(
+                run.stderr.contains("重名")
+                    && run.stderr.contains("23710/1")
+                    && run.stderr.contains("23711/1"),
+                "{}",
+                run.stderr
+            );
+            for file in &files[1..] {
+                assert_eq!(
+                    super::sha256(&dir.path().join("AvevaMarineSample/ams000").join(file)),
+                    super::sha256(&source.join(file))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn batch_deletes_a_new_elbow_before_publishing_the_branch() {
         use e3d_io::record::element::ParsedElement;
         use e3d_io::ReadOnlyEngine;
