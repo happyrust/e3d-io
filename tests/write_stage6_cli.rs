@@ -1364,3 +1364,52 @@ fn report_cannot_become_a_database_extent() {
     assert!(!dir.path().join("design_0002").exists());
     assert_eq!(latest(&db), 2);
 }
+
+#[test]
+fn cancelled_insert_refuses_an_empty_set_without_publishing_a_session() {
+    let dir = scratch_database();
+    let root = dir.path();
+    let db = root.join("scratch.db");
+    let before = fs::read(&db).unwrap();
+    fs::write(
+        root.join("ops.json"),
+        r#"[
+            {"op":"insert","owner":"/*","noun":"SITE","id":"site"},
+            {"op":"delete","refno":"@site"},
+            {"op":"set","refno":"@site","attrs":{}}
+        ]"#,
+    )
+    .unwrap();
+    let output = scratch_apply(root)
+        .args(["--report", "refused.json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("refused.json")).unwrap()).unwrap();
+    assert_eq!(report["error"]["op"], 2);
+    assert!(report["error"]["message"].as_str().unwrap().contains("deleted"));
+    assert_eq!(fs::read(&db).unwrap(), before);
+}
+
+#[test]
+fn cancelled_insert_chain_leaves_the_owner_untouched_in_either_order() {
+    for order in [["@a", "@b", "@c"], ["@c", "@b", "@a"]] {
+        let dir = scratch_database();
+        let root = dir.path();
+        let db = root.join("scratch.db");
+        let mut ops = vec![
+            serde_json::json!({"op":"insert","owner":"/*","noun":"SITE","id":"a"}),
+            serde_json::json!({"op":"insert","owner":"/*","noun":"SITE","id":"b","at":{"after":"@a"}}),
+            serde_json::json!({"op":"insert","owner":"/*","noun":"SITE","id":"c","at":{"before":"@b"}}),
+        ];
+        for refno in order {
+            ops.push(serde_json::json!({"op":"delete","refno":refno}));
+        }
+        fs::write(root.join("ops.json"), serde_json::to_vec(&ops).unwrap()).unwrap();
+        let output = scratch_apply(root).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(latest(&db), 3);
+        assert_eq!(tally(&db, 2, 3), (0, 0, 0), "{order:?}");
+    }
+}
