@@ -1,0 +1,202 @@
+use super::{parse_refno, RefNo, Value};
+
+pub struct Database<'a> {
+    pub dbno: u32,
+    pub path: &'a str,
+    pub sesno: u32,
+}
+
+pub struct Peer<'a> {
+    pub database: Database<'a>,
+    pub phase: &'static str,
+    pub targets: Vec<RefNo>,
+}
+
+pub struct Branch<'a> {
+    pub kind: &'static str,
+    pub primary: Database<'a>,
+    pub branch: RefNo,
+    pub parent: Option<RefNo>,
+    pub session_page: Option<u32>,
+    pub ends: Option<[Option<RefNo>; 2]>,
+    pub peers: Vec<Peer<'a>>,
+    pub one_way: Vec<(RefNo, &'a str)>,
+}
+
+pub fn number(item: &Value, key: &str) -> Result<u32, String> {
+    item[key]
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n != 0)
+        .ok_or_else(|| format!("missing or invalid {key}"))
+}
+
+pub fn string<'a>(item: &'a Value, key: &str) -> Result<&'a str, String> {
+    item[key]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("missing or invalid {key}"))
+}
+
+pub fn list<'a>(item: &'a Value, key: &str) -> Result<&'a [Value], String> {
+    item[key]
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| format!("missing or invalid {key}"))
+}
+
+fn reference(value: &Value, dbno: u32) -> Result<RefNo, String> {
+    let id = parse_refno(value.as_str().ok_or("expected a RefNo string")?)?;
+    if !id.is_valid() || id.dbno() != dbno {
+        return Err(format!("invalid RefNo {id} for database {dbno}"));
+    }
+    Ok(id)
+}
+
+fn connection(item: &Value, key: &str) -> Result<Option<RefNo>, String> {
+    match item.get(key) {
+        Some(Value::Null) => Ok(None),
+        Some(end) => reference(&end["target"], number(end, "dbno")?).map(Some),
+        None => Err(format!("missing {key}")),
+    }
+}
+
+fn peer<'a>(item: &'a Value, phase: &'static str) -> Result<Peer<'a>, String> {
+    let dbno = number(item, "dbno")?;
+    let targets = list(item, "targets")?
+        .iter()
+        .map(|target| reference(target, dbno))
+        .collect::<Result<Vec<_>, _>>()?;
+    if targets.is_empty() {
+        return Err(format!("no targets for peer {dbno}"));
+    }
+    let sesno = number(
+        item,
+        if phase == "committed" {
+            "written_sesno"
+        } else {
+            "staged_sesno"
+        },
+    )?;
+    Ok(Peer {
+        database: Database {
+            dbno,
+            path: string(item, "path")?,
+            sesno,
+        },
+        phase,
+        targets,
+    })
+}
+
+pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
+    if report["dry_run"] == true {
+        return Err("a dry run does not publish a branch".into());
+    }
+    let mut peers = Vec::new();
+    let (data, kind, sesno, ends) = if let Some(recovery) = report.get("recovery") {
+        let kind = match string(recovery, "kind")? {
+            "partial_commit" if recovery["primary_status"] == "committed" => "partial_commit",
+            "primary_commit_uncertain" if recovery["primary_status"] == "verify" => {
+                "primary_commit_uncertain"
+            }
+            other => {
+                return Err(format!(
+                    "unsupported recovery or primary status for {other}"
+                ))
+            }
+        };
+        for item in list(recovery, "committed_peers")? {
+            peers.push(peer(item, "committed")?);
+        }
+        if kind == "partial_commit" {
+            peers.push(peer(&recovery["failed_peer"], "failed")?);
+        } else if !peers.is_empty() || !recovery["failed_peer"].is_null() {
+            return Err("primary commit uncertainty precludes attempted peers".into());
+        }
+        for item in list(recovery, "unattempted_peers")? {
+            peers.push(peer(item, "unattempted")?);
+        }
+        (recovery, kind, number(recovery, "primary_sesno")?, None)
+    } else {
+        if report.get("error") != Some(&Value::Null)
+            || report["dry_run"] != false
+            || report["branch"].is_null()
+        {
+            return Err("expected a committed create_branch report or a recovery record".into());
+        }
+        for item in list(report, "peer_commits")? {
+            peers.push(peer(item, "committed")?);
+        }
+        let ends = [
+            connection(report, "head_connection")?,
+            connection(report, "tail_connection")?,
+        ];
+        (
+            report,
+            "create_branch",
+            number(&report["commit"]["written"], "sesno")?,
+            Some(ends),
+        )
+    };
+    let dbno = number(data, "primary_dbno")?;
+    let branch = reference(&data["branch"], dbno)?;
+    let session_page = if ends.is_some() {
+        let commit = &data["commit"];
+        if let Some(reminted) = commit.get("reminted") {
+            let mut given = false;
+            let mut written = false;
+            for pair in reminted.as_array().ok_or("invalid reminted list")? {
+                given |= reference(&pair["given"], dbno)? == branch;
+                written |= reference(&pair["written"], dbno)? == branch;
+            }
+            if given && !written {
+                return Err(format!(
+                    "branch {branch} was reminted and is not the final RefNo"
+                ));
+            }
+        }
+        let session = &commit["written"];
+        session
+            .get("page")
+            .map(|_| number(session, "page"))
+            .transpose()?
+    } else {
+        None
+    };
+    let parent = data
+        .get("parent_pipe")
+        .map(|r| reference(r, dbno))
+        .transpose()?;
+    let mut one_way = Vec::new();
+    for item in list(data, "one_way_notices")? {
+        let target = reference(&item["target"], number(item, "dbno")?)?;
+        if report["peer_policy"] != "allow-one-way"
+            || peers.iter().any(|p| p.targets.contains(&target))
+        {
+            return Err(format!("inconsistent one-way notice for {target}"));
+        }
+        one_way.push((target, string(item, "reason")?));
+    }
+    if peers.iter().any(|p| p.database.dbno == dbno)
+        || peers
+            .windows(2)
+            .any(|p| p[0].database.dbno >= p[1].database.dbno)
+    {
+        return Err("expected distinct peer databases in commit order".into());
+    }
+    Ok(Branch {
+        kind,
+        primary: Database {
+            dbno,
+            path: string(data, "primary_path")?,
+            sesno,
+        },
+        branch,
+        session_page,
+        parent,
+        ends,
+        peers,
+        one_way,
+    })
+}
