@@ -707,7 +707,10 @@ mod phase3_refusals {
                 primary
             );
             assert_eq!(recovery["primary_sesno"], base + 1);
-            assert_eq!(recovery["primary_appended_sha256"].as_str().unwrap().len(), 64);
+            assert_eq!(
+                recovery["primary_appended_sha256"].as_str().unwrap().len(),
+                64
+            );
             assert_eq!(recovery["rollback_failures"], json!([]));
             assert_eq!(recovery["committed_peers"], json!([]));
             recovery.clone()
@@ -720,7 +723,13 @@ mod phase3_refusals {
             uncertain["unattempted_peers"][0]["targets"],
             json!(["24381/57710"])
         );
-        assert_eq!(uncertain["unattempted_peers"][0]["appended_sha256"].as_str().unwrap().len(), 64);
+        assert_eq!(
+            uncertain["unattempted_peers"][0]["appended_sha256"]
+                .as_str()
+                .unwrap()
+                .len(),
+            64
+        );
         assert_eq!(latest(&primary), base);
         assert_eq!(super::sha256(&peer), before_peer);
 
@@ -733,7 +742,13 @@ mod phase3_refusals {
             peer
         );
         assert_eq!(partial["failed_peer"]["staged_sesno"], peer_base + 1);
-        assert_eq!(partial["failed_peer"]["appended_sha256"].as_str().unwrap().len(), 64);
+        assert_eq!(
+            partial["failed_peer"]["appended_sha256"]
+                .as_str()
+                .unwrap()
+                .len(),
+            64
+        );
         assert_eq!(partial["failed_peer"]["targets"], json!(["24381/57710"]));
         assert_eq!(partial["unattempted_peers"], json!([]));
         assert_eq!(latest(&primary), base + 1);
