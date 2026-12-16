@@ -310,10 +310,42 @@ fn cancelling_a_new_anchor_preserves_the_position_of_surviving_siblings() {
         tx.reorder(after, MemberPosition::After(anchor)).unwrap();
         tx.reorder(before, MemberPosition::Before(anchor)).unwrap();
         tx.delete(anchor).unwrap();
+        assert!(tx.reorder(last, MemberPosition::After(anchor)).is_err());
         expected = Some((parent, [before, after, last]));
     }) else {
         return;
     };
     let (parent, members) = expected.unwrap();
     assert_eq!(record(&copy.path, parent).unwrap().members(), members);
+}
+
+#[test]
+fn cancelling_an_insert_only_batch_never_touches_the_stored_owner() {
+    let mut gone = None;
+    let Some(copy) = session(|tx| {
+        let id = tx
+            .insert(r(24_776), db1_hash("BOX"), Some("/CANCEL-ONLY"), |_, _| {
+                Ok(())
+            })
+            .unwrap();
+        tx.set_aabb(id, [1., 2., 3., 4., 5., 6.]).unwrap();
+        tx.delete(id).unwrap();
+        gone = Some(id);
+        assert!(!tx.contains(id).unwrap());
+        assert!(tx.insert(id, db1_hash("BOX"), None, |_, _| Ok(())).is_err());
+        assert!(tx.reserve_refno(id).is_err());
+        assert!(tx.delete(id).is_err());
+    }) else {
+        return;
+    };
+    let mut db = ReadOnlyEngine::open(&copy.path).unwrap();
+    assert!(db.find_element(gone.unwrap()).unwrap().is_none());
+    assert!(db.find_by_name("/CANCEL-ONLY").unwrap().is_none());
+    let newest = db.session().sesno;
+    let delta = db.diff_sessions(newest - 1, newest).unwrap();
+    let counts = delta.tally();
+    assert_eq!(
+        (counts.inserted, counts.modified, counts.deleted),
+        (0, 0, 0)
+    );
 }
