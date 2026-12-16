@@ -1466,12 +1466,8 @@ impl<'a> Transaction<'a> {
             self.delete_record(descendant)?;
         }
         for item in items {
-            match self.writes.get(&item) {
-                Some(ElementWrite::Delete(_)) => {}
-                Some(ElementWrite::Insert(_)) => {
-                    self.delete_record(item)?;
-                }
-                _ => self.delete(item)?,
+            if !matches!(self.writes.get(&item), Some(ElementWrite::Delete(_))) {
+                self.delete(item)?;
             }
         }
         Ok(())
