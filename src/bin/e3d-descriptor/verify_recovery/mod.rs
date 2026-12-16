@@ -79,7 +79,7 @@ fn inspect(options: &HashMap<String, String>) -> Result<Value, String> {
     let peers: Vec<_> = branch
         .peers
         .iter()
-        .map(|p| reader.peer(p, branch.branch))
+        .map(|p| reader.peer(p, &branch))
         .collect();
     let one_way: Vec<_> = branch
         .one_way
@@ -154,6 +154,12 @@ impl Reader {
             if actual == db.sesno {
                 let (digest, prior) = appended_sha256(&mut engine)?;
                 row["previous_sesno"] = json!(prior.sesno);
+                if let Some(sesno) = db.previous_sesno {
+                    row["expected_previous_sesno"] = json!(sesno);
+                    if prior.sesno != sesno {
+                        row["session_status"] = json!("previous_mismatch");
+                    }
+                }
                 previous = Some(prior);
                 row["actual_sha256"] = json!(digest);
                 if digest.eq_ignore_ascii_case(expected) {
@@ -176,6 +182,12 @@ impl Reader {
                 && engine.session().page.page != page
             {
                 row["session_status"] = json!("page_mismatch");
+            }
+        }
+        if let (Some(commit), Some(previous)) = (expected.commit, db.previous.as_ref()) {
+            if let Err(reason) = report::check_history(commit, engine.session(), previous) {
+                row["session_status"] = json!("history_mismatch");
+                return Err(reason);
             }
         }
         let branch = match engine.extract_element_with_descriptors(
@@ -275,7 +287,7 @@ impl Reader {
         connections.dedup();
         for target in connections.into_iter().filter(|id| !targets.contains(id)) {
             if target.dbno() == expected.primary.dbno {
-                local.push(self.target(&mut db, target, expected.branch));
+                local.push(self.target(&mut db, target, expected));
             } else {
                 unreported.push(target.to_string());
             }
@@ -296,7 +308,7 @@ impl Reader {
         Ok(())
     }
 
-    fn peer(&mut self, peer: &Peer<'_>, branch: RefNo) -> Value {
+    fn peer(&mut self, peer: &Peer<'_>, branch: &Branch<'_>) -> Value {
         let mut row = json!({
             "dbno":peer.database.dbno, "phase":peer.phase, "expected_sesno":peer.database.sesno,
         });
@@ -320,14 +332,33 @@ impl Reader {
         row
     }
 
-    fn target(&mut self, db: &mut InspectedDatabase, target: RefNo, branch: RefNo) -> Value {
+    fn target(
+        &mut self,
+        db: &mut InspectedDatabase,
+        target: RefNo,
+        expected: &Branch<'_>,
+    ) -> Value {
+        let branch = expected.branch;
         let mut row = json!({"target":target.to_string(),"expected_cref":branch.to_string()});
         let result = match db.engine.extract_element_with_descriptors(
             target,
             &self.attlib,
             &mut self.templates,
         ) {
-            Ok(element) => reference(&element, "CREF"),
+            Ok(element) => {
+                if let Some(&noun) = expected.target_nouns.get(&target) {
+                    let actual = super::db1_dehash(element.noun_hash)
+                        .unwrap_or_else(|| format!("0x{:08X}", element.noun_hash));
+                    row["expected_noun"] = json!(noun);
+                    row["actual_noun"] = json!(actual);
+                    if actual != noun {
+                        row["status"] = json!("conflict");
+                        row["reason"] = json!("target noun differs from the reported connection");
+                        return row;
+                    }
+                }
+                reference(&element, "CREF")
+            }
             Err(ResolveError::ElementNotFound(_)) => {
                 row["status"] = json!("missing");
                 row["reason"] = json!("target is absent");
@@ -388,6 +419,9 @@ fn appended_sha256(engine: &mut ReadOnlyEngine) -> Result<(String, SessionPage),
     let format = engine.text_format();
     let bytes = engine.read_page(previous.page).map_err(|e| e.to_string())?;
     let prior = SessionPage::parse_as(previous, bytes, format).map_err(|e| e.to_string())?;
+    if prior.sesno.checked_add(1) != Some(engine.session().sesno) {
+        return Err("nonconsecutive committed sessions".into());
+    }
     if prior.end.ext != PageId::PRIMARY
         || prior.end.page < previous.page
         || prior.end.page >= end.page

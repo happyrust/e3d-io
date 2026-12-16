@@ -4,6 +4,7 @@ pub struct Database<'a> {
     pub dbno: u32,
     pub path: &'a str,
     pub sesno: u32,
+    pub previous_sesno: Option<u32>,
     pub appended_sha256: Option<&'a str>,
 }
 
@@ -19,6 +20,8 @@ pub struct Branch<'a> {
     pub branch: RefNo,
     pub parent: Option<RefNo>,
     pub session_page: Option<u32>,
+    pub commit: Option<&'a Value>,
+    pub target_nouns: std::collections::BTreeMap<RefNo, &'a str>,
     pub ends: Option<[Option<RefNo>; 2]>,
     pub peers: Vec<Peer<'a>>,
     pub one_way: Vec<(RefNo, Option<&'a str>)>,
@@ -95,11 +98,61 @@ fn peer<'a>(item: &'a Value, phase: &'static str) -> Result<Peer<'a>, String> {
             dbno,
             path: string(item, "path")?,
             sesno,
+            previous_sesno: item
+                .get("previous_sesno")
+                .map(|_| number(item, "previous_sesno"))
+                .transpose()?,
             appended_sha256: digest(item, "appended_sha256")?,
         },
         phase,
         targets,
     })
+}
+
+/// The fallback JSON deliberately omits the long page list. Older summaries
+/// have only a session number or a pair of session page numbers.
+pub fn check_history(
+    commit: &Value,
+    current: &super::SessionPage,
+    prior: &super::SessionPage,
+) -> Result<(), String> {
+    let written = &commit["written"];
+    let detailed = written.get("end").is_some() || commit["previous"].get("end").is_some();
+    if detailed
+        && (number(written, "end")? != current.end.page
+            || number(written, "page")? != current.page.page
+            || number(&commit["previous"], "end")? != prior.end.page)
+    {
+        return Err("commit session boundaries differ from the database".into());
+    }
+    if let Some(previous) = commit.get("previous") {
+        if number(previous, "sesno")? != prior.sesno || number(previous, "page")? != prior.page.page
+        {
+            return Err("commit.previous does not identify the previous session".into());
+        }
+    }
+    if let Some(pages) = commit.get("appended_pages") {
+        let pages = pages.as_array().ok_or("invalid appended_pages")?;
+        if pages
+            .iter()
+            .map(Value::as_u64)
+            .ne((prior.end.page + 1..=current.end.page).map(|n| Some(u64::from(n))))
+        {
+            return Err("appended_pages differs from the committed page range".into());
+        }
+    }
+    if commit.get("base_sesno").is_some() || commit.get("merged_onto").is_some() {
+        let base = number(commit, "base_sesno")?;
+        let merged = commit.get("merged_onto").ok_or("missing merged_onto")?;
+        if current.tail.as_ref().map(|tail| tail.base_sesno) != Some(base)
+            || base > prior.sesno
+            || (base == prior.sesno && !merged.is_null())
+            || (base != prior.sesno && number(commit, "merged_onto")? != prior.sesno)
+        {
+            return Err("merge history differs from the previous session".into());
+        }
+    }
+    Ok(())
 }
 
 pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
@@ -194,16 +247,39 @@ pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
         }
         one_way.push((target, Some(string(item, "reason")?)));
     }
+    let mut target_nouns = std::collections::BTreeMap::new();
     if let Some(ends) = ends {
         let mut requests = std::collections::BTreeMap::new();
         for (key, target) in ["head_connection", "tail_connection"].into_iter().zip(ends) {
             let Some(target) = target else { continue };
+            if data[key].get("noun").is_some() {
+                let noun = string(&data[key], "noun")?;
+                if target_nouns
+                    .insert(target, noun)
+                    .is_some_and(|old| old != noun)
+                {
+                    return Err(format!("conflicting nouns for {target}"));
+                }
+            }
             let requested = match data[key].get("write_peer_cref") {
                 None => true,
                 Some(Value::Bool(value)) => *value,
                 _ => return Err(format!("invalid {key}.write_peer_cref")),
             };
             *requests.entry(target).or_insert(false) |= requested;
+        }
+        // Earlier writers listed a shared head/tail twice. It is still a single
+        // target, but duplicates for a single endpoint cannot come from that writer.
+        for peer in &mut peers {
+            if peer.targets.len() > 2 {
+                return Err("more CREF targets than branch ends".into());
+            }
+            if let [a, b] = peer.targets.as_slice() {
+                if a == b && ends != [Some(*a), Some(*b)] {
+                    return Err(format!("unexpected duplicate CREF target {a}"));
+                }
+            }
+            peer.targets.dedup();
         }
         for (target, requested) in requests {
             if requested {
@@ -230,10 +306,13 @@ pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
             dbno,
             path: string(data, "primary_path")?,
             sesno,
+            previous_sesno: None,
             appended_sha256: digest(data, "primary_appended_sha256")?,
         },
         branch,
         session_page,
+        commit: data.get("commit"),
+        target_nouns,
         parent,
         ends,
         peers,
