@@ -65,7 +65,7 @@ pub enum PeerWritePolicy {
     RequireBoth,
     /// If the peer DB cannot be written (read-only, `LREFO`, locked, etc.),
     /// still write `HREF`/`TREF` on the branch side and emit a notice.
-    /// A failed rollback is always an error, even under this policy.
+    /// A failed rollback or an occupied CREF is always an error under this policy.
     AllowOneWay,
 }
 
@@ -862,6 +862,7 @@ impl ProjectContext {
             created_members.push((m_ref, member.noun.clone()));
         }
 
+        let mut local_crefs = Vec::new();
         let mut cross_db_peers_by_db: BTreeMap<u32, (PathBuf, Vec<RefNo>)> = BTreeMap::new();
         for (target, dbno, path) in peer_requests {
             if dbno == primary_db.declared.dbno {
@@ -904,6 +905,7 @@ impl ProjectContext {
                     }
                 }
                 primary_tx.set_value(target, "CREF", &DescriptorValue::RefNo(bran_refno))?;
+                local_crefs.push((target, "CREF"));
                 primary_tx.preserve_existing_spamap(target);
             } else {
                 cross_db_peers_by_db
@@ -915,9 +917,11 @@ impl ProjectContext {
         }
 
         let base_sesno = primary_tx.base_sesno();
-        let (primary_staged, reminted) = primary_tx.stage_reporting(request).map_err(|err| {
-            ProjectWriteError::transaction_failed(primary_db.declared.dbno, &primary_path, err)
-        })?;
+        let (primary_staged, reminted) = primary_tx
+            .stage_with_vacant_references(request, &local_crefs)
+            .map_err(|err| {
+                ProjectWriteError::transaction_failed(primary_db.declared.dbno, &primary_path, err)
+            })?;
         let final_bran = remap_refno(bran_refno, &reminted);
         let final_members: Vec<(RefNo, String)> = created_members
             .into_iter()
@@ -944,9 +948,11 @@ impl ProjectContext {
                     }
                     peer_tx.set_value(t, "CREF", &DescriptorValue::RefNo(final_bran))?;
                 }
-                peer_tx.stage(request).map_err(|err| {
-                    ProjectWriteError::transaction_failed(peer_dbno, &peer_path, err)
-                })
+                let crefs: Vec<_> = targets.iter().map(|&target| (target, "CREF")).collect();
+                peer_tx
+                    .stage_with_vacant_references(request, &crefs)
+                    .map(|(staged, _)| staged)
+                    .map_err(|err| ProjectWriteError::transaction_failed(peer_dbno, &peer_path, err))
             })();
 
             match peer_res {
@@ -955,7 +961,13 @@ impl ProjectContext {
                 }
                 Err(err) => {
                     if config.peer_policy == PeerWritePolicy::RequireBoth
-                        || matches!(err, ProjectWriteError::Rollback { .. })
+                        || matches!(
+                            err,
+                            ProjectWriteError::Rollback { .. }
+                                | ProjectWriteError::Transaction(
+                                    TransactionError::ReferenceOccupied { .. }
+                                )
+                        )
                     {
                         return staged.rollback(Err(err));
                     }

@@ -177,6 +177,12 @@ pub enum TransactionError {
     AnchorNotAMember { owner: RefNo, anchor: RefNo },
     #[error("{member} is not a member of {owner}")]
     NotAMember { owner: RefNo, member: RefNo },
+    #[error("{refno}.{name} already points to {existing}, refusing to replace the connection")]
+    ReferenceOccupied {
+        refno: RefNo,
+        name: &'static str,
+        existing: RefNo,
+    },
     #[error("noun {noun:#x} has no attribute named {name}")]
     UnknownAttribute { noun: u32, name: String },
     #[error("{name} = {input:?}: {source}")]
@@ -1631,9 +1637,19 @@ impl<'a> Transaction<'a> {
         self,
         request: &SessionRequest<'_>,
     ) -> Result<(StagedSession, Vec<(RefNo, RefNo)>), TransactionError> {
+        self.stage_with_vacant_references(request, &[])
+    }
+
+    /// Check the current owner of each requested reference under the write lock.
+    /// A historical transaction or a concurrent writer can make the base stale.
+    pub(super) fn stage_with_vacant_references(
+        self,
+        request: &SessionRequest<'_>,
+        vacant: &[(RefNo, &'static str)],
+    ) -> Result<(StagedSession, Vec<(RefNo, RefNo)>), TransactionError> {
         let mut prepared = self.into_prepared_batch()?;
         let mut reminted = Vec::new();
-        let staged = Self::stage_batch(&mut prepared, request, &mut reminted)?;
+        let staged = Self::stage_batch(&mut prepared, request, &mut reminted, vacant)?;
         Ok((staged, reminted))
     }
 
@@ -1680,7 +1696,7 @@ impl<'a> Transaction<'a> {
                 prepared.reordered.clone_from(&original_reordered);
             }
             reminted.clear();
-            let staged = Self::stage_batch(&mut prepared, request, &mut reminted)?;
+            let staged = Self::stage_batch(&mut prepared, request, &mut reminted, &[])?;
             let latest = staged.previous().sesno;
             observe(&staged);
             let spatial = staged.spatial().clone();
@@ -1762,6 +1778,7 @@ impl<'a> Transaction<'a> {
         prepared: &mut PreparedBatch<'a>,
         request: &SessionRequest<'_>,
         reminted: &mut Vec<(RefNo, RefNo)>,
+        vacant: &[(RefNo, &'static str)],
     ) -> Result<StagedSession, TransactionError> {
         let mut file = super::PageFile::open(&prepared.path)?;
         file.lock_for_write()?;
@@ -1771,10 +1788,27 @@ impl<'a> Transaction<'a> {
         // staging commits or rolls back.
         let physical = file.physical_page_count()?;
         let page1 = page1_if_present(physical, || file.read_page(1))?;
-        let mut snapshot = None;
-        if latest != prepared.base_sesno {
-            let latest_engine =
-                snapshot.insert(ReadOnlyEngine::open_at(&prepared.path, latest)?);
+        let mut snapshot = if latest != prepared.base_sesno {
+            Some(ReadOnlyEngine::open_at(&prepared.path, latest)?)
+        } else {
+            None
+        };
+        let committed = snapshot.as_mut().unwrap_or(&mut prepared.base_engine);
+        for &(refno, name) in vacant {
+            if let Some(existing) = Self::committed_reference(
+                committed,
+                prepared.templates,
+                refno,
+                e3d_attlib::db1_hash(name),
+            )? {
+                return Err(TransactionError::ReferenceOccupied {
+                    refno,
+                    name,
+                    existing,
+                });
+            }
+        }
+        if let Some(latest_engine) = snapshot.as_mut() {
             Self::remint_taken_refnos(
                 latest_engine,
                 prepared.templates,
@@ -2533,23 +2567,26 @@ impl<'a> Transaction<'a> {
                 })
             }
             Some(ElementWrite::Delete(_)) => Ok(None),
-            None => {
-                let Some(view) = self.engine.find_element(refno)? else {
-                    return Ok(None);
-                };
-                let parsed = crate::record::element::ParsedElement::parse_as(
-                    &view.raw_bytes,
-                    self.text_format,
-                )
-                .map_err(|detail| TransactionError::Parse { refno, detail })?;
-                let template = self.templates.template_for(parsed.noun_hash)?;
-                Ok(super::attr::read_reference_from_parsed(
-                    &parsed,
-                    template,
-                    hash,
-                ))
-            }
+            None => Self::committed_reference(&mut self.engine, self.templates, refno, hash),
         }
+    }
+
+    fn committed_reference(
+        engine: &mut ReadOnlyEngine,
+        templates: &mut TemplateProvider,
+        refno: RefNo,
+        hash: u32,
+    ) -> Result<Option<RefNo>, TransactionError> {
+        let Some(view) = engine.find_element(refno)? else {
+            return Ok(None);
+        };
+        let parsed =
+            crate::record::element::ParsedElement::parse_as(&view.raw_bytes, engine.text_format())
+                .map_err(|detail| TransactionError::Parse { refno, detail })?;
+        let template = templates.template_for(parsed.noun_hash)?;
+        Ok(super::attr::read_reference_from_parsed(
+            &parsed, template, hash,
+        ))
     }
 
     fn member_list_is_referenced(&mut self, noun: u32) -> Result<bool, TransactionError> {
