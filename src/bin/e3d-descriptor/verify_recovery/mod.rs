@@ -7,6 +7,8 @@ use super::{
     RefNo, SchemaPack, TemplateProvider, Value,
 };
 use e3d_io::engine::ResolveError;
+use e3d_io::index::IndexCursor;
+use e3d_io::session::SessionPage;
 use files::CopyFiles;
 use report::{Branch, Database, Peer};
 
@@ -101,6 +103,30 @@ fn inspect(options: &HashMap<String, String>) -> Result<Value, String> {
     }))
 }
 
+/// The previous index and append boundary belong to the same open file as the digest.
+/// When the session differs or the report predates digests, only show logical evidence.
+struct InspectedDatabase {
+    engine: ReadOnlyEngine,
+    previous: Option<SessionPage>,
+}
+
+impl InspectedDatabase {
+    fn written_in_session(&mut self, id: RefNo) -> Result<Option<bool>, String> {
+        let Some(prior) = &self.previous else {
+            return Ok(None);
+        };
+        let current = self.engine.session().page.page;
+        let record = self
+            .engine
+            .search_index(id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("missing index entry for {id}"))?;
+        Ok(Some(
+            (prior.end.page + 1..current).contains(&record.entry.page_no),
+        ))
+    }
+}
+
 struct Reader {
     files: CopyFiles,
     attlib: AttlibData,
@@ -108,7 +134,7 @@ struct Reader {
 }
 
 impl Reader {
-    fn database(&self, db: &Database<'_>, row: &mut Value) -> Result<ReadOnlyEngine, String> {
+    fn database(&self, db: &Database<'_>, row: &mut Value) -> Result<InspectedDatabase, String> {
         let path = self.files.locate(db.path)?;
         row["path"] = json!(path);
         let mut engine = files::open(&path, db.dbno)?;
@@ -121,11 +147,14 @@ impl Reader {
             std::cmp::Ordering::Greater => "advanced",
         });
         row["content_status"] = json!("not_recorded");
+        let mut previous = None;
         if let Some(expected) = db.appended_sha256 {
             row["expected_sha256"] = json!(expected);
             row["content_status"] = json!("not_checked");
             if actual == db.sesno {
-                let digest = appended_sha256(&mut engine)?;
+                let (digest, prior) = appended_sha256(&mut engine)?;
+                row["previous_sesno"] = json!(prior.sesno);
+                previous = Some(prior);
                 row["actual_sha256"] = json!(digest);
                 if digest.eq_ignore_ascii_case(expected) {
                     row["content_status"] = json!("matched");
@@ -135,11 +164,12 @@ impl Reader {
                 }
             }
         }
-        Ok(engine)
+        Ok(InspectedDatabase { engine, previous })
     }
 
     fn primary(&mut self, expected: &Branch<'_>, row: &mut Value) -> Result<(), String> {
-        let mut engine = self.database(&expected.primary, row)?;
+        let mut db = self.database(&expected.primary, row)?;
+        let engine = &mut db.engine;
         if let Some(page) = expected.session_page {
             row["expected_page"] = json!(page);
             if engine.session().sesno == expected.primary.sesno
@@ -190,6 +220,21 @@ impl Reader {
             row["reason"] = json!("parent is not a PIPE containing this BRAN");
             return Ok(());
         }
+        if let Some(prior) = &db.previous {
+            let existed = IndexCursor::at_root(engine.pages_mut(), prior.index_root)
+                .seek(expected.branch)
+                .map_err(|e| format!("previous BRAN index: {e}"))?
+                .found
+                .is_some();
+            row["previously_indexed"] = json!(existed);
+            let written = db.written_in_session(expected.branch)?;
+            row["written_in_session"] = json!(written);
+            if existed || written != Some(true) {
+                row["status"] = json!("conflict");
+                row["reason"] = json!("BRAN was not inserted by the reported session");
+                return Ok(());
+            }
+        }
         let actual = [href, tref];
         let targets: Vec<_> = expected
             .peers
@@ -230,7 +275,7 @@ impl Reader {
         connections.dedup();
         for target in connections.into_iter().filter(|id| !targets.contains(id)) {
             if target.dbno() == expected.primary.dbno {
-                local.push(self.target(&mut engine, target, expected.branch));
+                local.push(self.target(&mut db, target, expected.branch));
             } else {
                 unreported.push(target.to_string());
             }
@@ -275,9 +320,9 @@ impl Reader {
         row
     }
 
-    fn target(&mut self, engine: &mut ReadOnlyEngine, target: RefNo, branch: RefNo) -> Value {
+    fn target(&mut self, db: &mut InspectedDatabase, target: RefNo, branch: RefNo) -> Value {
         let mut row = json!({"target":target.to_string(),"expected_cref":branch.to_string()});
-        let result = match engine.extract_element_with_descriptors(
+        let result = match db.engine.extract_element_with_descriptors(
             target,
             &self.attlib,
             &mut self.templates,
@@ -293,6 +338,24 @@ impl Reader {
         match result {
             Ok(cref) => {
                 row["actual_cref"] = json!(cref.map(|id| id.to_string()));
+                match db.written_in_session(target) {
+                    Ok(Some(written)) => {
+                        row["written_in_session"] = json!(written);
+                        if !written && cref == Some(branch) {
+                            row["status"] = json!("unverified");
+                            row["reason"] = json!(
+                                "CREF matches but this session did not write the target record"
+                            );
+                            return row;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        row["status"] = json!("indeterminate");
+                        row["reason"] = json!(e);
+                        return row;
+                    }
+                }
                 row["status"] = json!(match cref {
                     None => "missing",
                     Some(id) if id == branch => "matched",
@@ -308,9 +371,8 @@ impl Reader {
     }
 }
 
-fn appended_sha256(engine: &mut ReadOnlyEngine) -> Result<String, String> {
+fn appended_sha256(engine: &mut ReadOnlyEngine) -> Result<(String, SessionPage), String> {
     use e3d_io::page::PageId;
-    use e3d_io::session::SessionPage;
     use sha2::{Digest, Sha256};
     let current = engine.session();
     let end = current.end;
@@ -336,7 +398,7 @@ fn appended_sha256(engine: &mut ReadOnlyEngine) -> Result<String, String> {
     for page in prior.end.page + 1..=end.page {
         digest.update(engine.read_page(page).map_err(|e| e.to_string())?);
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok((format!("{:x}", digest.finalize()), prior))
 }
 
 fn reference(element: &ElementExtraction, name: &str) -> Result<Option<RefNo>, String> {
