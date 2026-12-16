@@ -633,8 +633,8 @@ impl ProjectContext {
         let ppoint_number = ppoint.unwrap_or(1);
         let state = self.open_read_state(path, SessionSelector::Latest)?;
         let rules = RuleSet::confirmed();
-        let composer = ChainComposer::new(&rules);
-        let reader = BranchGeometry::new(&rules, &self.catalogue, &composer)
+        let composer = ChainComposer::new(rules);
+        let reader = BranchGeometry::new(rules, &self.catalogue, &composer)
             .with_templates(state.templates());
         let ep: ElementPPoint = reader
             .element_p_point(&state, resolved.refno, ppoint_number)
@@ -690,7 +690,7 @@ impl ProjectContext {
         let parent_frame = if needs_parent_frame {
             let primary_state = self.open_read_state(&primary_path, primary_selector)?;
             let rules = RuleSet::confirmed();
-            let composer = ChainComposer::new(&rules);
+            let composer = ChainComposer::new(rules);
             match composer.world_frame(&primary_state, parent_refno) {
                 Ok(FrameOutcome::Frame(frame)) => frame,
                 Ok(FrameOutcome::NoWorld) => {

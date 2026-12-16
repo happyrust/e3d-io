@@ -243,12 +243,10 @@ fn resolve_answer(
             query.component_type.trim().to_ascii_uppercase(),
         )));
     }
-    if question == "PBOR" {
-        if !query.bores_mm.is_empty() {
-            let idx = (*pbor_index).min(query.bores_mm.len() - 1);
-            *pbor_index += 1;
-            return Ok(Some(SpecAnswer::Number(query.bores_mm[idx])));
-        }
+    if question == "PBOR" && !query.bores_mm.is_empty() {
+        let idx = (*pbor_index).min(query.bores_mm.len() - 1);
+        *pbor_index += 1;
+        return Ok(Some(SpecAnswer::Number(query.bores_mm[idx])));
     }
     if let Some(explicit) = answers.get(question) {
         return Ok(Some(explicit.clone()));

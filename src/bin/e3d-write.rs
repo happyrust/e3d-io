@@ -1539,7 +1539,7 @@ fn parse_branch_members(val: Option<&Value>) -> Result<Vec<BranchMemberSpec>, Fa
 enum ProjectPayload {
     CreateBranch {
         parent: DesignTarget,
-        spec: BranchCreateSpec,
+        spec: Box<BranchCreateSpec>,
         user: Option<String>,
         comment: Option<String>,
     },
@@ -1606,7 +1606,7 @@ fn read_project_payload(args: &ProjectArgs) -> Result<ProjectPayload, Failure> {
     };
     Ok(ProjectPayload::CreateBranch {
         parent,
-        spec,
+        spec: Box::new(spec),
         user: optional_str(obj, "user", "ops")?.map(str::to_string),
         comment: optional_str(obj, "comment", "ops")?.map(str::to_string),
     })
