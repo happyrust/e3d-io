@@ -23,7 +23,6 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-. (Join-Path $PSScriptRoot 'project_write_checks.ps1')
 . (Join-Path $PSScriptRoot 'project_runtime.ps1')
 . (Join-Path $PSScriptRoot 'project_parity_fixture.ps1')
 

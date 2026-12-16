@@ -41,7 +41,8 @@ foreach ($case in Get-ChildItem -Directory -LiteralPath (Join-Path $PSScriptRoot
 $counts = [ordered]@{}
 foreach ($scope in 'session', 'page0', 'base', 'elements', 'record', 'table', 'page1') { $counts[$scope] = @{ diffs = 0; unexempted = 0 } }
 $counts.page0.diffs = 1
-$report = @{ summary = @{ scopes = $counts; pass = $true } }
+$report = @{ summary = @{ scopes = $counts; pass = $true } } | ConvertTo-Json -Depth 8 | ConvertFrom-Json -NoEnumerate
+$counts = $report.summary.scopes
 $rows = @(Get-ProjectParityScopes $report 0)
 Assert ($rows.Count -eq 7 -and $rows -contains 'page0 1/0') 'lost a scope or conflated raw/exempted counts'
 # A single JSON object and integral counts are required on both live and archived comparisons.
@@ -76,7 +77,7 @@ Assert ($rows -contains 'record 1/1') 'ordinary unexempted difference not visibl
 $mismatch = $false
 try { $null = Get-ProjectParityScopes $report 0 } catch { $mismatch = $_.Exception.Message -match 'disagree' }
 Assert $mismatch 'accepted contradictory exit code'
-$counts.Remove('page0')
+$counts.PSObject.Properties.Remove('page0')
 $missing = $false
 try { $null = Get-ProjectParityScopes $report 1 } catch { $missing = $_.Exception.Message -match 'Incomplete' }
 Assert $missing 'accepted truncated report'

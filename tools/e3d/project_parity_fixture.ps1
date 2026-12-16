@@ -1,4 +1,6 @@
-# Fixture materialization for project_parity.ps1; no E3D process or database access.
+# Fixture materialization and verdicts. Loading this file does not start E3D or open a database.
+. (Join-Path $PSScriptRoot 'project_write_checks.ps1')
+
 function Resolve-ProjectParityFixture([string]$CaseDirectory, [hashtable]$Bindings) {
     $utf8 = [Text.UTF8Encoding]::new($false, $true)
     function Expand-FixtureText([string]$text, [string]$source) {
@@ -41,17 +43,20 @@ function Get-ProjectParityRelativePaths([string]$List) {
 # Require all seven real descriptor scopes. An incomplete report is unjudged, not a pass.
 function Get-ProjectParityScopes($Report, [int]$ExitCode) {
     if ($ExitCode -notin 0, 1) { throw "session-diff could not judge the inputs (exit $ExitCode)" }
-    $unexempted = 0L
+    if ($Report -isnot [pscustomobject] -or $Report.summary -isnot [pscustomobject] -or
+        $Report.summary.scopes -isnot [pscustomobject]) {
+        throw 'Incomplete session-diff summary'
+    }
+    $equal = $true
     foreach ($scope in 'session', 'page0', 'base', 'elements', 'record', 'table', 'page1') {
         $counts = $Report.summary.scopes.$scope
-        if ($null -eq $counts.diffs -or $null -eq $counts.unexempted -or
-            $counts.diffs -lt 0 -or $counts.unexempted -lt 0 -or $counts.unexempted -gt $counts.diffs) {
+        if ($counts -isnot [pscustomobject] -or -not (Test-ProjectCount $counts.diffs) -or
+            -not (Test-ProjectCount $counts.unexempted) -or $counts.unexempted -gt $counts.diffs) {
             throw "Incomplete session-diff counts: $scope"
         }
-        $unexempted += $counts.unexempted
+        if ($counts.unexempted -ne 0) { $equal = $false }
         "$scope $($counts.diffs)/$($counts.unexempted)"
     }
-    $equal = $unexempted -eq 0
     if ($Report.summary.pass -isnot [bool] -or $Report.summary.pass -ne $equal -or (($ExitCode -eq 0) -ne $equal)) {
         throw 'session-diff exit, summary and scope counts disagree'
     }

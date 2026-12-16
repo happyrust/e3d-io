@@ -299,7 +299,7 @@ if (-not $unjudged) {
         $diffPath = Join-Path $out "diff_$(Split-Path $db -Leaf).json"
         & $descriptor session-diff --input-a (Join-Path $copies.e3d $db) --session-a $e3dSession[$db].sesno --input-b $io --session-b $ioSesno --page0 --content --exempt-file $ExemptFile > $diffPath
         $diffExit = $LASTEXITCODE
-        $diff = [IO.File]::ReadAllText($diffPath) | ConvertFrom-Json
+        $diff = [IO.File]::ReadAllText($diffPath) | ConvertFrom-Json -NoEnumerate
         $scopes = @(Get-ProjectParityScopes $diff $diffExit)
         Write-Output "$(Split-Path $db -Leaf): session-diff exit $diffExit  sessions $($e3dSession[$db].sesno)/$ioSesno  $($scopes -join '  ')  (differences/unexempted)"
         if ($diffExit -eq 1) { $failed = $true } elseif ($diffExit) { $unjudged = $true }

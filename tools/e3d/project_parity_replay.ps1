@@ -76,7 +76,7 @@ foreach ($name in $archiveHashes.Keys) {
     $diffPath = Join-Path $out 'replay.diff.json'
     & $descriptor session-diff --input-a $oracle --session-a $oldRef --input-b $retained --session-b $written.commit.written.sesno --page0 --content --exempt-file (Join-Path $PSScriptRoot 'parity_exempt.tsv') > $diffPath
     $status = $LASTEXITCODE
-    $diff = [IO.File]::ReadAllText($diffPath) | ConvertFrom-Json
+    $diff = [IO.File]::ReadAllText($diffPath) | ConvertFrom-Json -NoEnumerate
     $counts = @(Get-ProjectParityScopes $diff $status)
     if ((Get-FileHash -LiteralPath $oracle).Hash -cne $archiveHashes[$name] -or (Get-FileHash -LiteralPath (Join-Path $Project $database)).Hash -cne $sourceHash) { throw "Frozen or historical input changed: $name" }
     $unmatched = $unmatched -or $status -eq 1

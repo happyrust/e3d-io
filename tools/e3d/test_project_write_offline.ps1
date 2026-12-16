@@ -16,7 +16,6 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'project_parity_fixture.ps1')
-. (Join-Path $PSScriptRoot 'project_write_checks.ps1')
 $Scratch = [IO.Path]::GetFullPath($Scratch)
 if (Test-Path -LiteralPath $Scratch) { throw "Use a new Scratch directory: $Scratch" }
 if (-not $Project) {
