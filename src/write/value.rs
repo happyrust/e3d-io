@@ -193,7 +193,7 @@ fn reference(text: &str, resolve: &mut NameResolver<'_>) -> Result<RefNo, ValueP
 }
 
 /// Text with one layer of surrounding `'…'`, `"…"` or `|…|` removed.
-fn unquote(text: &str) -> &str {
+pub(super) fn unquote(text: &str) -> &str {
     for (open, close) in [('\'', '\''), ('"', '"'), ('|', '|')] {
         if text.len() >= 2 && text.starts_with(open) && text.ends_with(close) {
             return &text[1..text.len() - 1];

@@ -33,7 +33,7 @@ use crate::spatial::{SpatialPolicy, SpatialReport};
 use crate::{ReadOnlyEngine, E3dReaderError};
 
 use super::batch::{
-    apply_batch_into, AppliedBatch, BatchApplyError, BatchOp, BatchSpec, ElementRef,
+    apply_batch_checked, AppliedBatch, BatchApplyError, BatchOp, BatchSpec, BatchTarget, ElementRef,
 };
 use super::dictionary::{Dictionary, DictionaryLoadError};
 use super::hierarchy::{validate_parent_child, HierarchyError};
@@ -965,7 +965,9 @@ impl ProjectContext {
             target_dbno = Some(resolved.db.declared.dbno);
         }
 
-        let mut batch_defined_names: HashSet<String> = HashSet::new();
+        // A name introduced by this batch can shadow a name in another database.
+        // It is never a routing hint, even if a later operation releases it.
+        let mut batch_defined_names = HashSet::new();
         for op in &batch.ops {
             for r in batch_op_element_refs(op) {
                 match r {
@@ -974,7 +976,7 @@ impl ProjectContext {
                         record_dbno(&mut target_dbno, resolved.db.declared.dbno)?;
                     }
                     ElementRef::Name(name) if name != "/*" => {
-                        if !batch_defined_names.contains(name) {
+                        if !batch_defined_names.contains(name.as_str()) {
                             if let Ok(resolved) =
                                 self.resolve_target(&DesignTarget::Name(name.clone()))
                             {
@@ -985,11 +987,8 @@ impl ProjectContext {
                     ElementRef::Name(_) | ElementRef::Id(_) => {}
                 }
             }
-            match op {
-                BatchOp::Insert { name: Some(n), .. } | BatchOp::Rename { name: n, .. } => {
-                    batch_defined_names.insert(n.clone());
-                }
-                _ => {}
+            if let Some(name) = batch_assigned_name(op) {
+                batch_defined_names.insert(name);
             }
         }
 
@@ -1017,10 +1016,8 @@ impl ProjectContext {
         let desvir = self.schema.template("DESI")?;
         let mut templates = TemplateProvider::open(&desvir, None)?;
         let mut tx = self.open_transaction(&db_path, selector, &mut templates, config)?;
-        self.validate_batch_preconditions(&mut tx, &batch.ops)?;
-
         let mut applied = AppliedBatch::default();
-        apply_batch_into(&mut tx, &batch.ops, &mut applied)?;
+        apply_batch_checked(&mut tx, &batch.ops, &mut applied, Self::validate_batch_target)?;
 
         let failed = |err| ProjectWriteError::transaction_failed(dbno, &db_path, err);
         if dry_run {
@@ -1208,16 +1205,10 @@ impl ProjectContext {
         }
     }
 
-    fn validate_batch_preconditions(
-        &self,
+    fn validate_batch_target(
         tx: &mut Transaction<'_>,
-        ops: &[BatchOp],
+        target: BatchTarget<'_>,
     ) -> Result<(), ProjectWriteError> {
-        let mut id_nouns: HashMap<String, String> = HashMap::new();
-        let mut name_entries: HashMap<String, (String, Option<RefNo>)> = HashMap::new();
-        let mut retired_names: HashSet<String> = HashSet::new();
-        let mut moved_owners: HashMap<RefNo, Option<RefNo>> = HashMap::new();
-
         let check_layout = |tx: &mut Transaction<'_>,
                             refno: RefNo,
                             role: &'static str|
@@ -1227,183 +1218,40 @@ impl ProjectContext {
             }
             Ok(())
         };
+        let check_owner =
+            |tx: &mut Transaction<'_>, refno: RefNo, role| -> Result<(), ProjectWriteError> {
+                if let Some(owner) = tx.owner_of(refno)?.filter(|o| o.is_valid()) {
+                    check_layout(tx, owner, role)?;
+                }
+                Ok(())
+            };
 
-        let resolve_existing = |tx: &mut Transaction<'_>,
-                                el: &ElementRef,
-                                name_entries: &HashMap<String, (String, Option<RefNo>)>,
-                                retired_names: &HashSet<String>|
-         -> Result<Option<RefNo>, ProjectWriteError> {
-            match el {
-                ElementRef::RefNo(r) => Ok(Some(*r)),
-                ElementRef::Name(name) if name == "/*" => Ok(tx.world()?),
-                ElementRef::Name(name) => {
-                    if let Some((_, existing)) = name_entries.get(name) {
-                        return Ok(*existing);
-                    }
-                    if retired_names.contains(name) {
-                        return Err(TargetResolveError::NotFound {
-                            target: name.clone(),
-                            problems: Vec::new(),
-                        }
-                        .into());
-                    }
-                    match tx.find_by_name(name)? {
-                        Some(refno) => Ok(Some(refno)),
-                        None => {
-                            let resolved =
-                                self.resolve_target(&DesignTarget::Name(name.clone()))?;
-                            Ok(Some(resolved.refno))
-                        }
-                    }
-                }
-                ElementRef::Id(_) => Ok(None),
+        match target {
+            BatchTarget::Insert { owner, noun } => {
+                validate_parent_child(&crate::db_element::noun_name(tx.noun_of(owner)?), noun)?;
+                check_layout(tx, owner, "batch insert owner")
             }
-        };
-
-        let resolve_noun = |tx: &mut Transaction<'_>,
-                            el: &ElementRef,
-                            id_nouns: &HashMap<String, String>,
-                            name_entries: &HashMap<String, (String, Option<RefNo>)>,
-                            retired_names: &HashSet<String>|
-         -> Result<String, ProjectWriteError> {
-            match el {
-                ElementRef::Id(id) => id_nouns.get(id).cloned().ok_or_else(|| {
-                    TargetResolveError::NotFound {
-                        target: format!("@{id}"),
-                        problems: Vec::new(),
-                    }
-                    .into()
-                }),
-                ElementRef::Name(name) if name == "/*" => Ok("WORL".to_string()),
-                ElementRef::Name(name) => {
-                    if let Some((noun, _)) = name_entries.get(name) {
-                        return Ok(noun.clone());
-                    }
-                    if retired_names.contains(name) {
-                        return Err(TargetResolveError::NotFound {
-                            target: name.clone(),
-                            problems: Vec::new(),
-                        }
-                        .into());
-                    }
-                    if let Some(refno) = tx.find_by_name(name)? {
-                        let hash = tx.draft_noun(refno, "inspect noun")?;
-                        return Ok(crate::db_element::noun_name(hash));
-                    }
-                    let resolved = self.resolve_target(&DesignTarget::Name(name.clone()))?;
-                    Ok(self.db_set.element(resolved.refno).element_type()?)
-                }
-                ElementRef::RefNo(r) => {
-                    let hash = tx.draft_noun(*r, "inspect noun")?;
-                    Ok(crate::db_element::noun_name(hash))
-                }
+            BatchTarget::Move { target, owner } => {
+                validate_parent_child(
+                    &crate::db_element::noun_name(tx.noun_of(owner)?),
+                    &crate::db_element::noun_name(tx.noun_of(target)?),
+                )?;
+                check_layout(tx, target, "batch move target")?;
+                check_owner(tx, target, "batch move old owner")?;
+                check_layout(tx, owner, "batch move new owner")
             }
-        };
-
-        let current_owner = |tx: &mut Transaction<'_>,
-                             r: RefNo,
-                             moved_owners: &HashMap<RefNo, Option<RefNo>>|
-         -> Result<Option<RefNo>, ProjectWriteError> {
-            if let Some(&owner_opt) = moved_owners.get(&r) {
-                return Ok(owner_opt);
+            BatchTarget::Set(r) => check_layout(tx, r, "batch set target"),
+            BatchTarget::Rename(r) => check_layout(tx, r, "batch rename target"),
+            BatchTarget::Delete(r) => {
+                check_layout(tx, r, "batch delete target")?;
+                check_owner(tx, r, "batch delete owner")
             }
-            Ok(tx.owner_of(r)?.filter(|o| o.is_valid()))
-        };
-
-        for op in ops {
-            match op {
-                BatchOp::Insert {
-                    id,
-                    owner,
-                    noun,
-                    name,
-                    ..
-                } => {
-                    let parent_noun =
-                        resolve_noun(tx, owner, &id_nouns, &name_entries, &retired_names)?;
-                    validate_parent_child(&parent_noun, noun)?;
-                    if let Some(owner_ref) =
-                        resolve_existing(tx, owner, &name_entries, &retired_names)?
-                    {
-                        if owner_ref.is_valid() {
-                            check_layout(tx, owner_ref, "batch insert owner")?;
-                        }
-                    }
-                    let upper_noun = noun.to_ascii_uppercase();
-                    if let Some(id_name) = id {
-                        id_nouns.insert(id_name.clone(), upper_noun.clone());
-                    }
-                    if let Some(n) = name {
-                        retired_names.remove(n);
-                        name_entries.insert(n.clone(), (upper_noun, None));
-                    }
-                }
-                BatchOp::Set { refno, .. } => {
-                    if let Some(r) = resolve_existing(tx, refno, &name_entries, &retired_names)? {
-                        check_layout(tx, r, "batch set target")?;
-                    }
-                }
-                BatchOp::Rename { refno, name } => {
-                    let noun = resolve_noun(tx, refno, &id_nouns, &name_entries, &retired_names)?;
-                    let existing = resolve_existing(tx, refno, &name_entries, &retired_names)?;
-                    if let Some(r) = existing {
-                        check_layout(tx, r, "batch rename target")?;
-                    }
-                    if let ElementRef::Name(old_name) = refno {
-                        name_entries.remove(old_name);
-                        retired_names.insert(old_name.clone());
-                    }
-                    retired_names.remove(name);
-                    name_entries.insert(name.clone(), (noun, existing));
-                }
-                BatchOp::Delete { refno } => {
-                    if let Some(r) = resolve_existing(tx, refno, &name_entries, &retired_names)? {
-                        check_layout(tx, r, "batch delete target")?;
-                        if let Some(owner) = current_owner(tx, r, &moved_owners)? {
-                            check_layout(tx, owner, "batch delete owner")?;
-                        }
-                    }
-                }
-                BatchOp::Move { refno, owner, .. } => {
-                    let moved_noun =
-                        resolve_noun(tx, refno, &id_nouns, &name_entries, &retired_names)?;
-                    let new_owner_noun =
-                        resolve_noun(tx, owner, &id_nouns, &name_entries, &retired_names)?;
-                    validate_parent_child(&new_owner_noun, &moved_noun)?;
-                    let existing_r = resolve_existing(tx, refno, &name_entries, &retired_names)?;
-                    let existing_owner =
-                        resolve_existing(tx, owner, &name_entries, &retired_names)?;
-                    if let Some(r) = existing_r {
-                        check_layout(tx, r, "batch move target")?;
-                        if let Some(old_owner) = current_owner(tx, r, &moved_owners)? {
-                            check_layout(tx, old_owner, "batch move old owner")?;
-                        }
-                        moved_owners.insert(r, existing_owner);
-                    }
-                    if let Some(o) = existing_owner {
-                        if o.is_valid() {
-                            check_layout(tx, o, "batch move new owner")?;
-                        }
-                    }
-                }
-                BatchOp::Reorder { refno, .. } => {
-                    if let Some(r) = resolve_existing(tx, refno, &name_entries, &retired_names)? {
-                        check_layout(tx, r, "batch reorder target")?;
-                        if let Some(owner) = current_owner(tx, r, &moved_owners)? {
-                            check_layout(tx, owner, "batch reorder owner")?;
-                        }
-                    }
-                }
-                BatchOp::Reference { group, member, .. }
-                | BatchOp::Unreference { group, member } => {
-                    if let Some(g) = resolve_existing(tx, group, &name_entries, &retired_names)? {
-                        check_layout(tx, g, "batch group target")?;
-                    }
-                    let _ = resolve_existing(tx, member, &name_entries, &retired_names)?;
-                }
+            BatchTarget::Reorder(r) => {
+                check_layout(tx, r, "batch reorder target")?;
+                check_owner(tx, r, "batch reorder owner")
             }
+            BatchTarget::Group(r) => check_layout(tx, r, "batch group target"),
         }
-        Ok(())
     }
 
     fn write_branch_end(
@@ -1476,6 +1324,27 @@ fn record_dbno(slot: &mut Option<u32>, dbno: u32) -> Result<(), ProjectWriteErro
             first_dbno: first,
             other_dbno: dbno,
         }),
+    }
+}
+
+fn batch_assigned_name(op: &BatchOp) -> Option<&str> {
+    let (name, attrs) = match op {
+        BatchOp::Rename { name, .. } => return Some(name),
+        BatchOp::Insert { name, attrs, .. } => (name.as_deref(), attrs),
+        BatchOp::Set { attrs, .. } => (None, attrs),
+        _ => return None,
+    };
+    let name_hash = db1_hash("NAME");
+    match attrs
+        .iter()
+        .rev()
+        .find(|attr| db1_hash(&attr.name) == name_hash)
+    {
+        Some(attr) => {
+            let text = attr.text.trim();
+            (!text.eq_ignore_ascii_case("unset")).then(|| super::value::unquote(text))
+        }
+        None => name,
     }
 }
 

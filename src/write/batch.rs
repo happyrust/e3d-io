@@ -777,32 +777,33 @@ fn resolve_element(
     tx: &mut Transaction<'_>,
     ids: &HashMap<String, RefNo>,
     element: &ElementRef,
+    action: &'static str,
 ) -> Result<RefNo, String> {
-    match element {
-        ElementRef::RefNo(refno) => {
-            let indexed = tx
-                .is_known_refno(*refno)
-                .map_err(|e| format!("={refno}: {e}"))?;
-            if !indexed {
-                return Err(format!(
-                    "={refno} is not indexed in the base session (an element inserted in this file is named by its @id)"
-                ));
-            }
-            Ok(*refno)
-        }
+    let refno = match element {
+        ElementRef::RefNo(refno) => *refno,
         ElementRef::Id(id) => ids
             .get(id)
             .copied()
-            .ok_or_else(|| format!("@{id}: no earlier insert in this file has id {id:?}")),
+            .ok_or_else(|| format!("@{id}: no earlier insert in this file has id {id:?}"))?,
         ElementRef::Name(name) if name == "/*" => tx
             .world()
             .map_err(|e| format!("/*: {e}"))?
-            .ok_or_else(|| "/*: the database indexes no WORL".to_string()),
-        ElementRef::Name(name) => tx
-            .find_by_name(name)
-            .map_err(|e| format!("{name}: {e}"))?
-            .ok_or_else(|| format!("{name}: no element of the base session is so named (an element inserted in this file is named by its @id)")),
-    }
+            .ok_or_else(|| "/*: the database indexes no WORL".to_string())?,
+        ElementRef::Name(name) => {
+            return tx
+                .find_by_name(name)
+                .map_err(|e| format!("{name}: {e}"))?
+                .ok_or_else(|| format!("{name}: no element of the base session is so named (an element inserted in this file is named by its @id)"));
+        }
+    };
+    // Numeric references and @ids can outlive the element they identify.
+    tx.draft_noun(refno, action).map_err(|e| match e {
+        TransactionError::NotFound { .. } => format!(
+            "={refno} is not indexed in the base session (an element inserted in this file is named by its @id)"
+        ),
+        other => other.to_string(),
+    })?;
+    Ok(refno)
 }
 
 fn resolve_position(
@@ -813,8 +814,12 @@ fn resolve_position(
     Ok(match at {
         BatchPosition::Last => MemberPosition::Last,
         BatchPosition::First => MemberPosition::First,
-        BatchPosition::After(anchor) => MemberPosition::After(resolve_element(tx, ids, anchor)?),
-        BatchPosition::Before(anchor) => MemberPosition::Before(resolve_element(tx, ids, anchor)?),
+        BatchPosition::After(anchor) => {
+            MemberPosition::After(resolve_element(tx, ids, anchor, "used as an anchor")?)
+        }
+        BatchPosition::Before(anchor) => {
+            MemberPosition::Before(resolve_element(tx, ids, anchor, "used as an anchor")?)
+        }
     })
 }
 
@@ -860,6 +865,26 @@ pub fn apply_batch_into(
     ops: &[BatchOp],
     applied: &mut AppliedBatch,
 ) -> Result<(), BatchApplyError> {
+    apply_batch_checked(tx, ops, applied, |_, _| Ok(()))
+}
+
+/// Resolved records a project must validate before this instruction changes them.
+pub(super) enum BatchTarget<'a> {
+    Insert { owner: RefNo, noun: &'a str },
+    Set(RefNo),
+    Rename(RefNo),
+    Delete(RefNo),
+    Move { target: RefNo, owner: RefNo },
+    Reorder(RefNo),
+    Group(RefNo),
+}
+
+pub(super) fn apply_batch_checked<E: From<BatchApplyError>>(
+    tx: &mut Transaction<'_>,
+    ops: &[BatchOp],
+    applied: &mut AppliedBatch,
+    mut check: impl FnMut(&mut Transaction<'_>, BatchTarget<'_>) -> Result<(), E>,
+) -> Result<(), E> {
     let mut ids: HashMap<String, RefNo> = HashMap::new();
     applied.ops.reserve(ops.len());
 
@@ -880,8 +905,15 @@ pub fn apply_batch_into(
                 aabb,
             } => {
                 let what = format!("insert {noun} under {owner}");
-                let owner_refno =
-                    resolve_element(tx, &ids, owner).map_err(|r| refused(what.clone(), r))?;
+                let owner_refno = resolve_element(tx, &ids, owner, "an owner")
+                    .map_err(|r| refused(what.clone(), r))?;
+                check(
+                    tx,
+                    BatchTarget::Insert {
+                        owner: owner_refno,
+                        noun,
+                    },
+                )?;
                 let noun_hash = e3d_attlib::db1_hash(noun);
                 let refno = tx
                     .insert(owner_refno, noun_hash, name.as_deref(), |_, _| Ok(()))
@@ -896,10 +928,13 @@ pub fn apply_batch_into(
                 }
                 let resolved_at = match at {
                     Some(at) => {
-                        let position = resolve_position(tx, &ids, at)
-                            .map_err(|r| refused(what.clone(), r))?;
+                        let position =
+                            resolve_position(tx, &ids, at).map_err(|r| refused(what.clone(), r))?;
                         tx.reorder(refno, position).map_err(|e| {
-                            refused(format!("{what} at {}", format_position(&position)), e.to_string())
+                            refused(
+                                format!("{what} at {}", format_position(&position)),
+                                e.to_string(),
+                            )
                         })?;
                         Some(position)
                     }
@@ -924,13 +959,9 @@ pub fn apply_batch_into(
             }
             BatchOp::Set { refno, attrs, aabb } => {
                 let what = format!("set {refno}");
-                let target =
-                    resolve_element(tx, &ids, refno).map_err(|r| refused(what.clone(), r))?;
-                // Even a no-op must name an element that still exists in this batch.
-                if attrs.is_empty() && aabb.is_none() {
-                    tx.draft_noun(target, "set")
-                        .map_err(|e| refused(what.clone(), e.to_string()))?;
-                }
+                let target = resolve_element(tx, &ids, refno, "set")
+                    .map_err(|r| refused(what.clone(), r))?;
+                check(tx, BatchTarget::Set(target))?;
                 for attr in attrs {
                     set_attr(tx, target, attr)
                         .map_err(|r| refused(format!("set {target} {}", attr.name), r))?;
@@ -947,8 +978,9 @@ pub fn apply_batch_into(
             }
             BatchOp::Rename { refno, name } => {
                 let what = format!("rename {refno} {name}");
-                let target =
-                    resolve_element(tx, &ids, refno).map_err(|r| refused(what.clone(), r))?;
+                let target = resolve_element(tx, &ids, refno, "renamed")
+                    .map_err(|r| refused(what.clone(), r))?;
+                check(tx, BatchTarget::Rename(target))?;
                 tx.rename(target, name)
                     .map_err(|e| refused(what, e.to_string()))?;
                 AppliedOpDetail::Rename {
@@ -958,8 +990,9 @@ pub fn apply_batch_into(
             }
             BatchOp::Delete { refno } => {
                 let what = format!("delete {refno}");
-                let target =
-                    resolve_element(tx, &ids, refno).map_err(|r| refused(what.clone(), r))?;
+                let target = resolve_element(tx, &ids, refno, "deleted")
+                    .map_err(|r| refused(what.clone(), r))?;
+                check(tx, BatchTarget::Delete(target))?;
                 tx.delete(target)
                     .map_err(|e| refused(what, e.to_string()))?;
                 AppliedOpDetail::Delete { refno: target }
@@ -971,12 +1004,19 @@ pub fn apply_batch_into(
                 aabb,
             } => {
                 let what = format!("move {refno} under {owner}");
-                let target =
-                    resolve_element(tx, &ids, refno).map_err(|r| refused(what.clone(), r))?;
-                let owner_refno =
-                    resolve_element(tx, &ids, owner).map_err(|r| refused(what.clone(), r))?;
+                let target = resolve_element(tx, &ids, refno, "moved")
+                    .map_err(|r| refused(what.clone(), r))?;
+                let owner_refno = resolve_element(tx, &ids, owner, "an owner")
+                    .map_err(|r| refused(what.clone(), r))?;
                 let position =
                     resolve_position(tx, &ids, at).map_err(|r| refused(what.clone(), r))?;
+                check(
+                    tx,
+                    BatchTarget::Move {
+                        target,
+                        owner: owner_refno,
+                    },
+                )?;
                 tx.move_to(target, owner_refno, position)
                     .map_err(|e| refused(what, e.to_string()))?;
                 if let Some(aabb) = aabb {
@@ -992,10 +1032,11 @@ pub fn apply_batch_into(
             }
             BatchOp::Reorder { refno, at } => {
                 let what = format!("reorder {refno}");
-                let target =
-                    resolve_element(tx, &ids, refno).map_err(|r| refused(what.clone(), r))?;
+                let target = resolve_element(tx, &ids, refno, "reordered")
+                    .map_err(|r| refused(what.clone(), r))?;
                 let position =
                     resolve_position(tx, &ids, at).map_err(|r| refused(what.clone(), r))?;
+                check(tx, BatchTarget::Reorder(target))?;
                 tx.reorder(target, position)
                     .map_err(|e| refused(what, e.to_string()))?;
                 AppliedOpDetail::Reorder {
@@ -1005,12 +1046,13 @@ pub fn apply_batch_into(
             }
             BatchOp::Reference { group, member, at } => {
                 let what = format!("reference {member} in {group}");
-                let group_refno =
-                    resolve_element(tx, &ids, group).map_err(|r| refused(what.clone(), r))?;
-                let member_refno =
-                    resolve_element(tx, &ids, member).map_err(|r| refused(what.clone(), r))?;
+                let group_refno = resolve_element(tx, &ids, group, "a reference list")
+                    .map_err(|r| refused(what.clone(), r))?;
+                let member_refno = resolve_element(tx, &ids, member, "referenced")
+                    .map_err(|r| refused(what.clone(), r))?;
                 let position =
                     resolve_position(tx, &ids, at).map_err(|r| refused(what.clone(), r))?;
+                check(tx, BatchTarget::Group(group_refno))?;
                 tx.add_reference_member(group_refno, member_refno, position)
                     .map_err(|e| refused(what, e.to_string()))?;
                 AppliedOpDetail::Reference {
@@ -1021,10 +1063,11 @@ pub fn apply_batch_into(
             }
             BatchOp::Unreference { group, member } => {
                 let what = format!("unreference {member} from {group}");
-                let group_refno =
-                    resolve_element(tx, &ids, group).map_err(|r| refused(what.clone(), r))?;
-                let member_refno =
-                    resolve_element(tx, &ids, member).map_err(|r| refused(what.clone(), r))?;
+                let group_refno = resolve_element(tx, &ids, group, "a reference list")
+                    .map_err(|r| refused(what.clone(), r))?;
+                let member_refno = resolve_element(tx, &ids, member, "referenced")
+                    .map_err(|r| refused(what.clone(), r))?;
+                check(tx, BatchTarget::Group(group_refno))?;
                 tx.remove_reference_member(group_refno, member_refno)
                     .map_err(|e| refused(what, e.to_string()))?;
                 AppliedOpDetail::Unreference {
@@ -1386,7 +1429,7 @@ pub(crate) mod tests {
         // Op 1..2: Set("NAME") moves "/SITE-A" -> "/SITE-B" and withdraws "/SITE-A".
         let ids = HashMap::from([("s1".to_string(), site)]);
         assert_eq!(
-            resolve_element(&mut tx, &ids, &ElementRef::Name("/SITE-A".into())).unwrap(),
+            resolve_element(&mut tx, &ids, &ElementRef::Name("/SITE-A".into()), "read").unwrap(),
             site
         );
         let b1 = apply_batch(&mut tx, &spec.ops[1..3]).unwrap();
