@@ -54,6 +54,28 @@ function Get-ProjectParityRelativePaths([string]$List) {
     }
 }
 
+# The descriptor lists sessions newest first. A clean E3D exit may add metadata
+# after SAVEWORK. The IO writer must publish exactly one session per database.
+function Get-ProjectParitySession($History, [string]$Path, [long]$Before, [switch]$E3d) {
+    $invalid = "Invalid session history for $Path after session $Before"
+    if ($History -isnot [pscustomobject] -or $History.db -isnot [string] -or $History.db -cne $Path -or
+        $History.sessions -isnot [array] -or -not (Test-ProjectCount $History.newest)) { throw $invalid }
+    $added = $History.newest - $Before
+    if (($added -ne 1 -and -not ($E3d -and $added -eq 2)) -or $History.sessions.Length -le $added) {
+        throw "$invalid (latest $($History.newest))"
+    }
+    for ($i = 0; $i -le $added; $i++) {
+        $row = $History.sessions[$i]
+        if ($row -isnot [pscustomobject] -or -not (Test-ProjectCount $row.sesno) -or
+            $row.sesno -ne $History.newest - $i) { throw $invalid }
+        if ($i -eq $added) { break }
+        $isExit = $i -eq 0 -and $added -eq 2
+        if ($row.tail -isnot [pscustomobject] -or -not (Test-ProjectCount $row.tail.reason) -or
+            ($row.tail.reason -eq 15) -ne $isExit) { throw $invalid }
+    }
+    $History.sessions[$added - 1]
+}
+
 # Require all seven real descriptor scopes. An incomplete report is unjudged, not a pass.
 function Get-ProjectParityScopes($Report, [int]$ExitCode) {
     if ($ExitCode -notin 0, 1) { throw "session-diff could not judge the inputs (exit $ExitCode)" }

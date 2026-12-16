@@ -224,15 +224,17 @@ if ($PrepareOnly) {
     }
     exit 0
 }
-function Get-Sessions([string]$db) {
-    $raw = & $descriptor sessions --db $db
-    if ($LASTEXITCODE) { throw "session listing failed: $db" }
-    $listed = ($raw | ConvertFrom-Json).sessions
-    if (-not $listed) { throw "no sessions listed in $db" }
-    $listed
+function Get-CommitSession([string]$Path, [long]$Base, [switch]$E3d) {
+    $history = & $descriptor sessions --db $Path | ConvertFrom-Json -NoEnumerate
+    if ($LASTEXITCODE) { throw "session listing failed: $Path" }
+    Get-ProjectParitySession $history $Path $Base -E3d:$E3d
 }
 $before = @{}
-foreach ($db in $dbs) { $before[$db] = [int]((Get-Sessions (Join-Path $copies.e3d $db)) | Measure-Object sesno -Maximum).Maximum }
+foreach ($db in $dbs) {
+    $live = Join-Path $copies.e3d $db
+    if ((Get-FileHash -LiteralPath $live).Hash -cne $beforeDry[$db]) { throw "different baselines: $db" }
+    $before[$db] = Get-ProjectLatestSession $descriptor $live
+}
 
 # E3D's half.
 $log = (Join-Path $out 'e3d.log') -replace '\\', '/'
@@ -268,12 +270,14 @@ $runnerExit = $LASTEXITCODE
 $logText = if (Test-Path (Join-Path $out 'e3d.log')) { Get-Content -Raw (Join-Path $out 'e3d.log') } else { '' }
 $pmlErrors = @([regex]::Matches($logText, 'PML-ERR[^\r\n]*') | ForEach-Object { $_.Value })
 $e3dSession = @{}
-foreach ($db in $dbs) {
-    $e3dSession[$db] = Get-Sessions (Join-Path $copies.e3d $db) | Where-Object { $_.sesno -gt $before[$db] -and $_.tail.reason -ne 15 } | Sort-Object sesno | Select-Object -Last 1
+$unjudged = $runnerExit -ne 0 -or $pmlErrors.Count -gt 0 -or -not $logText.Contains("PARITY-BEGIN $runToken") -or -not $logText.Contains("PARITY-END $runToken")
+if (-not $unjudged) {
+    foreach ($db in $dbs) {
+        $e3dSession[$db] = Get-CommitSession (Join-Path $copies.e3d $db) $before[$db] -E3d
+    }
 }
 Write-Output "E3D: runner exit $runnerExit, PML errors $($pmlErrors.Count), sessions $(($dbs | ForEach-Object { "$(Split-Path $_ -Leaf)=$($e3dSession[$_].sesno)" }) -join ' ')"
 $pmlErrors | ForEach-Object { Write-Output "  $_" }
-$unjudged = $runnerExit -ne 0 -or $pmlErrors.Count -gt 0 -or -not $logText.Contains("PARITY-BEGIN $runToken") -or -not $logText.Contains("PARITY-END $runToken") -or ($dbs | Where-Object { -not $e3dSession[$_] })
 
 # e3d-io's half.
 $applyExit = $null
@@ -290,8 +294,7 @@ $failed = $false
 if (-not $unjudged) {
     foreach ($db in $dbs) {
         $io = Join-Path $copies.io $db
-        $ioSesno = [int]((Get-Sessions $io) | Measure-Object sesno -Maximum).Maximum
-        if ($ioSesno -le $before[$db]) { Write-Output "$(Split-Path $db -Leaf): e3d-io wrote no session"; $failed = $true; continue }
+        $ioSesno = (Get-CommitSession $io $before[$db]).sesno
         $diffPath = Join-Path $out "diff_$(Split-Path $db -Leaf).json"
         & $descriptor session-diff --input-a (Join-Path $copies.e3d $db) --session-a $e3dSession[$db].sesno --input-b $io --session-b $ioSesno --page0 --content --exempt-file $ExemptFile > $diffPath
         $diffExit = $LASTEXITCODE
