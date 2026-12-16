@@ -909,6 +909,84 @@ mod phase3_refusals {
     }
 
     #[test]
+    fn branch_extras_cannot_override_connections_or_explicit_fields() {
+        let fixture = Fixture::new();
+        for (key, value) in [
+            ("hReF", "24381/179315"),
+            ("TREF", "24381/179315"),
+            ("HPOS", "0 0 0"),
+            ("HCON", "CLO"),
+            ("LTAI", "false"),
+            ("NAME", "/E3DIO-OTHER"),
+            ("HSTU", "0/0"),
+            ("PSPE", "0/0"),
+        ] {
+            let mut ops = super::connected_branch();
+            ops["extra_attrs"] = json!({(key):value});
+            let run = fixture.apply(&ops, &[]);
+            assert_eq!(run.code, 1, "accepted {key}: {}", run.stdout);
+            let message = run.report.unwrap()["error"]["message"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert!(
+                message.contains("extra_attrs") && message.contains(key),
+                "{message}"
+            );
+            fixture.verify_unchanged();
+        }
+        let ops = json!({"kind":"create_branch","extra_attrs":{"href":"24381/57710"}});
+        let run = fixture.apply(&ops, &["--dry-run"]);
+        assert_eq!(run.code, 1, "{}", run.stdout);
+        assert!(run.stderr.contains("href"), "{}", run.stderr);
+        fixture.verify_unchanged();
+    }
+
+    #[test]
+    fn branch_member_extras_cannot_replace_the_member_pose() {
+        let fixture = Fixture::new();
+        let mut ops = super::connected_branch();
+        ops["members"] = json!([{
+            "noun":"ELBO","pos":[10800.0,9341.29,-4004.8],"extra_attrs":{"pos":"0 0 0"}
+        }]);
+        let run = fixture.apply(&ops, &["--dry-run", "--spatial", "off"]);
+        assert_eq!(run.code, 1, "{}", run.stdout);
+        assert!(
+            run.stderr.contains("members[0].extra_attrs") && run.stderr.contains("pos"),
+            "{}",
+            run.stderr
+        );
+        fixture.verify_unchanged();
+    }
+
+    #[test]
+    fn branch_shared_peer_has_one_cref_write_and_unrelated_extras_survive() {
+        let fixture = Fixture::new();
+        let mut ops = super::connected_branch();
+        ops["tail"] = ops["head"].clone();
+        ops["extra_attrs"] = json!({"DESC":"shared target"});
+        let run = fixture.apply(&ops, &[]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let report = run.report.unwrap();
+        assert_eq!(report["peer_commits"][0]["targets"], json!(["24381/57710"]));
+        let ctx = ProjectContext::open(&fixture.config).unwrap();
+        let id = ctx
+            .resolve_target(&DesignTarget::Name("/CLI-PEER-LOCK-TEST".into()))
+            .unwrap()
+            .refno;
+        assert_eq!(report["branch"], id.to_string());
+        let element = ctx.db_set.element(id);
+        assert_eq!(
+            element.attribute("DESC").unwrap(),
+            Some(DescriptorValue::Text("shared target".into()))
+        );
+        assert_eq!(
+            element.attribute("HREF").unwrap(),
+            element.attribute("TREF").unwrap()
+        );
+    }
+
+    #[test]
     fn explicitly_omitted_peer_is_reported_without_touching_it() {
         let fixture = Fixture::new();
         let peer = fixture.db(PEER);
