@@ -561,3 +561,71 @@ fn missing_or_invalid_session_digests_never_verify_a_logical_match() {
         );
     }
 }
+
+fn advance_without_creating_branch(
+    root: &Path,
+    dbno: u32,
+    edit: bool,
+) -> e3d_io::write::CommitReport {
+    let path = root.join(format!("copy/ams000/ams{dbno}_0001"));
+    let mut templates = TemplateProvider::open(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/schema/e3d31/binaries/desvir.dat"
+        ),
+        None,
+    )
+    .unwrap();
+    let mut tx = Transaction::open(path, &mut templates)
+        .unwrap()
+        .with_spatial(SpatialPolicy::Off);
+    if edit {
+        tx.rename(BRANCH, "/OLD-BRANCH-RENAMED").unwrap();
+    }
+    tx.commit(&SessionRequest {
+        user: "test",
+        comment: "later",
+        clock: None,
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_matching_session_digest_cannot_claim_an_existing_branch_as_new() {
+    for edit in [false, true] {
+        let (root, mut report) = fixture(Some(BRANCH));
+        let later = advance_without_creating_branch(root.path(), 7999, edit);
+        report["primary_appended_sha256"] = json!(later.appended_sha256);
+        report["commit"]["written"] =
+            json!({"sesno":later.written.sesno,"page":later.written.page.page});
+        report["commit"]["previous"] =
+            json!({"sesno":later.previous.sesno,"page":later.previous.page.page});
+        report["commit"]["reminted"] = json!([]);
+        let result = verify(root.path(), &report, false);
+        assert_eq!(result["primary"]["content_status"], "matched");
+        assert_eq!(result["primary"]["status"], "conflict");
+        assert_eq!(result["primary"]["previously_indexed"], true);
+    }
+}
+
+#[test]
+fn a_matching_session_digest_cannot_claim_an_unchanged_peer_as_written() {
+    let (root, mut report) = fixture(Some(BRANCH));
+    let later = advance_without_creating_branch(root.path(), 7997, false);
+    let peer = &mut report["peer_commits"][0];
+    peer["previous_sesno"] = json!(later.previous.sesno);
+    peer["written_sesno"] = json!(later.written.sesno);
+    peer["appended_sha256"] = json!(later.appended_sha256);
+    let result = verify(root.path(), &report, false);
+    assert_eq!(result["primary"]["status"], "matched");
+    assert_eq!(result["peers"][0]["content_status"], "matched");
+    assert_eq!(
+        result["peers"][0]["targets"][0]["actual_cref"],
+        BRANCH.to_string()
+    );
+    assert_eq!(
+        result["peers"][0]["targets"][0]["written_in_session"],
+        false
+    );
+    assert_eq!(result["peers"][0]["status"], "unverified");
+}
