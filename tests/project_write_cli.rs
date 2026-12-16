@@ -697,6 +697,14 @@ mod phase3_refusals {
                 json!({"op":"set","refno":"@b","attrs":{}}),
             ),
             (
+                json!({"op":"delete","refno":"@b"}),
+                json!({"op":"set","refno":"@b","attrs":{"NAME":"/E3DIO-LIVE-B"}}),
+            ),
+            (
+                json!({"op":"delete","refno":"@b"}),
+                json!({"op":"insert","owner":"@b","noun":"ELBO"}),
+            ),
+            (
                 json!({"op":"rename","refno":"@b","name":"/E3DIO-LIVE-B"}),
                 json!({"op":"delete","refno":"/E3DIO-LIVE-A"}),
             ),
