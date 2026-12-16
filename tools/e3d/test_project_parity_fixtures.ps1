@@ -81,6 +81,48 @@ $counts.PSObject.Properties.Remove('page0')
 $missing = $false
 try { $null = Get-ProjectParityScopes $report 1 } catch { $missing = $_.Exception.Message -match 'Incomplete' }
 Assert $missing 'accepted truncated report'
+# Real sessions are newest first. E3D can append a metadata-only session on exit.
+function New-History($Numbers, $Reasons) {
+    $rows = @(for ($i = 0; $i -lt $Numbers.Count; $i++) {
+        [pscustomobject]@{ sesno=$Numbers[$i]; tail=[pscustomobject]@{ reason=$Reasons[$i] } }
+    })
+    [pscustomobject]@{ db='copy.db'; newest=$Numbers[0]; sessions=$rows }
+}
+$single = New-History @(243,242) @(0,15)
+$exited = New-History @(244,243,242) @(15,0,15)
+Assert ((Get-ProjectParitySession $single 'copy.db' 242).sesno -eq 243) 'lost IO commit'
+Assert ((Get-ProjectParitySession $single 'copy.db' 242 -E3d).sesno -eq 243) 'lost single SAVEWORK'
+Assert ((Get-ProjectParitySession $exited 'copy.db' 242 -E3d).sesno -eq 243) 'compared the exit session'
+$badHistories = [ordered]@{
+    noCommit = New-History @(242,241) @(15,0)
+    exitOnly = New-History @(243,242) @(15,15)
+    extraCommit = New-History @(244,243,242) @(0,0,15)
+    extraAndExit = New-History @(245,244,243,242) @(15,0,0,15)
+    exitBeforeSave = New-History @(244,243,242) @(0,15,15)
+    duplicate = New-History @(243,243,242) @(0,0,15)
+    gap = New-History @(244,242) @(0,15)
+    truncated = New-History @(244,243) @(15,0)
+    badNumber = New-History @('243',242) @(0,15)
+    badReason = New-History @(243,242) @('0',15)
+    noReason = New-History @(243,242) @($null,15)
+    badNewest = New-History @(243,242) @(0,15)
+    wrongDb = New-History @(243,242) @(0,15)
+}
+$badHistories.badNewest.newest = 244
+$badHistories.wrongDb.db = 'other.db'
+foreach ($item in $badHistories.GetEnumerator()) {
+    foreach ($live in $false, $true) {
+        try { $null = Get-ProjectParitySession $item.Value 'copy.db' 242 -E3d:$live } catch {
+            if ($_.Exception.Message -notmatch 'Invalid session history') { throw }
+            continue
+        }
+        throw "Accepted $($item.Key), E3D=$live"
+    }
+}
+$refused = $false
+try { $null = Get-ProjectParitySession $exited 'copy.db' 242 } catch { $refused = $_.Exception.Message -match 'Invalid session history' }
+Assert $refused 'IO appended an extra metadata session'
+Write-Output "PASS three session controls and $(2 * $badHistories.Count + 1) refusals"
 & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'test_project_parity_reports.ps1')
 Assert ($LASTEXITCODE -eq 0) 'failed to isolate project parity runs'
 Write-Output 'Project parity fixture contracts and seven-scope verdict checks passed (no E3D run).'
