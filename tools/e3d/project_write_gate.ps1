@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Stage 6 end-to-end project write gate (CLI-only by default; pass -IncludeGui for e3d-studio).
+  Verify project writes on a new AMS copy. By default, include live E3D readback.
 
 .DESCRIPTION
   Copies -OriginalProject into -WorkRoot, checks frozen sample integrity, builds e3d-write
@@ -8,6 +8,9 @@
   (empty BRAN, fitted BRAN + cross-DB NOZZ connection, old-base SAVEWORK merge), verifies
   sentinel lock refusal, runs live E3D 3.1 TTY readback + CHECK CE + SAVEWORK, and verifies
   all created BRANs with e3d-descriptor spamap-check --rules confirmed.
+  Each CLI commit is checked via verify-recovery before a later session can supersede it.
+  -Offline runs the CLI, lock, SPAMAP and sample checks without launching E3D or the GUI.
+  -IncludeGui adds the e3d-studio headless commit to a live run.
 #>
 [CmdletBinding()]
 param(
@@ -15,7 +18,8 @@ param(
     [string]$WorkRoot = "D:\e3dio-ams-gate",
     [string]$E3dInstallDir = "E:\reverse\e3d\shadow_e3d31_gen_model_test",
     [string]$E3dRunner = "D:\work\plant-code\old\gen-model\scripts\e3d\run_ams_c_entrymacro.bat",
-    [switch]$IncludeGui
+    [switch]$IncludeGui,
+    [switch]$Offline
 )
 
 $ErrorActionPreference = "Stop"
@@ -47,11 +51,14 @@ if ((Test-Path -LiteralPath $WorkRoot) -and @(Get-ChildItem -LiteralPath $WorkRo
 if (-not (Test-Path -LiteralPath $OriginalProject)) {
     throw "Original project missing: $OriginalProject"
 }
-if (-not (Test-Path -LiteralPath $E3dRunner)) {
-    throw "Required E3D runner script missing: $E3dRunner"
+if ($Offline -and $IncludeGui) { throw 'Use -IncludeGui only for a live run.' }
+if (-not $Offline) {
+    if (-not (Test-Path -LiteralPath $E3dRunner)) {
+        throw "Required E3D runner script missing: $E3dRunner"
+    }
+    Assert-ProjectWriteRuntime $E3dInstallDir
+    if (Get-Process -Name des -ErrorAction SilentlyContinue) { throw 'An E3D design session is already running.' }
 }
-Assert-ProjectWriteRuntime $E3dInstallDir
-if (Get-Process -Name des -ErrorAction SilentlyContinue) { throw 'An E3D design session is already running.' }
 
 if ($usesFrozenSamples -and -not (Test-Path -LiteralPath $checkSamplesScript)) {
     throw "Frozen sample integrity script missing: $checkSamplesScript"
@@ -141,7 +148,7 @@ Write-Host "[gate] recorded original AMS SHA-256 baseline"
 $sandboxProject = Join-Path $WorkRoot "AvevaMarineSample"
 
 New-Item -ItemType Directory -Path $sandboxProject -Force | Out-Null
-$robocopyArgs = @($OriginalProject, $sandboxProject, "/E", "/XD", "amspic", "amsdrg", "/NFL", "/NDL", "/NJH", "/NJS", "/NC", "/NS", "/NP")
+$robocopyArgs = @($OriginalProject, $sandboxProject, "/E", "/XJ", "/R:1", "/W:1", "/XD", "amspic", "amsdrg", "/NFL", "/NDL", "/NJH", "/NJS", "/NC", "/NS", "/NP")
 & robocopy @robocopyArgs | Out-Null
 if ($LASTEXITCODE -ge 8) {
     throw "robocopy sandbox failed with exit code $LASTEXITCODE"
@@ -176,12 +183,23 @@ function Invoke-ProjectApply {
         $args += @("--target", $Target)
     }
     $args += $ExtraArgs
-    & $e3dWriteExe @args
+    & $e3dWriteExe @args | Out-Host
     $code = $LASTEXITCODE
     if ($code -ne 0) {
         throw "project-apply [$Name] failed with exit code $code (see $repFile)"
     }
-    return (Get-Content -Raw -LiteralPath $repFile | ConvertFrom-Json)
+    $report = Get-Content -Raw -LiteralPath $repFile | ConvertFrom-Json
+    if ($report.error -or $report.dry_run -ne $false -or -not $report.branch -or
+        $report.parent_pipe -ne $Target -or $report.ops_file -ne $opsFile) {
+        throw "Unexpected project-apply result for $Name in $repFile"
+    }
+    $evidence = Join-Path $gateTemp "$run.verified.json"
+    & $e3dDescExe verify-recovery --root $sandboxProject --schema $schemaDir --report $repFile > $evidence
+    if ($LASTEXITCODE -ne 0 -or (Get-Content -Raw -LiteralPath $evidence | ConvertFrom-Json).status -ne 'verified') {
+        throw "Could not verify $Name in this copy. Inspect $evidence before any further writes."
+    }
+    Write-Host "[gate] Verified $Name BRAN $($report.branch) session $($report.commit.written.sesno)"
+    return $report
 }
 
 Write-Host "[gate] Step 1: CLI empty BRAN in ams8000_0001"
@@ -231,7 +249,9 @@ $repMerged = Invoke-ProjectApply -Name "cli_merged" -Target "24383/66458" -Extra
     head = @{ mode = "explicit"; pos = @(42000.0, 42000.0, 1000.0); dir = @(1.0, 0.0, 0.0); bore = 65.0; con = "FBD" }
     tail = @{ mode = "explicit"; pos = @(45000.0, 42000.0, 1000.0); dir = @(-1.0, 0.0, 0.0); bore = 65.0; con = "FBD" }
 }
-if ($null -eq $repMerged.commit.merged_onto) {
+if ($repMerged.commit.base_sesno -ne $base7999 -or
+    $repMerged.commit.merged_onto -ne $repConn.commit.written.sesno -or
+    $repMerged.commit.written.sesno -ne ($base7999 + 2)) {
     throw "Expected old-base merge to record merged_onto"
 }
 $cliMergedBran = $repMerged.branch
@@ -314,156 +334,160 @@ if ($hash8000BeforeLock -ne $hash8000AfterLock) {
     throw "Locked DB refusal modified ams8000_0001 bytes"
 }
 
-Write-Host "[gate] Step 6: Real E3D 3.1 TTY des.exe readback, CHECK, and SAVEWORK"
-$log1 = ($gateTemp -replace '\\', '/') + "/tty_empty.log"
-$log2 = ($gateTemp -replace '\\', '/') + "/tty_conn.log"
-$log3 = ($gateTemp -replace '\\', '/') + "/tty_merged.log"
-$log4 = ($gateTemp -replace '\\', '/') + "/tty_gui.log"
-$log5 = ($gateTemp -replace '\\', '/') + "/tty_savework.log"
-$macroPath = Join-Path $gateTemp "gate_verify.mac"
-$macroLines = @(
-    "ONERROR CONTINUE",
-    "ALPHA LOG `"$log1`" OVER",
-    "`$P GATE-EMPTY-BEGIN",
-    "=${cliEmptyBran}",
-    "handle any",
-    "  `$P NAV-EMPTY-ERR `$!!error.text",
-    "endhandle",
-    "Q NAME",
-    "Q PSPE",
-    "Q HSTU",
-    "Q HBOR",
-    "Q HPOS",
-    "Q TPOS",
-    "Q LHEA",
-    "CHECK CE",
-    "handle any",
-    "  `$P CHECK-EMPTY-ERR `$!!error.text",
-    "endhandle",
-    "`$P GATE-EMPTY-END",
-    "ALPHA LOG END",
-    "",
-    "ALPHA LOG `"$log2`" OVER",
-    "`$P GATE-CONN-BEGIN",
-    "=${cliConnBran}",
-    "handle any",
-    "  `$P NAV-CONN-ERR `$!!error.text",
-    "endhandle",
-    "Q NAME",
-    "Q PSPE",
-    "Q HSTU",
-    "Q HREF",
-    "Q HBOR",
-    "Q HCON",
-    "Q LHEA",
-    "`$P GATE-CHECK-CONN-BEGIN",
-    "CHECK CE",
-    "handle any",
-    "  `$P CHECK-CONN-ERR `$!!error.text",
-    "endhandle",
-    "`$P GATE-CHECK-CONN-END",
-    "=${cliConnElbo}",
-    "handle any",
-    "  `$P NAV-ELBO-ERR `$!!error.text",
-    "endhandle",
-    "Q TYPE",
-    "Q SPRE",
-    "Q LSTU",
-    "=24381/57710",
-    "handle any",
-    "  `$P NAV-NOZZ-ERR `$!!error.text",
-    "endhandle",
-    "Q CREF",
-    "`$P GATE-CHECK-NOZZ-BEGIN",
-    "CHECK CE",
-    "handle any",
-    "  `$P CHECK-NOZZ-ERR `$!!error.text",
-    "endhandle",
-    "`$P GATE-CHECK-NOZZ-END",
-    "`$P GATE-CONN-END",
-    "ALPHA LOG END",
-    "",
-    "ALPHA LOG `"$log3`" OVER",
-    "`$P GATE-MERGED-BEGIN",
-    "=${cliMergedBran}",
-    "handle any",
-    "  `$P NAV-MERGED-ERR `$!!error.text",
-    "endhandle",
-    "Q NAME",
-    "Q HSTU",
-    "CHECK CE",
-    "handle any",
-    "  `$P CHECK-MERGED-ERR `$!!error.text",
-    "endhandle",
-    "`$P GATE-MERGED-END",
-    "ALPHA LOG END"
-)
-if ($IncludeGui) {
-    $macroLines += @(
-        "",
-        "ALPHA LOG `"$log4`" OVER",
-        "`$P GATE-GUI-BEGIN",
-        "=${guiBran}",
+if ($Offline) {
+    Write-Host "[gate] Step 6 skipped (-Offline). No E3D readback, CHECK CE or SAVEWORK."
+} else {
+    Write-Host "[gate] Step 6: Real E3D 3.1 TTY des.exe readback, CHECK, and SAVEWORK"
+    $log1 = ($gateTemp -replace '\\', '/') + "/tty_empty.log"
+    $log2 = ($gateTemp -replace '\\', '/') + "/tty_conn.log"
+    $log3 = ($gateTemp -replace '\\', '/') + "/tty_merged.log"
+    $log4 = ($gateTemp -replace '\\', '/') + "/tty_gui.log"
+    $log5 = ($gateTemp -replace '\\', '/') + "/tty_savework.log"
+    $macroPath = Join-Path $gateTemp "gate_verify.mac"
+    $macroLines = @(
+        "ONERROR CONTINUE",
+        "ALPHA LOG `"$log1`" OVER",
+        "`$P GATE-EMPTY-BEGIN",
+        "=${cliEmptyBran}",
         "handle any",
-        "  `$P NAV-GUI-ERR `$!!error.text",
+        "  `$P NAV-EMPTY-ERR `$!!error.text",
         "endhandle",
         "Q NAME",
         "Q PSPE",
         "Q HSTU",
+        "Q HBOR",
+        "Q HPOS",
+        "Q TPOS",
+        "Q LHEA",
         "CHECK CE",
         "handle any",
-        "  `$P CHECK-GUI-ERR `$!!error.text",
+        "  `$P CHECK-EMPTY-ERR `$!!error.text",
         "endhandle",
-        "`$P GATE-GUI-END",
+        "`$P GATE-EMPTY-END",
+        "ALPHA LOG END",
+        "",
+        "ALPHA LOG `"$log2`" OVER",
+        "`$P GATE-CONN-BEGIN",
+        "=${cliConnBran}",
+        "handle any",
+        "  `$P NAV-CONN-ERR `$!!error.text",
+        "endhandle",
+        "Q NAME",
+        "Q PSPE",
+        "Q HSTU",
+        "Q HREF",
+        "Q HBOR",
+        "Q HCON",
+        "Q LHEA",
+        "`$P GATE-CHECK-CONN-BEGIN",
+        "CHECK CE",
+        "handle any",
+        "  `$P CHECK-CONN-ERR `$!!error.text",
+        "endhandle",
+        "`$P GATE-CHECK-CONN-END",
+        "=${cliConnElbo}",
+        "handle any",
+        "  `$P NAV-ELBO-ERR `$!!error.text",
+        "endhandle",
+        "Q TYPE",
+        "Q SPRE",
+        "Q LSTU",
+        "=24381/57710",
+        "handle any",
+        "  `$P NAV-NOZZ-ERR `$!!error.text",
+        "endhandle",
+        "Q CREF",
+        "`$P GATE-CHECK-NOZZ-BEGIN",
+        "CHECK CE",
+        "handle any",
+        "  `$P CHECK-NOZZ-ERR `$!!error.text",
+        "endhandle",
+        "`$P GATE-CHECK-NOZZ-END",
+        "`$P GATE-CONN-END",
+        "ALPHA LOG END",
+        "",
+        "ALPHA LOG `"$log3`" OVER",
+        "`$P GATE-MERGED-BEGIN",
+        "=${cliMergedBran}",
+        "handle any",
+        "  `$P NAV-MERGED-ERR `$!!error.text",
+        "endhandle",
+        "Q NAME",
+        "Q HSTU",
+        "CHECK CE",
+        "handle any",
+        "  `$P CHECK-MERGED-ERR `$!!error.text",
+        "endhandle",
+        "`$P GATE-MERGED-END",
         "ALPHA LOG END"
     )
-}
-$macroLines += @(
-    "",
-    "ALPHA LOG `"$log5`" OVER",
-    "`$P GATE-SAVE-BEGIN",
-    "=${cliEmptyBran}",
-    "DESC 'E3D-GATE-TOUCHED'",
-    "SAVEWORK",
-    "Q DESC",
-    "`$P GATE-SAVE-END",
-    "ALPHA LOG END",
-    "FINISH"
-)
-Set-Content -Path $macroPath -Value $macroLines -Encoding ASCII
+    if ($IncludeGui) {
+        $macroLines += @(
+            "",
+            "ALPHA LOG `"$log4`" OVER",
+            "`$P GATE-GUI-BEGIN",
+            "=${guiBran}",
+            "handle any",
+            "  `$P NAV-GUI-ERR `$!!error.text",
+            "endhandle",
+            "Q NAME",
+            "Q PSPE",
+            "Q HSTU",
+            "CHECK CE",
+            "handle any",
+            "  `$P CHECK-GUI-ERR `$!!error.text",
+            "endhandle",
+            "`$P GATE-GUI-END",
+            "ALPHA LOG END"
+        )
+    }
+    $macroLines += @(
+        "",
+        "ALPHA LOG `"$log5`" OVER",
+        "`$P GATE-SAVE-BEGIN",
+        "=${cliEmptyBran}",
+        "DESC 'E3D-GATE-TOUCHED'",
+        "SAVEWORK",
+        "Q DESC",
+        "`$P GATE-SAVE-END",
+        "ALPHA LOG END",
+        "FINISH"
+    )
+    Set-Content -Path $macroPath -Value $macroLines -Encoding ASCII
 
-# Keep PATH under cmd.exe's 8191-char limit so E3D's batch wrapper succeeds cleanly.
-$seenPath = @{}
-$env:PATH = (@($env:PATH -split ";") | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ -and -not $seenPath.ContainsKey($_.TrimEnd("\").ToLowerInvariant()) -and (Test-Path -LiteralPath $_) } | ForEach-Object { $seenPath[$_.TrimEnd("\").ToLowerInvariant()] = $true; $_ }) -join ";"
+    # Keep PATH under cmd.exe's 8191-char limit so E3D's batch wrapper succeeds cleanly.
+    $seenPath = @{}
+    $env:PATH = (@($env:PATH -split ";") | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ -and -not $seenPath.ContainsKey($_.TrimEnd("\").ToLowerInvariant()) -and (Test-Path -LiteralPath $_) } | ForEach-Object { $seenPath[$_.TrimEnd("\").ToLowerInvariant()] = $true; $_ }) -join ";"
 
-$env:L3_E3D_INSTALL_DIR = $E3dInstallDir
-$env:L3_E3D_PROJECTS_DIR = $WorkRoot
-$env:L3_E3D_PROJECT = "AMS"
-$env:L3_E3D_PROJECT_NAME = "AvevaMarineSample"
-$env:L3_E3D_LOGIN = "SYSTEM/XXXXXX"
-$env:L3_E3D_MDB = "/ALL"
-$env:L3_E3D_PROJECT_EVAR = (Join-Path $sandboxProject "evarsAvevaMarineSample.bat")
-Assert-ProjectParityLiveEvars $sandboxProject $WorkRoot 'AMS'
-Assert-ProjectWriteRuntime $E3dInstallDir
-if (Get-Process -Name des -ErrorAction SilentlyContinue) { throw 'An E3D session appeared during preparation.' }
-$env:L3_E3D_PID_FILE = Join-Path $gateTemp 'runner.pid'
-& cmd /c $E3dRunner ($macroPath -replace '\\', '/')
-if ($LASTEXITCODE -ne 0) {
-    throw "Real E3D TTY exited with code $LASTEXITCODE"
-}
+    $env:L3_E3D_INSTALL_DIR = $E3dInstallDir
+    $env:L3_E3D_PROJECTS_DIR = $WorkRoot
+    $env:L3_E3D_PROJECT = "AMS"
+    $env:L3_E3D_PROJECT_NAME = "AvevaMarineSample"
+    $env:L3_E3D_LOGIN = "SYSTEM/XXXXXX"
+    $env:L3_E3D_MDB = "/ALL"
+    $env:L3_E3D_PROJECT_EVAR = (Join-Path $sandboxProject "evarsAvevaMarineSample.bat")
+    Assert-ProjectParityLiveEvars $sandboxProject $WorkRoot 'AMS'
+    Assert-ProjectWriteRuntime $E3dInstallDir
+    if (Get-Process -Name des -ErrorAction SilentlyContinue) { throw 'An E3D session appeared during preparation.' }
+    $env:L3_E3D_PID_FILE = Join-Path $gateTemp 'runner.pid'
+    & cmd /c $E3dRunner ($macroPath -replace '\\', '/')
+    if ($LASTEXITCODE -ne 0) {
+        throw "Real E3D TTY exited with code $LASTEXITCODE"
+    }
 
-$ttyLogs = @{
-    Empty = Get-Content -Raw -LiteralPath $log1
-    Conn = Get-Content -Raw -LiteralPath $log2
-    Merged = Get-Content -Raw -LiteralPath $log3
-    Save = Get-Content -Raw -LiteralPath $log5
+    $ttyLogs = @{
+        Empty = Get-Content -Raw -LiteralPath $log1
+        Conn = Get-Content -Raw -LiteralPath $log2
+        Merged = Get-Content -Raw -LiteralPath $log3
+        Save = Get-Content -Raw -LiteralPath $log5
+    }
+    if ($IncludeGui) { $ttyLogs.Gui = Get-Content -Raw -LiteralPath $log4 }
+    Write-Host "=== E3D TTY Readback Samples ==="
+    foreach ($name in 'Empty', 'Conn', 'Merged', 'Gui', 'Save') {
+        if ($ttyLogs.ContainsKey($name)) { Write-Host $ttyLogs[$name] }
+    }
+    Assert-ProjectWriteLogs $ttyLogs
 }
-if ($IncludeGui) { $ttyLogs.Gui = Get-Content -Raw -LiteralPath $log4 }
-Write-Host "=== E3D TTY Readback Samples ==="
-foreach ($name in 'Empty', 'Conn', 'Merged', 'Gui', 'Save') {
-    if ($ttyLogs.ContainsKey($name)) { Write-Host $ttyLogs[$name] }
-}
-Assert-ProjectWriteLogs $ttyLogs
 
 Write-Host "[gate] Step 7: spamap-check --rules confirmed on all created BRANs"
 $catArgs = @(
@@ -488,6 +512,7 @@ foreach ($pair in $spamapTargets) {
     if ($LASTEXITCODE -ne 0) {
         throw "spamap-check failed on $($pair[1]): $scOut"
     }
+    $scOut | Set-Content -LiteralPath (Join-Path $gateTemp ("spamap-" + $pair[1].Replace('/', '-') + '.json')) -Encoding utf8
     $scJson = $scOut | ConvertFrom-Json
     if (@($scJson.errors).Count -ne 0) {
         throw "spamap-check reported top-level errors on $($pair[1]): $($scJson.errors | ConvertTo-Json -Compress)"
@@ -551,5 +576,9 @@ if ($usesFrozenSamples) {
     }
 }
 
-$modeLabel = if ($IncludeGui) { "CLI + GUI" } else { "CLI-only" }
-Write-Host "[gate] PASS: $modeLabel + E3D 3.1 readback/CHECK/SAVEWORK + SPAMAP + Lock + Original SHA-256 unchanged"
+$modeLabel = if ($Offline) { "OFFLINE CLI (E3D and GUI skipped)" } elseif ($IncludeGui) {
+    "CLI + GUI + E3D 3.1 readback/CHECK/SAVEWORK"
+} else {
+    "CLI + E3D 3.1 readback/CHECK/SAVEWORK"
+}
+Write-Host "[gate] PASS: $modeLabel + verify-recovery + SPAMAP + Lock + Original SHA-256 unchanged"
