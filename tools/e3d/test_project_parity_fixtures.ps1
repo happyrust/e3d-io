@@ -44,6 +44,32 @@ $counts.page0.diffs = 1
 $report = @{ summary = @{ scopes = $counts; pass = $true } }
 $rows = @(Get-ProjectParityScopes $report 0)
 Assert ($rows.Count -eq 7 -and $rows -contains 'page0 1/0') 'lost a scope or conflated raw/exempted counts'
+# A single JSON object and integral counts are required on both live and archived comparisons.
+$control = $report | ConvertTo-Json -Depth 8
+$invalid = [ordered]@{
+    textDiff = { $row.diffs = '1' }
+    booleanCount = { $row.unexempted = $false }
+    decimalDiff = { $row.diffs = 1.5 }
+    negativeDiff = { $row.diffs = -1 }
+    arrayDiff = { $row.diffs = @(1) }
+    missingCount = { $row.PSObject.Properties.Remove('unexempted') }
+    excessCount = { $row.unexempted = 2 }
+    rowArray = { $sample.summary.scopes.page0 = @($row) }
+    scopesArray = { $sample.summary.scopes = @($sample.summary.scopes) }
+    summaryArray = { $sample.summary = @($sample.summary) }
+    reportArray = { $sample = @($sample) }
+    textVerdict = { $sample.summary.pass = 'true' }
+}
+$accepted = @()
+foreach ($name in $invalid.Keys) {
+    $sample = $control | ConvertFrom-Json -NoEnumerate
+    $row = $sample.summary.scopes.page0
+    . $invalid[$name]
+    try { $null = Get-ProjectParityScopes $sample 0 } catch { continue }
+    $accepted += $name
+}
+Assert ($accepted.Count -eq 0) "accepted invalid session-diff cases: $accepted"
+Write-Output "PASS seven-scope control and $($invalid.Count) invalid reports"
 $counts.record.diffs = 1; $counts.record.unexempted = 1; $report.summary.pass = $false
 $rows = @(Get-ProjectParityScopes $report 1)
 Assert ($rows -contains 'record 1/1') 'ordinary unexempted difference not visible'
