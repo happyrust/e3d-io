@@ -349,3 +349,68 @@ fn cancelling_an_insert_only_batch_never_touches_the_stored_owner() {
         (0, 0, 0)
     );
 }
+
+#[test]
+fn siblings_keep_their_positions_when_a_new_anchor_moves_elsewhere() {
+    let mut expected = None;
+    let Some(copy) = session(|tx| {
+        let first = tx
+            .insert(r(47), db1_hash("EQUI"), None, |_, _| Ok(()))
+            .unwrap();
+        let second = tx
+            .insert(r(47), db1_hash("EQUI"), None, |_, _| Ok(()))
+            .unwrap();
+        let anchor = tx
+            .insert(first, db1_hash("BOX"), None, |_, _| Ok(()))
+            .unwrap();
+        let last = tx
+            .insert(first, db1_hash("BOX"), None, |_, _| Ok(()))
+            .unwrap();
+        let next = tx
+            .insert(first, db1_hash("BOX"), None, |_, _| Ok(()))
+            .unwrap();
+        tx.reorder(next, MemberPosition::After(anchor)).unwrap();
+        tx.move_to(anchor, second, MemberPosition::First).unwrap();
+        assert!(tx.reorder(last, MemberPosition::After(anchor)).is_err());
+        expected = Some((first, second, anchor, next, last));
+    }) else {
+        return;
+    };
+    let (first, second, anchor, next, last) = expected.unwrap();
+    assert_eq!(record(&copy.path, first).unwrap().members(), [next, last]);
+    assert_eq!(record(&copy.path, second).unwrap().members(), [anchor]);
+    assert_eq!(record(&copy.path, anchor).unwrap().owner, second);
+}
+
+#[test]
+fn deleting_a_reordered_stored_anchor_keeps_the_siblings_new_position() {
+    let mut state = None;
+    let Some(copy) = session(|tx| {
+        let parent = tx
+            .insert(r(47), db1_hash("EQUI"), None, |_, _| Ok(()))
+            .unwrap();
+        let first = tx
+            .insert(parent, db1_hash("BOX"), None, |_, _| Ok(()))
+            .unwrap();
+        let anchor = tx
+            .insert(parent, db1_hash("BOX"), None, |_, _| Ok(()))
+            .unwrap();
+        let next = tx
+            .insert(parent, db1_hash("BOX"), None, |_, _| Ok(()))
+            .unwrap();
+        state = Some((parent, first, anchor, next));
+    }) else {
+        return;
+    };
+    let (parent, first, anchor, next) = state.unwrap();
+    let mut templates = TemplateProvider::open(DESVIR, Some(0x000B_0692)).unwrap();
+    let mut tx = Transaction::open(&copy.path, &mut templates)
+        .unwrap()
+        .with_spatial(SpatialPolicy::Off);
+    tx.reorder(anchor, MemberPosition::First).unwrap();
+    tx.reorder(next, MemberPosition::After(anchor)).unwrap();
+    tx.delete(anchor).unwrap();
+    tx.commit(&request()).unwrap();
+    assert_eq!(record(&copy.path, parent).unwrap().members(), [next, first]);
+    assert!(record(&copy.path, anchor).is_none());
+}
