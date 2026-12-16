@@ -212,11 +212,7 @@ $repEmpty = Invoke-ProjectApply -Name "cli_empty" -Target "24384/2516" -OpsObj @
 }
 $cliEmptyBran = $repEmpty.branch
 
-$sessions7999Before = (& $e3dDescExe sessions --db $db7999 | ConvertFrom-Json).sessions
-if ($LASTEXITCODE -ne 0 -or -not $sessions7999Before) {
-    throw "e3d-descriptor sessions failed on $db7999"
-}
-$base7999 = [int]($sessions7999Before | Measure-Object sesno -Maximum).Maximum
+$base7999 = Get-ProjectLatestSession $e3dDescExe $db7999
 
 Write-Host "[gate] Step 2: CLI fitted SPEC BRAN + cross-DB NOZZ connection (7999 <-> 7997)"
 $repConn = Invoke-ProjectApply -Name "cli_conn" -Target "24383/66458" -OpsObj @{
@@ -513,49 +509,11 @@ foreach ($pair in $spamapTargets) {
         throw "spamap-check failed on $($pair[1]): $scOut"
     }
     $scOut | Set-Content -LiteralPath (Join-Path $gateTemp ("spamap-" + $pair[1].Replace('/', '-') + '.json')) -Encoding utf8
-    $scJson = $scOut | ConvertFrom-Json
-    if (@($scJson.errors).Count -ne 0) {
-        throw "spamap-check reported top-level errors on $($pair[1]): $($scJson.errors | ConvertTo-Json -Compress)"
-    }
-    if (@($scJson.databases).Count -ne 1) {
-        throw "spamap-check expected 1 database report on $($pair[1]), got $(@($scJson.databases).Count)"
-    }
-    $dbRep = $scJson.databases[0]
-    if ($null -ne $dbRep.PSObject.Properties["spamap"]) {
-        throw "spamap-check reported '$($dbRep.spamap)' instead of checking SPAMAP on $($pair[1])"
-    }
-    if ($null -eq $dbRep.branch) {
-        throw "spamap-check report missing 'branch' section on $($pair[1])"
-    }
+    $scJson = $scOut | ConvertFrom-Json -NoEnumerate
     $minEntries = if ($pair[1] -eq $cliConnBran) { 2 } else { 1 }
-    if ([int]$dbRep.entries -lt $minEntries -or [int]$dbRep.authored_elements -lt $minEntries) {
-        throw "spamap-check expected >= $minEntries entries/authored_elements on $($pair[1]), got entries=$($dbRep.entries) authored=$($dbRep.authored_elements)"
-    }
-    if (@($dbRep.unreadable_records).Count -ne 0) {
-        throw "spamap-check reported unreadable_records on $($pair[1]): $($dbRep.unreadable_records | ConvertTo-Json -Compress)"
-    }
-    foreach ($topKey in @("key0", "entries_k", "flags", "built_in_aabb", "coverage")) {
-        $item = $dbRep.$topKey
-        if ($null -eq $item) {
-            throw "spamap-check report missing top-level '$topKey' on $($pair[1])"
-        }
-        if ([int]$item.agree -ne [int]$item.total -or [int]$item.waiting -ne 0 -or @($item.first).Count -ne 0) {
-            throw "spamap-check top-level '$topKey' mismatch on $($pair[1]): agree=$($item.agree) total=$($item.total) waiting=$($item.waiting) first=$($item.first | ConvertTo-Json -Compress)"
-        }
-    }
-    $catUnreach = [int]$dbRep.branch.catalogue_unreachable.count
-    if ($catUnreach -ne 0) {
-        throw "spamap-check reported $catUnreach catalogue_unreachable items on $($pair[1])"
-    }
-    foreach ($branchKey in @("entries_k", "head", "member_built_in", "member_given", "tube")) {
-        $item = $dbRep.branch.$branchKey
-        if ($null -eq $item) {
-            throw "spamap-check report missing 'branch.$branchKey' on $($pair[1])"
-        }
-        if ([int]$item.counterexamples -ne 0 -or [int]$item.waiting -ne 0 -or [int]$item.agree -ne [int]$item.total) {
-            throw "spamap-check branch '$branchKey' mismatch on $($pair[1]): agree=$($item.agree) total=$($item.total) waiting=$($item.waiting) counterexamples=$($item.counterexamples)"
-        }
-    }
+    # The merge and live SAVEWORK may have advanced the database since this BRAN was created.
+    $session = Get-ProjectLatestSession $e3dDescExe $pair[0]
+    Assert-ProjectSpamap $scJson $pair[0] $pair[1] $session $minEntries
 }
 
 foreach ($rel in $protectedFiles) {

@@ -149,6 +149,12 @@ $valid = @{
     })
 } | ConvertTo-Json -Depth 8
 Assert-ProjectSpamap ($valid | ConvertFrom-Json) $path $id 243 1
+$empty = $valid | ConvertFrom-Json
+foreach ($item in $empty.databases[0].branch.tube, $empty.databases[0].branch.member_built_in,
+    $empty.databases[0].branch.member_given, $empty.databases[0].built_in_aabb) {
+    $item.total = $item.agree = 0
+}
+Assert-ProjectSpamap $empty $path $id 243 1
 $invalid = @{
     wrongBranch={ $db.refno='24383/101745' }
     wrongPath={ $db.path=$path+'-other' }
@@ -169,6 +175,20 @@ $invalid = @{
     missedTube={ $db.branch.tube.misses=@('missing') }
     failedCheck={ $db.branch.member_given.counterexamples=1 }
     unreachable={ $db.branch.catalogue_unreachable.count=1 }
+    countAbsent={ $db.branch.catalogue_unreachable.PSObject.Properties.Remove('count') }
+    arrayInsteadOfObject={ $db.branch.head=@($db.branch.head) }
+    missingCatalogueList={ $db.branch.catalogue_unreachable.PSObject.Properties.Remove('first') }
+    notConfirmed={ $report.rules='Confirmed' }
+    noTable={ $db | Add-Member -NotePropertyName spamap -NotePropertyValue 'no_table' }
+    nonInteger={ $db.authored_elements=1.2 }
+    zeroHead={ $db.branch.head.total=0; $db.branch.head.agree=0 }
+    flagMismatch={ $db.flags.total=2; $db.flags.agree=2 }
+    missingListTop={ $db.key0.PSObject.Properties.Remove('first') }
+    hiddenFailure={ $db.branch.catalogue_unreachable.first=@('unresolved') }
+    listOfReports={ $script:report=@($report) }
+    nullCount={ $db.branch.head.total=$null }
+    stringSession={ $db.sesno='243' }
+    errorPresent={ $report.errors=@('failed') }
     wrongType={ $report.errors=''; $db.unreadable_records=$null }
 }
 foreach ($name in $invalid.Keys) {

@@ -61,3 +61,77 @@ function Assert-ProjectWriteLogs([hashtable]$Logs) {
     }
     Assert-ProjectConnectionCheck $Logs.Conn
 }
+
+function Test-ProjectCount($Value) {
+    ($Value -is [long] -or $Value -is [int]) -and $Value -ge 0
+}
+
+function Get-ProjectLatestSession([string]$Descriptor, [string]$Path) {
+    $history = & $Descriptor sessions --db $Path | ConvertFrom-Json -NoEnumerate
+    if ($LASTEXITCODE -ne 0 -or $history.db -isnot [string] -or $history.db -cne $Path -or
+        -not (Test-ProjectCount $history.newest)) {
+        throw "Could not determine the latest session for $Path"
+    }
+    $history.newest
+}
+
+# Only for the single-BRAN fixtures. Empty member and tube checks may legitimately have zero rows.
+function Assert-ProjectSpamap($Report, [string]$Path, [string]$RefNo, [long]$Session, [int]$MinEntries) {
+    function Assert-EmptyList($List, $Field) {
+        if ($List -isnot [array] -or $List.Length -ne 0) {
+            throw "SPAMAP $RefNo expected an empty array in $Field"
+        }
+    }
+    if ($Report -isnot [pscustomobject] -or $Report.rules -isnot [string] -or $Report.rules -cne 'confirmed' -or
+        $Report.databases -isnot [array] -or $Report.databases.Length -ne 1) {
+        throw "SPAMAP $RefNo expected one database with confirmed rules"
+    }
+    Assert-EmptyList $Report.errors 'errors'
+    $db = $Report.databases[0]
+    if ($db -isnot [pscustomobject] -or $db.path -isnot [string] -or $db.path -cne $Path -or
+        $db.refno -isnot [string] -or $db.refno -cne $RefNo -or
+        -not (Test-ProjectCount $db.sesno) -or $db.sesno -ne $Session) {
+        throw "SPAMAP expected $RefNo in $Path at session $Session"
+    }
+    if ($null -ne $db.PSObject.Properties['spamap'] -or $db.branch -isnot [pscustomobject] -or
+        -not (Test-ProjectCount $db.entries) -or $db.entries -lt $MinEntries -or
+        -not (Test-ProjectCount $db.authored_elements) -or $db.authored_elements -lt $MinEntries) {
+        throw "SPAMAP $RefNo expected a branch with at least $MinEntries entries and authored elements"
+    }
+    Assert-EmptyList $db.unreadable_records 'unreadable_records'
+    $unreachable = $db.branch.catalogue_unreachable
+    # PowerShell synthesizes .Count even for objects without a count field.
+    if ($unreachable -isnot [pscustomobject] -or $null -eq $unreachable.PSObject.Properties['count'] -or
+        -not (Test-ProjectCount $unreachable.count) -or $unreachable.count -ne 0) {
+        throw "SPAMAP $RefNo expected catalogue_unreachable.count = 0"
+    }
+    Assert-EmptyList $unreachable.first 'catalogue_unreachable.first'
+
+    $totals = @{
+        key0 = $db.entries
+        flags = $db.entries
+        entries_k = $db.authored_elements
+        coverage = $db.authored_elements
+        'branch.entries_k' = $db.authored_elements
+        'branch.head' = 1
+    }
+    foreach ($field in 'key0', 'flags', 'entries_k', 'coverage', 'built_in_aabb', 'branch.entries_k',
+        'branch.head', 'branch.member_built_in', 'branch.member_given', 'branch.tube') {
+        $inBranch = $field.StartsWith('branch.')
+        if ($inBranch) { $item = $db.branch.($field.Substring(7)) } else { $item = $db.$field }
+        if ($item -isnot [pscustomobject] -or -not (Test-ProjectCount $item.agree) -or
+            -not (Test-ProjectCount $item.total) -or -not (Test-ProjectCount $item.waiting) -or
+            $item.agree -ne $item.total -or $item.waiting -ne 0 -or
+            ($totals.ContainsKey($field) -and $item.total -ne $totals[$field])) {
+            throw "SPAMAP $RefNo invalid $field statistics (agree=$($item.agree) total=$($item.total) waiting=$($item.waiting))"
+        }
+        if ($inBranch) {
+            if (-not (Test-ProjectCount $item.counterexamples) -or $item.counterexamples -ne 0) {
+                throw "SPAMAP $RefNo expected $field.counterexamples = 0"
+            }
+            Assert-EmptyList $item.misses "$field.misses"
+        } else {
+            Assert-EmptyList $item.first "$field.first"
+        }
+    }
+}
