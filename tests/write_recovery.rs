@@ -160,6 +160,8 @@ fn recovery(kind: &str) -> Value {
             "kind":kind, "primary_status":if uncertain {"verify"} else {"committed"},
             "primary_dbno":7999, "primary_path":"ams7999_0001", "primary_sesno":3,
             "branch":BRANCH.to_string(), "parent_pipe":PIPE.to_string(),
+            "head_connection": {"target":HEAD.to_string(), "dbno":7997},
+            "tail_connection": {"target":TAIL.to_string(), "dbno":7998},
             "committed_peers":[],
             "failed_peer":if uncertain {Value::Null} else {pending(HEAD)},
             "unattempted_peers":if uncertain {vec![pending(HEAD), pending(TAIL)]} else {vec![pending(TAIL)]},
@@ -232,6 +234,24 @@ fn first_and_later_peer_failure_show_each_cref_and_the_last_published_session() 
         .as_str()
         .unwrap()
         .contains("parent_pipe"));
+}
+
+#[test]
+fn recovery_needs_directional_evidence_even_if_all_peer_crefs_match() {
+    let root = fixture(Some(BRANCH));
+    let mut report = recovery("partial_commit");
+    let data = &mut report["recovery"];
+    data["committed_peers"] = json!([peer(HEAD)]);
+    data["failed_peer"] = pending(TAIL);
+    data["unattempted_peers"] = json!([]);
+    data["head_connection"] = success()["tail_connection"].clone();
+    data["tail_connection"] = success()["head_connection"].clone();
+    let result = verify(root.path(), &report, false);
+    assert_eq!(result["primary"]["status"], "conflict");
+    for key in ["head_connection", "tail_connection"] {
+        report["recovery"].as_object_mut().unwrap().remove(key);
+        verify(root.path(), &report, false);
+    }
 }
 
 #[test]
