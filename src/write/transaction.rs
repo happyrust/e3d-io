@@ -287,7 +287,8 @@ pub struct Transaction<'a> {
     engine: ReadOnlyEngine,
     templates: &'a mut TemplateProvider,
     text_format: TextFormat,
-    /// The element writes, in the order they were first registered.
+    /// Only IDs in this list reach staging. Cancelled inserts stay in `writes`
+    /// as deleted so later operations cannot use their IDs.
     order: Vec<RefNo>,
     writes: HashMap<RefNo, ElementWrite>,
     names: Vec<NamedEdit>,
@@ -1315,7 +1316,7 @@ impl<'a> Transaction<'a> {
         if !self.member_list_is_referenced(group_noun)? {
             return Err(TransactionError::NotAReferenceList { owner: group });
         }
-        if !self.members_of(group)?.contains(&member) && !self.pending_add(group, member) {
+        if !self.has_member(group, member)? {
             return Err(TransactionError::NotAMember {
                 owner: group,
                 member,
@@ -1433,8 +1434,8 @@ impl<'a> Transaction<'a> {
     /// (parity case `structure/delete-with-members`): every descendant loses
     /// its key and its `NAME` entry, and the element leaves its owner's member
     /// list. The members of a reference-list noun (`GROU`) are references, not
-    /// descendants, and stay. A descendant inserted in this transaction is
-    /// simply not inserted.
+    /// descendants, and stay. Deleting a pending insert cancels it, whether
+    /// it is the root or a descendant of the deleted subtree.
     ///
     /// What holds a deleted element by reference in this file goes with it, as
     /// E3D 3.1 does (parity cases `references/gpref-delete-target`,
@@ -1445,9 +1446,15 @@ impl<'a> Transaction<'a> {
         let descendants = self.descendants_of(refno)?;
         let gone: HashSet<RefNo> = std::iter::once(refno).chain(descendants.iter().copied()).collect();
         let (items, listed) = self.held_by_reference(&gone)?;
-        self.delete_one(refno)?;
+        if let Some(owner) = self.delete_record(refno)? {
+            self.member_ops.push(MemberOp::Remove {
+                owner,
+                member: refno,
+                reference: false,
+            });
+        }
         for descendant in descendants {
-            self.delete_descendant(descendant)?;
+            self.delete_record(descendant)?;
         }
         for (group, member) in listed {
             self.remove_reference_member(group, member)?;
@@ -1455,7 +1462,9 @@ impl<'a> Transaction<'a> {
         for item in items {
             match self.writes.get(&item) {
                 Some(ElementWrite::Delete(_)) => {}
-                Some(ElementWrite::Insert(_)) => self.delete_descendant(item)?,
+                Some(ElementWrite::Insert(_)) => {
+                    self.delete_record(item)?;
+                }
                 _ => self.delete(item)?,
             }
         }
@@ -1579,62 +1588,91 @@ impl<'a> Transaction<'a> {
         Ok(found)
     }
 
-    /// A descendant of an element being deleted: its own owner goes too, so no
-    /// member list is edited for it.
-    fn delete_descendant(&mut self, refno: RefNo) -> Result<(), TransactionError> {
-        self.member_ops.retain(|op| {
-            !matches!(op, MemberOp::Add { member, reference: false, .. } if *member == refno)
-                && !matches!(op, MemberOp::Add { owner, .. } | MemberOp::Remove { owner, .. } if *owner == refno)
-        });
+    /// Only a stored root needs unlinking from its stored owner. A descendant's
+    /// owner is also going away or a move has already queued the unlink.
+    fn delete_record(&mut self, refno: RefNo) -> Result<Option<RefNo>, TransactionError> {
+        let inserted = matches!(self.writes.get(&refno), Some(ElementWrite::Insert(_)));
+        let stored = if inserted {
+            None
+        } else {
+            let view = self
+                .engine
+                .find_element(refno)?
+                .ok_or(TransactionError::NotFound { refno })?;
+            let parsed =
+                crate::record::element::ParsedElement::parse_as(&view.raw_bytes, self.text_format)
+                    .map_err(|detail| TransactionError::Parse { refno, detail })?;
+            Some((parsed.owner, crate::element_name::stored_name(&parsed)))
+        };
         self.reordered.retain(|r| *r != refno);
         self.names.retain(|edit| edit.refno != refno);
-        if matches!(self.writes.get(&refno), Some(ElementWrite::Insert(_))) {
-            self.member_ops.retain(|op| !matches!(op, MemberOp::Add { member, .. } if *member == refno));
-            self.writes.remove(&refno);
-            self.order.retain(|r| *r != refno);
-            return Ok(());
-        }
-        let view = self.engine.find_element(refno)?.ok_or(TransactionError::NotFound { refno })?;
-        let parsed = crate::record::element::ParsedElement::parse_as(&view.raw_bytes, self.text_format)
-            .map_err(|detail| TransactionError::Parse { refno, detail })?;
-        let old = crate::element_name::stored_name(&parsed);
+        self.member_ops.retain(|op| {
+            !matches!(op,
+                MemberOp::Add { owner, .. } | MemberOp::Remove { owner, .. } if *owner == refno
+            )
+        });
         self.register(ElementWrite::Delete(refno));
-        Self::file_name_edits(&mut self.names, refno, self.text_format, old.as_deref(), None)?;
-        Ok(())
+        if let Some((owner, old)) = stored {
+            self.member_ops.retain(|op| {
+                !matches!(op,
+                    MemberOp::Add { member, reference: false, .. } if *member == refno
+                )
+            });
+            Self::file_name_edits(
+                &mut self.names,
+                refno,
+                self.text_format,
+                old.as_deref(),
+                None,
+            )?;
+            return Ok(Some(owner));
+        }
+
+        self.order.retain(|r| *r != refno);
+        self.spatial_given.remove(&refno);
+        self.spatial_fallback.remove(&refno);
+        self.spatial_preserved.remove(&refno);
+        self.cancel_placements(refno);
+        Ok(None)
     }
 
-    fn delete_one(&mut self, refno: RefNo) -> Result<(), TransactionError> {
-        // Read the base for its owner and name before it is gone.
-        let view = self
-            .engine
-            .find_element(refno)?
-            .ok_or(TransactionError::NotFound { refno })?;
-        let owner = view.header().owner;
-        let parsed =
-            crate::record::element::ParsedElement::parse_as(&view.raw_bytes, self.text_format)
-                .map_err(|detail| TransactionError::Parse { refno, detail })?;
-        let old = crate::element_name::stored_name(&parsed);
-        self.register(ElementWrite::Delete(refno));
-        // A queued placement of the element in some owner's child list (a
-        // move or reorder earlier in this transaction) is withdrawn; the list
-        // that holds it on disk loses it. A reference list keeps its entry —
-        // that is the caller's list to edit.
-        self.reordered.retain(|r| *r != refno);
-        self.member_ops.retain(|op| {
-            !matches!(op, MemberOp::Add { member, reference: false, .. } if *member == refno)
-                && !matches!(op, MemberOp::Add { owner, .. } | MemberOp::Remove { owner, .. } if *owner == refno)
+    fn cancel_placements(&mut self, refno: RefNo) {
+        // Replay a temporary anchor until the siblings positioned relative to
+        // it have been placed. Other lists can drop its edits altogether.
+        let mut anchored = Vec::new();
+        for op in &self.member_ops {
+            if let MemberOp::Add {
+                owner,
+                member,
+                at: MemberPosition::Before(id) | MemberPosition::After(id),
+                reference,
+            } = *op
+            {
+                if id == refno && member != refno && !anchored.contains(&(owner, reference)) {
+                    anchored.push((owner, reference));
+                }
+            }
+        }
+        self.member_ops.retain(|op| match *op {
+            MemberOp::Add {
+                owner,
+                member,
+                reference,
+                ..
+            }
+            | MemberOp::Remove {
+                owner,
+                member,
+                reference,
+            } => member != refno || anchored.contains(&(owner, reference)),
         });
-        self.member_ops.push(MemberOp::Remove {
-            owner,
-            member: refno,
-            reference: false,
-        });
-        let format = self.text_format;
-        // A name or reorder queued for the element goes with it.
-        self.reordered.retain(|r| *r != refno);
-        self.names.retain(|edit| edit.refno != refno);
-        Self::file_name_edits(&mut self.names, refno, format, old.as_deref(), None)?;
-        Ok(())
+        for (owner, reference) in anchored {
+            self.member_ops.push(MemberOp::Remove {
+                owner,
+                member: refno,
+                reference,
+            });
+        }
     }
 
     /// Stage the batch: everything but page 0 (and page 1, when the batch raises
@@ -2362,9 +2400,7 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
-    /// Refuse an anchor that is neither in the owner's list as stored nor
-    /// queued to be added to it in this transaction. The list itself is
-    /// checked again at stage time, when the queued additions have landed.
+    /// Check the anchor against the list at this point in the transaction.
     ///
     /// Pass `member = None` when validating an anchor before inserting a brand
     /// new element (so a caller-supplied `RefNo::new(0, 0)` cannot accidentally
@@ -2382,17 +2418,29 @@ impl<'a> Transaction<'a> {
         if member == Some(anchor) {
             return Ok(());
         }
-        if self.members_of(owner)?.contains(&anchor) || self.pending_add(owner, anchor) {
+        if self.has_member(owner, anchor)? {
             return Ok(());
         }
         Err(TransactionError::AnchorNotAMember { owner, anchor })
     }
 
-    /// Whether an addition of `member` to `owner` is already queued.
-    fn pending_add(&self, owner: RefNo, member: RefNo) -> bool {
-        self.member_ops
-            .iter()
-            .any(|op| matches!(op, MemberOp::Add { owner: o, member: m, .. } if *o == owner && *m == member))
+    fn has_member(&mut self, owner: RefNo, member: RefNo) -> Result<bool, TransactionError> {
+        for op in self.member_ops.iter().rev() {
+            match *op {
+                MemberOp::Add {
+                    owner: o,
+                    member: m,
+                    ..
+                } if (o, m) == (owner, member) => return Ok(true),
+                MemberOp::Remove {
+                    owner: o,
+                    member: m,
+                    ..
+                } if (o, m) == (owner, member) => return Ok(false),
+                _ => {}
+            }
+        }
+        Ok(self.members_of(owner)?.contains(&member))
     }
 
     /// `owner`'s members as they will stand after this batch: the member list
