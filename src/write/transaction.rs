@@ -305,6 +305,8 @@ pub struct Transaction<'a> {
     member_ops: Vec<MemberOp>,
     /// Elements [`Transaction::reorder`] moved within their owner's list.
     reordered: Vec<RefNo>,
+    /// New branches whose pending non-carrier child was cancelled before staging.
+    cancelled_member_owners: HashSet<RefNo>,
     /// Per-extent (`word0`) next `word1` to hand out; seeded from the base.
     allocator: super::alloc::Allocator,
     /// Page 0's `ACCMOD` is 1 (`ACCESS Multiwrite`): new elements are numbered
@@ -392,6 +394,7 @@ impl<'a> Transaction<'a> {
             names: Vec::new(),
             member_ops: Vec::new(),
             reordered: Vec::new(),
+            cancelled_member_owners: HashSet::new(),
             allocator,
             multiwrite,
             dictionary: None,
@@ -1569,7 +1572,15 @@ impl<'a> Transaction<'a> {
 
     fn delete_record(&mut self, refno: RefNo) -> Result<(), TransactionError> {
         let (owner, stored) = match self.writes.get(&refno) {
-            Some(ElementWrite::Insert(draft)) => (draft.owner, None),
+            Some(ElementWrite::Insert(draft)) => {
+                if !cachid::is_carrier(draft.noun_hash)
+                    && matches!(self.writes.get(&draft.owner), Some(ElementWrite::Insert(parent))
+                        if parent.noun_hash == e3d_attlib::db1_hash("BRAN"))
+                {
+                    self.cancelled_member_owners.insert(draft.owner);
+                }
+                (draft.owner, None)
+            }
             pending => {
                 let view = self
                     .engine
@@ -1723,6 +1734,13 @@ impl<'a> Transaction<'a> {
 
     fn into_prepared_batch(mut self) -> Result<PreparedBatch<'a>, TransactionError> {
         self.resolve_members()?;
+        // X5 V3b: even an elbow cancelled before SAVEWORK raises its new
+        // branch. A surviving member already triggers the normal carrier pass.
+        for owner in self.cancelled_member_owners {
+            if let Some(ElementWrite::Insert(draft)) = self.writes.get_mut(&owner) {
+                cachid::initialize_empty_branch(draft);
+            }
+        }
         let Transaction {
             path,
             engine,
