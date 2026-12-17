@@ -12,7 +12,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Scratch,
-    [string]$Project
+    [string]$Project,
+    [string]$Bin
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'project_parity_fixture.ps1')
@@ -87,7 +88,7 @@ function Invoke-OfflineCase([string]$Case) {
     $paths = @($dbs | ForEach-Object { Join-Path $copy $_ })
     $expectedDbs = if ($name -like 'd-*') { 2 } else { 1 }
     if ($paths.Count -ne $expectedDbs) { throw "Wrong database list in $Case" }
-    $run = & $prepare -Case $Case -Project $Project -Scratch $Scratch -PrepareOnly -PassThru
+    $run = & $prepare -Case $Case -Project $Project -Scratch $Scratch -PrepareOnly -PassThru -Bin $Bin
     if ($LASTEXITCODE -or -not $run.Directory) { throw "Preparation failed for $name" }
     $dry = Get-Content -Raw -LiteralPath (Join-Path $run.Directory 'project.dry-run.json') | ConvertFrom-Json
     if ($dry.dry_run -isnot [bool] -or -not $dry.dry_run -or $dry.error -or

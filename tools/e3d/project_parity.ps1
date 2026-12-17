@@ -20,6 +20,7 @@
     project.json may contain "ops_file": "ops.json" instead of "ops" for an ordered batch.
   -PrepareOnly uses only the io sandbox, exercises the real project-apply --dry-run against
   that baseline and exits. It does not run E3D, produce a session diff, or establish parity.
+  -Bin selects existing e3d-write and e3d-descriptor executables for a pinned run.
   Use a new empty -Scratch (or one initialized by this version against the same sample).
   This script does not delete older results or trust populated, unmarked workspaces.
   The two sandboxes are copies of -Project under -Scratch\e3d and -Scratch\io, made once
@@ -46,6 +47,7 @@ param(
     [string]$ExemptFile = (Join-Path $PSScriptRoot 'parity_exempt.tsv'),
     [string]$ProjectCode = 'AMS',
     [string]$Mdb = '/ALL',
+    [string]$Bin,
     [switch]$PrepareOnly,
     [string]$Login = 'SYSTEM/XXXXXX',
     [switch]$PassThru,
@@ -101,35 +103,45 @@ if (Test-Path -LiteralPath $marker -PathType Leaf) {
     [IO.File]::WriteAllText($marker, $owner, $utf8)
 }
 
-$manifest = Join-Path $crate 'Cargo.toml'
-$forgeExe = if (Get-Command forge.exe -ErrorAction SilentlyContinue) {
-    'forge.exe'
-} elseif (Test-Path 'E:\Rust\.forge\bin\forge.exe') {
-    'E:\Rust\.forge\bin\forge.exe'
-} else {
-    $null
-}
-if ($forgeExe) {
-    if (-not $env:FORGE_HOME -and (Test-Path 'E:\Rust\.forge')) { $env:FORGE_HOME = 'E:\Rust\.forge' }
-    if (-not $env:FORGE_EXPERIMENTAL_WINDOWS) { $env:FORGE_EXPERIMENTAL_WINDOWS = '1' }
-    if (-not $env:FORGE_CARGO -and (Test-Path 'D:\Rust\.cargo\bin\cargo.exe')) { $env:FORGE_CARGO = 'D:\Rust\.cargo\bin\cargo.exe' }
-    if (-not $env:CARGO_SHARED_DEPS) { $env:CARGO_SHARED_DEPS = '1' }
-    if (-not $env:CARGO_DEV_CRANELIFT) { $env:CARGO_DEV_CRANELIFT = '0' }
-    if (-not $env:CARGO_PROFILE_RELEASE_PANIC) { $env:CARGO_PROFILE_RELEASE_PANIC = 'abort' }
-    foreach ($dir in @('E:\Rust\.forge\bin', 'D:\LLVM\bin')) {
-        if ((Test-Path $dir) -and -not (($env:PATH -split ';') -contains $dir)) { $env:PATH = "$dir;$env:PATH" }
+# A repeat run can pin a single already-built pair of executables.
+if ($Bin) {
+    $Bin = (Resolve-Path -LiteralPath $Bin).ProviderPath
+    $writer = Join-Path $Bin 'e3d-write.exe'
+    $descriptor = Join-Path $Bin 'e3d-descriptor.exe'
+    foreach ($exe in $writer, $descriptor) {
+        if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing $exe" }
     }
-    & $forgeExe build --bin e3d-write --bin e3d-descriptor --manifest-path $manifest | Out-Host
-    if ($LASTEXITCODE) { throw 'forge build failed' }
 } else {
-    cargo build --quiet --bin e3d-write --bin e3d-descriptor --manifest-path $manifest | Out-Host
-    if ($LASTEXITCODE) { throw 'cargo build failed' }
+    $manifest = Join-Path $crate 'Cargo.toml'
+    $forgeExe = if (Get-Command forge.exe -ErrorAction SilentlyContinue) {
+        'forge.exe'
+    } elseif (Test-Path 'E:\Rust\.forge\bin\forge.exe') {
+        'E:\Rust\.forge\bin\forge.exe'
+    } else {
+        $null
+    }
+    if ($forgeExe) {
+        if (-not $env:FORGE_HOME -and (Test-Path 'E:\Rust\.forge')) { $env:FORGE_HOME = 'E:\Rust\.forge' }
+        if (-not $env:FORGE_EXPERIMENTAL_WINDOWS) { $env:FORGE_EXPERIMENTAL_WINDOWS = '1' }
+        if (-not $env:FORGE_CARGO -and (Test-Path 'D:\Rust\.cargo\bin\cargo.exe')) { $env:FORGE_CARGO = 'D:\Rust\.cargo\bin\cargo.exe' }
+        if (-not $env:CARGO_SHARED_DEPS) { $env:CARGO_SHARED_DEPS = '1' }
+        if (-not $env:CARGO_DEV_CRANELIFT) { $env:CARGO_DEV_CRANELIFT = '0' }
+        if (-not $env:CARGO_PROFILE_RELEASE_PANIC) { $env:CARGO_PROFILE_RELEASE_PANIC = 'abort' }
+        foreach ($dir in @('E:\Rust\.forge\bin', 'D:\LLVM\bin')) {
+            if ((Test-Path $dir) -and -not (($env:PATH -split ';') -contains $dir)) { $env:PATH = "$dir;$env:PATH" }
+        }
+        & $forgeExe build --bin e3d-write --bin e3d-descriptor --manifest-path $manifest | Out-Host
+        if ($LASTEXITCODE) { throw 'forge build failed' }
+    } else {
+        cargo build --quiet --bin e3d-write --bin e3d-descriptor --manifest-path $manifest | Out-Host
+        if ($LASTEXITCODE) { throw 'cargo build failed' }
+    }
+    $cargoExe = if ($env:FORGE_CARGO -and (Test-Path $env:FORGE_CARGO)) { $env:FORGE_CARGO } else { 'cargo' }
+    $targetDir = (& $cargoExe metadata --format-version 1 --no-deps --manifest-path $manifest | ConvertFrom-Json).target_directory
+    if ($LASTEXITCODE -or -not $targetDir) { throw 'Cannot locate the binaries just built from this worktree' }
+    $writer = Join-Path $targetDir 'debug\e3d-write.exe'
+    $descriptor = Join-Path $targetDir 'debug\e3d-descriptor.exe'
 }
-$cargoExe = if ($env:FORGE_CARGO -and (Test-Path $env:FORGE_CARGO)) { $env:FORGE_CARGO } else { 'cargo' }
-$targetDir = (& $cargoExe metadata --format-version 1 --no-deps --manifest-path $manifest | ConvertFrom-Json).target_directory
-if ($LASTEXITCODE -or -not $targetDir) { throw 'Cannot locate the binaries just built from this worktree' }
-$writer = Join-Path $targetDir 'debug\e3d-write.exe'
-$descriptor = Join-Path $targetDir 'debug\e3d-descriptor.exe'
 
 $out = Join-Path $Scratch $name
 Assert-NoReparse $out
@@ -272,7 +284,7 @@ $runnerExit = $LASTEXITCODE
 $logText = if (Test-Path (Join-Path $out 'e3d.log')) { Get-Content -Raw (Join-Path $out 'e3d.log') } else { '' }
 $pmlErrors = @([regex]::Matches($logText, 'PML-ERR[^\r\n]*') | ForEach-Object { $_.Value })
 $e3dSession = @{}
-$unjudged = $runnerExit -ne 0 -or $pmlErrors.Count -gt 0 -or -not $logText.Contains("PARITY-BEGIN $runToken") -or -not $logText.Contains("PARITY-END $runToken")
+$unjudged = $runnerExit -ne 0 -or $pmlErrors.Count -gt 0 -or -not (Test-ProjectParityMarkers $logText $runToken)
 if (-not $unjudged) {
     foreach ($db in $dbs) {
         $e3dSession[$db] = Get-CommitSession (Join-Path $copies.e3d $db) $before[$db] -E3d

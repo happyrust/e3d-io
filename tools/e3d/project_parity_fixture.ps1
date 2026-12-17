@@ -144,6 +144,11 @@ function Assert-ProjectParityLiveEvars([string]$ProjectCopy, [string]$ProjectsRo
     if ($rootSetting.Count -ne 1 -or -not (Test-Path -LiteralPath (Join-Path $expected 'ams000\amssys') -PathType Leaf)) { throw 'AMS000 is not the expected sandbox database folder' }
 }
 
+function Test-ProjectParityMarkers([string]$Text, [string]$Token) {
+    $markers = @($Text -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ -cmatch '^PARITY-(BEGIN|END)\b' })
+    $markers.Count -eq 2 -and $markers[0] -ceq "PARITY-BEGIN $Token" -and $markers[1] -ceq "PARITY-END $Token"
+}
+
 function Get-V2BranchCache($Record, [string]$Branch) {
     if ($Record -isnot [pscustomobject] -or $Record.noun_name -isnot [string] -or
         $Record.noun_name -cne 'BRAN' -or $Record.refno.display -isnot [string] -or
