@@ -143,3 +143,18 @@ function Assert-ProjectParityLiveEvars([string]$ProjectCopy, [string]$ProjectsRo
     $rootSetting = @([IO.File]::ReadAllLines($path) | Where-Object { $_ -cmatch '^set AMS000=%projects_dir%AvevaMarineSample\\ams000$' })
     if ($rootSetting.Count -ne 1 -or -not (Test-Path -LiteralPath (Join-Path $expected 'ams000\amssys') -PathType Leaf)) { throw 'AMS000 is not the expected sandbox database folder' }
 }
+
+function Get-V2BranchCache($Record, [string]$Branch) {
+    if ($Record -isnot [pscustomobject] -or $Record.noun_name -isnot [string] -or
+        $Record.noun_name -cne 'BRAN' -or $Record.refno.display -isnot [string] -or
+        $Record.refno.display -cne $Branch -or $Record.attributes -isnot [array]) {
+        throw 'Invalid V2 BRAN identity'
+    }
+    $cache = @($Record.attributes | Where-Object { $_.name -is [string] -and $_.name -ceq 'CACHID' })
+    if ($cache.Count -ne 1 -or $cache[0].status.kind -isnot [string] -or
+        $cache[0].status.kind -cnotin 'decoded_explicit','template_default' -or
+        -not (Test-ProjectCount $cache[0].value) -or $cache[0].value -gt [uint32]::MaxValue) {
+        throw 'Invalid V2 CACHID evidence'
+    }
+    $cache[0]
+}

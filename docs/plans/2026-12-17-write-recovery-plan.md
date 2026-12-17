@@ -69,3 +69,5 @@ pwsh -NoProfile -File tools/mission/compare-doc-xrefs.ps1
 pwsh -NoProfile -File tools/mission/check-samples.ps1
 git diff --check
 ```
+
+Issue #35 已完成 20 轮对照、双向编辑和七个异常读回测试。16/20 通过，下一步跨安装复测原生缓存波动。

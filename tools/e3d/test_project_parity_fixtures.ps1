@@ -173,3 +173,25 @@ Write-Output "PASS three session controls and $(2 * $badHistories.Count + 1) ref
 & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'test_project_parity_reports.ps1')
 Assert ($LASTEXITCODE -eq 0) 'failed to isolate project parity runs'
 Write-Output 'Project parity fixture contracts and seven-scope verdict checks passed (no E3D run).'
+
+$cacheField = [pscustomobject]@{name='CACHID'; value=16572025; status=[pscustomobject]@{kind='decoded_explicit'}}
+$v2 = [pscustomobject]@{noun_name='BRAN'; refno=[pscustomobject]@{display='1/2'}; attributes=@($cacheField)}
+Assert ((Get-V2BranchCache $v2 '1/2').value -eq 16572025) 'Native observation was changed'
+foreach ($fault in 'wrongBranch','missing','duplicate','string','negative','overflow','unreadable') {
+    $copy = $v2 | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+    switch ($fault) {
+        wrongBranch { $copy.refno.display='1/3' }
+        missing { $copy.attributes=@() }
+        duplicate { $copy.attributes += $cacheField }
+        string { $copy.attributes[0].value='1' }
+        negative { $copy.attributes[0].value=-1 }
+        overflow { $copy.attributes[0].value=4294967296 }
+        unreadable { $copy.attributes[0].status.kind='error' }
+    }
+    try { Get-V2BranchCache $copy '1/2' } catch {
+        if ($_.Exception.Message -notlike 'Invalid V2*') { throw }
+        continue
+    }
+    throw "Accepted $fault V2 evidence"
+}
+Write-Output 'PASS V2 exact value and seven invalid records'

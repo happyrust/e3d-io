@@ -306,6 +306,10 @@ if (-not $unjudged) {
         # Save both records even on an exact match. The working databases are reused.
         if ($name -ceq 'x5-v2' -and $db -ceq $dbs[0]) {
             $report = Get-Content -Raw -LiteralPath (Join-Path $out 'project.report.json') | ConvertFrom-Json -NoEnumerate
+            if ($report -isnot [pscustomobject] -or $report.dry_run -isnot [bool] -or $report.dry_run -or
+                $report.error -or $report.ops -isnot [array] -or $report.ops.Count -ne 1 -or
+                $report.ops[0].op -cne 'insert' -or $report.ops[0].noun -cne 'BRAN' -or
+                $report.commit.written.sesno -ne $ioSesno) { throw 'Invalid V2 commit report' }
             $branch = $report.ops[0].refno
             if ($branch -isnot [string] -or $branch -cnotmatch '\A[0-9]+/[0-9]+\z') { throw 'Missing V2 branch reference' }
             foreach ($side in 'e3d','io') {
@@ -313,10 +317,8 @@ if (-not $unjudged) {
                 & $descriptor extract --db (Join-Path $copies[$side] $db) --schema $schema --refno $branch > $recordPath
                 if ($LASTEXITCODE) { throw "Cannot extract $side V2 BRAN $branch" }
                 $record = Get-Content -Raw -LiteralPath $recordPath | ConvertFrom-Json -NoEnumerate
-                if ($record.noun_name -cne 'BRAN' -or $record.refno.display -cne $branch) { throw "Unexpected $side V2 branch" }
-                $cache = @($record.attributes | Where-Object name -CEQ 'CACHID')
-                if ($cache.Count -ne 1) { throw "Missing or duplicate $side CACHID" }
-                Write-Output "$side V2 BRAN $branch CACHID $($cache[0].value) ($($cache[0].status.kind))"
+                $cache = Get-V2BranchCache $record $branch
+                Write-Output "$side V2 BRAN $branch CACHID $($cache.value) ($($cache.status.kind))"
             }
         }
         Write-Output "$(Split-Path $db -Leaf): session-diff exit $diffExit  sessions $($e3dSession[$db].sesno)/$ioSesno  $($scopes -join '  ')  (differences/unexempted)"
