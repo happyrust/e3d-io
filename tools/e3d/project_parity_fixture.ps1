@@ -9,6 +9,25 @@ function Assert-NoReparse([string]$path) {
         if (-not $item.PSIsContainer -and $item.LinkType -eq 'HardLink') { throw "Hard link not permitted: $p" }
     }
 }
+function Copy-ProjectParityDatabase([string]$Source, [string]$Destination, [string]$ExpectedHash) {
+    Assert-NoReparse $Destination
+    if ((Test-Path -LiteralPath $Destination -PathType Leaf) -and
+        (Get-FileHash -LiteralPath $Destination -ErrorAction Stop).Hash -ceq $ExpectedHash) { return }
+
+    # Copy to a sibling so a short copy or a full volume cannot truncate the last good file.
+    $temporary = Join-Path (Split-Path -LiteralPath $Destination) ('.e3dio-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        Copy-Item -LiteralPath $Source -Destination $temporary -ErrorAction Stop
+        if ((Get-FileHash -LiteralPath $temporary -ErrorAction Stop).Hash -cne $ExpectedHash) {
+            throw "Incomplete database copy: $Destination"
+        }
+        Assert-NoReparse $Destination
+        [IO.File]::Move($temporary, $Destination, $true)
+    } finally {
+        if (Test-Path -LiteralPath $temporary -PathType Leaf) { Remove-Item -LiteralPath $temporary -Force }
+    }
+}
+
 function Test-PathOverlap([string]$a, [string]$b) {
     $a = [IO.Path]::GetFullPath($a).TrimEnd('\') + '\'
     $b = [IO.Path]::GetFullPath($b).TrimEnd('\') + '\'

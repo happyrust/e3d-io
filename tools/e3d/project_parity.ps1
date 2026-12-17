@@ -161,8 +161,7 @@ foreach ($relative in ($dbs + @((Join-Path $folder "$($code)sys"), (Join-Path $f
     $frozen[$relative] = (Get-FileHash -LiteralPath $source).Hash
     foreach ($side in $sides) {
         $dest = Join-Path $copies[$side] $relative
-        Assert-NoReparse $dest
-        Copy-Item -LiteralPath $source $dest -Force
+        Copy-ProjectParityDatabase $source $dest $frozen[$relative]
     }
 }
 
@@ -200,8 +199,7 @@ if (Test-Path -LiteralPath $setup) {
     }
     if (-not $PrepareOnly) {
         $peer = Join-Path $copies.e3d $dbs[0]
-        Copy-Item -LiteralPath $primary -Destination $peer -Force
-        if ((Get-FileHash -LiteralPath $primary).Hash -cne (Get-FileHash -LiteralPath $peer).Hash) { throw 'setup baselines differ' }
+        Copy-ProjectParityDatabase $primary $peer (Get-FileHash -LiteralPath $primary).Hash
     }
 }
 $fixture = Resolve-ProjectParityFixture $caseDir $fill
