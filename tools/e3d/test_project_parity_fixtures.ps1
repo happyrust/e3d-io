@@ -33,6 +33,41 @@ foreach ($name in 'a-wide-pipe-1-member', 'a-wide-pipe-20-members', 'a-pipe-casc
     Assert ($pml[-1] -ceq "NEW BRAN $branch") "$name E3D and writer branches differ"
     Write-Output "OK $name"
 }
+# Compare equivalent low-level inputs. Unquoted unset clears a field, whereas
+# the four PIPE fields inherited by E3D actually contain the text "unset".
+foreach ($variant in 'v1','v2','v2h','v3a','v3b','fit') {
+    $name = "x5-$variant"
+    $case = Join-Path $root $name
+    $fixture = Resolve-ProjectParityFixture $case @{}
+    $dbs = @(Get-ProjectParityRelativePaths (Join-Path $case 'dbs.txt'))
+    Assert ($dbs.Count -eq 1 -and $dbs[0] -ceq 'ams000\ams7999_0001') "$name wrong database"
+    $ops = ($fixture.Ops | ConvertFrom-Json).ops
+    $branch = $ops[0]
+    $pml = @($fixture.Pml | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('--') })
+    Assert ($branch.owner -ceq $fixture.Target -and $pml[0] -ceq "=$($branch.owner)" -and
+        $branch.at -ceq 'first' -and $pml[1] -ceq "NEW BRAN $($branch.attrs.NAME)") "$name mismatched BRAN"
+    foreach ($key in 'DUTY','INSC','DSCO','PTSP') {
+        Assert ($branch.attrs.$key -ceq '|unset|') "$name lost inherited $key"
+    }
+    $ends = $variant -notin 'v1','v3b'
+    $tube = $ends -and $variant -ne 'v2h'
+    $cancel = $variant -in 'v3a','v3b'
+    $elbow = $cancel -or $variant -eq 'fit'
+    Assert (($branch.attrs.LHEA -ceq 'true') -eq $ends -and ($branch.attrs.LTAI -ceq 'true') -eq $ends) "$name endpoint flags"
+    Assert (($branch.attrs.HSTU -ceq '=13245/838807') -eq $tube -and
+        ($pml -ccontains 'HSTU =13245/838807') -eq $tube) "$name HSTU mismatch"
+    Assert ($ops.Count -eq (1 + [int]$elbow + [int]$cancel) -and
+        ($pml -ccontains 'DELETE ELBO') -eq $cancel) "$name unexpected member operation"
+    if ($elbow) {
+        Assert ($ops[1].owner -ceq '@b' -and $ops[1].attrs.POSI -ceq 'true' -and $ops[1].attrs.ORIL -ceq 'true' -and
+            $pml -ccontains "NEW ELBO $($ops[1].attrs.NAME)") "$name ELBO mismatch"
+    }
+    if ($cancel) {
+        Assert ($ops[2].op -ceq 'delete' -and $ops[2].refno -ceq '@e' -and
+            $pml[-2] -ceq 'DELETE ELBO' -and $pml[-1] -ceq $branch.attrs.NAME) "$name missing cancellation"
+    }
+    Write-Output "OK $name"
+}
 foreach ($case in Get-ChildItem -Directory -LiteralPath (Join-Path $PSScriptRoot 'project_parity_cases')) {
     $fixture = Resolve-ProjectParityFixture $case.FullName @{}
     Assert ([bool]($fixture.Ops | ConvertFrom-Json).kind) "$($case.Name) existing manifest lost its project operation"

@@ -1,0 +1,19 @@
+{
+  "target": "24383/66458",
+  "ops": {"ops": [
+    {"op": "insert", "owner": "24383/66458", "id": "b", "noun": "BRAN", "at": "first",
+     "attrs": {
+       "PSPE": "=13245/838763", "DELDSG": "FALS", "DUTY": "|unset|",
+       "INSC": "|unset|", "DSCO": "|unset|", "PTSP": "|unset|",
+       "NAME": "/E3DIO-X5-V3B-BRAN"
+     }},
+    {"op": "insert", "owner": "@b", "id": "e", "noun": "ELBO",
+     "attrs": {
+       "DELDSG": "FALS", "NAME": "/E3DIO-X5-V3B-ELBO", "POSI": "true",
+       "ORIL": "true", "SPRE": "=13245/838941", "LSTU": "=13245/838807",
+       "ARRI": "1", "LEAV": "2", "POS": "10800 9341.29 -4004.8",
+       "ORI": "0 0 0"
+     }},
+    {"op": "delete", "refno": "@e"}
+  ]}
+}
