@@ -64,21 +64,40 @@ function Assert-ProjectWriteLogs([hashtable]$Logs) {
 
 # The macro's Q DESC sees its own edits, even if they never reached disk.
 # Require an independent extract after E3D has left the project.
-function Assert-ProjectSavedBranch($Record, [string]$RefNo) {
+function Assert-ProjectSavedBranch($Record, [string]$RefNo, [switch]$Studio) {
     if ($Record -isnot [pscustomobject] -or $Record.noun_name -isnot [string] -or
         $Record.noun_name -cne 'BRAN' -or $Record.refno -isnot [pscustomobject] -or
         $Record.refno.display -isnot [string] -or $Record.refno.display -cne $RefNo -or
         $Record.attributes -isnot [array]) {
         throw "SAVEWORK expected BRAN $RefNo in the saved database"
     }
-    $expected = @{ NAME='/GATE-CLI-EMPTY'; DESC='E3D-GATE-TOUCHED' }
+    # Both gate fixtures create new straight branches with a computed head tube.
+    $expected = if ($Studio) { @{ NAME='/GATE-GUI-BRAN'; CACHID=1 } }
+                else { @{ NAME='/GATE-CLI-EMPTY'; DESC='E3D-GATE-TOUCHED'; CACHID=1 } }
     foreach ($key in $expected.Keys) {
         $fields = @($Record.attributes | Where-Object { $_.name -is [string] -and $_.name -ceq $key })
         if ($fields.Count -ne 1 -or $fields[0].status.kind -isnot [string] -or
-            $fields[0].status.kind -cne 'decoded_explicit' -or $fields[0].value -isnot [string] -or
-            $fields[0].value -cne $expected[$key]) {
+            $fields[0].status.kind -cne 'decoded_explicit') {
             throw "SAVEWORK expected one saved $key on BRAN $RefNo"
         }
+        $value = $fields[0].value
+        if (($key -eq 'CACHID' -and -not (Test-ProjectCount $value)) -or
+            ($key -ne 'CACHID' -and $value -isnot [string]) -or $value -cne $expected[$key]) {
+            throw "SAVEWORK unexpected $key on BRAN $RefNo"
+        }
+    }
+}
+
+function Assert-StudioCommit($Report, [string]$Database, [long]$Before, [long]$After) {
+    if ($Report -isnot [pscustomobject] -or $Report.dry_run -isnot [bool] -or $Report.dry_run -or
+        $Report.primary_path -isnot [string] -or [string]::IsNullOrWhiteSpace($Report.primary_path) -or
+        [IO.Path]::GetFullPath(($Report.primary_path -replace '^\\\\\?\\','')) -ine [IO.Path]::GetFullPath($Database) -or
+        -not (Test-ProjectCount $Report.primary_dbno) -or $Report.primary_dbno -ne 8000 -or
+        $Report.parent_pipe -isnot [string] -or $Report.parent_pipe -cne '24384/2516' -or
+        $Report.branch -isnot [string] -or $Report.branch -cnotmatch '\A[0-9]+/[0-9]+\z' -or
+        -not (Test-ProjectCount $Report.written_sesno) -or $Report.written_sesno -ne $After -or
+        $After -ne $Before + 1) {
+        throw "Studio report does not identify one new session on $Database after $Before"
     }
 }
 

@@ -11,6 +11,8 @@
   Each CLI commit is checked via verify-recovery before a later session can supersede it.
   -Offline runs the CLI, lock, SPAMAP and sample checks without launching E3D or the GUI.
   -IncludeGui adds the e3d-studio headless commit to a live run.
+  -StudioExe selects an existing Studio binary built against this checkout.
+  Without it, -IncludeGui builds the sibling e3d-studio project.
   -WaitForIdleSeconds optionally waits at each live check for other design sessions to exit.
   The default (0) refuses immediately. The script never closes another session.
 #>
@@ -22,7 +24,8 @@ param(
     [string]$E3dRunner = "D:\work\plant-code\old\gen-model\scripts\e3d\run_ams_c_entrymacro.bat",
     [switch]$IncludeGui,
     [switch]$Offline,
-    [ValidateRange(0, 3600)][int]$WaitForIdleSeconds = 0
+    [ValidateRange(0, 3600)][int]$WaitForIdleSeconds = 0,
+    [string]$StudioExe
 )
 
 $ErrorActionPreference = "Stop"
@@ -51,6 +54,11 @@ if (-not (Test-Path -LiteralPath $OriginalProject)) {
     throw "Original project missing: $OriginalProject"
 }
 if ($Offline -and $IncludeGui) { throw 'Use -IncludeGui only for a live run.' }
+if ($StudioExe) {
+    if (-not $IncludeGui) { throw 'Use -StudioExe with -IncludeGui.' }
+    if (-not (Test-Path -LiteralPath $StudioExe -PathType Leaf)) { throw "Missing Studio executable: $StudioExe" }
+    $StudioExe = (Resolve-Path -LiteralPath $StudioExe).ProviderPath
+}
 if (-not $Offline) {
     if (-not (Test-Path -LiteralPath $E3dRunner)) {
         throw "Required E3D runner script missing: $E3dRunner"
@@ -108,8 +116,8 @@ foreach ($exe in @($e3dWriteExe, $e3dDescExe)) {
     }
 }
 
-$e3dStudioExe = $null
-if ($IncludeGui) {
+$e3dStudioExe = $StudioExe
+if ($IncludeGui -and -not $e3dStudioExe) {
     $studioRoot = (Resolve-Path (Join-Path $repoRoot "..\e3d-studio")).Path
     $studioManifest = Join-Path $studioRoot "Cargo.toml"
     if (-not (Test-Path -LiteralPath $studioManifest)) {
@@ -291,12 +299,17 @@ if ($IncludeGui) {
             members = @()
         }
     } | ConvertTo-Json -Depth 10) | Set-Content -Path $guiSpec -Encoding UTF8
+    Write-Host "[gate] Studio binary $e3dStudioExe"
+    $beforeGui = Get-ProjectLatestSession $e3dDescExe $db8000
     & $e3dStudioExe --headless-commit $guiSpec --report $guiReport
     if ($LASTEXITCODE -ne 0) {
         throw "e3d-studio --headless-commit failed with exit code $LASTEXITCODE"
     }
-    $repGui = Get-Content -Raw $guiReport | ConvertFrom-Json
+    $repGui = Get-Content -Raw -LiteralPath $guiReport | ConvertFrom-Json -NoEnumerate
+    $afterGui = Get-ProjectLatestSession $e3dDescExe $db8000
+    Assert-StudioCommit $repGui $db8000 $beforeGui $afterGui
     $guiBran = $repGui.branch
+    Write-Host "[gate] Verified Studio BRAN $guiBran session $afterGui"
 } else {
     Write-Host "[gate] Step 4: GUI step skipped (-IncludeGui not set)"
 }
@@ -495,7 +508,14 @@ if ($Offline) {
     & $e3dDescExe extract --db $db8000 --schema $schemaDir --refno $cliEmptyBran > $readback
     if ($LASTEXITCODE) { throw "Cannot read BRAN $cliEmptyBran after SAVEWORK" }
     Assert-ProjectSavedBranch (Get-Content -Raw -LiteralPath $readback | ConvertFrom-Json -NoEnumerate) $cliEmptyBran
-    Write-Host "[gate] Verified SAVEWORK session $($saved.sesno) and persisted BRAN $cliEmptyBran DESC"
+    Write-Host "[gate] Verified SAVEWORK session $($saved.sesno) and persisted BRAN $cliEmptyBran DESC and CACHID"
+    if ($IncludeGui) {
+        $guiReadback = Join-Path $gateTemp 'savework.studio.json'
+        & $e3dDescExe extract --db $db8000 --schema $schemaDir --refno $guiBran > $guiReadback
+        if ($LASTEXITCODE) { throw "Cannot read Studio BRAN $guiBran after SAVEWORK" }
+        Assert-ProjectSavedBranch (Get-Content -Raw -LiteralPath $guiReadback | ConvertFrom-Json -NoEnumerate) $guiBran -Studio
+        Write-Host "[gate] Verified persisted Studio BRAN $guiBran NAME and CACHID"
+    }
 }
 
 Write-Host "[gate] Step 7: spamap-check --rules confirmed on all created BRANs"
@@ -548,7 +568,7 @@ if ($usesFrozenSamples) {
 }
 
 $modeLabel = if ($Offline) { "OFFLINE CLI (E3D and GUI skipped)" } elseif ($IncludeGui) {
-    "CLI + GUI + E3D 3.1 readback/CHECK/SAVEWORK"
+    "CLI + headless Studio + E3D 3.1 readback/CHECK/SAVEWORK"
 } else {
     "CLI + E3D 3.1 readback/CHECK/SAVEWORK"
 }
