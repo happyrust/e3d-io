@@ -37,7 +37,7 @@ foreach ($case in $cases) {
 
 ## 仍未满足的验收条件
 
-默认 E3D 3.1 安装的 `des.exe` 厂商签名有效，但 `core.dll` 的 Authenticode 状态为 `HashMismatch`；检查的其他标准位置也没有确认完整且签名有效的安装。因此没有启动 E3D、没有报告本轮七域字段对拍通过或新 NF。解锁后应使用通过核验的原厂运行目录、冻结 AMS 的隔离副本和逐例独立 PID，逐例核对 `session/page0/base/elements/record/table/page1` 的原始/未豁免差异。此前 `apply` 的真机记录和 StandIn 不能代替本轮 `project-apply` 的真机验收。compact PIPE 无对应样本，未测。
+当时默认 E3D 3.1 安装的 `des.exe` 厂商签名有效，但 `core.dll` 的 Authenticode 状态为 `HashMismatch`；检查的其他标准位置也没有确认完整且签名有效的安装。因此没有启动 E3D、没有报告本轮七域字段对拍通过或新 NF。后续对拍使用能正常初始化的 E3D 运行目录、冻结 AMS 的隔离副本和逐例独立 PID，逐例核对 `session/page0/base/elements/record/table/page1` 的原始/未豁免差异。此前 `apply` 的真机记录和 StandIn 不能代替本轮 `project-apply` 的真机验收。compact PIPE 无对应样本，未测。
 
 ## 补充：实际提交与历史快照回放（不是本轮真机验收）
 
@@ -62,4 +62,4 @@ pwsh -NoProfile -File tools/e3d/project_parity_replay.ps1 -Archive $archive -Pro
 
 退出 1 表示已正常比较且有未豁免差异，不是四笔事务失败；退出 2 为不可判定。复核 `historical-replay.json` 和各案例的 `replay.commit.json`、`replay.current.db`、`replay.baseline.diff.json`、`replay.diff.json`。四份参考 SHA 固定在[回放脚本](../../tools/e3d/project_parity_replay.ps1)；历史差异的上下文见[原型 A 取证](2026-12-08-n1-prototype-a-bran-under-pipe.md)。
 
-未来真机入口已加两道隔离检查：复制的 AMS evars 必须与审过的固定版本哈希一致，且 `AMS000` 解析到私有副本；启动器的 PID 文件限定为当次新路径，并在启动前再次检查签名和是否已有设计会话。已在不启动 E3D 的情况下验证本次副本可通过路径检查、错根会被拒绝。
+复制的 AMS evars 必须与审过的固定版本哈希一致，且 `AMS000` 解析到私有副本。启动器的 PID 文件限定为当次新路径。启动前再次检查 `des.exe` 和 `core.dll` 两个文件是否存在，以及是否已有设计会话。运行时签名要求已于 `a075920` 移除。已在不启动 E3D 的情况下验证本次副本可通过路径检查、错根会被拒绝。

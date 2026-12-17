@@ -12,7 +12,7 @@
 ### Added
 
 - `e3d-descriptor verify-recovery --root DIR --report FILE` checks a project `create_branch` result against the latest sessions in a copy. It checks appended page digests, session boundaries, the merge base, the previous BRAN index, the parent PIPE, both ends and the records receiving CREF. Older reports without digests cannot return `verified`.
-- `tools/e3d/project_write_gate.ps1 -Offline` runs the CLI, recovery checks, lock refusal, SPAMAP and sample checks on a new AMS copy. Live runs check the AVEVA signatures of the executable, core and present startup modules.
+- `tools/e3d/project_write_gate.ps1 -Offline` runs the CLI, recovery checks, lock refusal, SPAMAP and sample checks on a new AMS copy. The live gate and `project_parity.ps1` require `des.exe` and `core.dll` to exist as files. They no longer check runtime signatures or publishers. Project isolation and database digest checks remain in place.
 - `tools/e3d/test_project_write_offline.ps1` runs eight real project commits on a disposable AMS copy, reads back the changes and records `summary.json` plus per-case evidence.
 - `project-apply --report` includes recovery information on partial commits, uncertain primary commits and failed multi-database rollbacks. See the [recovery guide](docs/evidence/2026-12-15-partial-commit-not-atomic.md).
 

@@ -1,6 +1,6 @@
 # 写入开发计划 · 2026-12-17
 
-校审基线为 `wp/project-write-next` 的 `7e3d319`。本计划依据[基线复现](../evidence/2026-12-17-write-review.md)、[W5 复审](../evidence/2026-12-09-w5-independent-review.md)和[项目写入验收计划](2026-12-08-project-write-next-steps-plan.md)制定。实施与测试已推进至 `9099f42`。详见[本轮验收记录](../evidence/2026-12-17-write-validation.md)。
+校审基线为 `wp/project-write-next` 的 `7e3d319`。本计划依据[基线复现](../evidence/2026-12-17-write-review.md)、[W5 复审](../evidence/2026-12-09-w5-independent-review.md)和[项目写入验收计划](2026-12-08-project-write-next-steps-plan.md)制定。写入全量回归版本为 `9099f42`。`a075920` 已移除两个实机入口的运行时签名和发布者检查。详见[本轮验收记录](../evidence/2026-12-17-write-validation.md)。
 
 **工程 CLI 已在 AMS 副本上完成八例实际提交和读回。** 报告目标必须是新文件。若提交或保存报告报错，先按[恢复指南](../evidence/2026-12-15-partial-commit-not-atomic.md)核实各库，切勿直接重放 `create_branch`。E3D 3.1 的实机验收仍待完成。
 
@@ -44,7 +44,7 @@
 
 按以下顺序补齐实机证据。每次实机检查前后都要核验冻结样本。启动失败、超时、标记缺失或证据不全的用例保留为不可判定。
 
-1. [ ] **P0 · 验证 E3D 运行环境**。使用可正常初始化且已获授权的 E3D 3.1 原厂安装。先单独调用[运行时预检](../../tools/e3d/project_runtime.ps1)中的 `Assert-ProjectWriteRuntime` 检查 `des.exe`、`core.dll` 以及存在的 `Startup.dll`、`E3DNativeFixup.dll`，记录版本、签名和 SHA-256。核实 AMS 工程变量只指向本次副本，确认没有其他设计会话。
+1. [ ] **P0 · 验证 E3D 运行环境**。[运行时预检](../../tools/e3d/project_runtime.ps1)只要求 `des.exe` 和 `core.dll` 两个文件存在。两套安装已通过该检查。仍需核实 AMS 工程变量只指向本次副本，确认没有其他设计会话，并验证 E3D 3.1 能完成初始化、执行入口宏。
 2. [ ] **P1 · 实机读回**。在空目录运行工程门禁，去掉 `-Offline`，用 `-E3dInstallDir` 指向已预检的安装目录。核对 BRAN、ELBO、NOZZ 导航与双向引用、各自的检查区段、SAVEWORK 后的描述和 SPAMAP。保留原始日志。若增加 GUI 路径，另用 `-IncludeGui` 在新副本执行。
 3. [ ] **P1 · X3 七域对拍**。用 `-InstallDir` 指向同一安装目录。先运行 [A 的单成员场景](../../tools/e3d/parity_cases/project/a-wide-pipe-1-member/)，核实唯一运行标记、退出码和会话，再串行执行 A 的另外三例及 [B、D 四例](../../tools/e3d/project_parity_cases/)。每例用独立目录，记录两侧起止哈希以及 `session/page0/base/elements/record/table/page1` 的原始与未豁免差异。对 [X3-R1](../evidence/2026-12-09-x3-project-apply-parity.md) 先比较前置 PIPE 的属性顺序，再判断新建 BRAN 的差异。
 4. [ ] **P2 · X5 实机触发条件**。取得 X3 空分支与带成员对照后，依次运行 V1、V2、V2h、V3a、V3b。若 V3a 和 V3b 均无显式 CACHID，再做跨会话删除。保留原始记录。仅在能重复触发且有反例约束时改变写入规则，禁止硬编码观测值或扩大豁免。

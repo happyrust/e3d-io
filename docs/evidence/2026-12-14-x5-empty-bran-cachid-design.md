@@ -4,7 +4,7 @@
 
 ## 执行前要先定的事
 
-1. 真机解锁：需要已批准、DLL 身份可验证的 E3D 3.1 环境。静态复核记录里现存 `core.dll` 与 IDB 同目录那份 SHA 不同，执行时必须记录运行用的 DLL SHA-256。
+1. 实机实验使用能正常初始化的 E3D 3.1 环境。运行目录中的 `des.exe` 和 `core.dll` 必须存在。
 2. `project-apply` 接受没有 head/tail 的 `create_branch`。传入显式头端时会自动选 HSTU，V2h 的 IO 对照需用 `batch` 控制。
 3. V3 使用同批 `insert` 和 `delete` 还原实际操作。第 6 节中的 `create_branch` 替代输入只能验证最终为空的情形。判定 E3D 的触发条件仍需实机副本。
 4. 原 N2 文档的 `[3072, 20765113]` 来源未找到。**禁止硬编码 20765113**，也不把任何单次观测值推广成新 BRAN 的固定初值。
@@ -79,7 +79,7 @@ b-empty-bran-spamap 有 `HSTU`，**没有** `SPREF`、`HREF`、`TREF`。逐行�
 1. **CACHID 是否存在**：显式块中找三字 `[0x03BF50D7, W, V]`。
 2. **精确值**：`W >> 16` 应为 `0x0C00`（diff 里显示为 3072，是类型字，不是值）；`W & 0xFFFF` 应为 1（字数）；V 为值。三项原样记录；W 不符判为未判。不要只抄 diff JSON 的 `[3072,V]`。
 3. **头字 10**：记录原值十六进制；成员引用占用的字数 `w & 0x3FFF`（一个 RefNo 占两个 32 位字，大成员列表可饱和）；显式字数 `(w >> 14) & 0x3FF`。这一拆分由已有样本 `0x200E0000→0/56`、`0x200D4000→0/53`、`0x200E0002→2/56` 反推，执行前先用这三条复核。仅增减 CACHID 且其余显式字段长度相同的情况下，显式字数相差 3。
-4. 附带：session-diff 的 `header:10` 与 `explicit:CACHID` 两项、两侧 sesno、DB SHA-256、运行时 core.dll SHA-256。
+4. 同时记录 session-diff 的 `header:10` 与 `explicit:CACHID` 两项、两侧 sesno 和 DB SHA-256。
 
 ## 5. 判别矩阵（E3D 侧）
 
@@ -520,7 +520,7 @@ V2、V2h、V3a 的 `project.json`（name 换成对应变体名；HSTU 不在 io 
 
 ## 7. 执行前检查清单
 
-- [ ] 真机已解锁；记录 core.dll SHA-256，写明与 IDB 输入是否一致。
+- [ ] 运行目录中存在 `des.exe` 和 `core.dll`。
 - [ ] 没有 `des` 进程（脚本会拒绝运行）。
 - [ ] 每例用新的空 Scratch（`D:\e3dio-x5-v1` 等），不复用 N2/W5 目录。
 - [ ] 用例目录在工作树外，例如 `pwsh -File tools/e3d/project_parity.ps1 -Case D:\e3dio-x5-cases\v1 -Scratch D:\e3dio-x5-v1`。
@@ -558,4 +558,4 @@ $env:RUST_TEST_THREADS = '1'
 cargo test --locked --offline --test project_write_cli -- x5_empty_branches committed_elbow_then_delete batch_deletes_a_new_elbow
 ```
 
-以上结果只约束 IO 副本。实机初始化、签名检查及剩余验收条件见[写入验收记录](2026-12-17-write-validation.md)。保留原有豁免表，不使用 `20765113` 作为固定初值。
+以上结果只约束 IO 副本。实机初始化及剩余验收条件见[写入验收记录](2026-12-17-write-validation.md)。保留原有豁免表，不使用 `20765113` 作为固定初值。

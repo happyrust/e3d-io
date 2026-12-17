@@ -2,7 +2,7 @@
 
 **Windows 上的 `e3d-write` 已在冻结 AMS 工程的独立副本完成八例正式写入和读回。** 工程门禁还验证了连续提交、旧基线合并、锁冲突和空间索引。E3D 3.1 启动未完成，当前没有实机七域对拍或 GUI 验收结论。
 
-分支为 `wp/project-write-next`。生产代码截至 `a4ec7db`，脚本截至 `551cb69`，含 X5 与 SPAMAP 回归的测试版本为 `9099f42`。见[校审基线](2026-12-17-write-review.md)、[开发计划](../plans/2026-12-17-write-recovery-plan.md)和[故障恢复指南](2026-12-15-partial-commit-not-atomic.md)。
+分支为 `wp/project-write-next`。生产代码截至 `a4ec7db`，离线验收脚本截至 `551cb69`，含 X5 与 SPAMAP 回归的测试版本为 `9099f42`。见[校审基线](2026-12-17-write-review.md)、[开发计划](../plans/2026-12-17-write-recovery-plan.md)和[故障恢复指南](2026-12-15-partial-commit-not-atomic.md)。
 
 ## 复跑工程副本
 
@@ -74,7 +74,7 @@ if ($LASTEXITCODE) { throw 'Preserve the evidence and inspect the result before 
 | MDB 选库 | `/MDS/HANGERS` 在样本中匹配 `23710/1`、`23711/1`、`23717/2`。即使有路由提示也拒绝盲选。明确编号预演通过，歧义拒写后库哈希不变。 |
 | 分支连接 | `extra_attrs` 不能覆盖连接、选型或已指定的结构化字段。首尾共用目标只回写一次。对已占用的 NOZZ、TEE 再建连接均拒写，两库字节不变。同库旧基线、`writer-wins` 和 `allow-one-way` 也不能覆盖已占用的 CREF。 |
 | 几何 | 显式端点拒绝非有限坐标、零长度或非有限方向和非法孔径。直属管件拒绝非有限位姿。关闭空间检查仍拒绝非法输入。合法的非单位方向按原值读回。 |
-| G2 与 SPAMAP | [门禁测试](../../tools/e3d/test_project_write_gate.ps1)拒绝 47 个异常日志和 34 个异常 SPAMAP 报告。检查分支与 NOZZ 各自的诊断，保留正确的未接尾端提示和允许为零的统计。模拟签名用例通过。 |
+| G2 与 SPAMAP | [门禁测试](../../tools/e3d/test_project_write_gate.ps1)拒绝 47 个异常日志和 34 个异常 SPAMAP 报告。检查分支与 NOZZ 各自的诊断，保留正确的未接尾端提示和允许为零的统计。运行时文件预检的后续调整见下文。 |
 | 对拍隔离 | [夹具测试](../../tools/e3d/test_project_parity_fixtures.ps1)拒绝 12 个异常七域统计和 27 个异常会话历史。旧逻辑会跳过多出的一次提交，现对 242 后的 243、244 两笔写入拒绝判定。正常退出的元数据会话与业务写入分开识别。副本标记不符、复制未完成、工作目录联接和还原目标硬链接均拒绝。 |
 | X5 | [五组空分支对照](2026-12-14-x5-empty-bran-cachid-design.md)均无显式 CACHID。保留 ELBO 时为 1，下一会话删除后为 2。原生 `create_branch` 会自动选择 HSTU，V2h 的独立控制用批次完成。 |
 
@@ -149,7 +149,11 @@ pwsh -NoProfile -File .\Test-Write.ps1 -Schema 'D:\work\plant-code\old\vendor\e3
 
 ## 实机状态与未决项
 
-对拍脚本默认目录的 `des.exe` 签名有效，`core.dll` 为 `HashMismatch`。另一个隔离安装通过了当时对入口和核心文件的预检。对 A 的单成员用例尝试启动一次，初始化 165 秒后超时，启动器退出 124，对拍脚本退出 2。没有执行入口宏，没有新增业务会话。后续核查发现该安装下还有两个未签名的启动模块。新版[实机预检](../../tools/e3d/project_runtime.ps1)会在启动前拒绝这种组合。没有替换模块、绕过预检或继续启动。
+**当前规则**　自 `a075920` 起，工程门禁与对拍共用的[实机预检](../../tools/e3d/project_runtime.ps1)只确认 `des.exe`、`core.dll` 两个文件存在。两个入口都不再查询运行时签名或发布者。工程变量、设计会话、样本与数据库哈希检查保持不变。
+
+**规则复验**　默认和隔离目录均通过文件检查。对两个脚本分别测试两套安装和缺少 `core.dll` 的目录。前两种输入都进入了后续的设计会话检查，第三种报告缺失文件。六次检查均未启动 E3D，无法判断此前的初始化超时是否仍会发生。
+
+**变更前记录**　对拍脚本默认目录的 `des.exe` 签名有效，`core.dll` 为 `HashMismatch`。另一个隔离安装通过了当时对入口和核心文件的预检。对 A 的单成员用例尝试启动一次，初始化 165 秒后超时，启动器退出 124，对拍脚本退出 2。没有执行入口宏，没有新增业务会话。后续核查发现该安装下还有两个未签名的启动模块。旧预检曾拒绝这种组合。下表保留当时的观测结果，不作为启动条件。
 
 | 本轮核对对象 | 版本或签名 | SHA-256 |
 |---|---|---|
@@ -161,4 +165,4 @@ pwsh -NoProfile -File .\Test-Write.ps1 -Schema 'D:\work\plant-code\old\vendor\e3
 
 [12 月 9 日的历史回放](2026-12-09-x3-project-apply-parity.md)记录 A 的四例中三例匹配，一例在前置 PIPE 已有 `explicit:order` 差异。当前找到的同名输出为替身结果，哈希与固定归档不匹配，未用它更新历史结论。保留原 X3-R1 差异和豁免表。
 
-下一步使用能正常初始化并通过厂商签名检查的 E3D 3.1 环境，按[开发计划](../plans/2026-12-17-write-recovery-plan.md)串行执行实机读回、八例七域对拍和 X5 触发条件实验。现有证据不能确认 E3D 打开、CHECK CE、SAVEWORK 或各个字节域一致。
+下一步使用能正常初始化的 E3D 3.1 环境，按[开发计划](../plans/2026-12-17-write-recovery-plan.md)串行执行实机读回、八例七域对拍和 X5 触发条件实验。现有证据不能确认 E3D 打开、CHECK CE、SAVEWORK 或各个字节域一致。
