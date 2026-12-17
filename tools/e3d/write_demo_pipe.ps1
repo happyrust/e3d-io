@@ -123,7 +123,7 @@ foreach ($phase in 'preview','commit') {
         $op = $result.ops[$i]
         $owner = if ($i -eq 0) { $spec.owner } elseif ($i -eq 1) { $result.ops[0].refno } else { $result.ops[1].refno }
         if ($op.op -ne 'insert' -or $op.index -ne $i -or $op.id -cne $spec.id -or $op.noun -cne $spec.noun -or
-            $op.owner -ne $owner -or !$op.refno) { throw "Wrong hierarchy in $file" }
+            $op.owner -ne $owner -or !$op.refno -or ($i -eq 0 -and $op.at -cne 'first')) { throw "Wrong hierarchy in $file" }
         if ($i -eq 0) { continue }
         $group = $result.branch_entries[$i - 1]
         $expected = if ($i -eq 1) { '1' } elseif ($spec.attrs.LSTU) { '0,1' } else { '0' }

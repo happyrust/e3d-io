@@ -473,6 +473,8 @@ def validate_spatial(root, refs):
             "E1": [leg("E1", 0, 74294, 125583, 76120, 126571), leg("E1", 1, 72313, 124404, 74702, 126346)],
             "E2": [leg("E2", 0, 71733, 123184, 72721, 125009), leg("E2", 1, 71958, 90810, 94400, 123592)],
         }
+    elif set(refs) == {"PIPE", "BRAN"}:
+        expected = {"BRAN": [tube("BRAN", 500000, 540000)]}
     elif "ELBO" in refs:
         expected = {
             "BRAN": [tube("BRAN", 500000, 539050)],
@@ -522,8 +524,7 @@ def tty_files(shape):
 
 def comparison_files(shape):
     files = tty_files(shape) + [key + ".json" for key in elements(shape)]
-    if shape != "Straight":
-        files.append("spamap.json")
+    files.append("spamap.json")
     return files
 
 
@@ -579,9 +580,8 @@ def compare(native, writer, shape="Straight", *, tty_report=None):
             out.write("\n")
     for file in set(comparison_files(shape)) - set(tty_files(shape)):
         require(not (native / file).samefile(writer / file), f"Shared comparison input: {file}")
-    if shape != "Straight":
-        for root in (native, writer):
-            report["spatial_entries"] = validate_spatial(root, refs)
+    for root in (native, writer):
+        report["spatial_entries"] = validate_spatial(root, refs)
     descriptors = {}
     sizes = {"PIPE": 66, "BRAN": 98, "ELBO": 68, "FLAN": 67, "GASK": 63, "VALV": 68, "NOZZ": 36}
     for key, noun in elements(shape).items():

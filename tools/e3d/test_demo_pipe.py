@@ -199,6 +199,8 @@ def check(root, shape="Straight"):
             change_float(math.pi / 2, math.pi / 4, "elbow sweep")
         if elbow or valve or loop:
             reject("export/check.log", b"CHECK-DONE", b"C540", "diagnostic")
+        if shape == "Straight":
+            reject("spamap.json", b"540000", b"540001", "SPAMAP", both=True)
         if elbow:
             reject("spamap.json", b"539050", b"539051", "SPAMAP")
         compare(reference, scratch, shape)

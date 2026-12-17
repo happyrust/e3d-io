@@ -52,3 +52,19 @@ function Assert-DemoNozzlesFree([string]$Descriptor, [string]$Schema, [string]$P
         }
     }
 }
+
+function Assert-DemoPipeOrder($Report, [int]$ExitCode, [string]$Native, [string]$Writer, [long]$Session) {
+    Assert-ProjectParityInputs $Report $Native $Writer $Session
+    $null = Get-ProjectParityScopes $Report $ExitCode
+    $records = $Report.content.record
+    $summary = $Report.summary.scopes.record
+    if ($records.diffs -isnot [array] -or $records.diffs.Count -ne $summary.diffs -or
+        $records.compared -lt 2 -or $records.unexempted_count -ne $summary.unexempted) {
+        throw 'Incomplete PIPE creation record comparison'
+    }
+    foreach ($row in $records.diffs) {
+        if ($row.key -like 'members:*' -or $row.noun -eq 'ZONE') {
+            throw "PIPE creation changed the parent or member order at $($row.refno) ($($row.key))"
+        }
+    }
+}

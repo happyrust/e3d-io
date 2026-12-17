@@ -109,7 +109,7 @@ function Export-DemoSpatial([string]$Sandbox, $Commit, $Refs) {
     $report = $check -join [Environment]::NewLine | ConvertFrom-Json
     $keys = @($Refs.Keys | Where-Object { $_ -notin 'PIPE','N1','N4' })
     $members = $keys.Count - 1
-    $expectedEntries = @{ Elbow = 3; Valve = 11; Nozzle = 15 }[$Shape]
+    $expectedEntries = @{ Straight = 1; Elbow = 3; Valve = 11; Nozzle = 15 }[$Shape]
     Assert-ProjectSpamap $report $path $refno $session ($members + 1)
     $stats = $report.databases[0]
     if ($stats.authored_elements -ne ($members + 1) -or $stats.entries -ne $expectedEntries -or
@@ -166,7 +166,7 @@ foreach ($sandbox in $native, $writer) {
             throw "Unexpected database change during export of $path"
         }
     }
-    if ($Shape -ne 'Straight') { Export-DemoSpatial $sandbox $commit $refs }
+    Export-DemoSpatial $sandbox $commit $refs
 }
 Export-DemoDescriptors $refs $native $descriptor $schema
 foreach ($name in $databases.Keys) {
@@ -175,5 +175,17 @@ foreach ($name in $databases.Keys) {
 }
 $report = & python -B "$PSScriptRoot/compare_demo_pipe.py" $native $writer --shape $Shape --tty-report "$Root/tty-comparison.json"
 if ($LASTEXITCODE -or ($report -join [Environment]::NewLine | ConvertFrom-Json).result -ne 'PASS') { throw 'Pipe comparison failed' }
+# Compare the session in which the PIPE was created. In the nozzle case
+# this is the first SAVEWORK, before the separate cross-database connection.
+$creation = if ($Shape -eq 'Nozzle') {
+    Get-Content "$writer/pipe-commit.json" -Raw | ConvertFrom-Json
+} else { $commit }
+$sesno = $creation.commit.written.sesno
+$nativeDb = Join-Path $native $db
+$writerDb = Join-Path $writer $db
+$diff = & $descriptor session-diff --input-a $nativeDb --session-a $sesno --input-b $writerDb --session-b $sesno --page0 --content --exempt-file "$PSScriptRoot/parity_exempt.tsv"
+$diffExit = $LASTEXITCODE
+$diff | Set-Content "$Root/pipe-session-diff.json" -Encoding utf8NoBOM
+Assert-DemoPipeOrder ($diff -join [Environment]::NewLine | ConvertFrom-Json -NoEnumerate) $diffExit $nativeDb $writerDb $sesno
 $report | Set-Content -LiteralPath "$Root\comparison.json" -Encoding utf8NoBOM
 $report
