@@ -372,7 +372,31 @@ impl Node {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VariableLayout {
+    Name,
+    Set,
+}
+
+impl VariableLayout {
+    pub(crate) fn value_words(self, level: u32) -> usize {
+        if level == 0 && self == Self::Set { 0 } else { NAMED_VALUE_DWORDS as usize }
+    }
+
+    pub(crate) fn flags(self) -> u32 {
+        u32::from(self == Self::Set)
+    }
+}
+
 pub(crate) fn decode_page(data: &[u8], name_hash: u32) -> Result<NamedPage, NamedPageError> {
+    decode_variable_page(data, name_hash, VariableLayout::Name)
+}
+
+pub(crate) fn decode_variable_page(
+    data: &[u8],
+    name_hash: u32,
+    layout: VariableLayout,
+) -> Result<NamedPage, NamedPageError> {
     if !data.len().is_multiple_of(DWORD) {
         return Err(NamedPageError::PageNotDwordAligned { len: data.len() });
     }
@@ -401,7 +425,9 @@ pub(crate) fn decode_page(data: &[u8], name_hash: u32) -> Result<NamedPage, Name
     let level = word(2);
     let key_dwords = word(3);
     let value_dwords = word(4);
-    if key_dwords != VARIABLE_KEY_DWORDS || value_dwords != NAMED_VALUE_DWORDS {
+    if key_dwords != VARIABLE_KEY_DWORDS || value_dwords as usize != layout.value_words(0)
+        || (layout == VariableLayout::Set && word(5) != layout.flags())
+    {
         return Err(NamedPageError::NotANamedTable {
             key_dwords,
             value_dwords,
@@ -419,11 +445,12 @@ pub(crate) fn decode_page(data: &[u8], name_hash: u32) -> Result<NamedPage, Name
     let end = HEADER_DWORDS + used;
 
     let mut slots = Vec::new();
+    let width = layout.value_words(level);
     let mut at = HEADER_DWORDS;
     while at < end {
         let key_len = word(at);
         let key_len_words = key_len as usize;
-        if key_len == 0 || at + 1 + key_len_words + NAMED_VALUE_DWORDS as usize > end {
+        if key_len == 0 || key_len_words > (end - at).saturating_sub(1 + width) {
             return Err(NamedPageError::EntryOverrunsPage {
                 at,
                 key_len,
@@ -431,13 +458,17 @@ pub(crate) fn decode_page(data: &[u8], name_hash: u32) -> Result<NamedPage, Name
             });
         }
         let words: Vec<u32> = (0..key_len_words).map(|i| word(at + 1 + i)).collect();
-        let value = [word(at + 1 + key_len_words), word(at + 2 + key_len_words)];
+        let value = if width == 0 {
+            [0, 0]
+        } else {
+            [word(at + 1 + key_len_words), word(at + 2 + key_len_words)]
+        };
         // The sentinel is known by its first word alone; the words behind it
         // are whatever key it overwrote (a name never starts with 0x80).
         let sentinel = words[0] == SENTINEL_WORD;
         let key = (!sentinel).then_some(NamedKey(words));
         slots.push(NamedSlot { key, value });
-        at += 1 + key_len_words + NAMED_VALUE_DWORDS as usize;
+        at += 1 + key_len_words + width;
     }
     if at != end {
         return Err(NamedPageError::TrailingWords { at, used });

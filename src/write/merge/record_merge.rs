@@ -637,67 +637,54 @@ fn anchor_slot(merged: &[RefNo], working: &[RefNo], at: usize) -> usize {
         .map_or(0, |anchor| anchor + 1)
 }
 
-/// A type-18 field's data as its records: a sequence of length-prefixed
-/// entries `[len][key][payload…]` where `len` counts itself (`sub_5B0BF60`
-/// walks the buffer the same way, summing the length words). `None` when
-/// the data does not parse as such a sequence — a length below 2, which
-/// leaves no room for the key, or a record running past the end — so callers
-/// can fall back to whole-field merging.
+/// An absent set has no words. A stored set starts with its entry count.
+/// Each entry includes its own length, its key and the full indexed payload.
 pub(crate) fn set_records(data: &[u32]) -> Option<Vec<&[u32]>> {
+    let Some((&count, mut rest)) = data.split_first() else {
+        return Some(Vec::new());
+    };
+    if count == 0 || count as usize > rest.len() / 2 {
+        return None;
+    }
     let mut records = Vec::new();
-    let mut offset = 0;
-    while offset < data.len() {
-        let len = data[offset] as usize;
-        if len < 2 || offset + len > data.len() {
+    let mut keys = HashSet::new();
+    for _ in 0..count {
+        let len = *rest.first()? as usize;
+        let (record, tail) = rest.split_at_checked(len)?;
+        let key = *record.get(1)?;
+        if key == crate::index::named::SENTINEL_WORD || !keys.insert(key) {
             return None;
         }
-        records.push(&data[offset..offset + len]);
-        offset += len;
+        records.push(record);
+        rest = tail;
     }
-    Some(records)
+    rest.is_empty().then_some(records)
 }
 
-/// The record-by-record reconcile `sub_5B0F1E0`/`sub_5B0A920` run on a
-/// type-18 set field both sides changed: records the committed side holds
-/// stay in the committed order — except base records the writer removed —
-/// and the writer's own additions follow in its order, each on a key no
-/// earlier record used. A record `a` matches `b` (`sub_5AB4BB0`) when they
-/// share a length and agree on the first `len - 2` payload words — the last
-/// word, a record trailer, is not part of the match; a record's key
-/// (`sub_5B06590` collects them into the dedup list) is its first payload
-/// word. `None` when any side's data does not parse as records.
+/// Remove only unchanged base entries the writer dropped. Keep committed
+/// order and append new writer entries unless the committed side owns the key.
 fn merge_set_field(base: &[u32], latest: &[u32], working: &[u32]) -> Option<Vec<u32>> {
-    let base = set_records(base)?;
+    let base: HashSet<_> = set_records(base)?.into_iter().collect();
     let latest = set_records(latest)?;
     let working = set_records(working)?;
-
-    let same = |a: &[u32], b: &[u32]| {
-        a.len() == b.len() && {
-            let end = if a.len() >= 3 { a.len() - 1 } else { a.len() };
-            a[1..end] == b[1..end]
-        }
-    };
-    let key = |record: &[u32]| record[1];
-
-    let my_adds: Vec<&[u32]> = working
-        .iter()
-        .copied()
-        .filter(|record| !base.iter().copied().any(|b| same(record, b)))
-        .collect();
-    let mut keys: HashSet<u32> = HashSet::new();
-    let mut merged: Vec<u32> = Vec::new();
+    let retained: HashSet<_> = working.iter().copied().collect();
+    let mut keys = HashSet::new();
+    let mut merged = vec![0];
     for record in latest {
-        let writer_removed = base.iter().copied().any(|b| same(b, record))
-            && !working.iter().copied().any(|w| same(w, record));
-        if !writer_removed {
-            keys.insert(key(record));
+        if !base.contains(record) || retained.contains(record) {
+            keys.insert(record[1]);
             merged.extend_from_slice(record);
         }
     }
-    for record in my_adds {
-        if keys.insert(key(record)) {
+    for record in working {
+        if !base.contains(record) && keys.insert(record[1]) {
             merged.extend_from_slice(record);
         }
+    }
+    if keys.is_empty() {
+        merged.clear();
+    } else {
+        merged[0] = keys.len() as u32;
     }
     Some(merged)
 }

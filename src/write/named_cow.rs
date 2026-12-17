@@ -1,4 +1,5 @@
-//! Copy-on-write edits to a `NAME`-shaped table — the variable-key B+tree
+//! Copy-on-write edits to variable-key tables. Set tables have valueless
+//! leaves and two-word child pointers. NAME is the B+tree
 //! `core.dll` keeps a type-15 attribute's uniqueness in
 //! (`docs/plans/2026-09-20-dabacon-write-plan.md` §2 阶段 2 用例 D, A3a.4).
 //!
@@ -25,13 +26,11 @@ use super::btree_cow::{
     TABLE_PAGE_TYPE,
 };
 use crate::index::named::{
-    compare_keys, decode_page as decode_named_page, name_table_hash, NamedKey, NamedPageError,
-    NamedSlot, NAMED_VALUE_DWORDS, VARIABLE_KEY_DWORDS,
+    compare_keys, decode_variable_page, name_table_hash, NamedKey, NamedPageError, NamedSlot,
+    VariableLayout, VARIABLE_KEY_DWORDS,
 };
 use crate::page::PageId;
 use crate::refno::RefNo;
-
-const VALUE_DWORDS: usize = NAMED_VALUE_DWORDS as usize;
 
 /// What a [`NamedEdit`] does to its key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,8 +39,7 @@ pub enum NamedEditKind {
     Delete,
 }
 
-/// One change to the `NAME` table: a key and, for an insert, the RefNo it
-/// should name.
+/// One variable-key edit. Only NAME inserts store the RefNo as a leaf value.
 #[derive(Debug, Clone)]
 pub struct NamedEdit {
     pub key: NamedKey,
@@ -72,18 +70,21 @@ pub enum NamedCowError {
     Duplicate { name: String, existing: RefNo },
     #[error("the name {name:?} was to be deleted but the table has no such key")]
     DeleteMissing { name: String },
-    #[error("a name key does not fit on a {page_words}-word page")]
+    #[error("set index {table:#x}: {detail}")]
+    InvalidSetIndex { table: u32, detail: String },
+    #[error("a variable-length key does not fit on a {page_words}-word page")]
     KeyTooLong { page_words: usize },
-    #[error("the NAME table is deeper than the {limit} pages the file holds")]
+    #[error("the variable-key table is deeper than the {limit} pages the file holds")]
     TooDeep { limit: u32 },
 }
 
-fn slot_dwords(slot: &NamedSlot) -> usize {
+fn slot_dwords(slot: &NamedSlot, width: usize) -> usize {
     let key_len = slot.key.as_ref().map_or(1, |k| k.0.len());
-    1 + key_len + VALUE_DWORDS
+    1 + key_len + width
 }
 
 struct NamedTablePolicy {
+    layout: VariableLayout,
     name_hash: u32,
     page_words: usize,
     budget: usize,
@@ -101,7 +102,11 @@ impl BTreeTable for NamedTablePolicy {
         page_no: u32,
         data: &[u8],
     ) -> Result<DecodedNode<NamedSlot, ()>, NamedCowError> {
-        let raw = decode_named_page(data, self.name_hash).map_err(|error| match error {
+        let raw = decode_variable_page(data, self.name_hash, self.layout).map_err(|error| match error {
+            error if self.layout == VariableLayout::Set => NamedCowError::InvalidSetIndex {
+                table: self.name_hash,
+                detail: format!("invalid page {page_no}: {error:?}"),
+            },
             NamedPageError::PageNotDwordAligned { len } => NamedCowError::Unreadable {
                 page_no,
                 detail: format!("page length {len} is not a whole number of 4-byte words"),
@@ -138,6 +143,25 @@ impl BTreeTable for NamedTablePolicy {
                 NamedCowError::EntryOverrun { page_no, at, used }
             }
         })?;
+        if self.layout == VariableLayout::Set {
+            let mut previous: Option<&NamedKey> = None;
+            for (i, slot) in raw.slots.iter().enumerate() {
+                let valid = match &slot.key {
+                    None => raw.level > 0 && i == 0,
+                    Some(key) => {
+                        (raw.level > 0 || (key.0.len() >= 4 && key.0[key.0.len() - 3] == 0))
+                            && previous.is_none_or(|prev| compare_keys(&prev.0, &key.0).is_lt())
+                    }
+                };
+                if !valid {
+                    return Err(NamedCowError::InvalidSetIndex {
+                        table: self.name_hash,
+                        detail: format!("malformed or unordered key at page {page_no}, slot {i}"),
+                    });
+                }
+                previous = slot.key.as_ref();
+            }
+        }
         Ok(DecodedNode {
             level: raw.level,
             meta: (),
@@ -154,6 +178,14 @@ impl BTreeTable for NamedTablePolicy {
             let position = slots
                 .iter()
                 .position(|s| s.key.as_ref().is_some_and(|k| k.0 == edit.key.0));
+            if self.layout == VariableLayout::Set
+                && position.is_some() == (edit.kind == NamedEditKind::Insert)
+            {
+                return Err(NamedCowError::InvalidSetIndex {
+                    table: self.name_hash,
+                    detail: format!("cannot {:?} key {:x?}", edit.kind, edit.key.0),
+                });
+            }
             match edit.kind {
                 NamedEditKind::Insert => {
                     if let Some(index) = position {
@@ -231,10 +263,11 @@ impl BTreeTable for NamedTablePolicy {
 
     fn split_slots(
         &self,
-        _level: u32,
+        level: u32,
         slots: Vec<NamedSlot>,
     ) -> Result<Vec<Vec<NamedSlot>>, NamedCowError> {
-        let total: usize = slots.iter().map(slot_dwords).sum();
+        let width = self.layout.value_words(level);
+        let total: usize = slots.iter().map(|slot| slot_dwords(slot, width)).sum();
         if total <= self.budget {
             return Ok(vec![slots]);
         }
@@ -242,7 +275,7 @@ impl BTreeTable for NamedTablePolicy {
         let mut current: Vec<NamedSlot> = Vec::new();
         let mut used = 0usize;
         for slot in slots {
-            let need = slot_dwords(&slot);
+            let need = slot_dwords(&slot, width);
             if need > self.budget {
                 return Err(NamedCowError::KeyTooLong {
                     page_words: self.page_words,
@@ -258,6 +291,11 @@ impl BTreeTable for NamedTablePolicy {
         if !current.is_empty() {
             chunks.push(current);
         }
+        // New roots always start with the four-word sentinel and child.
+        // If no separator fits beside it, another level cannot make progress.
+        if level > 0 && chunks[0].len() == 1 && chunks[0][0].key.is_none() {
+            return Err(NamedCowError::KeyTooLong { page_words: self.page_words });
+        }
         Ok(chunks)
     }
 
@@ -269,7 +307,7 @@ impl BTreeTable for NamedTablePolicy {
         page_words: usize,
         _ext: u16,
     ) -> Vec<u8> {
-        write_named_page(level, slots, self.name_hash, page_words)
+        write_named_page(level, slots, self.name_hash, page_words, self.layout)
     }
 
     fn err_unreadable(&self, page_no: u32, detail: String) -> NamedCowError {
@@ -290,23 +328,41 @@ pub fn rewrite_named_table(
     alloc: &mut dyn FnMut() -> u32,
     page_limit: u32,
 ) -> Result<NamedRewrite, NamedCowError> {
+    rewrite_variable_table(
+        Some(root), name_table_hash(), VariableLayout::Name, edits,
+        PageIo { page_words, read_page, alloc, page_limit },
+    )
+}
+
+pub(super) fn rewrite_set_table(
+    root: Option<PageId>,
+    table: u32,
+    page_words: usize,
+    edits: &[NamedEdit],
+    read_page: &mut dyn FnMut(u32) -> Result<Vec<u8>, String>,
+    alloc: &mut dyn FnMut() -> u32,
+    page_limit: u32,
+) -> Result<NamedRewrite, NamedCowError> {
+    rewrite_variable_table(
+        root, table, VariableLayout::Set, edits,
+        PageIo { page_words, read_page, alloc, page_limit },
+    )
+}
+
+fn rewrite_variable_table(
+    root: Option<PageId>,
+    name_hash: u32,
+    layout: VariableLayout,
+    edits: &[NamedEdit],
+    io: PageIo<'_>,
+) -> Result<NamedRewrite, NamedCowError> {
     let policy = NamedTablePolicy {
-        name_hash: name_table_hash(),
-        page_words,
-        budget: page_words - HEADER_DWORDS,
+        layout,
+        name_hash,
+        page_words: io.page_words,
+        budget: io.page_words.saturating_sub(HEADER_DWORDS),
     };
-    let rewrite = rewrite_btree(
-        &policy,
-        Some(root),
-        (),
-        edits,
-        PageIo {
-            page_words,
-            read_page,
-            alloc,
-            page_limit,
-        },
-    )?;
+    let rewrite = rewrite_btree(&policy, root, (), edits, io)?;
     Ok(NamedRewrite {
         root: rewrite.root,
         pages: rewrite.pages,
@@ -352,16 +408,18 @@ fn write_named_page(
     slots: &[NamedSlot],
     name_hash: u32,
     page_words: usize,
+    layout: VariableLayout,
 ) -> Vec<u8> {
-    let used: usize = slots.iter().map(slot_dwords).sum();
+    let width = layout.value_words(level);
+    let used: usize = slots.iter().map(|slot| slot_dwords(slot, width)).sum();
     let free = page_words - HEADER_DWORDS - used;
     let mut buf = PageBuf::new_table(
         page_words,
         name_hash,
         level,
         VARIABLE_KEY_DWORDS,
-        NAMED_VALUE_DWORDS,
-        0,
+        layout.value_words(0) as u32,
+        layout.flags(),
         free,
     );
     let mut at = HEADER_DWORDS;
@@ -380,9 +438,10 @@ fn write_named_page(
                 at += 2;
             }
         }
-        buf.put_word(at, slot.value[0]);
-        buf.put_word(at + 1, slot.value[1]);
-        at += VALUE_DWORDS;
+        for &word in &slot.value[..width] {
+            buf.put_word(at, word);
+            at += 1;
+        }
     }
     buf.into_bytes()
 }
@@ -390,8 +449,37 @@ fn write_named_page(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::index::named::encode_name;
+    use crate::index::named::{decode_page as decode_named_page, encode_name};
     use std::collections::HashMap;
+
+    #[test]
+    fn set_rejects_incompatible_headers_missing_entries_and_unusable_separators() {
+        let table = e3d_attlib::db1_hash("UDASTB");
+        let edit = |key: Vec<u32>, kind| NamedEdit {
+            key: NamedKey(key),
+            kind,
+            refno: RefNo::new(0, 0),
+        };
+        let insert = edit(vec![42, 77, 0, 1, 2], NamedEditKind::Insert);
+        let delete = edit(vec![42, 77, 0, 1, 2], NamedEditKind::Delete);
+        let page = write_named_page(0, &[], table, PAGE_WORDS, VariableLayout::Set);
+        for (offset, word) in [(3, 4u32), (4, 2), (5, 0), (6, u32::MAX)] {
+            let mut bad = page.clone();
+            bad[4 * offset..4 * offset + 4].copy_from_slice(&word.to_be_bytes());
+            let result = rewrite_set_table(
+                Some(PageId::primary(1)), table, PAGE_WORDS, std::slice::from_ref(&insert),
+                &mut |_| Ok(bad.clone()), &mut || panic!("must reject before allocation"), 3,
+            );
+            assert!(matches!(result, Err(NamedCowError::InvalidSetIndex { .. })));
+        }
+        let missing = rewrite_set_table(None, table, PAGE_WORDS, &[delete],
+            &mut |_| unreachable!(), &mut || unreachable!(), 3);
+        assert!(matches!(missing, Err(NamedCowError::InvalidSetIndex { .. })));
+        let long = edit(vec![43; PAGE_WORDS - HEADER_DWORDS - 1], NamedEditKind::Insert);
+        let result = rewrite_set_table(None, table, PAGE_WORDS, &[insert, long],
+            &mut |_| unreachable!(), &mut || 1, 3);
+        assert!(matches!(result, Err(NamedCowError::KeyTooLong { .. })));
+    }
 
     const PAGE_WORDS: usize = 64;
 
@@ -412,7 +500,7 @@ mod tests {
             let page = self.next;
             self.next += 1;
             self.pages
-                .insert(page, write_named_page(0, &slots, name_table_hash(), PAGE_WORDS));
+                .insert(page, write_named_page(0, &slots, name_table_hash(), PAGE_WORDS, VariableLayout::Name));
             page
         }
     }
@@ -564,7 +652,7 @@ mod tests {
         }];
         let mut pages = HashMap::from([(
             100u32,
-            write_named_page(0, &leaf_slots, name_table_hash(), small_page_words),
+            write_named_page(0, &leaf_slots, name_table_hash(), small_page_words, VariableLayout::Name),
         )]);
         let mut next = 101u32;
         let edits: Vec<NamedEdit> = (1..=50)

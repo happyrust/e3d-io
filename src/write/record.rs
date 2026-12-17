@@ -82,7 +82,7 @@ pub const REFERENCE_ARRAY_TYPE_CODE: u16 = 17 << 10;
 pub const KEYED_TYPE_CODE: u16 = 14 << 10;
 
 /// The explicit-stream type code of a type-18 set attribute (`UDASTB` — the
-/// only type-18 attribute any design noun carries): data is a sequence of
+/// only type-18 attribute any design noun carries): data is a count followed by
 /// length-prefixed records `[len][key][payload…]`, `len` counting itself,
 /// and the merge reconciles them record by record rather than taking one
 /// side's whole field (`sub_5B0ED40` dispatches type 18 to `sub_5B0F1E0`,

@@ -92,7 +92,7 @@ pub enum AttributeWriteError {
     BitIndex { hash: u32, bit: u32 },
     #[error("attribute {hash:#x}: a type-14 record of {words} words is not a whole number of {stride}-word elements")]
     RecordStride { hash: u32, words: usize, stride: u32 },
-    #[error("attribute {hash:#x}: a type-18 set takes raw words forming [len][key][payload] records, each len counting itself")]
+    #[error("attribute {hash:#x}: expected a count and unique [len][key][payload…] set entries, each len counting itself")]
     SetValueRefused { hash: u32 },
     #[error(transparent)]
     Record(#[from] RecordEncodeError),
@@ -217,13 +217,12 @@ pub fn set_attribute(
     }
     let implicit = attr.wide.location.word_offset() != 0;
 
-    // 类型 18 集合（UDASTB）：数据须是 sub_5B0BF60 遍历的 [len][key][payload…] 记录串；
-    // 按键索引（sub_5B01340）在提交时由 reverse::table_keys 派生。
-    // 未经样本/真机验证：语料里没有一个设了值的 UDASTB 可核对字节布局与索引键形。
+    // Validate the counted set before changing the draft. Its complete
+    // entries also form the variable-width table keys at commit.
     if attr.storage_type_code == 18 {
         let well_formed = match value {
             DescriptorValue::Unset => true,
-            DescriptorValue::RawWords(words) => words.is_empty() || super::reverse::set_record_keys(words).is_some(),
+            DescriptorValue::RawWords(words) => super::merge::record_merge::set_records(words).is_some(),
             _ => false,
         };
         if !well_formed {

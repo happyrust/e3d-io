@@ -719,7 +719,9 @@ fn set_index_words(view: &mut DbView) -> Vec<Vec<u32>> {
     fn walk(view: &mut DbView, page: e3d_io::page::PageId, keys: &mut Vec<Vec<u32>>, depth: u32) {
         assert!(depth < 8);
         let data = view.pages_mut().get(page).unwrap().to_vec();
-        let words: Vec<_> = data.chunks_exact(4).map(|w| u32::from_be_bytes(w.try_into().unwrap())).collect();
+        let (dwords, remainder) = data.as_chunks::<4>();
+        assert!(remainder.is_empty());
+        let words: Vec<_> = dwords.iter().copied().map(u32::from_be_bytes).collect();
         assert_eq!(&words[..2], &[5, db1_hash("UDASTB")]);
         assert_eq!(&words[3..6], &[u32::MAX, 0, 1]);
         let end = words.len() - words[6] as usize;
@@ -802,4 +804,101 @@ fn native_set_index_tracks_full_payload_replacement_split_and_clear() {
         let actual = draft_of(&mut engine, id).explicit_words(hash);
         assert_eq!(actual, (!data.is_empty()).then_some((SET_TYPE_CODE, data)));
     }
+}
+
+/// Point E3DIO_SET_SAMPLES at a flat directory of native ENGITE / XPITEM
+/// databases. Each database is edited only in a private temporary directory.
+#[test]
+#[ignore = "requires populated E3DIO_SET_SAMPLES"]
+fn native_set_rewrite_and_restore_every_entry() {
+    use e3d_io::index::IndexCursor;
+    use e3d_io::record::descriptor::DescriptorValue;
+    use e3d_io::record::read_element_record;
+    use e3d_io::record::text::TextFormat;
+
+    let dir = std::env::var_os("E3DIO_SET_SAMPLES").expect("set E3DIO_SET_SAMPLES");
+    let mut paths: Vec<_> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path())
+        .filter(|p| p.is_file() && p.to_string_lossy().ends_with("_0001")).collect();
+    paths.sort();
+    assert!(!paths.is_empty(), "expected at least one database");
+    let hash = db1_hash("UDASTB");
+    let request = SessionRequest { user: "e3dio", comment: "native sets", clock: Some(clock()) };
+    let mut totals = (0, 0, 0);
+    for source in paths {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(source.file_name().unwrap());
+        std::fs::copy(&source, &path).unwrap();
+        let mut old = DbView::open(&path).unwrap();
+        let ext = old.index_root().ext;
+        let entries = IndexCursor::new(&mut old).walk().collect::<Result<Vec<_>, _>>().unwrap();
+        let mut records = Vec::new();
+        for entry in entries {
+            let record = read_element_record(old.pages_mut(), ext, &entry.entry()).unwrap();
+            let draft = RecordDraft::from_record_bytes(&record.raw_bytes).unwrap();
+            if let Some((code, data)) = draft.explicit_words(hash) {
+                assert_eq!(code, SET_TYPE_CODE);
+                records.push((draft, data));
+            }
+        }
+        assert!(!records.is_empty(), "no populated sets in {source:?}");
+        let mut provider = TemplateProvider::open("schema/e3d31/binaries/engvir.dat", None).unwrap();
+        let original = set_index_words(&mut old);
+        let mut previous = original.clone();
+        for change in [true, false] {
+            let mut expected = Vec::new();
+            let mut updates = Vec::new();
+            for (record, stored) in &records {
+                let mut draft = record.clone();
+                let mut data = stored.clone();
+                let mut at = 1;
+                for _ in 0..data[0] {
+                    let end = at + data[at] as usize;
+                    assert!(end >= at + 3);
+                    if change {
+                        data[end - 1] ^= 1;
+                    }
+                    let mut key = data[at + 1..end].to_vec();
+                    key.extend([0, draft.refno.word0, draft.refno.word1]);
+                    expected.push(key);
+                    at = end;
+                }
+                assert_eq!(at, data.len());
+                let t = provider.template_for(draft.noun_hash).unwrap().expect("native noun template");
+                draft.set_attribute(t, hash, &DescriptorValue::RawWords(data), TextFormat::Utf8).unwrap();
+                updates.push(ElementWrite::Update(draft));
+            }
+            expected.sort();
+            if change {
+                assert_ne!(expected, original);
+            } else {
+                assert_eq!(expected, original, "independent native index comparison");
+            }
+            let mut prior = DbView::open(&path).unwrap();
+            write_element_session_with(
+                &path, &request, &updates, &[], WriteOptions { templates: Some(&mut provider) },
+            ).unwrap();
+            assert_eq!(set_index_words(&mut prior), previous);
+            let mut current = DbView::open(&path).unwrap();
+            assert_eq!(set_index_words(&mut current), expected);
+            let mut engine = ReadOnlyEngine::open(&path).unwrap();
+            for ((before, _), write) in records.iter().zip(updates) {
+                let ElementWrite::Update(written) = write else { unreachable!() };
+                let actual = draft_of(&mut engine, before.refno);
+                assert_eq!(actual.parse_explicit_fields(), written.parse_explicit_fields());
+                if !change {
+                    assert_eq!(actual.parse_explicit_fields(), before.parse_explicit_fields());
+                }
+                assert_eq!(&actual.implicit()[11..], &before.implicit()[11..]);
+                assert_eq!(actual.members(), before.members());
+                assert_eq!(actual.owner, before.owner);
+            }
+            previous = expected;
+        }
+        assert_eq!(set_index_words(&mut old), original);
+        eprintln!("{source:?}: {} sets, {} keys", records.len(), original.len());
+        totals.0 += 1;
+        totals.1 += records.len();
+        totals.2 += original.len();
+    }
+    eprintln!("verified {} databases, {} sets, {} keys", totals.0, totals.1, totals.2);
 }

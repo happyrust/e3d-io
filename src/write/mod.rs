@@ -245,10 +245,10 @@ pub enum WriteError {
          a new reverse-reference table cannot be listed"
     )]
     TableDirectoryFull { count: u32, room: u32 },
-    /// 类型 18 集合字段的数据切不成 `[len][key][payload…]` 记录串，派生不出它的按键索引。
+    /// 类型 18 集合字段的计数有误或数据切不成 `[len][key][payload…]` 记录串，派生不出它的按键索引。
     /// 当成空集会让提交时的差分删掉这个元素已有的集合键，所以整笔拒绝，什么都没写。
     #[error(
-        "{refno}: the type-18 set field {hash:#x} does not parse as [len][key][payload…] records; \
+        "{refno}: the type-18 set field {hash:#x} does not parse as counted [len][key][payload…] records; \
          its keys cannot be derived, nothing was written"
     )]
     UnparsableSet { refno: RefNo, hash: u32 },
@@ -618,7 +618,7 @@ const CLAIM_MAX_CLIMB: usize = 256;
 
 /// Plan the keyed-table and claim-tree edits of `elements` against the file's
 /// newest session, reading the records an update or delete replaces. Every
-/// record's keys are derived by [`reverse::table_keys`] under its noun's
+/// record's keys are derived by `reverse::side_keys` under its noun's
 /// template; the claim edits by [`claim::plan_claim_edits`], which climbs the
 /// owner chain (through the batch and then the file) to each touched element's
 /// primary. A noun the templates do not know contributes nothing on either
@@ -662,20 +662,20 @@ fn plan_side_tables(
     fn keys_of(
         templates: &mut TemplateProvider,
         draft: &RecordDraft,
-    ) -> Result<std::collections::BTreeSet<reverse::TableKey>, WriteError> {
+    ) -> Result<reverse::SideKeys, WriteError> {
         Ok(match templates.template_for(draft.noun_hash)? {
-            Some(template) => reverse::table_keys(draft, template)?,
-            None => std::collections::BTreeSet::new(),
+            Some(template) => reverse::side_keys(draft, template)?,
+            None => reverse::SideKeys::default(),
         })
     }
-    let none = std::collections::BTreeSet::new();
+    let none = reverse::SideKeys::default();
     let mut keyed = reverse::TableEdits::default();
     let mut touched: Vec<claim::Touched> = Vec::with_capacity(elements.len());
     for element in elements {
         match element {
             ElementWrite::Insert(draft) => {
                 let after = keys_of(templates, draft)?;
-                keyed.transition(&none, &after);
+                keyed.transition_all(&none, &after);
                 touched.push(claim::Touched {
                     refno: draft.refno,
                     noun_hash: draft.noun_hash,
@@ -690,7 +690,7 @@ fn plan_side_tables(
                     None => none.clone(),
                 };
                 let after = keys_of(templates, draft)?;
-                keyed.transition(&before, &after);
+                keyed.transition_all(&before, &after);
                 let previous = old.get(&draft.refno);
                 let unmoved = !reordered.contains(&draft.refno);
                 // E3D 3.1 writes the connection references without refreshing a CLAIM
@@ -754,7 +754,7 @@ fn plan_side_tables(
             ElementWrite::Delete(refno) => {
                 if let Some(previous) = old.get(refno) {
                     let before = keys_of(templates, previous)?;
-                    keyed.transition(&before, &none);
+                    keyed.transition_all(&before, &none);
                     touched.push(claim::Touched {
                         refno: *refno,
                         noun_hash: previous.noun_hash,
@@ -1357,6 +1357,17 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
                     |pw, pl, rp, al| {
                         keyed_cow::rewrite_keyed_table(root, table, pw, edits, rp, al, pl)
                     },
+                    |r| (r.root, r.pages),
+                )?;
+                match root {
+                    Some(_) => table_overrides.push((table, new_root)),
+                    None => table_additions.push((table, new_root)),
+                }
+            }
+            for (table, edits) in work.keyed.set_edits() {
+                let root = previous.table_root(table);
+                let (new_root, _) = cow.rewrite(
+                    |pw, pl, rp, al| named_cow::rewrite_set_table(root, table, pw, edits, rp, al, pl),
                     |r| (r.root, r.pages),
                 )?;
                 match root {

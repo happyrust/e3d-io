@@ -51,6 +51,8 @@ use crate::refno::RefNo;
 
 use super::keyed_cow::{KeyedEdit, KeyedEditKind, KeyedKey};
 use super::merge::record_merge::set_records;
+use super::named_cow::{NamedEdit, NamedEditKind};
+use crate::index::named::NamedKey;
 use super::record::{RecordDraft, KEYED_TYPE_CODE, REFERENCE_ARRAY_TYPE_CODE};
 use super::WriteError;
 
@@ -71,18 +73,16 @@ pub fn typex_table_hash() -> u32 {
 /// Storage type of a set attribute (UDASTB).
 pub const SET_STORAGE_TYPE: u32 = 18;
 
-/// The entry keys of a type-18 set, in stored order: the data is a run of
-/// [len][key][payload…] records whose len counts itself, as sub_5B0BF60
-/// walks it ([`set_records`]); a record's key is its second word.
-/// None when the data does not parse as such a run.
-pub(crate) fn set_record_keys(data: &[u32]) -> Option<Vec<u32>> {
-    set_records(data).map(|records| records.iter().map(|record| record[1]).collect())
+#[derive(Debug, Default, Clone)]
+pub(super) struct SideKeys {
+    fixed: BTreeSet<TableKey>,
+    sets: BTreeSet<(u32, Vec<u32>)>,
 }
 
 /// One key an element contributes: which table, and the key itself.
 pub type TableKey = (u32, KeyedKey);
 
-/// Every keyed-table key `draft` contributes under `template`.
+/// Every fixed-width table key `draft` contributes under `template`.
 ///
 /// `TYPEX` comes from the record itself — the explicit `TYPEX` field, one
 /// key per element it lists (there is always one). The reference keys come
@@ -94,7 +94,12 @@ pub type TableKey = (u32, KeyedKey);
 /// 类型 18 集合字段的数据切不成记录串时报 [`WriteError::UnparsableSet`]，不当空集：
 /// 提交时按前后键集做差，旧记录的键集一空，这个元素已有的集合键就会被删掉。
 pub fn table_keys(draft: &RecordDraft, template: &NounTemplate) -> Result<BTreeSet<TableKey>, WriteError> {
+    Ok(side_keys(draft, template)?.fixed)
+}
+
+pub(super) fn side_keys(draft: &RecordDraft, template: &NounTemplate) -> Result<SideKeys, WriteError> {
     let mut keys = BTreeSet::new();
+    let mut sets = BTreeSet::new();
     let me = draft.refno;
 
     if let Some((type_code, data)) = draft.explicit_words(typex_table_hash()) {
@@ -121,20 +126,24 @@ pub fn table_keys(draft: &RecordDraft, template: &NounTemplate) -> Result<BTreeS
                 }
             }
             SET_STORAGE_TYPE => {
-                // 未经样本/真机验证的推断：sub_5B01340 以字段哈希为表、按条目 key 建索引；
-                // 键形照 TYPEX 取 [条目 key, 本元素 refno, 序号]，没有 core.dll 证据，见 issue #29。
-                if let Some((_, data)) = draft.explicit_words(attr.hash) {
-                    let entries =
-                        set_record_keys(&data).ok_or(WriteError::UnparsableSet { refno: me, hash: attr.hash })?;
-                    for (k, key) in entries.into_iter().enumerate() {
-                        keys.insert((attr.hash, [key, me.word0, me.word1, k as u32]));
+                if let Some((code, data)) = draft.explicit_words(attr.hash) {
+                    let invalid = || WriteError::UnparsableSet { refno: me, hash: attr.hash };
+                    if code != super::record::SET_TYPE_CODE || data.is_empty() {
+                        return Err(invalid());
+                    }
+                    for record in set_records(&data).ok_or_else(invalid)? {
+                        // Native UDASTB keys include the entire value and the
+                        // owner. The entry's position is immaterial.
+                        let mut key = record[1..].to_vec();
+                        key.extend([0, me.word0, me.word1]);
+                        sets.insert((attr.hash, key));
                     }
                 }
             }
             _ => {}
         }
     }
-    Ok(keys)
+    Ok(SideKeys { fixed: keys, sets })
 }
 
 fn array_attr(template: &NounTemplate, hash: u32) -> Option<&TemplateAttr> {
@@ -320,6 +329,7 @@ pub fn ensure_typex(draft: &mut RecordDraft, template: &NounTemplate) -> bool {
 #[derive(Debug, Default)]
 pub struct TableEdits {
     by_table: BTreeMap<u32, Vec<KeyedEdit>>,
+    sets: BTreeMap<u32, Vec<NamedEdit>>,
 }
 
 impl TableEdits {
@@ -341,8 +351,28 @@ impl TableEdits {
         }
     }
 
+    pub(super) fn transition_all(&mut self, before: &SideKeys, after: &SideKeys) {
+        self.transition(&before.fixed, &after.fixed);
+        for (from, to, kind) in [
+            (&before.sets, &after.sets, NamedEditKind::Delete),
+            (&after.sets, &before.sets, NamedEditKind::Insert),
+        ] {
+            for (table, key) in from.difference(to) {
+                self.sets.entry(*table).or_default().push(NamedEdit {
+                    key: NamedKey(key.clone()),
+                    refno: RefNo::new(0, 0), // no leaf value
+                    kind,
+                });
+            }
+        }
+    }
+
+    pub(super) fn set_edits(&self) -> impl Iterator<Item = (u32, &[NamedEdit])> + '_ {
+        self.sets.iter().map(|(table, edits)| (*table, edits.as_slice()))
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.by_table.is_empty()
+        self.by_table.is_empty() && self.sets.is_empty()
     }
 
     /// The tables touched, each with its edits, in name-hash order.
@@ -405,12 +435,13 @@ mod tests {
     }
 
     #[test]
-    fn set_record_keys_walk_length_prefixed_records() {
-        assert_eq!(set_record_keys(&[2, 3, 41, 7, 4, 42, 8, 9]), Some(vec![41, 42]));
-        assert_eq!(set_record_keys(&[1, 1]), None, "a record holds at least its length and its key");
-        assert_eq!(set_record_keys(&[]), Some(vec![]));
-        assert_eq!(set_record_keys(&[0, 1]), None, "a zero length never ends the walk");
-        assert_eq!(set_record_keys(&[3, 1]), None, "a record may not run past the data");
+    fn set_records_walk_every_counted_entry() {
+        let data = [2, 3, 41, 7, 4, 42, 8, 9];
+        assert_eq!(set_records(&data), Some(vec![&data[1..4], &data[4..]]));
+        assert_eq!(set_records(&[1, 1]), None);
+        assert_eq!(set_records(&[]), Some(vec![]));
+        assert_eq!(set_records(&[0, 1]), None);
+        assert_eq!(set_records(&[3, 1]), None);
     }
 
     #[test]
@@ -459,6 +490,13 @@ mod tests {
         let mut draft = draft();
         draft.set_explicit_words(udastb, SET_TYPE_CODE, vec![2, 3, 41, 7, 4, 42, 8, 9]);
         assert!(table_keys(&draft, &template).unwrap().is_empty());
+        let before = side_keys(&draft, &template).unwrap();
+        draft.set_explicit_words(udastb, SET_TYPE_CODE, vec![2, 4, 42, 8, 9, 3, 41, 7]);
+        let mut edits = TableEdits::default();
+        edits.transition_all(&before, &side_keys(&draft, &template).unwrap());
+        assert!(edits.is_empty(), "reordering cannot change the index");
+        draft.set_explicit_words(udastb, REFERENCE_TYPE_CODE, vec![1, 2, 41]);
+        assert!(matches!(side_keys(&draft, &template), Err(WriteError::UnparsableSet { .. })));
     }
 
     #[test]
