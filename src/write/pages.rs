@@ -31,9 +31,8 @@ pub struct PageFile {
     path: PathBuf,
     file: File,
     size: PageSize,
-    /// Whether this handle holds the write-mode sentinel lock (Windows only;
-    /// always `false` elsewhere, where it is unread). Released on drop.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// Only the Windows sentinel needs explicit release on drop.
+    #[cfg(windows)]
     locked: bool,
     #[cfg(test)]
     pub(super) fail_next_sync: bool,
@@ -72,25 +71,17 @@ impl PageFile {
             path,
             file,
             size,
+            #[cfg(windows)]
             locked: false,
             #[cfg(test)]
             fail_next_sync: false,
         })
     }
 
-    /// Take `core.dll`'s write-mode sentinel lock before appending anything:
-    /// an exclusive lock on one byte at [`sentinel::LOCK_OFFSET`]
-    /// (`0x7FFFFFF2FFFFFFFF`, `FHSWIT` `QXMO`/`QSRE` at `0x5B90720`; `0x7FFFFFF6FFFFFFFF`
-    /// is only `FHLOCK (BRIEF)` at `0x5B8F880`), which `core.dll` holds
-    /// while a database is open for writing. A file another writer — this crate
-    /// or a real E3D in write mode — is mid-write on is refused at once with
-    /// [`WriteError::Locked`], nothing having been written; the lock is released
-    /// when this handle drops (on commit or rollback). Waiting for the lock is
-    /// the caller's business, so this never blocks.
-    ///
-    /// On platforms without `LockFileEx` this is a no-op — the commit's page-0
-    /// re-read still catches a writer that finished first (`WriteError::Moved`),
-    /// as it did before the lock.
+    /// Acquire the write lock without waiting. Windows uses the same one-byte
+    /// QXMO sentinel as E3D. Elsewhere writers cooperate using the standard
+    /// whole-file lock. It is released when the owning file handle is dropped.
+    /// Contention returns WriteError::Locked before any pages are changed.
     pub fn lock_for_write(&mut self) -> Result<(), WriteError> {
         #[cfg(windows)]
         {
@@ -102,8 +93,10 @@ impl PageFile {
             }
         }
         #[cfg(not(windows))]
-        {
-            Ok(())
+        match self.file.try_lock() {
+            Ok(()) => Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) => Err(WriteError::Locked { path: self.path.clone() }),
+            Err(std::fs::TryLockError::Error(source)) => Err(WriteError::io(&self.path, source)),
         }
     }
 

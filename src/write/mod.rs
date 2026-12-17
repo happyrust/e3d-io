@@ -30,14 +30,10 @@
 //! on the newest session, `insert` / `update` / `rename` / `delete` build the
 //! batch, and `commit` hands it here.
 //!
-//! Entering write mode takes `core.dll`'s sentinel lock — an exclusive
-//! `LockFileEx` on one byte at `0x7FFFFFF2FFFFFFFF` (`FHSWIT` `QXMO`, `0x5B90720`),
-//! [`PageFile::lock_for_write`] — so a file a real E3D (or another instance of
-//! this crate) is writing is refused at once with [`WriteError::Locked`],
-//! nothing written; the lock is held until the [`StagedSession`] commits or
-//! rolls back. Commit and explicit rollback both re-read page 0 to check the
-//! latest session page and extent. On platforms without `LockFileEx` callers
-//! must serialize writers themselves.
+//! Windows coordinates with E3D via the exclusive QXMO sentinel byte at
+//! 0x7FFFFFF2FFFFFFFF. Other platforms use a whole-file advisory lock between
+//! cooperating writers. The staged session holds the lock through commit or
+//! rollback. Both paths also re-read page 0 to check the latest session and extent.
 
 pub mod attr;
 pub(crate) mod alloc;
@@ -207,7 +203,7 @@ pub enum WriteError {
     },
     #[error("{path}: extent {ext} — only single-extent files (extent 1) are written")]
     MultiExtent { path: PathBuf, ext: u32 },
-    #[error("{path}: the file is in write mode — another writer holds the sentinel lock; nothing was changed")]
+    #[error("{path}: the file is in write mode — another writer holds the write lock; nothing was changed")]
     Locked { path: PathBuf },
     #[error(
         "{path}: page 0 moved while staging — LSPGNO was {expected}, is {found}; \
