@@ -268,6 +268,109 @@ fn a_dropped_staging_and_a_dry_run_leave_page_1_untouched() {
     assert_eq!(page1(&copy), before, "rollback leaves page 1 as it was");
 }
 
+#[test]
+fn cancelled_numbers_are_spent_only_when_the_session_commits() {
+    let copy = DbCopy::of(AMS8000);
+    let (owner, _) = owner_and_max(&copy.path);
+    let mut templates = provider();
+    let before = page1(&copy);
+    for commit in [false, true] {
+        let mut tx = Transaction::open(&copy.path, &mut templates).unwrap().with_spatial(SpatialPolicy::Off);
+        let kept = insert(&mut tx, owner, Some("/BUCKET-KEPT"));
+        let first = insert(&mut tx, owner, Some("/BUCKET-GONE-1"));
+        let last = insert(&mut tx, owner, Some("/BUCKET-GONE-2"));
+        tx.delete(last).unwrap();
+        tx.delete(first).unwrap();
+        // A migration can reserve distant IDs without ever issuing them.
+        let given = RefNo::new(owner.word0, last.word1 + 50);
+        tx.insert_with_refno(owner, db1_hash("EQUI"), None, given, |_, _| Ok(())).unwrap();
+        tx.delete(given).unwrap();
+        tx.reserve_refno(RefNo::new(owner.word0, given.word1 + 1)).unwrap();
+        let staged = tx.stage(&request()).unwrap();
+        assert_eq!(page1(&copy), before);
+        if !commit {
+            staged.rollback().unwrap();
+            assert!(copy.current_bytes() == copy.original);
+            continue;
+        }
+        staged.commit().unwrap();
+        let mut db = ReadOnlyEngine::open(&copy.path).unwrap();
+        assert_eq!(db.find_by_name("/BUCKET-KEPT").unwrap(), Some(kept));
+        for gone in [first, last, given] {
+            assert!(db.find_element(gone).unwrap().is_none());
+        }
+        assert_eq!(disk_counter(&copy), last.word1 + 1);
+        assert_property_27(&copy, &before, &[kept, first, last]);
+        let mut next = Transaction::open(&copy.path, &mut templates).unwrap();
+        assert_eq!(insert(&mut next, owner, None).word1, last.word1 + 1);
+    }
+}
+
+#[test]
+fn remint_skips_cancelled_and_reserved_numbers_in_its_own_batch() {
+    let copy = DbCopy::of(TES023);
+    let zone = owners(&copy.path).0.unwrap();
+    let (mut t1, mut t2) = (provider(), provider());
+    let mut a = Transaction::open(&copy.path, &mut t1).unwrap().with_spatial(SpatialPolicy::Off);
+    let mut b = Transaction::open(&copy.path, &mut t2).unwrap().with_spatial(SpatialPolicy::Off);
+    let first = insert(&mut a, zone, Some("/FIRST"));
+    assert_eq!(insert(&mut b, zone, Some("/SECOND")), first);
+    let gone = insert(&mut b, zone, None);
+    b.delete(gone).unwrap();
+    b.reserve_refno(RefNo::new(first.word0, gone.word1 + 1)).unwrap();
+    a.commit(&request()).unwrap();
+    let merged = b.commit_reporting(&request()).unwrap();
+    let written = RefNo::new(first.word0, gone.word1 + 2);
+    assert_eq!(merged.reminted, [(first, written)]);
+    assert_eq!(counter_of(&copy, first.word0), written.word1 + 1);
+    let mut db = ReadOnlyEngine::open(&copy.path).unwrap();
+    assert_eq!(db.find_by_name("/FIRST").unwrap(), Some(first));
+    assert_eq!(db.find_by_name("/SECOND").unwrap(), Some(written));
+    assert!(db.find_element(gone).unwrap().is_none());
+}
+
+#[test]
+fn a_stale_writer_cannot_reuse_a_number_spent_without_an_index_entry() {
+    let copy = DbCopy::of(TES023);
+    let zone = owners(&copy.path).0.unwrap();
+    let (mut t1, mut t2) = (provider(), provider());
+    let mut a = Transaction::open(&copy.path, &mut t1).unwrap().with_spatial(SpatialPolicy::Off);
+    let mut b = Transaction::open(&copy.path, &mut t2).unwrap().with_spatial(SpatialPolicy::Off);
+    let gone = insert(&mut a, zone, Some("/TEMPORARY"));
+    assert_eq!(insert(&mut b, zone, Some("/NEXT")), gone);
+    a.delete(gone).unwrap();
+    a.commit(&request()).unwrap();
+    assert_eq!(counter_of(&copy, gone.word0), gone.word1 + 1);
+    let merged = b.commit_reporting(&request()).unwrap();
+    let written = RefNo::new(gone.word0, gone.word1 + 1);
+    assert_eq!(merged.reminted, [(gone, written)]);
+    let mut db = ReadOnlyEngine::open(&copy.path).unwrap();
+    assert_eq!(db.find_by_name("/NEXT").unwrap(), Some(written));
+    assert!(db.find_element(gone).unwrap().is_none());
+}
+
+#[test]
+fn page_1_can_advance_after_open_even_if_page_0_did_not_move() {
+    let copy = DbCopy::of(AMS8000);
+    let (owner, _) = owner_and_max(&copy.path);
+    let mut templates = provider();
+    let mut tx = Transaction::open(&copy.path, &mut templates).unwrap().with_spatial(SpatialPolicy::Off);
+    let stale = insert(&mut tx, owner, Some("/EARLY"));
+    let given = RefNo::new(owner.word0, stale.word1 + 1);
+    tx.insert_with_refno(owner, db1_hash("EQUI"), Some("/MIGRATED"), given, |_, _| Ok(())).unwrap();
+    // Another writer synced the counter, then failed before publishing page 0.
+    set_word(&copy, COUNTER_AT, stale.word1 + 4);
+    let report = tx.commit_reporting(&request()).unwrap();
+    assert!(report.merged_onto.is_none());
+    let written = RefNo::new(owner.word0, stale.word1 + 4);
+    assert_eq!(report.reminted, [(stale, written)]);
+    assert_eq!(disk_counter(&copy), written.word1 + 1);
+    let mut db = ReadOnlyEngine::open(&copy.path).unwrap();
+    assert_eq!(db.find_by_name("/EARLY").unwrap(), Some(written));
+    assert_eq!(db.find_by_name("/MIGRATED").unwrap(), Some(given));
+    assert!(db.find_element(stale).unwrap().is_none());
+}
+
 /// A refused batch writes nothing, page 1 included: B, opened at the base,
 /// inserts into extent 24384 and clashes with A on the ZONE's `DESC`.
 #[test]
