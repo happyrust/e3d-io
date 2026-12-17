@@ -712,3 +712,94 @@ fn an_update_over_an_unparsable_set_field_is_refused_and_writes_nothing() {
     );
     assert_eq!(copy.current_bytes(), before, "a refused write leaves the file as it was");
 }
+
+/// Read the stored UDASTB pages independently of the writer. A leaf carries
+/// no value. A separator carries a page number and an extent.
+fn set_index_words(view: &mut DbView) -> Vec<Vec<u32>> {
+    fn walk(view: &mut DbView, page: e3d_io::page::PageId, keys: &mut Vec<Vec<u32>>, depth: u32) {
+        assert!(depth < 8);
+        let data = view.pages_mut().get(page).unwrap().to_vec();
+        let words: Vec<_> = data.chunks_exact(4).map(|w| u32::from_be_bytes(w.try_into().unwrap())).collect();
+        assert_eq!(&words[..2], &[5, db1_hash("UDASTB")]);
+        assert_eq!(&words[3..6], &[u32::MAX, 0, 1]);
+        let end = words.len() - words[6] as usize;
+        let mut at = 7;
+        while at < end {
+            let len = words[at] as usize;
+            let key = words[at + 1..at + 1 + len].to_vec();
+            at += len + 1;
+            if words[2] == 0 {
+                keys.push(key);
+            } else {
+                assert_eq!(words[at + 1], 1);
+                walk(view, e3d_io::page::PageId::primary(words[at]), keys, depth + 1);
+                at += 2;
+            }
+        }
+        assert_eq!(at, end);
+    }
+    let root = view.tables().iter().find(|t| t.name_hash == db1_hash("UDASTB")).unwrap().root;
+    let mut keys = Vec::new();
+    walk(view, root, &mut keys, 0);
+    keys
+}
+
+#[test]
+fn native_set_index_tracks_full_payload_replacement_split_and_clear() {
+    if common::missing(&[AMS8000, DESVIR]) {
+        return;
+    }
+    let copy = DbCopy::of(AMS8000);
+    let mut provider = templates();
+    let hash = db1_hash("UDASTB");
+    let mut engine = ReadOnlyEngine::open(&copy.path).unwrap();
+    let (id, _) = common::first_element_with_noun(&mut engine, |noun| {
+        provider.template_for(noun).unwrap().is_some_and(|t| {
+            t.attrs.iter().any(|a| a.hash == hash && a.storage_type_code == 18)
+        })
+    }).unwrap();
+    let original = draft_of(&mut engine, id);
+    drop(engine);
+    let request = SessionRequest { user: "e3dio", comment: "set index", clock: Some(clock()) };
+    let mut large = vec![100];
+    for i in (0..100).rev() {
+        large.extend([4, 400 + i, 0x61626364, i + 1]);
+    }
+    let mut expected = Vec::new();
+    for data in [
+        vec![1, 3, 0x2c14ae78, 0x41697200],
+        vec![2, 3, 0x2c14ae78, 0x47617300, 4, 0x2c14ae79, 0x4c697175, 0x69640000],
+        large,
+        vec![1, 3, 499, 0x58590000],
+        vec![],
+    ] {
+        let mut draft = original.clone();
+        if !data.is_empty() {
+            draft.set_explicit_words(hash, SET_TYPE_CODE, data.clone());
+        }
+        let mut previous = DbView::open(&copy.path).unwrap();
+        let had_table = previous.tables().iter().any(|t| t.name_hash == hash);
+        write_element_session_with(
+            &copy.path, &request, &[ElementWrite::Update(draft)], &[],
+            WriteOptions { templates: Some(&mut provider) },
+        ).unwrap();
+        if had_table {
+            assert_eq!(set_index_words(&mut previous), expected, "old root must remain readable");
+        }
+        expected.clear();
+        let mut at = 1;
+        while at < data.len() {
+            let end = at + data[at] as usize;
+            let mut key = data[at + 1..end].to_vec();
+            key.extend([0, id.word0, id.word1]);
+            expected.push(key);
+            at = end;
+        }
+        expected.sort();
+        let mut after = DbView::open(&copy.path).unwrap();
+        assert_eq!(set_index_words(&mut after), expected);
+        let mut engine = ReadOnlyEngine::open(&copy.path).unwrap();
+        let actual = draft_of(&mut engine, id).explicit_words(hash);
+        assert_eq!(actual, (!data.is_empty()).then_some((SET_TYPE_CODE, data)));
+    }
+}

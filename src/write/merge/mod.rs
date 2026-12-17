@@ -726,7 +726,7 @@ mod tests {
 
         let mut base = MemoryMergeSource::default();
         let mut d_clash_base = draft(r_clash, old_owner, &[10, 20], vec![]);
-        d_clash_base.set_explicit_words(0xDA, SET_TYPE_CODE, vec![4, 1, 100, 0]);
+        d_clash_base.set_explicit_words(0xDA, SET_TYPE_CODE, vec![1, 4, 1, 100, 0]);
         base.insert(d_clash_base.clone());
         base.insert(draft(r_reparent, old_owner, &[1], vec![]));
         base.insert(draft(old_owner, RefNo::new(1, 1), &[0], vec![r_reparent]));
@@ -737,7 +737,7 @@ mod tests {
         d_clash_latest.set_explicit_words(
             0xDA,
             SET_TYPE_CODE,
-            vec![4, 1, 100, 0, 4, 2, 200, 0],
+            vec![2, 4, 1, 100, 0, 4, 2, 200, 0],
         );
         latest.insert(d_clash_latest);
         latest.insert(draft(r_reparent, old_owner, &[2], vec![]));
@@ -748,7 +748,7 @@ mod tests {
         d_clash_working.set_explicit_words(
             0xDA,
             SET_TYPE_CODE,
-            vec![4, 1, 100, 0, 4, 3, 300, 0],
+            vec![2, 4, 1, 100, 0, 4, 3, 300, 0],
         );
         let d_reparent_working = draft(r_reparent, new_owner, &[1], vec![]);
 
@@ -798,7 +798,7 @@ mod tests {
         assert!(merged_clash.members().is_empty(), "deleted_child is blocked");
         assert_eq!(
             merged_clash.explicit_words(0xDA).map(|(_, d)| d),
-            Some(vec![4, 1, 100, 0, 4, 2, 200, 0, 4, 3, 300, 0])
+            Some(vec![3, 4, 1, 100, 0, 4, 2, 200, 0, 4, 3, 300, 0])
         );
         let detached_owner = updates
             .iter()

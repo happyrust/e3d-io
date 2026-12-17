@@ -137,7 +137,7 @@ fn census_recognizes_a_stored_set_and_ignores_empty_and_unrelated_fields() {
         vec![0; 13], Vec::new(), Vec::new(),
     ).unwrap();
     let hash = e3d_attlib::db1_hash("UDASTB");
-    let records = vec![3, 41, 7, 4, 42, 8, 9];
+    let records = vec![2, 3, 41, 7, 4, 42, 8, 9];
     draft.set_explicit_words(hash, SET_TYPE_CODE, records.clone());
     draft.set_explicit_words(2, SET_TYPE_CODE, vec![]);
     draft.set_explicit_words(3, 18, vec![3, 41, 7]);

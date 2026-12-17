@@ -1073,13 +1073,18 @@ mod tests {
         let mut draft =
             RecordDraft::new(RefNo::new(1, 10), 0x861E0, RefNo::new(1, 1), implicit(&[10]), vec![], vec![]).unwrap();
         if let Some(data) = records {
-            draft.set_explicit_words(0xDA, SET_TYPE_CODE, data.to_vec());
+            let mut stored = vec![(data.len() / 4) as u32];
+            stored.extend_from_slice(data);
+            draft.set_explicit_words(0xDA, SET_TYPE_CODE, stored);
         }
         draft
     }
 
     fn set_data(draft: &RecordDraft) -> Option<Vec<u32>> {
-        draft.explicit_words(0xDA).map(|(_, data)| data)
+        draft.explicit_words(0xDA).map(|(_, data)| {
+            assert_eq!(data[0] as usize * 4 + 1, data.len());
+            data[1..].to_vec()
+        })
     }
 
     #[test]
@@ -1141,7 +1146,7 @@ mod tests {
     }
 
     #[test]
-    fn set_field_trailer_is_not_part_of_the_match() {
+    fn set_field_last_payload_word_participates_in_the_match() {
         let base = set_draft(Some(&[4, 7, 55, 0xAAAA]));
         let latest = set_draft(Some(&[[4, 7, 55, 0xAAAA], r(2, 20)].concat()));
         let working = set_draft(Some(&[4, 7, 55, 0xBBBB]));
@@ -1149,8 +1154,8 @@ mod tests {
         let merged = three_way(&base, &latest, &working).unwrap();
         assert_eq!(
             set_data(&merged),
-            Some([[4, 7, 55, 0xAAAA], r(2, 20)].concat()),
-            "the committed copy stands — the trailer difference is not a delete"
+            Some([r(2, 20), [4, 7, 55, 0xBBBB]].concat()),
+            "the final word belongs to the indexed value"
         );
     }
 
@@ -1192,7 +1197,7 @@ mod tests {
         working.set_explicit_words(0xDA, SET_TYPE_CODE, vec![0]);
 
         let merged = three_way(&base, &latest, &working).unwrap();
-        assert_eq!(set_data(&merged), Some(vec![0]), "unparseable data keeps the whole-field behaviour");
+        assert_eq!(merged.explicit_words(0xDA), Some((SET_TYPE_CODE, vec![0])));
     }
 
     #[test]

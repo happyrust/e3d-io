@@ -406,8 +406,8 @@ mod tests {
 
     #[test]
     fn set_record_keys_walk_length_prefixed_records() {
-        assert_eq!(set_record_keys(&[3, 41, 7, 4, 42, 8, 9]), Some(vec![41, 42]));
-        assert_eq!(set_record_keys(&[1, 2, 5]), None, "a record holds at least its length and its key");
+        assert_eq!(set_record_keys(&[2, 3, 41, 7, 4, 42, 8, 9]), Some(vec![41, 42]));
+        assert_eq!(set_record_keys(&[1, 1]), None, "a record holds at least its length and its key");
         assert_eq!(set_record_keys(&[]), Some(vec![]));
         assert_eq!(set_record_keys(&[0, 1]), None, "a zero length never ends the walk");
         assert_eq!(set_record_keys(&[3, 1]), None, "a record may not run past the data");
@@ -451,18 +451,14 @@ mod tests {
     }
 
     #[test]
-    fn a_set_files_one_key_per_record_numbered_from_zero() {
+    fn a_counted_set_does_not_create_fixed_width_reference_keys() {
         use crate::write::record::SET_TYPE_CODE;
         let udastb = db1_hash("UDASTB");
         let mut template = template();
         template.attrs.push(attr(udastb, SET_STORAGE_TYPE, 0));
         let mut draft = draft();
-        draft.set_explicit_words(udastb, SET_TYPE_CODE, vec![3, 41, 7, 4, 42, 8, 9]);
-        // 序号与 TYPEX 一样从 0 起。
-        assert_eq!(
-            table_keys(&draft, &template).unwrap(),
-            BTreeSet::from([(udastb, [41, 24_384, 47, 0]), (udastb, [42, 24_384, 47, 1])])
-        );
+        draft.set_explicit_words(udastb, SET_TYPE_CODE, vec![2, 3, 41, 7, 4, 42, 8, 9]);
+        assert!(table_keys(&draft, &template).unwrap().is_empty());
     }
 
     #[test]

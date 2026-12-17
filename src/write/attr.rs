@@ -999,7 +999,7 @@ mod tests {
         let mut template = template();
         template.attrs.push(attr(hash, 18, 1, 0, 2));
         let mut draft = draft();
-        let data = vec![3, 41, 7, 4, 42, 8, 9];
+        let data = vec![2, 3, 41, 7, 4, 42, 8, 9];
         draft.set_attribute(&template, hash, &DescriptorValue::RawWords(data.clone()), TextFormat::Utf8).unwrap();
         assert_eq!(draft.explicit_words(hash).map(|(_, words)| words), Some(data.clone()));
         let reread = RecordDraft::from_record_bytes(&draft.encode(1, 0, 0).bytes).unwrap();
@@ -1018,8 +1018,13 @@ mod tests {
             DescriptorValue::RawWords(vec![7, 9]),
             DescriptorValue::Int(3),
             DescriptorValue::RawWords(vec![0]),
-            // 开头那条记录长度为 1：只有长度字，没有 key。
-            DescriptorValue::RawWords(vec![1, 2, 5]),
+            DescriptorValue::RawWords(vec![1, 1]), // no key
+            DescriptorValue::RawWords(vec![2, 2, 5]), // wrong count
+            DescriptorValue::RawWords(vec![1, 2, 5, 0]), // trailing word
+            DescriptorValue::RawWords(vec![1, u32::MAX, 5]),
+            DescriptorValue::RawWords(vec![1, 2, 0x8000_0001]), // table sentinel
+            DescriptorValue::RawWords(vec![3, 41, 7]), // no count
+            DescriptorValue::RawWords(vec![2, 3, 41, 7, 3, 41, 8]), // duplicate key
         ] {
             let err = draft.set_attribute(&template, hash, &value, TextFormat::Utf8).unwrap_err();
             assert!(matches!(err, AttributeWriteError::SetValueRefused { hash: h } if h == hash), "{value:?}: {err}");
