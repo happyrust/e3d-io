@@ -11,6 +11,7 @@
   Each CLI commit is checked via verify-recovery before a later session can supersede it.
   -Offline runs the CLI, lock, SPAMAP and sample checks without launching E3D or the GUI.
   -IncludeGui adds the e3d-studio headless commit to a live run.
+  -Bin selects existing CLI executables for a pinned run.
   -StudioExe selects an existing Studio binary built against this checkout.
   Without it, -IncludeGui builds the sibling e3d-studio project.
   -WaitForIdleSeconds optionally waits at each live check for other design sessions to exit.
@@ -25,6 +26,7 @@ param(
     [switch]$IncludeGui,
     [switch]$Offline,
     [ValidateRange(0, 3600)][int]$WaitForIdleSeconds = 0,
+    [string]$Bin,
     [string]$StudioExe
 )
 
@@ -85,30 +87,36 @@ $forgeExe = if (Get-Command forge.exe -ErrorAction SilentlyContinue) {
 } else {
     $null
 }
-if ($forgeExe) {
-    if (-not $env:FORGE_HOME -and (Test-Path "E:\Rust\.forge")) { $env:FORGE_HOME = "E:\Rust\.forge" }
-    if (-not $env:FORGE_EXPERIMENTAL_WINDOWS) { $env:FORGE_EXPERIMENTAL_WINDOWS = "1" }
-    if (-not $env:FORGE_CARGO -and (Test-Path "D:\Rust\.cargo\bin\cargo.exe")) { $env:FORGE_CARGO = "D:\Rust\.cargo\bin\cargo.exe" }
-    if (-not $env:CARGO_SHARED_DEPS) { $env:CARGO_SHARED_DEPS = "1" }
-    if (-not $env:CARGO_DEV_CRANELIFT) { $env:CARGO_DEV_CRANELIFT = "0" }
-    if (-not $env:CARGO_PROFILE_RELEASE_PANIC) { $env:CARGO_PROFILE_RELEASE_PANIC = "abort" }
-    foreach ($dir in @("E:\Rust\.forge\bin", "D:\LLVM\bin")) {
-        if ((Test-Path $dir) -and -not (($env:PATH -split ";") -contains $dir)) {
-            $env:PATH = "$dir;$env:PATH"
-        }
-    }
-    Write-Host "[gate] Building e3d-write and e3d-descriptor via Forge"
-    & $forgeExe build --bin e3d-write --bin e3d-descriptor --manifest-path $manifest | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "forge build failed: $LASTEXITCODE" }
-} else {
-    Write-Host "[gate] Building e3d-write and e3d-descriptor via cargo"
-    & cargo build --quiet --bin e3d-write --bin e3d-descriptor --manifest-path $manifest
-    if ($LASTEXITCODE -ne 0) { throw "cargo build failed: $LASTEXITCODE" }
-}
 $cargoExe = if ($env:FORGE_CARGO -and (Test-Path $env:FORGE_CARGO)) { $env:FORGE_CARGO } else { "cargo" }
-$targetDir = (& $cargoExe metadata --format-version 1 --no-deps --manifest-path $manifest | ConvertFrom-Json).target_directory
-$e3dWriteExe = Join-Path $targetDir "debug\e3d-write.exe"
-$e3dDescExe = Join-Path $targetDir "debug\e3d-descriptor.exe"
+if ($Bin) {
+    $Bin = (Resolve-Path -LiteralPath $Bin).ProviderPath
+    $e3dWriteExe = Join-Path $Bin "e3d-write.exe"
+    $e3dDescExe = Join-Path $Bin "e3d-descriptor.exe"
+} else {
+    if ($forgeExe) {
+        if (-not $env:FORGE_HOME -and (Test-Path "E:\Rust\.forge")) { $env:FORGE_HOME = "E:\Rust\.forge" }
+        if (-not $env:FORGE_EXPERIMENTAL_WINDOWS) { $env:FORGE_EXPERIMENTAL_WINDOWS = "1" }
+        if (-not $env:FORGE_CARGO -and (Test-Path "D:\Rust\.cargo\bin\cargo.exe")) { $env:FORGE_CARGO = "D:\Rust\.cargo\bin\cargo.exe" }
+        if (-not $env:CARGO_SHARED_DEPS) { $env:CARGO_SHARED_DEPS = "1" }
+        if (-not $env:CARGO_DEV_CRANELIFT) { $env:CARGO_DEV_CRANELIFT = "0" }
+        if (-not $env:CARGO_PROFILE_RELEASE_PANIC) { $env:CARGO_PROFILE_RELEASE_PANIC = "abort" }
+        foreach ($dir in @("E:\Rust\.forge\bin", "D:\LLVM\bin")) {
+            if ((Test-Path $dir) -and -not (($env:PATH -split ";") -contains $dir)) {
+                $env:PATH = "$dir;$env:PATH"
+            }
+        }
+        Write-Host "[gate] Building e3d-write and e3d-descriptor via Forge"
+        & $forgeExe build --bin e3d-write --bin e3d-descriptor --manifest-path $manifest | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "forge build failed: $LASTEXITCODE" }
+    } else {
+        Write-Host "[gate] Building e3d-write and e3d-descriptor via cargo"
+        & cargo build --quiet --bin e3d-write --bin e3d-descriptor --manifest-path $manifest
+        if ($LASTEXITCODE -ne 0) { throw "cargo build failed: $LASTEXITCODE" }
+    }
+    $targetDir = (& $cargoExe metadata --format-version 1 --no-deps --manifest-path $manifest | ConvertFrom-Json).target_directory
+    $e3dWriteExe = Join-Path $targetDir "debug\e3d-write.exe"
+    $e3dDescExe = Join-Path $targetDir "debug\e3d-descriptor.exe"
+}
 
 foreach ($exe in @($e3dWriteExe, $e3dDescExe)) {
     if (-not (Test-Path -LiteralPath $exe)) {
@@ -318,30 +326,27 @@ Write-Host "[gate] Step 5: Verify sentinel lock refusal (0x7FFFFFF2FFFFFFFF)"
 $hash8000BeforeLock = (Get-FileHash -Algorithm SHA256 $db8000).Hash
 $lockStream = [System.IO.File]::Open($db8000, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::ReadWrite)
 $lockOffset = [Int64]0x7FFFFFF2FFFFFFFF
-$lockStream.Lock($lockOffset, 1)
+$prevPref = $ErrorActionPreference
+$lockHeld = $false
 try {
+    $lockStream.Lock($lockOffset, 1)
+    $lockHeld = $true
     $lockOps = Join-Path $gateTemp "locked.ops.json"
     (@{ kind = "create_branch"; name = "/GATE-LOCK-SHOULD-FAIL" } | ConvertTo-Json) | Set-Content -Path $lockOps -Encoding UTF8
-    $prevPref = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     $lockOut = & $e3dWriteExe project-apply --root $WorkRoot --project AMS --mdb /ALL --schema $schemaDir --target 24384/2516 --ops $lockOps 2>&1 | Out-String
     $lockCode = $LASTEXITCODE
-    $ErrorActionPreference = $prevPref
-    if ($lockCode -eq 0) {
-        throw "Locked DB write unexpectedly succeeded"
-    }
-    if ($lockOut -notmatch "sentinel lock|Locked") {
-        throw "Locked DB failure did not report sentinel lock: $lockOut"
-    }
 }
 finally {
-    $lockStream.Unlock($lockOffset, 1)
-    $lockStream.Dispose()
+    $ErrorActionPreference = $prevPref
+    try { if ($lockHeld) { $lockStream.Unlock($lockOffset, 1) } } finally { $lockStream.Dispose() }
 }
 $hash8000AfterLock = (Get-FileHash -Algorithm SHA256 $db8000).Hash
 if ($hash8000BeforeLock -ne $hash8000AfterLock) {
     throw "Locked DB refusal modified ams8000_0001 bytes"
 }
+
+Assert-ProjectLockRefusal $lockCode $lockOut $db8000
 
 if ($Offline) {
     Write-Host "[gate] Step 6 skipped (-Offline). No E3D readback, CHECK CE or SAVEWORK."

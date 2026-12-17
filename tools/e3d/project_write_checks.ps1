@@ -1,3 +1,10 @@
+function Assert-ProjectLockRefusal([int]$ExitCode, [string]$Message, [string]$Database) {
+    if ($ExitCode -ne 1 -or !$Message.Contains($Database, [StringComparison]::OrdinalIgnoreCase) -or
+        $Message -notmatch 'another writer holds the (?:sentinel|write) lock') {
+        throw "Expected a write-lock refusal for $Database (exit $ExitCode). Received $Message"
+    }
+}
+
 function Assert-ProjectConnectionCheck([string]$Text) {
     $markers = @(
         'GATE-CONN-BEGIN'

@@ -1,6 +1,16 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'project_write_checks.ps1')
 
+$db = 'D:\fixture\ams8000_0001'
+$reason = "${db}: the file is in write mode — another writer holds the write lock; nothing was changed"
+Assert-ProjectLockRefusal 1 $reason $db
+Assert-ProjectLockRefusal 1 ($reason.Replace('write lock','sentinel lock')) $db
+foreach ($bad in @(@(0,$reason), @(2,$reason), @(1,"$db error reading locked.ops.json"), @(1,$reason.Replace('8000','7999')))) {
+    try { Assert-ProjectLockRefusal $bad[0] $bad[1] $db } catch { continue }
+    throw "Accepted invalid lock result $bad"
+}
+Write-Output 'PASS write-lock refusal and four negative checks'
+
 # Keep the TTY spacing in B 10 and the NOZZ verdict after END, as in the N5 readback.
 $tail = '                B 10 TAIL  REFERENCE NOT SET'
 $clean = '*--* NO DATA INCONSISTENCIES *--*'
