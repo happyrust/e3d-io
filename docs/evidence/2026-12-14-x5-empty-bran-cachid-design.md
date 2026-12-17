@@ -1,12 +1,12 @@
 # X5 实验设计：空 BRAN 的 CACHID 单变量真机变体
 
-状态：只设计，未执行。基线 `wp/project-write-next` @ `cb6c2c9`。真机未解锁、触发条件未坐实前，不改 `src/write/`。
+2026-12-14 在 `wp/project-write-next` 的 `cb6c2c9` 设计实验。2026-12-17 已完成 IO 副本的五组对照及跨会话删除，结果见第 9 节。E3D 对照仍待运行，保留现有 BRAN 的 CACHID 写入规则。
 
 ## 执行前要先定的事
 
 1. 真机解锁：需要已批准、DLL 身份可验证的 E3D 3.1 环境。静态复核记录里现存 `core.dll` 与 IDB 同目录那份 SHA 不同，执行时必须记录运行用的 DLL SHA-256。
-2. `project-apply` 是否接受没有 head/tail 的 `create_branch`（V1、V3b 的 io 半边）未核实。不接受时这两例只跑 E3D 半边并直接读盘。
-3. V3 的“插入后删除”在 io 侧没有对应操作，io 半边用 V2/V1 的 project.json；CACHID 判据只看 E3D 副本。
+2. `project-apply` 接受没有 head/tail 的 `create_branch`。传入显式头端时会自动选 HSTU，V2h 的 IO 对照需用 `batch` 控制。
+3. V3 使用同批 `insert` 和 `delete` 还原实际操作。第 6 节中的 `create_branch` 替代输入只能验证最终为空的情形。判定 E3D 的触发条件仍需实机副本。
 4. 原 N2 文档的 `[3072, 20765113]` 来源未找到。**禁止硬编码 20765113**，也不把任何单次观测值推广成新 BRAN 的固定初值。
 
 ## 1. CodeGraph 调用链与影响范围
@@ -70,7 +70,7 @@ b-empty-bran-spamap 有 `HSTU`，**没有** `SPREF`、`HREF`、`TREF`。逐行�
 
 单变量对：V1↔V2（端部属性整组）、V2↔V2h（只差 HSTU）、V2↔V3a 与 V1↔V3b（只差插入并删除一个成员）。V2 与 b-empty 只差 NAME，用来确认能否复现 N2。
 
-二阶对照（先 SAVEWORK、再删、再 SAVEWORK）本轮不需要。只有 V3a 与 V3b 都缺 CACHID 时才加，用来区分“同会话内插入删除相抵”与“删除不算触发”。
+若 V3a 与 V3b 都缺 CACHID，再做二阶对照。先 SAVEWORK，再删除并 SAVEWORK，用来区分同批撤销和跨会话删除。IO 侧结果见第 9 节。
 
 ## 4. 观测字段与解码
 
@@ -78,7 +78,7 @@ b-empty-bran-spamap 有 `HSTU`，**没有** `SPREF`、`HREF`、`TREF`。逐行�
 
 1. **CACHID 是否存在**：显式块中找三字 `[0x03BF50D7, W, V]`。
 2. **精确值**：`W >> 16` 应为 `0x0C00`（diff 里显示为 3072，是类型字，不是值）；`W & 0xFFFF` 应为 1（字数）；V 为值。三项原样记录；W 不符判为未判。不要只抄 diff JSON 的 `[3072,V]`。
-3. **头字 10**：记录原值十六进制；成员数 `w & 0x3FFF`；显式字数 `(w >> 14) & 0x3FF`。这一拆分由已有样本 `0x200E0000→0/56`、`0x200D4000→0/53`、`0x200E0002→2/56` 反推，执行前先用这三条复核。CACHID 存在时显式字数应比缺失时多 3。
+3. **头字 10**：记录原值十六进制；成员引用占用的字数 `w & 0x3FFF`（一个 RefNo 占两个 32 位字，大成员列表可饱和）；显式字数 `(w >> 14) & 0x3FF`。这一拆分由已有样本 `0x200E0000→0/56`、`0x200D4000→0/53`、`0x200E0002→2/56` 反推，执行前先用这三条复核。仅增减 CACHID 且其余显式字段长度相同的情况下，显式字数相差 3。
 4. 附带：session-diff 的 `header:10` 与 `explicit:CACHID` 两项、两侧 sesno、DB SHA-256、运行时 core.dll SHA-256。
 
 ## 5. 判别矩阵（E3D 侧）
@@ -529,7 +529,33 @@ V2、V2h、V3a 的 `project.json`（name 换成对应变体名；HSTU 不在 io 
 - [ ] 按 §4 读盘，结果填进 §5，每例单独下结论。
 - [ ] 运行后工作树 git status 与运行前一致。
 
-## 8. 本轮做了什么
+## 8. 2026-12-14 设计阶段的工作
 
 - 只读核对；未启动 E3D、未写数据库、未改 `src/write/`。
 - CodeGraph 临时目录已删除；工作树 git status 前后一致，没有留下 `.codegraph/`。
+
+## 9. 2026-12-17 的 IO 副本对照
+
+在冻结 AMS 的独立副本上用 `project-apply` 执行批次，每例从库 7999 的会话 242 开始，在 PIPE `24383/66458` 下创建 BRAN `24383/101743`。预演后库哈希不变，正式提交得到会话 243。读取新会话的原始记录，以 RefNo、父管和名称定位，解码第 10 号头字和显式字段，再与 `e3d-descriptor extract` 逐项比对。模板给出的零值不算显式 CACHID。
+
+| 输入 | HSTU | 最终 ELBO | 头字 10 | 成员字数 / 显式字数 | 显式 CACHID |
+|---|---|---|---|---|---|
+| V1 裸分支 | 0/0 | 无 | `0x20084000` | 0 / 33 | 无 |
+| V2 两端齐全 | 13245/838807 | 无 | `0x20084000` | 0 / 33 | 无 |
+| V2h 省略 HSTU | 0/0 | 无 | `0x20084000` | 0 / 33 | 无 |
+| V3a 在 V2 中同批增删 | 13245/838807 | 已撤销 | `0x20084000` | 0 / 33 | 无 |
+| V3b 在 V1 中同批增删 | 0/0 | 已撤销 | `0x20084000` | 0 / 33 | 无 |
+| FIT 保留成员 | 13245/838807 | 24383/101744 | `0x20090002` | 2 / 36 | `[0x03BF50D7, 0x0C000001, 1]` |
+| 在 FIT 后另开会话 244 删除 | 13245/838807 | 已删除 | `0x20090000` | 0 / 36 | `[0x03BF50D7, 0x0C000001, 2]` |
+
+第 6 节的原生 `create_branch` 替代输入也能提交。五个空分支均为 `0x200D4000`，无显式 CACHID。其写入的显式字段与上表批次不同。V2h 实际读到自动选择的 HSTU `13245/838807`，因此不能用这个替代输入隔离 HSTU 的影响。
+
+[工程 CLI 回归](../../tests/project_write_cli.rs)覆盖五组批次、同批删除和跨会话删除。固定样本路径后，在工作树根目录运行下列命令。
+
+```powershell
+$env:E3DIO_SAMPLES_AMS000 = 'D:\work\plant-code\e3d-io-samples\AvevaMarineSample\ams000'
+$env:RUST_TEST_THREADS = '1'
+cargo test --locked --offline --test project_write_cli -- x5_empty_branches committed_elbow_then_delete batch_deletes_a_new_elbow
+```
+
+以上结果只约束 IO 副本。实机初始化、签名检查及剩余验收条件见[写入验收记录](2026-12-17-write-validation.md)。保留原有豁免表，不使用 `20765113` 作为固定初值。

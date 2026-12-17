@@ -2,6 +2,8 @@
 
 检查范围为 `wp/project-write-next` 的 `6140393..7e3d319`，运行环境为 Windows。以下是代码核对与隔离实验结果。后续工作见[写入开发计划](../plans/2026-12-17-write-recovery-plan.md)。
 
+**后续状态**　以下失败记录保留校审时的基线。报告保护、连接冲突、几何检查、跨库读回、批内名称和同批撤销的复验见[写入验收记录](2026-12-17-write-validation.md)。
+
 ## 已交付的行为
 
 | 方向 | 已验证结果 | 回归入口 |
@@ -34,13 +36,14 @@ cargo test --locked --offline --lib --bin e3d-write --test project_write --test 
 
 ### 在临时目录复查单库预演
 
-在工作树根目录用 PowerShell 7 执行。脚本只为本次探针新建数据库，不能将路径换成已有工程或原样本。当前版本应触发最后的保护断言。修复后独立报告应成功，冲突报告应拒绝，两个输入均应保持原哈希。
+在工作树根目录用 PowerShell 7 执行。脚本只为本次探针新建数据库，不能将路径换成已有工程或原样本。校审基线会触发最后的保护断言。修复后独立报告应成功，冲突报告应拒绝，两个输入均应保持原哈希。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
 cargo build --locked --offline --bin e3d-write
 if ($LASTEXITCODE) { throw 'build failed' }
-$writer = (Resolve-Path -LiteralPath 'target/debug/e3d-write.exe').Path
+$target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
+$writer = Join-Path $target 'debug/e3d-write.exe'
 $dir = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))).FullName
 $db = Join-Path $dir 'scratch.db'
 $ops = Join-Path $dir 'ops.json'
@@ -58,6 +61,8 @@ $rc = $LASTEXITCODE
 if ($rc -eq 0 -or (Get-FileHash -LiteralPath $db).Hash -ne $before -or (Get-FileHash -LiteralPath $ops).Hash -ne $inputHash) { throw 'unsafe report destination' }
 ```
 
+在 `551cb69` 工作树上复跑上面的探针。正常预演退出 0，冲突报告退出 1，数据库仍为 20,480 字节。数据库和 ops 的 SHA-256 均未改变，另用 `e3d-descriptor sessions` 读回最新会话为 2。
+
 ### 多库交叉验证
 
 AMS 的 15 个文件逐个复制到临时目录，确认副本与源文件身份不同，每轮还原主库和对端。`project-apply --dry-run` 在 PIPE `24383/66458` 下创建 BRAN，头端连接 NOZZ `24381/57710`，要求回写 CREF。三轮均返回 0，报告均为 `dry_run=true`、`error=null`。
@@ -74,7 +79,7 @@ AMS 的 15 个文件逐个复制到临时目录，确认副本与源文件身份
 
 将 [project_write_gate.ps1](../../tools/e3d/project_write_gate.ps1) 中从 `foreach ($logText in $ttyLogs)` 到 Step 7 之前的现有判定逻辑单独运行。以包含预期名称、孔径、HREF、CREF、FBD、ELBO、LHEA、SAVEWORK 标记、预期的 `B 10` 和 NOZZ 清洁结论的模拟日志为对照，每次只改变一处。未启动 E3D。
 
-| 模拟日志 | 当前判定 | 应有判定 |
+| 模拟日志 | 校审基线判定 | 应有判定 |
 |---|---|---|
 | 对照组 | 通过 | 通过 |
 | 增加 `D410 BAD ARRIVE GEOMETRY` | 通过 | 失败 |
@@ -88,4 +93,4 @@ AMS 的 15 个文件逐个复制到临时目录，确认副本与源文件身份
 ## 其他校验
 
 - `test_project_parity_fixtures.ps1` 的四组原型 A 夹具及七域判定检查通过。`status-matrix.ps1` 通过，68 行、93 个有结果的案例。`compare-doc-xrefs.ps1` 检查的四份地址证据均为 `missing=0`。
-- 本轮八组 `-PrepareOnly` 的目标库预演前后哈希相同。默认对拍安装的 `des.exe` 签名为 `Valid`，`core.dll` 为 `HashMismatch`。未启动 E3D，未产生新真机对拍结论。
+- 校审阶段八组 `-PrepareOnly` 的目标库预演前后哈希相同。默认对拍安装的 `des.exe` 签名为 `Valid`，`core.dll` 为 `HashMismatch`。校审阶段未启动 E3D。后续在隔离安装中进行的一次启动未完成初始化，详见[运行记录](2026-12-17-write-validation.md)。
