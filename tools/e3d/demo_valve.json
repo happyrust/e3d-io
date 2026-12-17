@@ -1,0 +1,44 @@
+{
+  "kind": "create_branch",
+  "name": "/IO-V-065/B1",
+  "pspe": "/UAC1",
+  "head": {"mode": "explicit", "pos": [50000, 50000, 50000], "dir": [1, 0, 0], "bore": 65, "con": "FBD"},
+  "tail": {"mode": "explicit", "pos": [54000, 50000, 50000], "dir": [-1, 0, 0], "bore": 65, "con": "FBD"},
+  "members": [
+    {
+      "noun": "FLAN", "name": "/IO-V-065/B1/F1",
+      "pos": [51000, 50000, 50000], "ori": [0, 0, 180], "arrive": 2, "leave": 1,
+      "spec_query": {"type": "FLAN", "bore": 65, "answers": {"STYP": "FWA"}}
+    },
+    {
+      "noun": "GASK", "name": "/IO-V-065/B1/G1",
+      "pos": [51000, 50000, 50000], "ori": [0, 0, 0], "arrive": 1, "leave": 2,
+      "spec_query": {"type": "GASK", "bore": 65, "answers": {}}
+    },
+    {
+      "noun": "FLAN", "name": "/IO-V-065/B1/F2",
+      "pos": [51003.2, 50000, 50000], "ori": [0, 0, 0], "arrive": 1, "leave": 2,
+      "spec_query": {"type": "FLAN", "bore": 65, "answers": {"STYP": "FWA"}}
+    },
+    {
+      "noun": "VALV", "name": "/IO-V-065/B1/V1",
+      "pos": [52000, 50000, 50000], "ori": [0, 0, 0], "arrive": 1, "leave": 2,
+      "spec_query": {"type": "VALV", "bore": 65, "answers": {"SHOP": false, "STYP": "LCHKA"}}
+    },
+    {
+      "noun": "FLAN", "name": "/IO-V-065/B1/F3",
+      "pos": [53000, 50000, 50000], "ori": [0, 0, 180], "arrive": 2, "leave": 1,
+      "spec_query": {"type": "FLAN", "bore": 65, "answers": {"STYP": "FWA"}}
+    },
+    {
+      "noun": "GASK", "name": "/IO-V-065/B1/G2",
+      "pos": [53000, 50000, 50000], "ori": [0, 0, 0], "arrive": 1, "leave": 2,
+      "spec_query": {"type": "GASK", "bore": 65, "answers": {}}
+    },
+    {
+      "noun": "FLAN", "name": "/IO-V-065/B1/F4",
+      "pos": [53003.2, 50000, 50000], "ori": [0, 0, 0], "arrive": 1, "leave": 2,
+      "spec_query": {"type": "FLAN", "bore": 65, "answers": {"STYP": "FWA"}}
+    }
+  ]
+}

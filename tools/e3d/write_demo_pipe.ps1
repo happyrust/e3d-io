@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)][string]$Project,
     [Parameter(Mandatory)][string]$Root,
     [Parameter(Mandatory)][string]$Bin,
-    [ValidateSet('Straight','Elbow')][string]$Shape = 'Straight'
+    [ValidateSet('Straight','Elbow','Valve')][string]$Shape = 'Straight'
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/project_parity_fixture.ps1"
@@ -28,22 +28,29 @@ if ($LASTEXITCODE -ge 8 -or (Get-FileHash $target).Hash -ne $hash) { throw 'Copy
 Assert-ProjectParityLiveEvars $copy $Root AMS
 $base = Get-ProjectLatestSession $descriptor $target
 $apply = @('project-apply','--root',$Root,'--project','AMS','--mdb','/ALL','--schema',$schema)
-$elbow = $Shape -eq 'Elbow'
 $ops = Get-Content "$PSScriptRoot/demo_pipe.ops.json" -Raw | ConvertFrom-Json
-if ($elbow) {
-    # create_branch resolves catalogue questions against an existing PIPE. Only preview it.
-    # The actual write inserts all three records under the new PIPE in one session.
-    $query = Get-Content "$PSScriptRoot/demo_elbow.json" -Raw | ConvertFrom-Json
-    & $writer @apply --target 24384/2516 --ops "$PSScriptRoot/demo_elbow.json" --dry-run --report "$Root/selection.json"
+if ($Shape -ne 'Straight') {
+    # Resolve the catalogue against an existing PIPE without committing the temporary branch.
+    $file = "$PSScriptRoot/demo_$($Shape.ToLowerInvariant()).json"
+    $query = Get-Content $file -Raw | ConvertFrom-Json
+    & $writer @apply --target 24384/2516 --ops $file --dry-run --report "$Root/selection.json"
     if ($LASTEXITCODE -or (Get-FileHash $target).Hash -ne $hash) { throw 'Catalogue selection failed' }
     $choice = Get-Content "$Root/selection.json" -Raw | ConvertFrom-Json
     $tube = $choice.selected_hstu
-    if ($choice.dry_run -ne $true -or $choice.error -or $choice.commit -or $choice.selected_members.Count -ne 1 -or
-        $choice.primary_path -ne $target -or $choice.pspe -notmatch '^\d+/\d+$') { throw 'Invalid selection preview' }
-    $fitting = $choice.selected_members[0].selected
-    if ($choice.selected_members[0].index -ne 0 -or
-        $tube.name -cne '/UAC1/CPP00124:P,65' -or $fitting.name -cne '/UAC1/CPE00508:EL,65,65' -or
-        !$tube.spco -or !$fitting.spco) { throw 'Unexpected UAC1 selection' }
+    [array]$expectedIds = if ($Shape -eq 'Elbow') { @('E1') } else { @('F1','G1','F2','V1','F3','G2','F4') }
+    $catalogue = @{
+        ELBO = '/UAC1/CPE00508:EL,65,65'
+        FLAN = '/UAC1/CPF00016:FW,65,65'
+        GASK = '/UAC1/CPG00341:GA,65'
+        VALV = '/UAC1/LDVJ22BNN0-D16:65x65'
+    }
+    if ($choice.dry_run -isnot [bool] -or !$choice.dry_run -or $choice.error -or $choice.commit -or
+        $choice.primary_path -ne $target -or $choice.parent_pipe -ne '24384/2516' -or
+        $choice.members.Count -ne $query.members.Count -or $choice.branch_entries.Count -ne ($query.members.Count + 1) -or
+        $choice.pspe -notmatch '^\d+/\d+$' -or $tube.name -cne '/UAC1/CPP00124:P,65' -or !$tube.spco -or
+        $query.members.Count -ne $expectedIds.Count -or $choice.selected_members.Count -ne $query.members.Count) {
+        throw 'Invalid UAC1 selection preview'
+    }
     $ops.ops[0].attrs.NAME = $query.name -replace '/B1$', ''
     $ops.ops[0].attrs.PSPE = "=$($choice.pspe)"
     $branch = $ops.ops[1].attrs
@@ -58,14 +65,30 @@ if ($elbow) {
     $branch.HSTU = "=$($tube.spco)"
     $branch.TPOS = $query.tail.pos -join ' '
     $branch.TDIR = $query.tail.dir -join ' '
-    $member = $query.members[0]
-    $ops.ops += [ordered]@{
-        op='insert'; owner='@b'; id='e'; noun='ELBO'
-        attrs=[ordered]@{
+    for ($i = 0; $i -lt $query.members.Count; $i++) {
+        $member = $query.members[$i]
+        $id = $member.name.Split('/')[-1]
+        $selection = $choice.selected_members[$i]
+        $fitting = $selection.selected
+        $group = $choice.branch_entries[$i + 1]
+        if ($choice.members[$i].noun -cne $member.noun -or $group.refno -ne $choice.members[$i].refno -or
+            $selection.index -ne $i -or $member.name -cne "$($query.name)/$($expectedIds[$i])" -or
+            !$catalogue.ContainsKey($member.noun) -or $fitting.name -cne $catalogue[$member.noun] -or !$fitting.spco) {
+            throw "Unexpected UAC1 selection for member $i"
+        }
+        $attrs = [ordered]@{
             NAME=$member.name; POSI='true'; ORIL='true'
-            SPRE="=$($fitting.spco)"; LSTU=$branch.HSTU
+            SPRE="=$($fitting.spco)"
             ARRI=[string]$member.arrive; LEAV=[string]$member.leave
             POS=($member.pos -join ' '); ORI=($member.ori -join ' ')
+        }
+        # Mating flange and gasket faces are coincident. Only a real outgoing tube gets LSTU.
+        $expected = if ($id -in 'E1','F2','V1','F4') { '0,1' } else { '0' }
+        if (($group.entries.k -join ',') -ne $expected) { throw "Unexpected outgoing tube at $id" }
+        if ($group.entries.k -contains 1) { $attrs.LSTU = $branch.HSTU }
+        if ($Shape -eq 'Elbow') { $id = 'e' }
+        $ops.ops += [ordered]@{
+            op='insert'; owner='@b'; id=$id; noun=$member.noun; attrs=$attrs
         }
     }
 }
@@ -83,14 +106,15 @@ foreach ($phase in 'preview','commit') {
         $result.primary_dbno -ne 8000 -or $result.spatial_policy -ne 'require' -or $result.spatial.skipped.Count -or
         $result.spatial.unreachable.Count -or $result.ops.Count -ne $ops.ops.Count -or
         $result.branch_entries.Count -ne ($ops.ops.Count - 1)) { throw "Unexpected project result in $file" }
-    $owner = $ops.ops[0].owner
     for ($i = 0; $i -lt $ops.ops.Count; $i++) {
+        $spec = $ops.ops[$i]
         $op = $result.ops[$i]
-        if ($op.op -ne 'insert' -or $op.noun -cne $ops.ops[$i].noun -or $op.owner -ne $owner -or !$op.refno) { throw "Wrong hierarchy in $file" }
-        $owner = $op.refno
+        $owner = if ($i -eq 0) { $spec.owner } elseif ($i -eq 1) { $result.ops[0].refno } else { $result.ops[1].refno }
+        if ($op.op -ne 'insert' -or $op.index -ne $i -or $op.id -cne $spec.id -or $op.noun -cne $spec.noun -or
+            $op.owner -ne $owner -or !$op.refno) { throw "Wrong hierarchy in $file" }
         if ($i -eq 0) { continue }
         $group = $result.branch_entries[$i - 1]
-        $expected = if ($op.noun -eq 'BRAN') { '1' } else { '0,1' }
+        $expected = if ($i -eq 1) { '1' } elseif ($spec.attrs.LSTU) { '0,1' } else { '0' }
         if ($group.refno -ne $op.refno -or ($group.entries.k -join ',') -ne $expected -or
             @($group.entries | Where-Object action -ne 'register').Count) { throw "Wrong spatial entries in $file" }
     }
@@ -100,8 +124,9 @@ foreach ($phase in 'preview','commit') {
         (Get-ProjectLatestSession $descriptor $target) -ne ($base + 1)) { throw 'Expected one new design session' }
 }
 foreach ($item in $result.ops) {
-    & $descriptor extract --db $target --schema $schema --refno $item.refno > "$Root/$($item.noun).json"
-    if ($LASTEXITCODE) { throw "Cannot extract $($item.noun)" }
+    $key = if ($Shape -eq 'Valve' -and $item.index -gt 1) { $item.id } else { $item.noun }
+    & $descriptor extract --db $target --schema $schema --refno $item.refno > "$Root/$key.json"
+    if ($LASTEXITCODE) { throw "Cannot extract $key" }
 }
 if ((Get-FileHash $inputDb).Hash -ne $hash) { throw 'Source changed' }
 @(
