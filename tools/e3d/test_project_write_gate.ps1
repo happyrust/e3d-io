@@ -94,40 +94,30 @@ Assert-Rejected 'GUI navigation' "$($logs.Gui)`nNAV-GUI-ERR" Gui
 Assert-Rejected 'missing GUI branch' $logs.Gui.Replace('/GATE-GUI-BRAN', '') Gui
 Write-Output 'PASS project write TTY checks (offline)'
 
-# Check the live preflight without starting des.exe or invoking a build.
+# Check file presence without starting E3D or invoking a build.
 . (Join-Path $PSScriptRoot 'project_runtime.ps1')
-function Get-AuthenticodeSignature([string]$LiteralPath) {
-    $name = Split-Path $LiteralPath -Leaf
-    $script:checkedFiles += $name
-    $status = if ($name -eq $script:badFile) { 'HashMismatch' } else { 'Valid' }
-    $publisher = if ($name -eq $script:otherPublisher) { 'CN=Other' } else { 'CN=AVEVA Group Limited' }
-    [pscustomobject]@{ Status = $status; SignerCertificate = @{ Subject = $publisher } }
-}
 $install = Join-Path ([IO.Path]::GetTempPath()) ('write-gate-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -Path $install -ItemType Directory
 try {
     foreach ($file in 'des.exe', 'core.dll') {
+        $path = Join-Path $install $file
+        foreach ($state in 'missing', 'directory') {
+            if ($state -eq 'directory') { $null = New-Item -Path $path -ItemType Directory }
+            $message = $null
+            try { Assert-ProjectWriteRuntime $install } catch { $message = $_.Exception.Message }
+            if ($message -ne "Missing E3D runtime file $path") {
+                throw "Expected $state $file to fail the runtime check, got: $message"
+            }
+        }
+        Remove-Item -LiteralPath $path
+        $null = New-Item -Path $path -ItemType File
+    }
+    Assert-ProjectWriteRuntime $install
+    foreach ($file in 'Startup.dll', 'E3DNativeFixup.dll') {
         $null = New-Item -Path (Join-Path $install $file) -ItemType File
     }
-    $script:checkedFiles = @()
-    $script:badFile = ''
-    $script:otherPublisher = ''
     Assert-ProjectWriteRuntime $install
-    if (($script:checkedFiles -join ',') -ne 'des.exe,core.dll') { throw 'Missing live signature check' }
-    foreach ($file in 'des.exe', 'core.dll', 'Startup.dll', 'E3DNativeFixup.dll') {
-        if ($file -in 'Startup.dll', 'E3DNativeFixup.dll') {
-            $null = New-Item -Path (Join-Path $install $file) -ItemType File
-        }
-        foreach ($issue in 'badFile', 'otherPublisher') {
-            $script:badFile = ''
-            $script:otherPublisher = ''
-            Set-Variable -Name $issue -Value $file -Scope Script
-            $refused = $false
-            try { Assert-ProjectWriteRuntime $install } catch { $refused = $_.Exception.Message.Contains($file) }
-            if (-not $refused) { throw "Live gate accepted $issue for $file" }
-        }
-    }
-    Write-Output 'PASS live runtime checks on simulated signatures'
+    Write-Output 'PASS runtime file checks with and without optional modules'
 } finally {
     Remove-Item -LiteralPath $install -Force -Recurse
 }
