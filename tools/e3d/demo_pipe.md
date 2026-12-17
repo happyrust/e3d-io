@@ -2,6 +2,8 @@
 
 使用两份独立的冻结 AvevaMarineSample 副本，默认创建直管 /IO-DEMO-065，也可选用带 90° 弯头的 /IO-L-065、带法兰、垫片和对焊止回阀的 /IO-V-065，或连接设备两个管嘴的 /IO-N-065。writer 使用 e3d-write project-apply，native 使用 E3D NEW PIPE、NEW BRAN 和 SAVEWORK。每侧都另起一个 E3D Design TTY 会话，按名称找到管道，执行 Q ATT 和 EXPORT。整个流程不需要图形窗口。
 
+最新结果见[四种管道验收和重复试验](../../docs/evidence/2026-12-17-dn65-tty-final.md)。四种组合均检查空间索引。若只有导出文件，可用下方的 `--tty-only` 复查。
+
 ## 重跑
 
 需要 Windows、PowerShell 7.2 以上、Python 3.10 以上、已配置的 E3D 3.1 TTY 环境、与样本匹配的 schema/e3d31 和同目录的 e3d-write.exe、e3d-descriptor.exe。使用现有的 run_ams_c_entrymacro.bat 和本机登录设置。数据库源路径应指向包含 ams000 的样本工程目录。Root 使用新的独立目录，预留两个样本副本的空间。
@@ -32,6 +34,7 @@ python -B tools/e3d/test_demo_pipe.py "$root"
 | 两侧的 PIPE.json、BRAN.json | e3d-descriptor 提取结果 |
 | tty-comparison.json | E3D TTY 导出验收通过后生成。包含完整属性行数、属性日志哈希、几何、RVM 差异字节位置和归一化哈希 |
 | comparison.json | 全部严格检查通过后生成。还包含逐字节相同的数据库描述符项数和适用的空间索引条数 |
+| pipe-session-diff.json | 首次保存 PIPE 的会话对比，脚本核对父 ZONE 及成员顺序。用户名、备注与临时认领按原样保留 |
 | database-check.json | 每一侧导出前后的 EXPNG 及排除该计数器的设计库哈希 |
 
 ### 单独核对 E3D TTY 属性与 RVM
