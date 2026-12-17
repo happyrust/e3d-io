@@ -94,8 +94,54 @@ Assert-Rejected 'GUI navigation' "$($logs.Gui)`nNAV-GUI-ERR" Gui
 Assert-Rejected 'missing GUI branch' $logs.Gui.Replace('/GATE-GUI-BRAN', '') Gui
 Write-Output 'PASS project write TTY checks (offline)'
 
+$saved = [pscustomobject]@{
+    noun_name = 'BRAN'
+    refno = [pscustomobject]@{display='24384/26731'}
+    attributes = @(
+        [pscustomobject]@{name='NAME'; value='/GATE-CLI-EMPTY'; status=[pscustomobject]@{kind='decoded_explicit'}}
+        [pscustomobject]@{name='DESC'; value='E3D-GATE-TOUCHED'; status=[pscustomobject]@{kind='decoded_explicit'}}
+    )
+}
+Assert-ProjectSavedBranch $saved '24384/26731'
+$badSaves = @{
+    wrongId = { $copy.refno.display = '24384/26732' }
+    wrongNoun = { $copy.noun_name = 'PIPE' }
+    wrongBranch = { $copy.attributes[0].value = '/GATE-CLI-OTHER' }
+    lostDescription = { $copy.attributes[1].value = 'previous' }
+    default = { $copy.attributes[1].status.kind = 'template_default' }
+    duplicate = { $copy.attributes += $copy.attributes[1] }
+    missing = { $copy.attributes = @($copy.attributes[0]) }
+    arrayValue = { $copy.attributes[1].value = @('E3D-GATE-TOUCHED') }
+    arrayResult = { $script:copy = @($copy) }
+}
+foreach ($name in $badSaves.Keys) {
+    $copy = $saved | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+    & $badSaves[$name]
+    try { Assert-ProjectSavedBranch $copy '24384/26731' } catch {
+        if ($_.Exception.Message -notlike 'SAVEWORK*') { throw }
+        continue
+    }
+    throw "SAVEWORK accepted $name"
+}
+Write-Output "PASS SAVEWORK readback and $($badSaves.Count) refusals"
+
 # Check file presence without starting E3D or invoking a build.
 . (Join-Path $PSScriptRoot 'project_runtime.ps1')
+# Keep process doubles local. These tests never start or stop E3D.
+& {
+    $state = @{checks=0; busy=$true}
+    function Get-Process { $state.checks++; if ($state.busy) { 'des' } }
+    function Start-Sleep { $state.busy=$false }
+    $blocked = $false
+    try { Wait-ProjectDesignIdle 0 } catch { $blocked = $_.Exception.Message -like '*design session is already running*' }
+    if (-not $blocked -or -not $state.busy) { throw 'Default must fail immediately on a busy session' }
+    Wait-ProjectDesignIdle 5
+    if ($state.checks -ne 3 -or $state.busy) { throw 'Did not recheck after the other session exited' }
+    Wait-ProjectDesignIdle 0
+}
+Write-Output 'PASS design session refusal and bounded wait'
+
+
 $install = Join-Path ([IO.Path]::GetTempPath()) ('write-gate-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -Path $install -ItemType Directory
 try {
