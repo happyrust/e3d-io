@@ -1208,6 +1208,22 @@ mod tests {
     }
 
     #[test]
+    fn set_merge_cannot_wrap_the_inline_field_length() {
+        let base = set_draft(None);
+        let populated = |key: u32| {
+            let mut draft = base.clone();
+            let mut data = vec![1, 32768, key];
+            data.resize(32769, 7);
+            draft.set_explicit_words(0xDA, SET_TYPE_CODE, data);
+            draft
+        };
+        let result = three_way(&base, &populated(1), &populated(2));
+        assert!(matches!(result, Err(RecordEncodeError::ExplicitTooLong {
+            hash: 0xDA, words: 65537, max: 65535,
+        })));
+    }
+
+    #[test]
     fn set_field_mergeable_does_not_clash() {
         let base = set_draft(Some(&r(1, 10)));
         let latest = set_draft(Some(&[r(1, 10), r(2, 20)].concat()));
