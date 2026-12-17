@@ -6,6 +6,8 @@
   database by database with e3d-descriptor session-diff.
 
 .DESCRIPTION
+  -WaitForIdleSeconds optionally waits at each live check for other design sessions to exit.
+  The default (0) refuses immediately. The script never closes another session.
   A case directory holds
     e3d.pml       what E3D runs before SAVEWORK; lines starting with -- are comments;
     project.json  {"target": "<owner refno>", "ops": { ...e3d-write project-apply ops... }};
@@ -46,7 +48,8 @@ param(
     [string]$Mdb = '/ALL',
     [switch]$PrepareOnly,
     [string]$Login = 'SYSTEM/XXXXXX',
-    [switch]$PassThru
+    [switch]$PassThru,
+    [ValidateRange(0, 3600)][int]$WaitForIdleSeconds = 0
 )
 $ErrorActionPreference = 'Stop'
 trap { [Console]::Error.WriteLine("UNJUDGED: $($_.Exception.Message)"); exit 2 }
@@ -75,7 +78,7 @@ $required = @($ExemptFile, (Join-Path $caseDir 'e3d.pml'), (Join-Path $caseDir '
 if (-not $PrepareOnly) {
     $required += $Runner
     Assert-ProjectWriteRuntime $InstallDir
-    if (@(Get-Process -Name des -ErrorAction SilentlyContinue).Count) { throw 'An E3D design session is already running; no process was started or stopped.' }
+    Wait-ProjectDesignIdle $WaitForIdleSeconds
 }
 foreach ($path in $required) { if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "missing: $path" } }
 $dbs = @(Get-ProjectParityRelativePaths (Join-Path $caseDir 'dbs.txt'))
@@ -256,6 +259,7 @@ $env:L3_E3D_PROJECT_NAME = $leaf
 $env:L3_E3D_LOGIN = $Login
 $env:L3_E3D_MDB = $Mdb
 $env:L3_E3D_PROJECT_EVAR = Join-Path $copies.e3d "evars$leaf.bat"
+Wait-ProjectDesignIdle $WaitForIdleSeconds
 Assert-NoReparse ($env:L3_E3D_PROJECT_EVAR)
 Assert-NoReparse (Join-Path $copies.e3d 'ams000\amssys')
 Assert-ProjectParityLiveEvars $copies.e3d $env:L3_E3D_PROJECTS_DIR $ProjectCode

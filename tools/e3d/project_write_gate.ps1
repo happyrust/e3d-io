@@ -11,6 +11,8 @@
   Each CLI commit is checked via verify-recovery before a later session can supersede it.
   -Offline runs the CLI, lock, SPAMAP and sample checks without launching E3D or the GUI.
   -IncludeGui adds the e3d-studio headless commit to a live run.
+  -WaitForIdleSeconds optionally waits at each live check for other design sessions to exit.
+  The default (0) refuses immediately. The script never closes another session.
 #>
 [CmdletBinding()]
 param(
@@ -19,7 +21,8 @@ param(
     [string]$E3dInstallDir = "E:\reverse\e3d\shadow_e3d31_gen_model_test",
     [string]$E3dRunner = "D:\work\plant-code\old\gen-model\scripts\e3d\run_ams_c_entrymacro.bat",
     [switch]$IncludeGui,
-    [switch]$Offline
+    [switch]$Offline,
+    [ValidateRange(0, 3600)][int]$WaitForIdleSeconds = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -53,7 +56,7 @@ if (-not $Offline) {
         throw "Required E3D runner script missing: $E3dRunner"
     }
     Assert-ProjectWriteRuntime $E3dInstallDir
-    if (Get-Process -Name des -ErrorAction SilentlyContinue) { throw 'An E3D design session is already running.' }
+    Wait-ProjectDesignIdle $WaitForIdleSeconds
 }
 
 if ($usesFrozenSamples -and -not (Test-Path -LiteralPath $checkSamplesScript)) {
@@ -459,6 +462,8 @@ if ($Offline) {
     $env:L3_E3D_LOGIN = "SYSTEM/XXXXXX"
     $env:L3_E3D_MDB = "/ALL"
     $env:L3_E3D_PROJECT_EVAR = (Join-Path $sandboxProject "evarsAvevaMarineSample.bat")
+    $beforeSave = Get-ProjectLatestSession $e3dDescExe $db8000
+    Wait-ProjectDesignIdle $WaitForIdleSeconds
     Assert-ProjectParityLiveEvars $sandboxProject $WorkRoot 'AMS'
     Assert-ProjectWriteRuntime $E3dInstallDir
     if (Get-Process -Name des -ErrorAction SilentlyContinue) { throw 'An E3D session appeared during preparation.' }
@@ -480,6 +485,17 @@ if ($Offline) {
         if ($ttyLogs.ContainsKey($name)) { Write-Host $ttyLogs[$name] }
     }
     Assert-ProjectWriteLogs $ttyLogs
+
+    $historyPath = Join-Path $gateTemp 'savework.sessions.json'
+    & $e3dDescExe sessions --db $db8000 > $historyPath
+    if ($LASTEXITCODE) { throw "Cannot read SAVEWORK history in $db8000" }
+    $history = Get-Content -Raw -LiteralPath $historyPath | ConvertFrom-Json -NoEnumerate
+    $saved = Get-ProjectParitySession $history $db8000 $beforeSave -E3d
+    $readback = Join-Path $gateTemp 'savework.branch.json'
+    & $e3dDescExe extract --db $db8000 --schema $schemaDir --refno $cliEmptyBran > $readback
+    if ($LASTEXITCODE) { throw "Cannot read BRAN $cliEmptyBran after SAVEWORK" }
+    Assert-ProjectSavedBranch (Get-Content -Raw -LiteralPath $readback | ConvertFrom-Json -NoEnumerate) $cliEmptyBran
+    Write-Host "[gate] Verified SAVEWORK session $($saved.sesno) and persisted BRAN $cliEmptyBran DESC"
 }
 
 Write-Host "[gate] Step 7: spamap-check --rules confirmed on all created BRANs"

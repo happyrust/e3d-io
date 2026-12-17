@@ -62,6 +62,26 @@ function Assert-ProjectWriteLogs([hashtable]$Logs) {
     Assert-ProjectConnectionCheck $Logs.Conn
 }
 
+# The macro's Q DESC sees its own edits, even if they never reached disk.
+# Require an independent extract after E3D has left the project.
+function Assert-ProjectSavedBranch($Record, [string]$RefNo) {
+    if ($Record -isnot [pscustomobject] -or $Record.noun_name -isnot [string] -or
+        $Record.noun_name -cne 'BRAN' -or $Record.refno -isnot [pscustomobject] -or
+        $Record.refno.display -isnot [string] -or $Record.refno.display -cne $RefNo -or
+        $Record.attributes -isnot [array]) {
+        throw "SAVEWORK expected BRAN $RefNo in the saved database"
+    }
+    $expected = @{ NAME='/GATE-CLI-EMPTY'; DESC='E3D-GATE-TOUCHED' }
+    foreach ($key in $expected.Keys) {
+        $fields = @($Record.attributes | Where-Object { $_.name -is [string] -and $_.name -ceq $key })
+        if ($fields.Count -ne 1 -or $fields[0].status.kind -isnot [string] -or
+            $fields[0].status.kind -cne 'decoded_explicit' -or $fields[0].value -isnot [string] -or
+            $fields[0].value -cne $expected[$key]) {
+            throw "SAVEWORK expected one saved $key on BRAN $RefNo"
+        }
+    }
+}
+
 function Test-ProjectCount($Value) {
     ($Value -is [long] -or $Value -is [int]) -and $Value -ge 0
 }
