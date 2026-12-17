@@ -9,10 +9,11 @@
 //!
 //! Each listed extent's counter becomes `max(counter, required)`, `required`
 //! being one past the highest `word1` of that extent in the pinned index (the
-//! base, or Merge_Latest when merging) and in the batch's final inserts. Nothing
+//! base, or Merge_Latest when merging) and among issued IDs. A committed
+//! batch includes cancelled automatic IDs and surviving caller-given IDs. Nothing
 //! else on the page changes: entries keep their order, word 2 its count, and
-//! every third word — E3D's claim — the value it had. An extent page 1 does not
-//! list gets no entry.
+//! every third word — E3D's claim — the value it had. Multiwrite can append
+//! new buckets for previously unlisted secondary extents.
 
 use std::collections::BTreeMap;
 
@@ -25,17 +26,18 @@ use super::TransactionError;
 
 /// Page 1 with the batch's counters raised, or `None` when it stays as it is:
 /// no counter to raise, a page that does not read as a bucket table, or an
-/// extent listed twice. `engine` reads the pinned session; `inserted` are the
-/// batch's final inserts. Each of `added` ([`new_buckets`]) is appended as
-/// `(word0, its highest inserted word1 + 1, 0)`, word 2 growing by 3, as
+/// extent listed twice. `engine` reads the pinned session. `issued` includes
+/// automatically allocated IDs cancelled before SAVEWORK (X5 V3a and V3b).
+/// Each of `added` ([`new_buckets`]) is appended as
+/// `(word0, its highest issued word1 + 1, 0)`, word 2 growing by 3, as
 /// `2GNE` appends a bucket it opens and SAVEWORK raises it (AF-60).
 pub(crate) fn raised_page1(
     engine: &mut ReadOnlyEngine,
     page1: &[u8],
-    inserted: &[RefNo],
+    issued: &[RefNo],
     added: &[u32],
 ) -> Result<Option<Vec<u8>>, TransactionError> {
-    let raised = raised_listed(engine, page1, inserted)?;
+    let raised = raised_listed(engine, page1, issued)?;
     if added.is_empty() {
         return Ok(raised);
     }
@@ -44,7 +46,7 @@ pub(crate) fn raised_page1(
         return Ok(raised);
     };
     for &word0 in added {
-        let Some(max) = inserted.iter().filter(|r| r.word0 == word0).map(|r| r.word1).max() else { continue };
+        let Some(max) = issued.iter().filter(|r| r.word0 == word0).map(|r| r.word1).max() else { continue };
         if table.entries.iter().any(|e| e.extent_word0 == word0) {
             continue;
         }
@@ -66,7 +68,7 @@ pub(crate) fn bucket_number(word0: u32) -> u32 {
     (word0 >> 13) & 0x1FFF
 }
 
-/// The extents the batch inserted into that page 1 does not list, the
+/// Extents with issued IDs that page 1 does not list, the
 /// primary one aside, in bucket order: a bucket the session opened, and the
 /// extents of refnos a caller gave (`Transaction::insert_with_refno`) — each
 /// needs its entry, or E3D's next session would open that bucket again over
@@ -77,9 +79,9 @@ pub(crate) fn bucket_number(word0: u32) -> u32 {
 pub(crate) fn new_buckets(
     page1: &[u8],
     primary: u32,
-    inserted: &[RefNo],
+    issued: &[RefNo],
 ) -> Result<Vec<u32>, TransactionError> {
-    let mut added: Vec<u32> = inserted.iter().map(|r| r.word0).filter(|&w| w != primary).collect();
+    let mut added: Vec<u32> = issued.iter().map(|r| r.word0).filter(|&w| w != primary).collect();
     if added.is_empty() {
         return Ok(added);
     }
@@ -95,7 +97,7 @@ pub(crate) fn new_buckets(
 fn raised_listed(
     engine: &mut ReadOnlyEngine,
     page1: &[u8],
-    inserted: &[RefNo],
+    issued: &[RefNo],
 ) -> Result<Option<Vec<u8>>, TransactionError> {
     let Ok(table) = BucketTable::parse(page1) else {
         return Ok(None);
@@ -110,7 +112,7 @@ fn raised_listed(
         return Ok(None);
     }
     index_maxima(engine, &mut highest)?;
-    for refno in inserted {
+    for refno in issued {
         if let Some(max) = highest.get_mut(&refno.word0) {
             *max = Some(max.map_or(refno.word1, |m| m.max(refno.word1)));
         }

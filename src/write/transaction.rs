@@ -29,11 +29,11 @@
 //!   the transaction (`docs/evidence/2026-10-05-allocation-counter-index.md`).
 //!   Missing, malformed or unconfirmed counters fall back to the index;
 //!   [`Transaction::allocation_basis`] reports that choice. This crate reads
-//!   page 1 at open and raises its counters in place at commit (S6b). If
-//!   the database moved on before the commit and the committed session took
-//!   that number, the insert is **re-minted** using the merge snapshot's index
-//!   and current page-1 floor at
-//!   commit — every owner word, member list, name key and reference in the
+//!   page 1 at open and raises its counters in place at commit (S6b), even
+//!   for automatic IDs cancelled in the same batch. If the latest index took
+//!   the number or the locked counter passed an automatic ID, the insert is
+//!   **re-minted** using the pinned index and current page-1 floor, with
+//!   every owner word, member list, name key and reference in the
 //!   batch that named it following — and the mapping is reported
 //!   ([`TransactionCommit::reminted`]).
 //! - **the base and the merge** — [`Transaction::open`] opens at the newest
@@ -241,7 +241,7 @@ pub struct TransactionCommit {
     /// the base.
     pub merged_onto: Option<u32>,
     /// `(the refno the insert was given, the refno it was written as)` for
-    /// every insert whose number the committed session had taken meanwhile.
+    /// every insert whose number was taken by the latest index or bucket counter.
     pub reminted: Vec<(RefNo, RefNo)>,
     /// Whether the page-0 write found yet another session committed after the
     /// staging and the batch was staged a second time on the new latest.
@@ -347,6 +347,10 @@ struct PreparedBatch<'a> {
     catalogue: Option<std::rc::Rc<CatalogueSource>>,
     templates: &'a mut TemplateProvider,
     elements: Vec<ElementWrite>,
+    /// Minted IDs whose inserts vanished from the final batch (X5 V3a/b).
+    cancelled: Vec<RefNo>,
+    /// IDs given or reserved by the caller. These are never minted on retry.
+    reserved: HashSet<RefNo>,
     names: Vec<NamedEdit>,
     base_engine: ReadOnlyEngine,
     dictionary: Option<&'a Dictionary>,
@@ -1429,7 +1433,8 @@ impl<'a> Transaction<'a> {
     /// its key and its `NAME` entry, and the element leaves its owner's member
     /// list. The members of a reference-list noun (`GROU`) are references, not
     /// descendants, and stay. Deleting a pending insert cancels it, whether
-    /// it is the root or a descendant of the deleted subtree.
+    /// it is the root or a descendant of the deleted subtree. A successful
+    /// commit still spends the automatic IDs of cancelled inserts.
     ///
     /// What holds a deleted element by reference in this file goes with it, as
     /// E3D 3.1 does (parity cases `references/gpref-delete-target`,
@@ -1748,6 +1753,7 @@ impl<'a> Transaction<'a> {
             names,
             order,
             mut writes,
+            allocator,
             base_sesno,
             on_clash,
             spatial_policy,
@@ -1768,8 +1774,14 @@ impl<'a> Transaction<'a> {
                     .expect("every ordered refno has a write")
             })
             .collect();
+        // Only cancelled inserts remain after draining the ordered writes.
+        // A cancelled migration ID never came from the bucket.
+        let reserved = allocator.into_reserved();
+        let cancelled = writes.into_keys().filter(|r| !reserved.contains(r)).collect();
         Ok(PreparedBatch {
             path,
+            cancelled,
+            reserved,
             base_sesno,
             on_clash,
             spatial_policy,
@@ -1787,11 +1799,8 @@ impl<'a> Transaction<'a> {
         })
     }
 
-    /// One staging of the batch: straight on top of the base when the file's
-    /// newest session is the base, else the merge — re-minting first any
-    /// inserted refno the committed sessions took (`elements` and `names` are
-    /// rewritten in place, `reminted` extended), then
-    /// [`stage_merge_session_with`] with the facade's [`OnClash`].
+    /// Recheck allocated IDs against the locked bucket page and latest
+    /// session, then stage on the base or merge with the facade's [`OnClash`].
     fn stage_batch(
         prepared: &mut PreparedBatch<'a>,
         request: &SessionRequest<'_>,
@@ -1826,16 +1835,7 @@ impl<'a> Transaction<'a> {
                 });
             }
         }
-        if let Some(latest_engine) = snapshot.as_mut() {
-            Self::remint_taken_refnos(
-                latest_engine,
-                prepared.templates,
-                prepared.elements.as_mut_slice(),
-                prepared.names.as_mut_slice(),
-                prepared.reordered.as_mut_slice(),
-                reminted,
-            )?;
-        }
+        Self::remint_taken_refnos(prepared, snapshot.as_mut(), page1.as_deref(), reminted)?;
         let mut rebased = if latest != prepared.base_sesno {
             let mut options = MergeOptions {
                 templates: Some(&mut *prepared.templates),
@@ -1862,12 +1862,13 @@ impl<'a> Transaction<'a> {
             // (`commit_observed`), and nothing after this reads it.
             std::mem::take(&mut prepared.elements)
         };
-        let inserted: Vec<RefNo> = rebased
+        let issued: Vec<RefNo> = rebased
             .iter()
             .filter_map(|element| match element {
                 ElementWrite::Insert(draft) => Some(draft.refno),
                 _ => None,
             })
+            .chain(prepared.cancelled.iter().copied())
             .collect();
         let pinned_engine = match snapshot.as_mut() {
             Some(latest_engine) => latest_engine,
@@ -1888,7 +1889,7 @@ impl<'a> Transaction<'a> {
             Some(page) => {
                 let descriptor = pinned_engine.descriptor().clone();
                 let added = if prepared.multiwrite {
-                    super::bucket::new_buckets(&page, descriptor.primary_extent_ref, &inserted)?
+                    super::bucket::new_buckets(&page, descriptor.primary_extent_ref, &issued)?
                 } else {
                     Vec::new()
                 };
@@ -1898,7 +1899,7 @@ impl<'a> Transaction<'a> {
                     .max()
                     .map(|next| next.max(descriptor.session_page_no))
                     .filter(|&next| next != descriptor.session_page_no);
-                (super::bucket::raised_page1(pinned_engine, &page, &inserted, &added)?, next_bucket)
+                (super::bucket::raised_page1(pinned_engine, &page, &issued, &added)?, next_bucket)
             }
             None => (None, None),
         };
@@ -2027,21 +2028,19 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
-    /// Give every insert whose refno the newest session already indexes a
-    /// fresh one from the pinned merge index and its page-1 floor, and rewrite the
+    /// Remint inserts already indexed by a newer session and automatic IDs
+    /// below the locked bucket floor, even when page 0 did not move. Rewrite the
     /// batch to match: the record's own refno, every owner word and member
     /// list that named it, every `NAME` key filed for it, and every reference
     /// attribute in the batch (explicit type 4 / 8 / 16 / 17 fields, and the
     /// implicit slots the templates place) that pointed at it.
     fn remint_taken_refnos(
-        latest: &mut ReadOnlyEngine,
-        templates: &mut TemplateProvider,
-        elements: &mut [ElementWrite],
-        names: &mut [NamedEdit],
-        reordered: &mut [RefNo],
+        prepared: &mut PreparedBatch<'a>,
+        snapshot: Option<&mut ReadOnlyEngine>,
+        page1: Option<&[u8]>,
         reminted: &mut Vec<(RefNo, RefNo)>,
     ) -> Result<(), TransactionError> {
-        let inserted: Vec<RefNo> = elements
+        let inserted: Vec<RefNo> = prepared.elements
             .iter()
             .filter_map(|element| match element {
                 ElementWrite::Insert(draft) => Some(draft.refno),
@@ -2051,32 +2050,34 @@ impl<'a> Transaction<'a> {
         if inserted.is_empty() {
             return Ok(());
         }
+        let merging = snapshot.is_some();
+        let latest = snapshot.unwrap_or(&mut prepared.base_engine);
+        let mut allocator = super::alloc::Allocator::for_stage(latest, page1);
         let mut taken = Vec::new();
         for refno in &inserted {
-            if latest.find_element(*refno)?.is_some() {
+            if (!prepared.reserved.contains(refno) && allocator.already_issued(*refno))
+                || (merging && latest.find_element(*refno)?.is_some())
+            {
                 taken.push(*refno);
             }
         }
         if taken.is_empty() {
             return Ok(());
         }
-        // Fresh numbers use this exact latest snapshot and page-1 floor,
-        // skipping any the original batch already uses.
-        let mut allocator = super::alloc::Allocator::open(latest)?;
-        let mut used: HashSet<RefNo> = inserted.iter().copied().collect();
+        for &r in inserted.iter().chain(&prepared.cancelled).chain(&prepared.reserved) {
+            allocator.reserve(r);
+        }
         for old in taken {
-            let new = loop {
-                let candidate = allocator.allocate(latest, old.word0)?;
-                if !used.contains(&candidate) {
-                    break candidate;
-                }
-            };
-            used.insert(new);
-            Self::rename_refno(templates, elements, names, reordered, old, new)?;
-            match reminted.iter_mut().find(|(_, current)| *current == old) {
-                Some(pair) => pair.1 = new,
-                None => reminted.push((old, new)),
-            }
+            let new = allocator.allocate(latest, old.word0)?;
+            Self::rename_refno(
+                prepared.templates,
+                &mut prepared.elements,
+                &mut prepared.names,
+                &mut prepared.reordered,
+                old,
+                new,
+            )?;
+            reminted.push((old, new));
         }
         Ok(())
     }

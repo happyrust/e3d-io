@@ -76,6 +76,18 @@ const MAX_BUCKET: u32 = 0x1FFF;
 
 impl Allocator {
     pub(crate) fn open(engine: &mut ReadOnlyEngine) -> Result<Self, TransactionError> {
+        let table = engine.read_page(1).map_err(|e| e.to_string()).and_then(BucketTable::parse);
+        Ok(Self::from_table(engine, table))
+    }
+
+    /// Staging must use the physical page just read under the write lock.
+    /// The engine may still cache the page from transaction open.
+    pub(crate) fn for_stage(engine: &ReadOnlyEngine, page: Option<&[u8]>) -> Self {
+        let table = page.ok_or_else(|| "missing page 1".to_owned()).and_then(BucketTable::parse);
+        Self::from_table(engine, table)
+    }
+
+    fn from_table(engine: &ReadOnlyEngine, table: Result<BucketTable, String>) -> Self {
         let descriptor = engine.descriptor();
         let carried = descriptor.unparsed.bytes();
         let ownext = carried.get(24..28).map_or(NO_OWNING_EXTRACT, |w| u32::from_be_bytes(w.try_into().unwrap()));
@@ -100,7 +112,7 @@ impl Allocator {
                 extents: BTreeMap::new(),
             },
         };
-        match engine.read_page(1).map_err(|e| e.to_string()).and_then(BucketTable::parse) {
+        match table {
             Err(error) => allocator.basis.bucket_error = Some(error),
             Ok(table) => {
                 allocator.basis.counter = CounterUse::NextAvailable;
@@ -118,7 +130,15 @@ impl Allocator {
             }
         }
         allocator.buckets = buckets;
-        Ok(allocator)
+        allocator
+    }
+
+    pub(crate) fn already_issued(&self, r: RefNo) -> bool {
+        self.floors.get(&r.word0).is_some_and(|&next| r.word1 < next)
+    }
+
+    pub(crate) fn into_reserved(self) -> HashSet<RefNo> {
+        self.reserved
     }
 
     /// The extent word0 this session numbers new elements in, as `2GNE` picks
