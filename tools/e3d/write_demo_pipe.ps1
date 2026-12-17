@@ -16,14 +16,7 @@ $null=New-Item -ItemType Directory $copy
 robocopy $Project $copy /E /XJ /XD amspic amsdrg /R:1 /W:1 /NFL /NDL /NJH /NJS /NP|Out-Null
 if($LASTEXITCODE -ge 8 -or (Get-FileHash $target).Hash -ne $hash){throw 'copy failed'}
 Assert-ProjectParityLiveEvars $copy $Root AMS
-$ops=@{ops=@(@{op='insert';owner='24384/47';noun='PIPE';id='p';attrs=@{NAME='/IO-DEMO-065';PSPE='=13245/838763';DELDSG='TRUE'}})}
-$branch=(Get-Content "$PSScriptRoot/parity_cases/project/x5-v2/project.json" -Raw|ConvertFrom-Json).ops.ops[0]
-$branch.owner='@p'
-$branch.attrs.NAME='/IO-DEMO-065/B1'
-$branch.attrs.HPOS='50000 50000 50000'
-$branch.attrs.TPOS='54000 50000 50000'
-$ops.ops+=$branch
-$ops|ConvertTo-Json -Depth 12|Set-Content "$Root/pipe.ops.json"
+Copy-Item "$PSScriptRoot/demo_pipe.ops.json" "$Root/pipe.ops.json"
 $arguments=@('project-apply','--root',$Root,'--project','AMS','--mdb','/ALL','--schema',$schema,'--ops',"$Root/pipe.ops.json")
 foreach($phase in 'preview','commit'){
  $extra=@(); if($phase -eq 'preview'){ $extra+= '--dry-run' }
@@ -32,6 +25,9 @@ foreach($phase in 'preview','commit'){
  if($LASTEXITCODE){throw "Inspect $file before any further write"}
  $result=Get-Content $file -Raw|ConvertFrom-Json
  if($result.error -or $result.dry_run -ne ($phase -eq 'preview') -or [IO.Path]::GetFullPath($result.primary_path) -ne [IO.Path]::GetFullPath($target)){throw 'wrong result'}
+ if($result.ops.Count -ne 2 -or $result.ops[0].noun -ne 'PIPE' -or $result.ops[1].noun -ne 'BRAN' -or
+    $result.primary_dbno -ne 8000 -or $result.spatial_policy -ne 'require' -or $result.spatial.skipped.Count -or
+    $result.branch_entries[0].entries[0].k -ne 1){throw "Unexpected pipe or spatial result in $file"}
  if($phase -eq 'preview' -and (Get-FileHash $target).Hash -ne $hash){throw 'preview changed bytes'}
 }
 foreach($item in $result.ops){
@@ -39,4 +35,19 @@ foreach($item in $result.ops){
  if($LASTEXITCODE){throw 'extract'}
 }
 if((Get-FileHash $inputDb).Hash -ne $hash){throw 'source changed'}
-@('/IO-DEMO-065','ADD CE','LIMITS CE','Q NAME')|Set-Content "$Root/show.mac" -Encoding ascii
+@(
+ '/IO-DEMO-065'
+ 'Q NAME'
+ '!pipe = !!ce'
+ '!view = !!gphViews.views[1]'
+ 'ADD CE'
+ '!members = ARRAY()'
+ '!members.append(!pipe)'
+ '!volume = object VOLUME(!members)'
+ '!!gphViews.look(!view, object DIRECTION(''S 45 W 35.264 D''))'
+ '!!gphViews.limits(!view, !volume)'
+ '!view.shaded = TRUE'
+ '!view.edges = TRUE'
+ '!view.refresh()'
+ '!!gphViews.refreshAllViews()'
+)|Set-Content "$Root/show.mac" -Encoding ascii

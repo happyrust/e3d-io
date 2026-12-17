@@ -1,0 +1,42 @@
+{
+  "ops": [
+    {
+      "op": "insert",
+      "owner": "24384/47",
+      "noun": "PIPE",
+      "id": "p",
+      "attrs": {
+        "PSPE": "=13245/838763",
+        "NAME": "/IO-DEMO-065",
+        "DELDSG": "TRUE"
+      }
+    },
+    {
+      "op": "insert",
+      "owner": "@p",
+      "id": "b",
+      "noun": "BRAN",
+      "at": "first",
+      "attrs": {
+        "PSPE": "=13245/838763",
+        "DELDSG": "FALS",
+        "DUTY": "|unset|",
+        "INSC": "|unset|",
+        "DSCO": "|unset|",
+        "PTSP": "|unset|",
+        "NAME": "/IO-DEMO-065/B1",
+        "LHEA": "true",
+        "LTAI": "true",
+        "HPOS": "50000 50000 50000",
+        "HDIR": "1 0 0",
+        "HBOR": "65",
+        "HCON": "FBD",
+        "TPOS": "54000 50000 50000",
+        "TDIR": "-1 0 0",
+        "TBOR": "65",
+        "TCON": "FBD",
+        "HSTU": "=13245/838807"
+      }
+    }
+  ]
+}
