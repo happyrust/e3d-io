@@ -95,6 +95,17 @@ function Get-ProjectParitySession($History, [string]$Path, [long]$Before, [switc
     $History.sessions[$added - 1]
 }
 
+# Keep the exact input identity with the diff when the next run resets both copies.
+function Assert-ProjectParityInputs($Report, [string]$Native, [string]$Writer, [long]$Session) {
+    if ($Report -isnot [pscustomobject] -or
+        $Report.input_a -isnot [string] -or $Report.input_a -cne $Native -or
+        $Report.input_b -isnot [string] -or $Report.input_b -cne $Writer -or
+        -not (Test-ProjectCount $Report.session_a) -or $Report.session_a -ne $Session -or
+        -not (Test-ProjectCount $Report.session_b) -or $Report.session_b -ne $Session) {
+        throw 'session-diff does not identify the expected copies and business session'
+    }
+}
+
 # Require all seven real descriptor scopes. An incomplete report is unjudged, not a pass.
 function Get-ProjectParityScopes($Report, [int]$ExitCode) {
     if ($ExitCode -notin 0, 1) { throw "session-diff could not judge the inputs (exit $ExitCode)" }

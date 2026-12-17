@@ -2,6 +2,18 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'project_parity_fixture.ps1')
 function Assert([bool]$ok, [string]$message) { if (-not $ok) { throw $message } }
+$inputs = [pscustomobject]@{ input_a='native'; input_b='writer'; session_a=243; session_b=243 }
+Assert-ProjectParityInputs $inputs native writer 243
+foreach ($key in 'input_a','input_b','session_a','session_b') {
+    $bad = $inputs.PSObject.Copy()
+    $bad.$key = if ($key.StartsWith('input')) { 'other' } else { 244 }
+    try { Assert-ProjectParityInputs $bad native writer 243 } catch {
+        if ($_.Exception.Message -notlike 'session-diff does not identify*') { throw }
+        continue
+    }
+    throw "Accepted unrelated $key"
+}
+Write-Output 'PASS parity input identity and four mismatched copies or sessions'
 $root = Join-Path $PSScriptRoot 'parity_cases/project'
 foreach ($name in 'a-wide-pipe-1-member', 'a-wide-pipe-20-members', 'a-pipe-cascade-observe', 'a-pipe-cascade-e3d-set') {
     $case = Join-Path $root $name
