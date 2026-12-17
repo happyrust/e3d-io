@@ -1,72 +1,64 @@
 # 写入开发计划 · 2026-12-17
 
-基线为 `wp/project-write-next` 的 `7e3d319`。依据[本轮校审与复现实验](../evidence/2026-12-17-write-review.md)、[W5 独立复审](../evidence/2026-12-09-w5-independent-review.md)和[项目写入验收记录](2026-12-08-project-write-next-steps-plan.md)安排后续工作。
+校审基线为 `wp/project-write-next` 的 `7e3d319`。本计划依据[基线复现](../evidence/2026-12-17-write-review.md)、[W5 复审](../evidence/2026-12-09-w5-independent-review.md)和[项目写入验收计划](2026-12-08-project-write-next-steps-plan.md)制定。实施与测试已推进至 `9099f42`。详见[本轮验收记录](../evidence/2026-12-17-write-validation.md)。
 
-**先保护数据库和操作文件。** 当前 `--report` 如果指向输入文件，即使预演成功或操作解析失败，也可能把原文件覆盖成 JSON。修复前请为每次运行选择工程外、尚不存在的独立报告文件。任何提交报错都先读回，切勿直接重放 `create_branch`。
+**工程 CLI 已在 AMS 副本上完成八例实际提交和读回。** 报告目标必须是新文件。若提交或保存报告报错，先按[恢复指南](../evidence/2026-12-15-partial-commit-not-atomic.md)核实各库，切勿直接重放 `create_branch`。E3D 3.1 的实机验收仍待完成。
 
-## 当前进度和不变条件
+## 保留的写入顺序
 
-- [x] `7e3d319` 已完成尾部字节恢复、多库回滚错误汇总和 CLI 的 `recovery` 输出。在 `e4958fe` 完成 179 组全量回归，1,388 通过、0 失败、35 忽略。运行前后 575 份冻结样本校验均通过。
-- [x] 旧复审的工作目录保护和完整性脚本缺失检查已由 `1df995b` 处理。大小写冲突的 `extra_attrs` 由 `7dfcc92` 拒绝。TEE 锁、只读和 LREFO 拒写测试由 `31fc2ad` 补齐，本轮复跑通过。
-- 主库先提交，对端按库号升序提交。同库在抬高桶计数器时按 [ADR 0003](../adr/0003-page-1-in-place-bucket-write.md) 先写并同步 page 1，再写并同步 page 0。保留现有锁和会话位置复核。
-- 跨库提交可能部分成功。仅回滚尚未尝试提交的库。已经尝试发布 page 0 的库必须先读回。`AllowOneWay` 不能忽略恢复错误。[恢复指南](../evidence/2026-12-15-partial-commit-not-atomic.md)仍适用。
+- 主库先提交，对端按库号升序提交。每个库需要抬高桶计数器时按 [ADR 0003](../adr/0003-page-1-in-place-bucket-write.md) 先写并同步 page 1，再写并同步 page 0。保留写锁和会话位置复核。
+- 多库提交可能部分成功。第一次提交报错后，继续清理未尝试提交的对端，保留所有失败原因。已尝试发布 page 0 的库必须先读回。单向策略不能忽略恢复错误。
+- 现有提交按原有次序保留。每项修复先复现，再以原输入复验。下表按校审工作项归类，提交号用于追踪实现。
 
-## 开发顺序
+## 已交付的开发项
 
-| 优先级 | 工作项 | 前置条件 | 交付和验收 |
+| 优先级 | 工作项 | 交付 | 验收依据 |
 |---|---|---|---|
-| P0 | R1 防止报告覆盖输入 | 可立即开始 | 冲突路径在写库前被拒绝，错误路径也不再写入输入文件 |
-| P0 | R2 明确区分报告失败与事务失败 | R1 | 可预见的输出错误提前失败。提交后报告失败仍能判断是否已写入 |
-| P1 | G2 补全几何门禁 | 可与 R1 独立开发 | 现有三类漏判都有离线失败测试，保留合法尾端提示 |
-| P1 | R3 只读核对跨库结果 | R2 稳定报告语义 | 对每个目标列出实际状态及证据，整个核对过程不改库 |
-| P1 | X3 项目级实机验收 | R1、R2、G2 和签名有效的 E3D 3.1 | 八例分别出具结果，每库列出七域差异和前后哈希 |
-| P2 | X5 空 BRAN 的 CACHID | X3 的空分支与带成员对照 | 按五组变体取证。证据不足时保留未决，不改写出字节 |
+| P0 | 暂存和回滚 | `7e3d319` 保存原始尾部，汇总主库与对端清理错误 | [尾部回滚](../../tests/write_stage1_empty_session.rs)、[跨库故障](../../src/write/project/staged/tests.rs) |
+| P0 | R1 报告保护 | `b0df081`、`5059922`、`09ed39b`、`6c82a28` 独占新建、拒绝危险路径、隔离多次运行 | [报告入口](../../src/bin/e3d-write/report.rs)、[单库 CLI](../../tests/write_stage6_cli.rs) |
+| P0 | R2 发布后的报告错误 | `dfe22e9`、`5dc55ed` 先同步报告，再打印摘要，区分报告失败与事务失败 | [CLI 与恢复结果](../../src/bin/e3d-write.rs)、[工程故障注入](../../tests/project_write_cli.rs) |
+| P1 | G2 几何和空间检查 | `a0d2d84`、`5b7f75f`、`90253d2` 分区判定检查日志，按分支和会话核对 SPAMAP | [离线日志与统计测试](../../tools/e3d/test_project_write_gate.ps1) |
+| P1 | R3 只读恢复核对 | `f2eddd1` 至 `5797f14` 核对各库真实会话、追加页、归属与两端引用 | [核对命令](../../src/bin/e3d-descriptor/verify_recovery/mod.rs)、[恢复测试](../../tests/write_recovery.rs) |
+| P1 | 批次与连接正确性 | `ec8ce75` 至 `51c77ce`、`8fc738d`、`c60f6f7`、`8880448`、`8bd52d2`、`6df5a10` | [结构与排序](../../tests/write_structure.rs)、[工程 CLI](../../tests/project_write_cli.rs) |
+| P1 | 可重复验收 | `d7b006e`、`61e4e07`、`f6301f9`、`689b03c`、`551cb69`、`9099f42` | [工程门禁](../../tools/e3d/project_write_gate.ps1)、[八例提交与读回](../../tools/e3d/test_project_write_offline.ps1) |
 
-每项单独提交，先加入能复现问题的断言，再改实现，并用同一用例复验。R1 和 R2 可先按顺序交付，无需等待 E3D 环境。以下均为待开发工作。
+### 报告与恢复
 
-## 第一批 · 报告写入安全
+- [x] **R1**　两个写入入口都在执行操作前申请新报告。覆盖预演、解析错误、主库、对端、ops、目录、路径别名、硬链接、Windows 设备和 NTFS 流、后续分卷以及并发争用。已经存在的报告不覆盖。
+- [x] **R1 调用方**　同一 Scratch 下的带前置步骤用例将报告和操作放在当次目录。预演拒绝或缺少输出时不提供回放输入。旧结果保留原哈希。副本标记不符、复制未完成、目录联接和恢复目标硬链接均拒绝。
+- [x] **R2**　保存失败时保留操作结论、库号、会话号和核对所需字段。验证错误发生在预演、提交后、部分提交和回滚失败时的结果，并检查标准输出提前关闭。没有为进程崩溃引入跨库日志。
+- [x] **R3**　显式指定工程副本根目录。核对追加页 SHA-256、前驱索引和页边界、合并历史、最终 BRAN、父 PIPE、HREF/TREF 和请求回写的 CREF。区分允许单向、主动不回写、未尝试、缺失和冲突。没有最终编号时只列待核实库。
+- [x] **R3 失败路径**　覆盖主库结果不确定、首个及后续对端失败、会话前进、错误副本、旧报告和重新发号。重复读回不改库，对证据不足的情况返回非零。
 
-### R1 · 保护报告目标
+### 写入与校验
 
-- [ ] 在 [e3d-write](../../src/bin/e3d-write.rs) 的 `apply` 和 `project-apply` 共用入口处理报告目标。正式写入、预演、操作解析失败和工程打开失败都要走相同检查，拒绝后不能再向该路径写错误报告。
-- [ ] 优先采用独占新建报告文件的方案，避免依赖字符串比较和“检查后再截断”。既有文件、硬链接、符号链接及目录都不能被截断。调用方如果需要重复运行，保留既有报告并使用本次独立的输出路径，在变更日志写清兼容性影响。
-- [ ] 在 `e4958fe` 中，14 个 `tools/e3d` PowerShell 脚本和 5 个 Rust 测试文件引用 `--report`。重点核对[项目对拍](../../tools/e3d/project_parity.ps1)和[历史回放](../../tools/e3d/project_parity_replay.ps1)共用的 `setup.report.json`、`project.ops.json`。把当次文件路径交给读取方，在同一 Scratch 连跑两次带 setup 的 `a-pipe-cascade-observe` 预演，验证第二次只读当次文件、第一次的报告哈希不变。再模拟第二次失败，确认脚本不会使用已有报告判定成功。
-- [ ] 若保留覆盖现有报告的需求，先证明目标确实为可覆盖的独立报告，并覆盖路径替换竞态。无法确认文件身份时拒绝写入。禁止通过删除未知文件来绕过检查。
-- [ ] 在[单库 CLI](../../tests/write_stage6_cli.rs)和[工程 CLI](../../tests/project_write_cli.rs)加入表驱动测试。覆盖主库、对端、ops、同文件的大小写与相对路径别名、硬链接、无效 ops、已存在目录以及正常独立输出。两个并发调用争用同一报告路径时，只有持有输出文件的调用可进入写库流程。
+- [x] **批次**　按实时事务解析 `attrs.NAME`、改名、撤销、排序锚点和层级。检查空 `set`、删除子树、二级引用和同批撤销。遇到 MDB 重名或候选库不可读时，拒绝按路由提示猜测目标。
+- [x] **连接**　防止 `extra_attrs` 覆盖专用字段。在锁内核对最新会话，拒绝覆盖已占用的 CREF，首尾共用目标只回写一次。显式坐标、方向、孔径和直属管件位姿在预演及正式写入时都要校验。
+- [x] **G2**　独立解析 BRAN 和 NOZZ 的 `CHECK CE` 区段，保留预期的未接尾端提示。错区段、重复、截断、几何诊断或缺少 NOZZ 清洁结论都不能通过。保留导航、CREF、SAVEWORK 和 SPAMAP 检查。
+- [x] **X3 离线**　完成 A、B、D 八例，逐库核对会话、分支、连接和哈希。对拍要求两份基线相同，每库只有一次业务写入，允许 E3D 随后增加一次退出元数据。七域统计不完整或类型错误时判为不可判定。
+- [x] **X5 离线**　在相同父管下核对五种批次和两种带 ELBO 的对照，记录显式 CACHID 和头字 10。结果见[实验记录第 9 节](../evidence/2026-12-14-x5-empty-bran-cachid-design.md)。
+- [x] **离线回归**　`9099f42` 全量 180 组，1,437 项通过、0 项失败、35 项默认忽略。前后各 575 份样本哈希一致。另行执行的 AMS 缓存刷新测试、指定目标的严格 Clippy、优化版八例、故障对照及解压包单库写入均通过。
+- [x] **下游**　用依赖树核实候选路径后检查 `e3d-model`、`e3d-sdk`、`e3d-studio` 和 `gen-model` 中的 `aios-database` 库。保留原有锁文件。
 
-**完成条件**　原先会破坏输入的用例全部非零退出，所有输入的长度、SHA-256 和最新会话与调用前一致。预演正常输出仍返回 0，正式写入仅创建预期会话。重跑项目对拍夹具和复用工作目录的调用，确认旧报告不会被误读为新结果。
+## 下一阶段与验收条件
 
-### R2 · 在报告落盘失败时保留操作结果
+按以下顺序补齐实机证据。每次实机检查前后都要核验冻结样本。启动失败、超时、标记缺失或证据不全的用例保留为不可判定。
 
-- [ ] 开始写库前识别不存在的父目录、只读目录和目录型目标。对已取得的输出句柄注入写入、刷新失败，分别覆盖尚未提交、已提交、部分提交和回滚失败。
-- [ ] 保留 `error.op`、`error.message` 和既有非零退出行为。报告无法写完时，错误输出同时保留数据库操作结果和报告错误。对已发布会话列明库号和会话号，建分支时加上最终 BRAN，对结果不确定的库明确要求读回。残缺报告不得被消费端当成成功。
-- [ ] 为 `partial_commit`、`primary_commit_uncertain`、`rollback_failed` 固定示例和断言。校验原始失败、未尝试对端、已提交对端、回滚失败列表以及单向连接通知都没有丢失。使用旧报告的调用方仍可读原有字段。
+1. [ ] **P0 · 验证 E3D 运行环境**。使用可正常初始化且已获授权的 E3D 3.1 原厂安装。先单独调用[运行时预检](../../tools/e3d/project_runtime.ps1)中的 `Assert-ProjectWriteRuntime` 检查 `des.exe`、`core.dll` 以及存在的 `Startup.dll`、`E3DNativeFixup.dll`，记录版本、签名和 SHA-256。核实 AMS 工程变量只指向本次副本，确认没有其他设计会话。
+2. [ ] **P1 · 实机读回**。在空目录运行工程门禁，去掉 `-Offline`，用 `-E3dInstallDir` 指向已预检的安装目录。核对 BRAN、ELBO、NOZZ 导航与双向引用、各自的检查区段、SAVEWORK 后的描述和 SPAMAP。保留原始日志。若增加 GUI 路径，另用 `-IncludeGui` 在新副本执行。
+3. [ ] **P1 · X3 七域对拍**。用 `-InstallDir` 指向同一安装目录。先运行 [A 的单成员场景](../../tools/e3d/parity_cases/project/a-wide-pipe-1-member/)，核实唯一运行标记、退出码和会话，再串行执行 A 的另外三例及 [B、D 四例](../../tools/e3d/project_parity_cases/)。每例用独立目录，记录两侧起止哈希以及 `session/page0/base/elements/record/table/page1` 的原始与未豁免差异。对 [X3-R1](../evidence/2026-12-09-x3-project-apply-parity.md) 先比较前置 PIPE 的属性顺序，再判断新建 BRAN 的差异。
+4. [ ] **P2 · X5 实机触发条件**。取得 X3 空分支与带成员对照后，依次运行 V1、V2、V2h、V3a、V3b。若 V3a 和 V3b 均无显式 CACHID，再做跨会话删除。保留原始记录。仅在能重复触发且有反例约束时改变写入规则，禁止硬编码观测值或扩大豁免。
+5. [ ] **合入前复核**。复查实机差异和未判项，确认跨库部分提交的恢复路径与下游匹配。版本发布、GUI 全流程与自动补写不在本轮交付范围内。
 
-**完成条件**　目录型输出错误发生在暂存前，库哈希不变。对发布后才发生的输出错误，测试独立读回新会话，并能从错误输出判定下一步。进程崩溃时仍可能缺少报告，本批不引入跨库事务日志。
+## 复验入口
 
-## 第二批 · 校验和读回
-
-### G2 · 让几何诊断决定门禁结果
-
-- [ ] 在 [project_write_gate.ps1](../../tools/e3d/project_write_gate.ps1) 给连接分支和 NOZZ 的 `CHECK CE` 输出分别加起止标识。将日志判断提取成可离线执行的 PowerShell 函数，实机和夹具共用。
-- [ ] 把[校审中的七组日志](../evidence/2026-12-17-write-review.md)固化为测试。连接分支出现 `D410` 或 `E710` 时失败，NOZZ 自己的区段缺少 `NO DATA INCONSISTENCIES` 时不能通过。仅对预期未接尾端允许 `B 10 TAIL REFERENCE NOT SET`。
-- [ ] 增加错区段、重复标记和截断日志。完整对照组通过，其余六个原始反例和新增异常均不通过。保留导航、CREF、SAVEWORK 和 SPAMAP 检查。
-
-### R3 · 用报告和数据库副本核对每个目标
-
-- [ ] 在 [e3d-descriptor](../../src/bin/e3d-descriptor.rs) 增加只读核对入口，使用现有会话读取与元素查询。显式提供工程副本根目录，核实库号和路径对应关系，不能盲目打开报告中的任意路径。
-- [ ] 先核实主库会话、最终 BRAN、父 PIPE 和 HREF/TREF，再读各对端目标的 CREF。输出已匹配、缺失、指向其他元素、无法判定，并将允许的单向连接单列。回滚失败报告缺少 BRAN 时只列待核实库，不推断缺少连接。
-- [ ] 覆盖主库状态不确定、首个和后续对端失败、会话又前进、路径缺失、旧报告，以及从 `24383/101743` 重新发号为 `24383/101744` 的案例。核对两遍结果一致，所有库哈希不变。缺失、冲突或证据不足时不给出可安全重放的结论。
-
-## 实机验收和发布
-
-- [ ] **X3**　本轮默认安装的 `core.dll` 签名为 `HashMismatch`。按[对拍脚本](../../tools/e3d/project_parity.ps1)校验 `des.exe`、`core.dll` 的厂商签名，记录实际版本和哈希，使用独立的工程副本与空工作目录。真机用例串行执行。
-- [ ] 执行[原型 A](../../tools/e3d/parity_cases/project/) 四个 `a-*` 场景及[原型 B、D](../../tools/e3d/project_parity_cases/) 的空分支、带成员分支、NOZZ、TEE 四例。先 `-PrepareOnly`，再在已验证环境中正式对拍。区分匹配、有差和不可判定，逐库留存 `session/page0/base/elements/record/table/page1` 结果。保留[历史回放差异 X3-R1](../evidence/2026-12-09-x3-project-apply-parity.md)，先比较父 PIPE 的前置状态。
-- [ ] **X5**　按[既有实验设计](../evidence/2026-12-14-x5-empty-bran-cachid-design.md)依次对照 V1、V2、V2h、V3a、V3b，记录 `explicit:CACHID` 和 `header:10`。只在触发条件可重复且有反例约束时改写入规则，禁止硬编码观测值或扩大豁免。
-- [ ] **合入检查**　跑下列离线检查及新增的报告和门禁测试。实机运行前后都核验冻结样本。记录未通过和未执行的用例。用候选版本检查 `e3d-studio`、`e3d-model`、`e3d-sdk` 和 `gen-model` 的 Rust 错误匹配，先确认依赖实际解析到候选提交。版本发布、GUI 和自动修复另行安排。
+在仓库根目录用 PowerShell 7 运行。[验收记录](../evidence/2026-12-17-write-validation.md)提供副本门禁、八例正式写入、恢复核对和全量回归的独立命令。
 
 ```powershell
-cargo test --locked --offline
+$env:E3DIO_SAMPLES_AMS000 = 'D:\work\plant-code\e3d-io-samples\AvevaMarineSample\ams000'
+$env:RUST_TEST_THREADS = '1'
+cargo test --locked --offline --no-fail-fast
+pwsh -NoProfile -File tools/e3d/test_project_write_gate.ps1
 pwsh -NoProfile -File tools/e3d/test_project_parity_fixtures.ps1
 pwsh -NoProfile -File tools/mission/status-matrix.ps1
 pwsh -NoProfile -File tools/mission/compare-doc-xrefs.ps1
