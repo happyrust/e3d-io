@@ -2,6 +2,7 @@
 //! `SPEC` auto-selection, cross-DB `HREF`/`TREF` connection, and ordered
 //! multi-DB commits after staging).
 
+mod pipe;
 mod staged;
 pub use staged::{BranchRecovery, PendingPeer, RollbackFailure};
 use staged::StagedBranch;
@@ -743,7 +744,7 @@ impl ProjectContext {
             .base_sesno
             .map(SessionSelector::Exact)
             .unwrap_or(SessionSelector::Latest);
-        let needs_parent_frame = matches!(spec.head, BranchEndSpec::ConnectTo { .. })
+        let needs_parent_frame = pipe.is_some() || matches!(spec.head, BranchEndSpec::ConnectTo { .. })
             || matches!(spec.tail, BranchEndSpec::ConnectTo { .. });
         let parent_frame = if needs_parent_frame {
             let primary_state = self.open_read_state(&primary_path, primary_selector)?;
@@ -833,6 +834,15 @@ impl ProjectContext {
         let mut resolved_members = Vec::with_capacity(spec.members.len());
         let mut selected_members = Vec::new();
         for (idx, member) in spec.members.iter().enumerate() {
+            if pipe.is_some() {
+                if member.spre.is_some() == member.spec_query.is_some() {
+                    return Err(ProjectWriteError::InvalidPipe(format!("members[{idx}]: specify exactly one of spre or spec_query")));
+                }
+                if member.spec_query.as_ref().is_some_and(|q| !q.component_type.eq_ignore_ascii_case(&member.noun)
+                    || q.bores_mm.is_empty() || q.bores_mm.iter().any(|v| !v.is_finite() || *v <= 0.0)) {
+                    return Err(ProjectWriteError::InvalidPipe(format!("members[{idx}]: incompatible spec_query")));
+                }
+            }
             let (spre, selected) = if let Some(explicit) = member.spre {
                 (Some(explicit), None)
             } else if let Some(query) = &member.spec_query {
@@ -847,7 +857,9 @@ impl ProjectContext {
             if let Some(sel) = selected {
                 selected_members.push((idx, sel));
             }
-            let lstu = if let Some(explicit) = member.lstu {
+            let lstu = if pipe.is_some() {
+                None // the actual leave P point and its successor decide this
+            } else if let Some(explicit) = member.lstu {
                 Some(explicit)
             } else if let (Some(spec_ref), Some(query)) = (pspe, &member.spec_query) {
                 let leave_bore = if member.noun.eq_ignore_ascii_case("REDU")
@@ -979,6 +991,24 @@ impl ProjectContext {
             created_members.push((m_ref, member.noun.clone()));
         }
 
+        if let Some(new_pipe) = pipe {
+            let spans = primary_tx.inspect_pending(|state| pipe::route(
+                state, &self.catalogue, &parent_frame,
+                (head_values.as_ref().unwrap(), tail_values.as_ref().unwrap()),
+                &new_pipe.branch, &created_members,
+            ))?;
+            let spec_id = pspe.expect("resolved pipe spec");
+            for (i, ((id, _), member)) in created_members.iter().zip(&spec.members).enumerate() {
+                let selected = match spans[i + 1] {
+                    Some(bore) => select_head_tube(&self.db_set, spec_id, bore)?.spco,
+                    None => RefNo::new(0, 0),
+                };
+                if member.lstu.is_some_and(|value| value != selected) {
+                    return Err(ProjectWriteError::InvalidPipe(format!("members[{i}]: LSTU conflicts with outlet")));
+                }
+                primary_tx.set_value(*id, "LSTU", &DescriptorValue::RefNo(selected))?;
+            }
+        }
         let mut local_crefs = Vec::new();
         let mut cross_db_peers_by_db: BTreeMap<u32, (PathBuf, Vec<RefNo>)> = BTreeMap::new();
         for (target, dbno, path) in peer_requests {

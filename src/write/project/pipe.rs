@@ -1,0 +1,125 @@
+use super::{BranchCreateSpec, ProjectWriteError, ResolvedEndAttrs};
+use crate::core_rules::RuleSet;
+use crate::refno::RefNo;
+use crate::spatial::aabb::{
+    dot, normalize, rotate_vec, vec_len, vec_sub, ChainComposer, WorldFrame,
+};
+use crate::spatial::branch::catalogue::CatalogueSource;
+use crate::spatial::branch::geometry::BranchGeometry;
+use crate::spatial::SpatialState;
+
+struct Port {
+    pos: [f64; 3],
+    axis: [f64; 3],
+    bore: f64,
+    code: Option<String>,
+}
+
+fn invalid(detail: impl Into<String>) -> ProjectWriteError {
+    ProjectWriteError::InvalidPipe(detail.into())
+}
+
+impl Port {
+    fn endpoint(end: &ResolvedEndAttrs, frame: &WorldFrame) -> Result<Self, ProjectWriteError> {
+        let axis = normalize(rotate_vec(&frame.rotation, end.dir), 0.0)
+            .ok_or_else(|| invalid("invalid branch direction"))?;
+        Ok(Self {
+            pos: frame.point(end.pos_mm),
+            axis,
+            bore: end.bore_mm,
+            code: end
+                .connection
+                .as_ref()
+                .map(|s| s.trim().to_ascii_uppercase()),
+        })
+    }
+
+    // Both directions point out of the component and into the connecting span.
+    fn joins(&self, next: &Port, index: usize) -> Result<bool, ProjectWriteError> {
+        let fail = |why: &str| invalid(format!("span {index}: {why}"));
+        if !self.bore.is_finite()
+            || !next.bore.is_finite()
+            || self.bore <= 0.0
+            || next.bore <= 0.0
+            || (self.bore - next.bore).abs() > 0.001
+        {
+            return Err(fail("incompatible port bores"));
+        }
+        let delta = vec_sub(next.pos, self.pos);
+        let distance = vec_len(delta);
+        let facing = dot(self.axis, next.axis);
+        if !distance.is_finite() || !facing.is_finite() || facing > -0.999999 {
+            return Err(fail("ports do not face each other"));
+        }
+        let face = (self.code.as_deref(), next.code.as_deref());
+        let flange_gasket = matches!(
+            face,
+            (Some("FBH"), Some("GBH")) | (Some("GBH"), Some("FBH"))
+        );
+        if distance < 0.01 {
+            if !flange_gasket && matches!(face, (Some("FBH" | "GBH"), _) | (_, Some("FBH" | "GBH")))
+            {
+                return Err(fail("incompatible flange or gasket faces"));
+            }
+            return Ok(false);
+        }
+        if distance < 1.0 || flange_gasket {
+            return Err(fail("joint gap cannot form a tube"));
+        }
+        for (axis, sign) in [(self.axis, 1.0), (next.axis, -1.0)] {
+            if vec_len(vec_sub(delta, axis.map(|v| v * distance * sign))) >= 0.01 {
+                return Err(fail("tube is not aligned with its ports"));
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// Resolve actual P points in the pending design. A span belongs to its
+/// upstream element, including the head span on BRAN.
+pub(super) fn route(
+    state: &dyn SpatialState,
+    catalogue: &CatalogueSource,
+    frame: &WorldFrame,
+    ends: (&ResolvedEndAttrs, &ResolvedEndAttrs),
+    spec: &BranchCreateSpec,
+    members: &[(RefNo, String)],
+) -> Result<Vec<Option<f64>>, ProjectWriteError> {
+    let rules = RuleSet::confirmed();
+    let composer = ChainComposer::new(rules);
+    let geometry = BranchGeometry::new(rules, catalogue, &composer);
+    let mut prev = Port::endpoint(ends.0, frame)?;
+    let tail = Port::endpoint(ends.1, frame)?;
+    let mut spans = Vec::with_capacity(members.len() + 1);
+    for (i, ((id, _), m)) in members.iter().zip(&spec.members).enumerate() {
+        let point = |number: Option<i32>| -> Result<Port, ProjectWriteError> {
+            let n = number
+                .filter(|n| *n > 0)
+                .ok_or_else(|| invalid(format!("members[{i}]: expected positive ARRI and LEAV")))?;
+            let p = geometry
+                .element_p_point(state, *id, n)
+                .map_err(|e| invalid(format!("members[{i}].P{n}: {e}")))?;
+            Ok(Port {
+                pos: p.point.position_mm,
+                axis: p.point.direction,
+                bore: p.point.bore_mm,
+                code: p.connection,
+            })
+        };
+        if m.arrive == m.leave {
+            return Err(invalid(format!(
+                "members[{i}]: ARRI and LEAV must be distinct"
+            )));
+        }
+        let arrive = point(m.arrive)?;
+        let leave = point(m.leave)?;
+        spans.push(prev.joins(&arrive, i)?.then_some(prev.bore));
+        prev = leave;
+    }
+    let tube = prev.joins(&tail, members.len())?;
+    if !tube && members.is_empty() {
+        return Err(invalid("a straight pipe requires a nonempty tube"));
+    }
+    spans.push(tube.then_some(prev.bore));
+    Ok(spans)
+}

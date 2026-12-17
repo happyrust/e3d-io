@@ -1656,6 +1656,19 @@ impl<'a> Transaction<'a> {
         self.stage_with_vacant_references(request, &[])
     }
 
+    /// Inspect pending records in the same coordinate system used by the SPAMAP walk.
+    pub(super) fn inspect_pending<T, E: From<TransactionError>>(
+        &mut self,
+        inspect: impl FnOnce(&dyn crate::spatial::SpatialState) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.resolve_members()?;
+        let elements: Vec<_> = self.order.iter().map(|id| self.writes[id].clone()).collect();
+        let templates = std::rc::Rc::new(std::cell::RefCell::new(&mut *self.templates));
+        let snapshot = super::spamap::Snapshot::from_engine(&mut self.engine, templates);
+        let view = super::spamap::EndState::new(&snapshot, None, &elements);
+        inspect(&view)
+    }
+
     /// Check the current owner of each requested reference under the write lock.
     /// A historical transaction or a concurrent writer can make the base stale.
     pub(super) fn stage_with_vacant_references(

@@ -4,7 +4,7 @@ mod end_state;
 mod plan;
 
 pub(crate) use end_state::EndState;
-use end_state::Snapshot;
+pub(super) use end_state::Snapshot;
 pub(crate) use plan::SpamapPlan;
 
 use std::collections::{HashMap, HashSet};
