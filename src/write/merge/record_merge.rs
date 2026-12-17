@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use crate::refno::RefNo;
 
 use super::super::record::{
-    order_like_committed, rebuild_explicit_stream, RecordDraft, RecordEncodeError, HEADER_WORDS, SET_TYPE_CODE,
+    order_like_committed, rebuild_explicit_stream, RecordDraft, RecordEncodeError, HEADER_WORDS, MAX_INLINE_DATA_WORDS, SET_TYPE_CODE,
 };
 
 /// Result of a single-pass three-way record merge: either the rebased draft
@@ -376,6 +376,13 @@ where
         }
 
         if let Some(merged) = set_merged {
+            if merged.len() > MAX_INLINE_DATA_WORDS {
+                return Err(RecordEncodeError::ExplicitTooLong {
+                    hash,
+                    words: merged.len(),
+                    max: MAX_INLINE_DATA_WORDS,
+                }.into());
+            }
             if merged.is_empty() {
                 merged_fields.retain(|f| f.0 != hash);
             } else {
