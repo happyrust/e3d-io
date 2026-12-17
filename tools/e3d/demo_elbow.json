@@ -1,0 +1,18 @@
+{
+  "kind": "create_branch",
+  "name": "/IO-L-065/B1",
+  "pspe": "/UAC1",
+  "head": {"mode": "explicit", "pos": [50000, 50000, 50000], "dir": [1, 0, 0], "bore": 65, "con": "FBD"},
+  "tail": {"mode": "explicit", "pos": [54000, 52000, 50000], "dir": [0, -1, 0], "bore": 65, "con": "FBD"},
+  "members": [
+    {
+      "noun": "ELBO",
+      "name": "/IO-L-065/B1/E1",
+      "pos": [54000, 50000, 50000],
+      "ori": [0, 0, 0],
+      "arrive": 1,
+      "leave": 2,
+      "spec_query": {"type": "ELBO", "bore": 65, "answers": {"STYP": "ELA"}}
+    }
+  ]
+}
