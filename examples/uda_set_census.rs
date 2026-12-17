@@ -50,6 +50,15 @@ fn collect(inputs: &[PathBuf], out: &mut Vec<PathBuf>) {
     }
 }
 
+fn populated_sets(draft: &RecordDraft) -> impl Iterator<Item = (u32, Vec<u32>)> {
+    draft.parse_explicit_fields().into_iter().filter_map(|(hash, type_code, data)| {
+        if type_code != 18 || data.is_empty() {
+            return None;
+        }
+        Some((hash, data))
+    })
+}
+
 fn census(path: &Path) {
     let Ok(mut view) = DbView::open(path) else {
         println!("{{\"path\":{:?},\"skipped\":\"not a database\"}}", path);
@@ -80,10 +89,7 @@ fn census(path: &Path) {
             continue;
         };
         elements += 1;
-        for (hash, type_code, data) in draft.parse_explicit_fields() {
-            if type_code != 18 || data.is_empty() {
-                continue;
-            }
+        for (hash, data) in populated_sets(&draft) {
             set_fields += 1;
             entry_words += data.len() as u64;
             if samples.len() < 4 {
@@ -119,4 +125,22 @@ fn main() {
     for path in &files {
         census(path);
     }
+}
+
+#[test]
+fn census_recognizes_a_stored_set_and_ignores_empty_and_unrelated_fields() {
+    use e3d_io::write::record::SET_TYPE_CODE;
+    use e3d_io::RefNo;
+
+    let mut draft = RecordDraft::new(
+        RefNo::new(24_384, 47), e3d_attlib::db1_hash("ZONE"), RefNo::new(24_384, 1),
+        vec![0; 13], Vec::new(), Vec::new(),
+    ).unwrap();
+    let hash = e3d_attlib::db1_hash("UDASTB");
+    let records = vec![3, 41, 7, 4, 42, 8, 9];
+    draft.set_explicit_words(hash, SET_TYPE_CODE, records.clone());
+    draft.set_explicit_words(2, SET_TYPE_CODE, vec![]);
+    draft.set_explicit_words(3, 18, vec![3, 41, 7]);
+    let stored = RecordDraft::from_record_bytes(&draft.encode(1, 0, 0).bytes).unwrap();
+    assert_eq!(populated_sets(&stored).collect::<Vec<_>>(), vec![(hash, records)]);
 }
