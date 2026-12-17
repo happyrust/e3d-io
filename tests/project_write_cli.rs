@@ -759,6 +759,65 @@ mod phase3_refusals {
     }
 
     #[test]
+    fn empty_branch_cache_follows_the_written_head_tube() {
+        use e3d_io::index::{read_spamap, SpamapRead};
+        use e3d_io::session::DbView;
+        use e3d_io::write::record::RecordDraft;
+        use e3d_io::ReadOnlyEngine;
+
+        let fixture = Fixture::new();
+        let catalogue = "ams7000_0001";
+        fs::copy(fixture.source.join(catalogue), fixture.db(catalogue)).unwrap();
+        let case: Value = serde_json::from_str(include_str!(
+            "../tools/e3d/project_parity_cases/b-empty-bran-spamap/project.json"
+        ))
+        .unwrap();
+        let mut skew = case["ops"].clone();
+        skew["tail"]["pos"][1] = json!(10000.0);
+        let mut reversed = case["ops"].clone();
+        reversed["tail"]["dir"] = reversed["head"]["dir"].clone();
+        let mut short = case["ops"].clone();
+        short["tail"]["pos"][0] = json!(10000.5);
+        let mut head_only = case["ops"].clone();
+        head_only.as_object_mut().unwrap().remove("tail");
+        for (label, ops, has_tube) in [
+            ("skew", skew, false),
+            ("reversed", reversed, false),
+            ("short", short, false),
+            ("head_only", head_only, false),
+            ("straight", case["ops"].clone(), true),
+        ] {
+            fs::copy(fixture.source.join(PRIMARY), fixture.db(PRIMARY)).unwrap();
+            let dry = fixture.apply(&ops, &["--dry-run"]);
+            assert_eq!(dry.code, 0, "{label}: {}", dry.stderr);
+            fixture.verify_unchanged();
+
+            let run = fixture.apply(&ops, &[]);
+            assert_eq!(run.code, 0, "{label}: {}", run.stderr);
+            let report = run.report.unwrap();
+            let mut db = ReadOnlyEngine::open(fixture.db(PRIMARY)).unwrap();
+            let branch = db.find_by_name(ops["name"].as_str().unwrap()).unwrap().unwrap();
+            assert_eq!(report["branch"], branch.to_string());
+            assert_eq!(report["commit"]["written"]["sesno"], db.session().sesno);
+            let mut view = DbView::open(fixture.db(PRIMARY)).unwrap();
+            let SpamapRead::Table { table, .. } = read_spamap(&mut view).unwrap() else {
+                panic!("missing SPAMAP for {label}");
+            };
+            let registered = table.entries().iter().any(|e| e.refno() == branch && e.k() == 1);
+            assert_eq!(registered, has_tube, "{label}");
+
+            let raw = db.find_element(branch).unwrap().unwrap().raw_bytes;
+            let record = RecordDraft::from_record_bytes(&raw).unwrap();
+            assert!(record.members().is_empty());
+            assert_eq!(
+                record.explicit_words(e3d_attlib::db1_hash("CACHID")),
+                has_tube.then(|| (0x0C00, vec![1])),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
     fn batch_deletes_a_new_elbow_before_publishing_the_branch() {
         use e3d_io::record::element::ParsedElement;
         use e3d_io::ReadOnlyEngine;
