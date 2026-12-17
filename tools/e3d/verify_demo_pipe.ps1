@@ -6,12 +6,13 @@ param(
     [Parameter(Mandatory)][string]$Project,
     [Parameter(Mandatory)][string]$InstallDir,
     [Parameter(Mandatory)][string]$Runner,
-    [ValidateSet('Straight','Elbow','Valve')][string]$Shape = 'Straight',
+    [ValidateSet('Straight','Elbow','Valve','Nozzle')][string]$Shape = 'Straight',
     [ValidateRange(0,3600)][int]$WaitForIdleSeconds = 0
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/project_parity_fixture.ps1"
 . "$PSScriptRoot/project_runtime.ps1"
+. "$PSScriptRoot/demo_elements.ps1"
 
 $Root = [IO.Path]::GetFullPath($Root)
 $Project = (Resolve-Path -LiteralPath $Project).Path
@@ -31,7 +32,13 @@ $native = Join-Path $Root 'native'
 $db = 'AvevaMarineSample\ams000\ams8000_0001'
 $descriptor = Join-Path $Bin 'e3d-descriptor.exe'
 $fixture = if ($Shape -eq 'Straight') { 'demo_pipe' } else { "demo_$($Shape.ToLowerInvariant())" }
-$original = (Get-FileHash -LiteralPath "$Project\ams000\ams8000_0001").Hash
+$databases = [ordered]@{ design = $db }
+if ($Shape -eq 'Nozzle') { $databases.peer = 'AvevaMarineSample\ams000\ams7997_0001' }
+$original = @{}
+foreach ($name in $databases.Keys) {
+    $source = Join-Path "$Project\ams000" (Split-Path $databases[$name] -Leaf)
+    $original[$name] = (Get-FileHash -LiteralPath $source).Hash
+}
 
 # On first access E3D can advance page 0 word 95 (EXPNG), even without SAVEWORK.
 # Compare every other byte, including session pointers, records and spatial pages.
@@ -50,7 +57,7 @@ function Invoke-DemoPipeMacro([string]$Sandbox, [string]$Step, [string]$Marker) 
     Wait-ProjectDesignIdle $WaitForIdleSeconds
     $copy = Join-Path $Sandbox 'AvevaMarineSample'
     Assert-ProjectParityLiveEvars $copy $Sandbox AMS
-    Assert-NoReparse "$Sandbox\$db"
+    foreach ($relative in $databases.Values) { Assert-NoReparse "$Sandbox\$relative" }
     $out = Join-Path $Sandbox $Step
     $null = New-Item -ItemType Directory -Path $out
     $template = Get-Content -LiteralPath "$PSScriptRoot/$($fixture)_$Step.mac" -Raw
@@ -88,14 +95,9 @@ function Invoke-DemoPipeMacro([string]$Sandbox, [string]$Step, [string]$Marker) 
     }
 }
 
-function Get-DemoKey($Item) {
-    if ($Shape -eq 'Valve' -and $Item.index -gt 1) { return $Item.id }
-    return $Item.noun
-}
-
-function Export-DemoSpatial([string]$Sandbox, $Commit) {
+function Export-DemoSpatial([string]$Sandbox, $Commit, $Refs) {
     $path = Join-Path $Sandbox $db
-    $refno = $Commit.ops[1].refno
+    $refno = $Refs.BRAN
     $session = Get-ProjectLatestSession $descriptor $path
     $catalogues = @()
     foreach ($catalogue in $Commit.catalogues_mounted) {
@@ -105,8 +107,9 @@ function Export-DemoSpatial([string]$Sandbox, $Commit) {
     if ($LASTEXITCODE) { throw "SPAMAP check failed for $path" }
     $check | Set-Content "$Sandbox/spamap-check.json" -Encoding utf8NoBOM
     $report = $check -join [Environment]::NewLine | ConvertFrom-Json
-    $members = $Commit.ops.Count - 2
-    $expectedEntries = if ($Shape -eq 'Elbow') { 3 } else { 11 }
+    $keys = @($Refs.Keys | Where-Object { $_ -notin 'PIPE','N1','N4' })
+    $members = $keys.Count - 1
+    $expectedEntries = @{ Elbow = 3; Valve = 11; Nozzle = 15 }[$Shape]
     Assert-ProjectSpamap $report $path $refno $session ($members + 1)
     $stats = $report.databases[0]
     if ($stats.authored_elements -ne ($members + 1) -or $stats.entries -ne $expectedEntries -or
@@ -114,11 +117,11 @@ function Export-DemoSpatial([string]$Sandbox, $Commit) {
         throw "Unexpected $Shape spatial coverage in $path"
     }
     $entries = [ordered]@{}
-    foreach ($item in $Commit.ops | Select-Object -Skip 1) {
-        $key = Get-DemoKey $item
-        $map = & $descriptor spamap --db $path --refno $item.refno | ConvertFrom-Json
-        if ($LASTEXITCODE -or $map.db -cne $path -or $map.refno -cne $item.refno -or
-            $map.sesno -ne $session -or !$map.entries) { throw "Invalid spatial readback for $($item.noun)" }
+    foreach ($key in $keys) {
+        $ref = $Refs[$key]
+        $map = & $descriptor spamap --db $path --refno $ref | ConvertFrom-Json
+        if ($LASTEXITCODE -or $map.db -cne $path -or $map.refno -cne $ref -or
+            $map.sesno -ne $session -or !$map.entries) { throw "Invalid spatial readback for $key" }
         $entries[$key] = $map.entries
     }
     $entries | ConvertTo-Json -Depth 6 | Set-Content "$Sandbox/spamap.json" -Encoding utf8NoBOM
@@ -130,31 +133,47 @@ $commit = Get-Content "$writer/commit.json" -Raw | ConvertFrom-Json
 $copy = Join-Path $native 'AvevaMarineSample'
 $null = New-Item -ItemType Directory -Path $copy
 robocopy $Project $copy /E /XJ /XD amspic amsdrg /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
-if ($LASTEXITCODE -ge 8 -or (Get-FileHash "$native\$db").Hash -ne $original) { throw 'Reference copy failed' }
-Invoke-DemoPipeMacro $native create CREATE-DONE
-if ((Get-FileHash "$native\$db").Hash -eq $original -or
-    (Get-ProjectLatestSession $descriptor "$native\$db") -ne $commit.commit.written.sesno) {
-    throw 'Expected one native SAVEWORK at the same session as the writer'
+if ($LASTEXITCODE -ge 8) { throw 'Reference copy failed' }
+$refs = Get-DemoElements $Shape $commit
+$sessions = @{ design = $commit.commit.written.sesno }
+foreach ($name in $databases.Keys) {
+    $path = Join-Path $native $databases[$name]
+    if ((Get-FileHash -LiteralPath $path).Hash -ne $original[$name]) { throw "Reference copy failed for $name" }
 }
+if ($Shape -eq 'Nozzle') {
+    Assert-DemoNozzlesFree $descriptor $schema (Join-Path $native $databases.peer)
+    $sessions.peer = $commit.peer_commits[0].written_sesno
+}
+Invoke-DemoPipeMacro $native create CREATE-DONE
 $changes = [ordered]@{}
 foreach ($sandbox in $native, $writer) {
-    $before = Get-DemoDatabaseState "$sandbox\$db"
-    Invoke-DemoPipeMacro $sandbox export PIPE-EXPORTED
-    $after = Get-DemoDatabaseState "$sandbox\$db"
-    if ($Shape -ne 'Straight') { Export-DemoSpatial $sandbox $commit }
-    $changes[(Split-Path $sandbox -Leaf)] = @{ before = $before; after = $after }
-    $changes | ConvertTo-Json -Depth 5 | Set-Content "$Root\database-check.json" -Encoding utf8NoBOM
-    if ($after.sha256_except_expng -ne $before.sha256_except_expng -or $after.expng -lt $before.expng) {
-        throw "Unexpected database change during export of $sandbox\$db"
+    $side = Split-Path $sandbox -Leaf
+    $before = @{}
+    foreach ($name in $databases.Keys) {
+        $path = Join-Path $sandbox $databases[$name]
+        if ((Get-ProjectLatestSession $descriptor $path) -ne $sessions[$name] -or
+            (Get-FileHash -LiteralPath $path).Hash -eq $original[$name]) { throw "Unexpected session in $path" }
+        $before[$name] = Get-DemoDatabaseState $path
     }
+    Invoke-DemoPipeMacro $sandbox export PIPE-EXPORTED
+    foreach ($name in $databases.Keys) {
+        $path = Join-Path $sandbox $databases[$name]
+        $after = Get-DemoDatabaseState $path
+        $key = if ($name -eq 'design') { $side } else { "$side-$name" }
+        $changes[$key] = @{ before = $before[$name]; after = $after }
+        $changes | ConvertTo-Json -Depth 5 | Set-Content "$Root\database-check.json" -Encoding utf8NoBOM
+        if ($after.sha256_except_expng -ne $before[$name].sha256_except_expng -or $after.expng -lt $before[$name].expng) {
+            throw "Unexpected database change during export of $path"
+        }
+    }
+    if ($Shape -ne 'Straight') { Export-DemoSpatial $sandbox $commit $refs }
 }
-foreach ($op in $commit.ops) {
-    $key = Get-DemoKey $op
-    & "$Bin\e3d-descriptor.exe" extract --db "$native\$db" --schema $schema --refno $op.refno > "$native\$key.json"
-    if ($LASTEXITCODE) { throw "Cannot extract native $key" }
+Export-DemoDescriptors $refs $native $descriptor $schema
+foreach ($name in $databases.Keys) {
+    $source = Join-Path "$Project\ams000" (Split-Path $databases[$name] -Leaf)
+    if ((Get-FileHash -LiteralPath $source).Hash -ne $original[$name]) { throw "Source changed for $name" }
 }
-if ((Get-FileHash "$Project\ams000\ams8000_0001").Hash -ne $original) { throw 'Source changed' }
-$report = & python -B "$PSScriptRoot/compare_demo_pipe.py" $native $writer --shape $Shape
+$report = & python -B "$PSScriptRoot/compare_demo_pipe.py" $native $writer --shape $Shape --tty-report "$Root/tty-comparison.json"
 if ($LASTEXITCODE -or ($report -join [Environment]::NewLine | ConvertFrom-Json).result -ne 'PASS') { throw 'Pipe comparison failed' }
 $report | Set-Content -LiteralPath "$Root\comparison.json" -Encoding utf8NoBOM
 $report

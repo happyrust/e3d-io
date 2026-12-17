@@ -1,6 +1,6 @@
 # AMS DN65 管道写入与 E3D 原生导出对比
 
-使用两份独立的冻结 AvevaMarineSample 副本，默认创建直管 /IO-DEMO-065，也可选用带 90° 弯头的 /IO-L-065 或带法兰、垫片和对焊止回阀的 /IO-V-065。writer 使用 e3d-write project-apply，native 使用 E3D NEW PIPE、NEW BRAN 和 SAVEWORK。每侧都另起一个 E3D Design TTY 会话，按名称找到管道，执行 Q ATT 和 EXPORT。整个流程不需要图形窗口。
+使用两份独立的冻结 AvevaMarineSample 副本，默认创建直管 /IO-DEMO-065，也可选用带 90° 弯头的 /IO-L-065、带法兰、垫片和对焊止回阀的 /IO-V-065，或连接设备两个管嘴的 /IO-N-065。writer 使用 e3d-write project-apply，native 使用 E3D NEW PIPE、NEW BRAN 和 SAVEWORK。每侧都另起一个 E3D Design TTY 会话，按名称找到管道，执行 Q ATT 和 EXPORT。整个流程不需要图形窗口。
 
 ## 重跑
 
@@ -30,8 +30,22 @@ python -B tools/e3d/test_demo_pipe.py "$root"
 | 两侧的 export/pipe.rvm | E3D 独立导出的实体模型，关闭保温和障碍物，开启隐式管段 |
 | 两侧的 export/attributes.log | 元素名称、引用号、所属关系、关键属性和完整 Q ATT |
 | 两侧的 PIPE.json、BRAN.json | e3d-descriptor 提取结果 |
-| comparison.json | 成功比对后生成的属性计数、几何、RVM 差异字节位置和归一化哈希 |
+| tty-comparison.json | E3D TTY 导出验收通过后生成。包含完整属性行数、属性日志哈希、几何、RVM 差异字节位置和归一化哈希 |
+| comparison.json | 全部严格检查通过后生成。还包含逐字节相同的数据库描述符项数和适用的空间索引条数 |
 | database-check.json | 每一侧导出前后的 EXPNG 及排除该计数器的设计库哈希 |
+
+### 单独核对 E3D TTY 属性与 RVM
+
+只有两侧的 export 目录时，用 `--tty-only` 只读复核。用例名可选 Straight、Elbow、Valve 或 Nozzle。两侧都要有 attributes.log 和 pipe.rvm。除直管外还要有 check.log。以下示例选用双管嘴回路。
+
+```powershell
+python -B tools/e3d/compare_demo_pipe.py "$root/native" "$root/writer" --shape Nozzle --tty-only
+if ($LASTEXITCODE) { throw 'E3D TTY 导出验收失败' }
+```
+
+输出中的 `scope` 为 `E3D TTY`。比较器检查 Q ATT 是否完整，逐字节比较属性日志，检查适用的 CHECK CE 结果，再解析 RVM 层级、图元、尺寸和世界坐标。仅忽略 HEAD 中的导出时间。此命令不读取工程数据库、描述符或空间索引，也不写入文件。
+
+默认模式继续执行严格比较。加 `--tty-report "$root/tty-recheck.json"` 可在导出验收通过后将这部分结果保存到新文件。已有文件不会被覆盖。`verify_demo_pipe.ps1` 自动使用 `tty-comparison.json`。如果随后的描述符或空间索引比较失败，脚本仍会报错退出并保留 TTY 报告，不生成 `comparison.json`。导出本身未通过时不会生成 TTY 通过报告。
 
 ## 直管实测（2026-12-17）
 
@@ -44,6 +58,8 @@ E3D Design 3.1.9.0。两个工程均从会话 1214 到 1215。PIPE =24384/26731�
 - [#36](https://github.com/happyrust/e3d-io/issues/36) 的旧输入在第 55 行出现 Deldsg unset。新输入沿用两个名词的 FALSE 默认值，并移除 DUTY、INSC、DSCO、PTSP 的字面文本 unset。分支显式提供 PSPE、LHEA 和 LTAI，确保规格和空间条目均正确。
 
 比较器仅适用于该 AMS 样本和相同的 E3D 导出环境，按所选用例检查层级、尺寸和世界端点，且仅忽略 RVM 导出时间。它没有放宽其他模型数据、属性、引用号或运行时身份字段的比较。
+
+**双管嘴回归期间的两次独立直管复测**均通过 E3D TTY 验收。再次重开后，186 行属性和归一化 RVM 仍与上面的直管一致，设计库完整哈希未变。两次严格比较均失败，唯一差异为 `BRAN.CACHID`。原生分别为 16571641、21028153，写入器均为 1。详见 [#35](https://github.com/happyrust/e3d-io/issues/35#issuecomment-7805607555)。上面的描述符一致结果属于较早的直管控制样本。用 `test_demo_pipe.py` 做直管负例测试时需要该类严格通过的控制样本。
 
 ## L 型管道验收
 
@@ -125,3 +141,49 @@ E3D Design 3.1.9.0，AMS /ALL，设计库 8000。两侧均从会话 1214 进入 
 RVM 仅对 HEAD 导出时间置零后，两侧 SHA-256 均为 `5a1b03b6cebf7a6c47466723e95d112816cadfc687a569320f2bd37788bdac77`。E3D 管口给出的阀门面间距为 216 mm，垫片厚度各为 3.2 mm。RVM 采用单精度米制坐标，换算后测得阀门面间距 215.999 mm，两组法兰间距各 3.197 mm。阀体的 8 个图元中有两个位于焊口的零长锥台。垫片仅有空容器，结合管口、法兰间距、属性和点状空间索引验证。该样本未接外部设备，未做图形界面验收。
 
 三种线路均已用全新工程副本回归。离线测试覆盖直管 9 组、弯头 18 组、阀门组合 35 组错误输入，包含两侧同时缺件或索引出错的情况。
+
+## 双管嘴回路与 E3D TTY 验收
+
+`-Shape Nozzle` 在 AMS /ALL 工程副本中新建 `/IO-N-065`，将分支 `/IO-N-065/B1` 的首尾接到同一台设备 `/-RX-CCV-001RF` 的 1 号和 4 号管嘴。两只管嘴相距 429 mm，方向都是 N 34 W。管道沿这个方向伸出 4000 mm，经两个 90° 弯头返回设备。布局使用这个样本的固定坐标，未进行设备以外的碰撞检查。
+
+```powershell
+pwsh -NoProfile -File tools/e3d/verify_demo_pipe.ps1 -Root $root -Bin $bin -Project $sample -InstallDir $install -Runner $runner -Shape Nozzle -WaitForIdleSeconds 120
+if ($LASTEXITCODE) { throw '先检查两库的会话和提交报告，勿重放写入' }
+python -B tools/e3d/compare_demo_pipe.py "$root/native" "$root/writer" --shape Nozzle
+python -B tools/e3d/test_demo_pipe.py "$root" --shape Nozzle
+```
+
+只创建写入器副本时，运行 `pwsh -NoProfile -File tools/e3d/write_demo_pipe.ps1 -Root $freshRoot -Bin $bin -Project $sample -Shape Nozzle`。这两个入口均要求新的输出目录。已有成对产物时，只需运行上面的两条 Python 命令。
+
+### 两次保存和双向引用
+
+1. 脚本先检查两只 NOZZ 的 CREF 为空。写入器预演并单独提交 PIPE，管道库 8000 从会话 1214 进入 1215。首轮操作和报告分别保存在 writer/pipe.ops.json、pipe-preview.json 和 pipe-commit.json。
+2. 脚本用新的 PIPE 引用号执行 demo_nozzle.json 中的 create_branch。两端均用 connect_to 和 P1，开启 write_peer_cref。UAC1 选出管材、4 片法兰、2 片垫片、1 个对焊止回阀和 2 个弯头。F1、G1、F3、G2 的 lstu 显式设为 `0/0`，不在接触面间生成管材。其余出口按规格选管。
+3. 分支和管件写入管道库会话 1216。设备库 7997 从 523 进入 524，两只管嘴的反向引用在同一次设备库提交中写入。writer/branch.ops.json、preview.json 和 commit.json 记录这一轮。两库按顺序提交，失败时先检查实际会话和两端引用。若已写入，切勿直接重放。
+4. 原生侧使用 NEW PIPE、NEW BRAN、CONN PH 和 CONN PT，在另一份副本中独立保存。两侧各自另起 E3D TTY 会话，按名称查询管道、分支和管件，按引用号查询管嘴。宏用 PREC 6 DP 查询管口，导出整条 PIPE 的 RVM，再对分支和两个 NOZZ 分别执行 CHECK CE。RVM 包含管道和管件，设备管嘴的位置及连接由 Q ATT、P1 和描述符核对。
+
+| 引用 | E3D 读回结果 |
+|---|---|
+| BRAN 头端 HREF | 1 号管嘴 =24381/57710 |
+| BRAN 尾端 TREF | 4 号管嘴 =24381/57713 |
+| 两只 NOZZ 的 CREF | /IO-N-065/B1，=24384/26732 |
+
+### 2026-12-17 实测
+
+| 检查 | 两侧结果 |
+|---|---|
+| E3D TTY 属性 | 13 个元素的完整 Q ATT 共 744 行，含 2 只设备管嘴。日志逐字节一致 |
+| 连接 | 共 20 个管口。分支和两只管嘴的 CHECK CE 均为 NO DATA INCONSISTENCIES |
+| 描述符与空间索引 | 13 份描述符共 834 项，分支及 9 个管件共 15 条 SPAMAP，全部一致 |
+| RVM | 各 5280 字节，15 个分支子容器、24 个图元。仅 HEAD 的导出时间不同 |
+| 直管净长 | 888.88、777.68、780.88、790.68、239、3905 mm，外径 73 mm |
+| 接缝误差 | 最大内部误差 0.001073 mm。首尾与管嘴误差分别为 0.000619 和 0.000599 mm，均小于 0.01 mm |
+| 重开前后 | writer 两库 EXPNG 分别从 2744 变为 2746、2737 变为 2739。其余字节未变。native 两库各自未变 |
+
+RVM 仅将导出时间置零后，SHA-256 均为 `18ec5383ba83a0d5d17fac4f45ae959551595eb1eaece10097d007bac393281a`。两个垫片保留空容器，沿用阀门用例的校验。离线负例覆盖错误 HREF、TREF、CREF、管口、弯头、管段、空间索引及两侧同时出错。
+
+两侧各自再次启动 E3D TTY，重新读取属性并导出同一条 PIPE。两次属性日志逐字节一致，归一化 RVM 哈希相同。第二次导出前后，两侧的管道库和设备库完整哈希均未变化。对保存的二次导出目录，可用 `--tty-only` 将输入换成 `"$root/reopen/native" "$root/reopen/writer"` 复核。
+
+阀门和弯头样本也分别完成了第二次重开。两侧的属性日志和归一化 RVM 与首次导出一致，第二次导出前后的设计库完整哈希未变。
+
+本轮离线测试拒绝了 112 组错误输入，双管嘴 40 组、阀门 38 组、弯头 21 组、直管控制样本 13 组。其中包括两侧同时出现无效引用、Deldsg 错误和 PML 报错的情形。另行验证了仅凭两侧导出文件可以复核 TTY 结果，重复指定已有报告文件会被拒绝。
