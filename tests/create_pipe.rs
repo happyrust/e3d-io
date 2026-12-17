@@ -1,0 +1,180 @@
+//! End-to-end project writes from a ZONE. Every test owns a disposable copy.
+#[path = "common/project_write_fixture.rs"]
+#[allow(dead_code)]
+mod fixture;
+use e3d_io::session::DbView;
+use e3d_io::write::RecordDraft;
+use e3d_io::{ReadOnlyEngine, RefNo};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn db(root: &Path, n: u32) -> PathBuf {
+    root.join(format!("AvevaMarineSample/ams000/ams{n}_0001"))
+}
+fn state(root: &Path) -> Vec<(u32, Vec<u8>)> {
+    [8000, 7997]
+        .map(|n| {
+            let f = db(root, n);
+            (
+                DbView::open(&f).unwrap().session().sesno,
+                fixture::file_sha256(&f).to_vec(),
+            )
+        })
+        .to_vec()
+}
+fn request(shape: &str) -> Value {
+    let mut b = if shape == "straight" {
+        json!({"name":"/CUSTOM/B1",
+            "head":{"mode":"explicit","pos":[1000,2000,3000],"dir":[1,0,0],"bore":65,"con":"FBD"},
+            "tail":{"mode":"explicit","pos":[4600,2000,3000],"dir":[-1,0,0],"bore":65,"con":"FBD"}})
+    } else {
+        serde_json::from_slice(&fs::read(format!("tools/e3d/demo_{shape}.json")).unwrap()).unwrap()
+    };
+    let pipe = b["name"]
+        .as_str()
+        .unwrap()
+        .trim_end_matches("/B1")
+        .to_owned();
+    b.as_object_mut().unwrap().remove("kind");
+    b.as_object_mut().unwrap().remove("pspe");
+    json!({"kind":"create_pipe","name":pipe,"pspe":"/UAC1","branch":b})
+}
+fn run(root: &Path, spec: &Value, args: &[&str], ok: bool) -> Value {
+    let out = tempfile::tempdir().unwrap();
+    let ops = out.path().join("ops.json");
+    let report = out.path().join("result.json");
+    fs::write(&ops, spec.to_string()).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_e3d-write"))
+        .arg("project-apply")
+        .arg("--root")
+        .arg(root)
+        .args([
+            "--schema",
+            "schema/e3d31",
+            "--project",
+            "AMS",
+            "--mdb",
+            "/ALL",
+            "--target",
+            "24384/47",
+        ])
+        .arg("--ops")
+        .arg(ops)
+        .arg("--report")
+        .arg(&report)
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(
+        result.status.success(),
+        ok,
+        "{} {}",
+        String::from_utf8_lossy(&result.stderr),
+        String::from_utf8_lossy(&result.stdout)
+    );
+    serde_json::from_slice(&fs::read(report).unwrap()).unwrap()
+}
+fn verify(root: &Path, r: &Value, ok: bool) {
+    let report = tempfile::NamedTempFile::new().unwrap();
+    fs::write(report.path(), r.to_string()).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_e3d-descriptor"))
+        .args(["verify-recovery", "--root"])
+        .arg(root)
+        .args(["--schema", "schema/e3d31", "--report"])
+        .arg(report.path())
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(
+        result.status.code(),
+        Some(if ok { 0 } else { 2 }),
+        "{report}"
+    );
+    assert_eq!(report["status"] == "verified", ok, "{report}");
+}
+fn check(shape: &str, peers: bool) {
+    let root = fixture::legacy_sandbox().expect("AMS");
+    let root = root.path();
+    let req = request(shape);
+    let before = state(root);
+    let preview = run(root, &req, &["--dry-run"], true);
+    assert_eq!(before, state(root));
+    assert!(preview["commit"].is_null());
+    let r = run(root, &req, &[], true);
+    for key in [
+        "pipe",
+        "zone",
+        "parent_pipe",
+        "branch",
+        "members",
+        "selected_hstu",
+        "selected_members",
+        "branch_entries",
+    ] {
+        assert_eq!(preview[key], r[key], "{key}");
+    }
+    assert_eq!(r["zone"], "24384/47");
+    assert_eq!(r["pipe"], r["parent_pipe"]);
+    assert_eq!(r["kind"], "create_pipe");
+    assert_eq!(r["selected_hstu"]["name"], "/UAC1/CPP00124:P,65");
+    let after = state(root);
+    assert_eq!(after[0].0, before[0].0 + 1);
+    if peers {
+        assert_eq!(after[1].0, before[1].0 + 1);
+        assert_eq!(r["peer_commits"][0]["targets"].as_array().unwrap().len(), 2);
+    } else {
+        assert_eq!(before[1], after[1]);
+    }
+    let mut engine = ReadOnlyEngine::open(db(root, 8000)).unwrap();
+    let pipe = engine
+        .find_by_name(req["name"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    let bran = engine
+        .find_by_name(req["branch"]["name"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(r["pipe"], pipe.to_string());
+    assert_eq!(r["branch"], bran.to_string());
+    let mut read = |id| {
+        RecordDraft::from_record_bytes(&engine.find_element(id).unwrap().unwrap().raw_bytes)
+            .unwrap()
+    };
+    assert_eq!(read(RefNo::new(24384, 47)).members()[0], pipe);
+    assert_eq!(read(pipe).members(), &[bran]);
+    assert_eq!(read(bran).owner, pipe);
+    assert_eq!(
+        read(bran).members().len(),
+        r["members"].as_array().unwrap().len()
+    );
+    verify(root, &r, true);
+    for (field, v) in [
+        ("zone", json!("24384/1")),
+        ("pipe", r["branch"].clone()),
+        ("members", json!([{"noun":"VALV","refno":"24384/47"}])),
+    ] {
+        let mut bad = r.clone();
+        bad[field] = v;
+        verify(root, &bad, false);
+    }
+    run(root, &req, &[], false);
+    assert_eq!(after, state(root));
+}
+#[test]
+fn zone_to_straight_in_one_savework() {
+    check("straight", false);
+}
+#[test]
+fn zone_to_nozzles_in_one_savework() {
+    check("nozzle", true);
+}
+#[test]
+fn zone_to_valve_in_one_savework() {
+    check("valve", false);
+}
+#[test]
+fn zone_to_elbow_in_one_savework() {
+    check("elbow", false);
+}
