@@ -174,7 +174,7 @@ foreach ($name in $databases.Keys) {
     if ((Get-FileHash -LiteralPath $source).Hash -ne $original[$name]) { throw "Source changed for $name" }
 }
 $report = & python -B "$PSScriptRoot/compare_demo_pipe.py" $native $writer --shape $Shape --tty-report "$Root/tty-comparison.json"
-if ($LASTEXITCODE -or ($report -join [Environment]::NewLine | ConvertFrom-Json).result -ne 'PASS') { throw 'Pipe comparison failed' }
+$compareExit = $LASTEXITCODE
 # Compare the session in which the PIPE was created. In the nozzle case
 # this is the first SAVEWORK, before the separate cross-database connection.
 $creation = if ($Shape -eq 'Nozzle') {
@@ -187,5 +187,6 @@ $diff = & $descriptor session-diff --input-a $nativeDb --session-a $sesno --inpu
 $diffExit = $LASTEXITCODE
 $diff | Set-Content "$Root/pipe-session-diff.json" -Encoding utf8NoBOM
 Assert-DemoPipeOrder ($diff -join [Environment]::NewLine | ConvertFrom-Json -NoEnumerate) $diffExit $nativeDb $writerDb $sesno
+if ($compareExit -or ($report -join [Environment]::NewLine | ConvertFrom-Json).result -ne 'PASS') { throw 'Pipe comparison failed' }
 $report | Set-Content -LiteralPath "$Root\comparison.json" -Encoding utf8NoBOM
 $report
