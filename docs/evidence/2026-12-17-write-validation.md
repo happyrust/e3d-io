@@ -278,3 +278,20 @@ if ($LASTEXITCODE) { throw 'Inspect Studio, CLI and SAVEWORK results before anot
 | 249 | E3D 再次保存描述 | 14474363 | 3 | 3 |
 
 首次差异在 245。IO 同时重写了原方向 TDIR，原生只设置 TPOS。两侧后续增删各自加一。当前只有一个大值起点，不能推导所有端点修改都应重置缓存。下一步在同一大值起点分别测只改 TPOS、原值 TDIR 和两者同时设置，并用正常增删产生的 3 做对照。保留精确比较与原始失败。
+
+## Issue #35 · 位置与方向分离对照
+
+从相同起点分别恢复 7999、系统库与通信库，另写相同描述 AXIS-TEST 以确保保存。pos 将 TPOS 东向改到 14000 mm，dir 将 TDIR 重写为原方向西，both 同时执行。下列各行最后两列为显式 CACHID 起值和终值。high 来自原生 243，three 来自增删后的 249。初次方向实验启动器临时盘不足，未新增会话，该次未判定，另用独立副本完成。
+
+- RESULT axis35-high-pos-io 14474361 14474361
+- RESULT axis35-high-pos-native 14474361 1
+- RESULT axis35-high-dir-io 14474361 14474361
+- RESULT ax35r-high-dir-native 14474361 14474361
+- RESULT ax35r-high-both-io 14474361 14474361
+- RESULT ax35r-high-both-native 14474361 1
+- RESULT axis3ctl-three-pos-io 3 3
+- RESULT axis3ctl-three-pos-native 3 10280825
+- RESULT axis3ctl-three-dir-io 3 3
+- RESULT axis3ctl-three-dir-native 3 3
+- RESULT axis3ctl-three-both-io 3 3
+- RESULT axis3ctl-three-both-native 3 16832633
