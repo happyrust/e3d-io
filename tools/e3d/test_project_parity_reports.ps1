@@ -88,6 +88,49 @@ try {
     $ready = Join-Path $side '.copy-complete'
     $token = [IO.File]::ReadAllText($ready)
     $sandboxDb = Join-Path $side 'TinyProject\ams000\ams8000_0001'
+    # Faults restoring the system DB must leave the old file in place and
+    # stop before setup. A subsequent run must restore a complete database.
+    $systemDb = Join-Path $side 'TinyProject\ams000\amssys'
+    $sourceDb = Join-Path $project 'ams000\amssys'
+    [IO.File]::WriteAllText($systemDb, 'previous system database')
+    $scenario = 'success'
+    function Copy-Item {
+        [CmdletBinding()]
+        param([string]$LiteralPath, [string]$Destination, [switch]$Force)
+        if ($LiteralPath -eq $sourceDb -and $copyFault) {
+            [IO.File]::WriteAllText($Destination, 'am')
+            if ($copyFault -eq 'interrupted') { throw 'injected copy interruption' }
+            return
+        }
+        Microsoft.PowerShell.Management\Copy-Item @PSBoundParameters
+    }
+    $caseResults = Join-Path $scratch (Split-Path -Leaf $case)
+    $setupCount = @(Get-ChildItem -LiteralPath $caseResults -Recurse -Filter 'setup.*.json').Count
+    foreach ($copyFault in 'interrupted', 'short') {
+        $expected = if ($copyFault -eq 'interrupted') { 'injected copy interruption' } else { 'Incomplete database copy' }
+        $stderr = [Console]::Error
+        $diagnostic = [IO.StringWriter]::new()
+        try {
+            [Console]::SetError($diagnostic)
+            $prepared = & $runner -Case $case -Project $project -Scratch $scratch -PrepareOnly -PassThru
+        } finally { [Console]::SetError($stderr) }
+        if ([IO.File]::ReadAllText($systemDb) -cne 'previous system database') { throw "Lost old system database on $copyFault copy" }
+        if ($LASTEXITCODE -ne 2 -or $prepared -or $diagnostic.ToString() -notmatch $expected) {
+            throw "Failed to refuse $copyFault copy: $diagnostic"
+        }
+        if (@(Get-ChildItem -LiteralPath $caseResults -Recurse -Filter 'setup.*.json').Count -ne $setupCount) {
+            throw "Setup ran after $copyFault copy"
+        }
+        if (@(Get-ChildItem -LiteralPath (Split-Path -LiteralPath $systemDb) -Force -Filter '*.tmp').Count) {
+            throw "Temporary database left after $copyFault copy"
+        }
+        Write-Output "OK preserved previous system database on $copyFault copy."
+    }
+    $copyFault = $null
+    $prepared = & $runner -Case $case -Project $project -Scratch $scratch -PrepareOnly -PassThru
+    if ($LASTEXITCODE -or $prepared.Target -ne $expectedTarget -or [IO.File]::ReadAllText($systemDb) -cne 'amssys' -or
+        [IO.File]::ReadAllText($sourceDb) -cne 'amssys') { throw 'System database restore failed' }
+    Write-Output 'OK restored system database after copy failures.'
     $sentinel = Join-Path $root 'outside-copy'
     [IO.File]::WriteAllText($sentinel, 'keep these bytes')
     $scenario = 'success'
