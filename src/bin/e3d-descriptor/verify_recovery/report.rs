@@ -14,7 +14,13 @@ pub struct Peer<'a> {
     pub targets: Vec<RefNo>,
 }
 
+pub struct PipeEvidence<'a> {
+    pub zone: RefNo,
+    pub members: Vec<(RefNo, &'a str)>,
+}
+
 pub struct Branch<'a> {
+    pub pipe: Option<PipeEvidence<'a>>,
     pub kind: &'static str,
     pub primary: Database<'a>,
     pub branch: RefNo,
@@ -300,8 +306,27 @@ pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
     {
         return Err("expected distinct peer databases in commit order".into());
     }
+    let created_pipe = data["operation"] == "create_pipe" || data["kind"] == "create_pipe";
+    if !created_pipe && (data.get("pipe").is_some() || data.get("zone").is_some()) {
+        return Err("missing create_pipe operation".into());
+    }
+    let pipe = if created_pipe {
+        let id = reference(&data["pipe"], dbno)?;
+        let zone = reference(&data["zone"], dbno)?;
+        if parent != Some(id) || id == zone || id == branch || zone == branch {
+            return Err("inconsistent PIPE/ZONE identity".into());
+        }
+        let mut members = Vec::new();
+        for m in list(data, "members")? {
+            members.push((reference(&m["refno"], dbno)?, string(m, "noun")?));
+        }
+        Some(PipeEvidence { zone, members })
+    } else {
+        None
+    };
     Ok(Branch {
-        kind,
+        kind: if created_pipe && kind == "create_branch" { "create_pipe" } else { kind },
+        pipe,
         primary: Database {
             dbno,
             path: string(data, "primary_path")?,

@@ -111,6 +111,19 @@ struct InspectedDatabase {
 }
 
 impl InspectedDatabase {
+    fn inserted(&mut self, id: RefNo) -> Result<bool, String> {
+        let prior = self.previous.as_ref().ok_or("missing previous index")?;
+        let existed = IndexCursor::at_root(self.engine.pages_mut(), prior.index_root)
+            .seek(id).map_err(|e| e.to_string())?.found.is_some();
+        Ok(!existed && self.written_in_session(id)? == Some(true))
+    }
+
+    fn element(&mut self, id: RefNo) -> Result<ParsedElement, String> {
+        let view = self.engine.find_element(id).map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("missing {id}"))?;
+        ParsedElement::parse_as(&view.raw_bytes, self.engine.text_format())
+    }
+
     fn written_in_session(&mut self, id: RefNo) -> Result<Option<bool>, String> {
         let Some(prior) = &self.previous else {
             return Ok(None);
@@ -245,6 +258,27 @@ impl Reader {
                 row["status"] = json!("conflict");
                 row["reason"] = json!("BRAN was not inserted by the reported session");
                 return Ok(());
+            }
+        }
+        if let Some(new_pipe) = &expected.pipe {
+            let zone = db.element(new_pipe.zone)?;
+            let bran = db.element(expected.branch)?;
+            let ids: Vec<_> = new_pipe.members.iter().map(|(id, _)| *id).collect();
+            row["zone"] = json!(new_pipe.zone.to_string());
+            row["members_checked"] = json!(ids.len());
+            if zone.noun_hash != db1_hash("ZONE") || !zone.members.contains(&parent)
+                || pipe.owner != new_pipe.zone || pipe.members != [expected.branch]
+                || !db.inserted(parent)? || bran.members != ids
+            {
+                return Err("new PIPE hierarchy or member order differs from report".into());
+            }
+            for &(id, noun) in &new_pipe.members {
+                let member = db.element(id)?;
+                if member.owner != expected.branch || member.noun_hash != db1_hash(noun)
+                    || !db.inserted(id)?
+                {
+                    return Err(format!("invalid new member {id}"));
+                }
             }
         }
         let actual = [href, tref];

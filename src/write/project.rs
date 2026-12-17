@@ -319,6 +319,21 @@ pub struct PeerCommitRecord {
     pub commit: CommitReport,
 }
 
+/// One named pipe under a ZONE and its first branch, published in one design session.
+#[derive(Debug, Clone)]
+pub struct PipeCreateSpec {
+    pub name: String,
+    pub pspe: DesignTarget,
+    pub branch: BranchCreateSpec,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProjectPipeReport {
+    pub zone: RefNo,
+    pub pipe: RefNo,
+    pub branch: ProjectBranchReport,
+}
+
 /// Full structured report from [`ProjectContext::create_branch`].
 #[derive(Debug, Clone)]
 pub struct ProjectBranchReport {
@@ -355,6 +370,8 @@ pub struct ProjectBatchReport {
 /// Errors raised by project-level MDB routing and write coordination.
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectWriteError {
+    #[error("invalid pipe specification: {0}")]
+    InvalidPipe(String),
     #[error("定位项目失败：{0}")]
     Locate(#[from] LocateFailure),
     #[error("目录 {dir} 中存在多个项目代号（{codes}），请显式传入项目代号")]
@@ -667,6 +684,34 @@ impl ProjectContext {
         request: &SessionRequest<'_>,
         dry_run: bool,
     ) -> Result<ProjectBranchReport, ProjectWriteError> {
+        self.create_branch_in(parent, spec, None, config, request, dry_run)
+    }
+
+    /// Resolve the ZONE using the MDB and stage PIPE, BRAN, members and all requested CREFs together.
+    pub fn create_pipe(
+        &self,
+        zone: &DesignTarget,
+        spec: &PipeCreateSpec,
+        config: &ProjectOpenConfig,
+        request: &SessionRequest<'_>,
+        dry_run: bool,
+    ) -> Result<ProjectPipeReport, ProjectWriteError> {
+        let zone = self.resolve_target(zone)?.refno;
+        let branch = self.create_branch_in(
+            &DesignTarget::RefNo(zone), &spec.branch, Some(spec), config, request, dry_run,
+        )?;
+        Ok(ProjectPipeReport { zone, pipe: branch.parent_pipe, branch })
+    }
+
+    fn create_branch_in(
+        &self,
+        parent: &DesignTarget,
+        spec: &BranchCreateSpec,
+        pipe: Option<&PipeCreateSpec>,
+        config: &ProjectOpenConfig,
+        request: &SessionRequest<'_>,
+        dry_run: bool,
+    ) -> Result<ProjectBranchReport, ProjectWriteError> {
         spec.validate_extras()?;
         spec.validate_geometry()?;
         let resolved_parent = self.resolve_target(parent)?;
@@ -676,7 +721,20 @@ impl ProjectContext {
 
         let parent_el = self.db_set.element(parent_refno);
         let parent_noun = parent_el.element_type()?;
-        validate_parent_child(&parent_noun, "BRAN")?;
+        if let Some(new_pipe) = pipe {
+            validate_parent_child(&parent_noun, "PIPE")?;
+            if !new_pipe.name.starts_with('/') || new_pipe.name.trim_matches('/').is_empty() {
+                return Err(ProjectWriteError::InvalidPipe("expected a named /PIPE".into()));
+            }
+            if spec.pspe.is_some() {
+                return Err(ProjectWriteError::InvalidPipe("specify PSPE on the pipe only".into()));
+            }
+            if matches!(spec.head, BranchEndSpec::Unset) || matches!(spec.tail, BranchEndSpec::Unset) {
+                return Err(ProjectWriteError::InvalidPipe("both branch ends are required".into()));
+            }
+        } else {
+            validate_parent_child(&parent_noun, "BRAN")?;
+        }
         for m in &spec.members {
             validate_parent_child("BRAN", &m.noun)?;
         }
@@ -716,7 +774,7 @@ impl ProjectContext {
             WorldFrame::WORLD
         };
 
-        let pspe = match &spec.pspe {
+        let pspe = match pipe.map(|p| &p.pspe).or(spec.pspe.as_ref()) {
             Some(target) => Some(self.resolve_spec(target)?),
             None => match parent_el.attribute("PSPE")? {
                 Some(DescriptorValue::RefNo(r)) if r.is_valid() => Some(r),
@@ -727,7 +785,7 @@ impl ProjectContext {
         // E3D seeds a new BRAN from its owner PIPE: it copies these attributes when the PIPE
         // holds them (docs/evidence/2026-12-08-n1-prototype-a-bran-under-pipe.md). PSPE is above.
         let mut inherited: Vec<(&str, DescriptorValue)> = Vec::new();
-        for name in INHERITED_FROM_PIPE {
+        for name in INHERITED_FROM_PIPE.into_iter().filter(|_| pipe.is_none()) {
             match parent_el.attribute(name)? {
                 Some(DescriptorValue::RefNo(r)) if !r.is_valid() => {}
                 Some(value) => inherited.push((name, value)),
@@ -822,9 +880,20 @@ impl ProjectContext {
         if primary_tx.layout_of(parent_refno)? == StorageLayout::Compact {
             return Err(ProjectWriteError::CompactRecordUnsupported {
                 refno: parent_refno,
-                role: "parent PIPE",
+                role: if pipe.is_some() { "parent ZONE" } else { "parent PIPE" },
             });
         }
+
+        let zone = parent_refno;
+        let parent_refno = if let Some(new_pipe) = pipe {
+            let id = primary_tx.insert(zone, db1_hash("PIPE"), None, |_, _| Ok(()))?;
+            primary_tx.reorder(id, MemberPosition::First)?;
+            primary_tx.set_value(id, "PSPE", &DescriptorValue::RefNo(pspe.expect("resolved pipe spec")))?;
+            primary_tx.set(id, "NAME", &new_pipe.name)?;
+            id
+        } else {
+            parent_refno
+        };
 
         let bran_noun = db1_hash("BRAN");
         let bran_refno =
@@ -971,12 +1040,16 @@ impl ProjectContext {
                 ProjectWriteError::transaction_failed(primary_db.declared.dbno, &primary_path, err)
             })?;
         let final_bran = remap_refno(bran_refno, &reminted);
+        let parent_refno = if pipe.is_some() { remap_refno(parent_refno, &reminted) } else { parent_refno };
         let final_members: Vec<(RefNo, String)> = created_members
             .into_iter()
             .map(|(r, n)| (remap_refno(r, &reminted), n))
             .collect();
 
         let mut staged = StagedBranch::new(primary_db.declared.dbno, final_bran, primary_staged);
+        if pipe.is_some() {
+            staged.new_pipe = Some((zone, final_members.clone()));
+        }
         for (peer_dbno, (peer_path, targets)) in cross_db_peers_by_db {
             let peer_res = (|| -> Result<StagedSession, ProjectWriteError> {
                 let mut peer_templates = TemplateProvider::open(&desvir, None)?;

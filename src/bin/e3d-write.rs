@@ -48,7 +48,7 @@ use e3d_io::write::{
     AppliedOpDetail, BatchParseError, BatchSpec, BranchCreateSpec, BranchEndSpec, BranchMemberSpec,
     CreateRequest, Dictionary, ElementStream, LoadOptions, MemberPosition, OnClash, OneWayPeerNotice,
     PeerCommitRecord, PeerWritePolicy, PendingPeer, ProjectBatchReport, ProjectBranchReport,
-    ProjectContext, ProjectOpenConfig,
+    PipeCreateSpec, ProjectContext, ProjectOpenConfig,
     ProjectWriteError, RollbackFailure, SessionClock, SessionRequest, SpecAnswer, SpecQuery,
     Transaction, TransactionError,
 };
@@ -1537,6 +1537,12 @@ fn parse_branch_members(val: Option<&Value>) -> Result<Vec<BranchMemberSpec>, Fa
 }
 
 enum ProjectPayload {
+    CreatePipe {
+        zone: DesignTarget,
+        spec: Box<PipeCreateSpec>,
+        user: Option<String>,
+        comment: Option<String>,
+    },
     CreateBranch {
         parent: DesignTarget,
         spec: Box<BranchCreateSpec>,
@@ -1570,9 +1576,9 @@ fn read_project_payload(args: &ProjectArgs) -> Result<ProjectPayload, Failure> {
             .map_err(|e| Failure::Setup(e.to_string()))?;
         return Ok(ProjectPayload::Batch { batch });
     }
-    if kind.is_some() && kind != Some("create_branch") {
+    if !matches!(kind, None | Some("create_branch" | "create_pipe")) {
         return Err(Failure::Setup(format!(
-            "unsupported manifest kind {kind:?}; expected \"create_branch\" or \"batch\""
+            "unsupported manifest kind {kind:?}; expected \"create_pipe\", \"create_branch\" or \"batch\""
         )));
     }
     let parent = match &args.target {
@@ -1582,11 +1588,43 @@ fn read_project_payload(args: &ProjectArgs) -> Result<ProjectPayload, Failure> {
                 .map_err(|e| Failure::Setup(format!("ops.parent: {e}")))?,
             None => {
                 return Err(Failure::Usage(format!(
-                    "--target or ops.parent is required for create_branch\n{PROJECT_USAGE}"
+                    "--target or ops.parent is required for create_branch or create_pipe\n{PROJECT_USAGE}"
                 )))
             }
         },
     };
+    if kind == Some("create_pipe") {
+        let branch = obj.get("branch").and_then(Value::as_object)
+            .ok_or_else(|| Failure::Setup("create_pipe requires one branch object".into()))?;
+        for key in obj.keys() {
+            if !matches!(key.as_str(), "kind" | "name" | "pspe" | "parent" | "branch" | "user" | "comment") {
+                return Err(Failure::Setup(format!("unexpected create_pipe field {key}")));
+            }
+        }
+        let name = optional_str(obj, "name", "ops")?.ok_or_else(|| Failure::Setup("pipe name is required".into()))?;
+        let pspe = optional_str(obj, "pspe", "ops")?.ok_or_else(|| Failure::Setup("pipe pspe is required".into()))?;
+        let spec = PipeCreateSpec {
+            name: name.into(),
+            pspe: DesignTarget::parse(pspe).map_err(Failure::Setup)?,
+            branch: parse_branch_spec(branch)?,
+        };
+        return Ok(ProjectPayload::CreatePipe {
+            zone: parent,
+            spec: Box::new(spec),
+            user: optional_str(obj, "user", "ops")?.map(str::to_string),
+            comment: optional_str(obj, "comment", "ops")?.map(str::to_string),
+        });
+    }
+    let spec = parse_branch_spec(obj)?;
+    Ok(ProjectPayload::CreateBranch {
+        parent,
+        spec: Box::new(spec),
+        user: optional_str(obj, "user", "ops")?.map(str::to_string),
+        comment: optional_str(obj, "comment", "ops")?.map(str::to_string),
+    })
+}
+
+fn parse_branch_spec(obj: &Map<String, Value>) -> Result<BranchCreateSpec, Failure> {
     let pspe = match optional_str(obj, "pspe", "ops")? {
         Some(s) => Some(DesignTarget::parse(s).map_err(|e| Failure::Setup(format!("pspe: {e}")))?),
         None => None,
@@ -1595,7 +1633,7 @@ fn read_project_payload(args: &ProjectArgs) -> Result<ProjectPayload, Failure> {
         Some(s) => Some(parse_refno_text(s).map_err(|e| Failure::Setup(format!("hstu: {e}")))?),
         None => None,
     };
-    let spec = BranchCreateSpec {
+    Ok(BranchCreateSpec {
         name: optional_str(obj, "name", "ops")?.map(str::to_string),
         pspe,
         head: parse_branch_end(obj.get("head"), "head")?,
@@ -1603,12 +1641,6 @@ fn read_project_payload(args: &ProjectArgs) -> Result<ProjectPayload, Failure> {
         hstu,
         members: parse_branch_members(obj.get("members"))?,
         extra_attrs: parse_extra_attrs(obj.get("extra_attrs"), "extra_attrs")?,
-    };
-    Ok(ProjectPayload::CreateBranch {
-        parent,
-        spec: Box::new(spec),
-        user: optional_str(obj, "user", "ops")?.map(str::to_string),
-        comment: optional_str(obj, "comment", "ops")?.map(str::to_string),
     })
 }
 
@@ -1707,7 +1739,7 @@ fn recovery_json(error: &ProjectWriteError, spec: Option<&BranchCreateSpec>) -> 
         })),
         _ => return None,
     };
-    Some(json!({
+    let mut data = json!({
         "kind": kind,
         "detail": detail,
         "branch": recovery.branch.to_string(),
@@ -1724,7 +1756,14 @@ fn recovery_json(error: &ProjectWriteError, spec: Option<&BranchCreateSpec>) -> 
         "unattempted_peers": recovery.unattempted_peers.iter().map(pending_peer_json).collect::<Vec<_>>(),
         "rollback_failures": recovery.rollback_failures.iter().map(rollback_failure_json).collect::<Vec<_>>(),
         "one_way_notices": recovery.one_way_notices.iter().map(one_way_json).collect::<Vec<_>>(),
-    }))
+    });
+    if let Some((zone, members)) = &recovery.new_pipe {
+        data["operation"] = json!("create_pipe");
+        data["zone"] = json!(zone.to_string());
+        data["pipe"] = json!(recovery.parent_pipe.to_string());
+        data["members"] = json!(members.iter().map(|(r,n)| json!({"refno":r.to_string(),"noun":n})).collect::<Vec<_>>());
+    }
+    Some(data)
 }
 
 fn project_failure(
@@ -1877,7 +1916,8 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
 
     let payload = read_project_payload(args)?;
     let (json_user, json_comment) = match &payload {
-        ProjectPayload::CreateBranch { user, comment, .. } => (user.clone(), comment.clone()),
+        ProjectPayload::CreatePipe { user, comment, .. }
+        | ProjectPayload::CreateBranch { user, comment, .. } => (user.clone(), comment.clone()),
         ProjectPayload::Batch { batch } => (batch.user.clone(), batch.comment.clone()),
     };
     let user = args
@@ -1915,6 +1955,17 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
     };
 
     match payload {
+        ProjectPayload::CreatePipe { zone, spec, .. } => {
+            let report = ctx.create_pipe(&zone, &spec, &config, &req, args.dry_run)
+                .map_err(|e| project_failure(&mut out.report, e, Some(&spec.branch)))?;
+            populate_branch_report(&mut out.report, &report.branch, &spec.branch);
+            out.report.insert("kind".into(), json!("create_pipe"));
+            out.report.insert("zone".into(), json!(report.zone.to_string()));
+            out.report.insert("pipe".into(), json!(report.pipe.to_string()));
+            out.say(format!("e3d-write project-apply: {} PIPE {} BRAN {} under ZONE {}",
+                if args.dry_run { "dry-run" } else { "created" },
+                report.pipe, report.branch.branch, report.zone));
+        }
         ProjectPayload::CreateBranch { parent, spec, .. } => {
             let report = ctx
                 .create_branch(&parent, &spec, &config, &req, args.dry_run)
@@ -2081,6 +2132,7 @@ mod recovery_tests {
         Box::new(BranchRecovery {
             branch: RefNo::new(24383, 66459),
             parent_pipe: RefNo::new(24383, 66458),
+            new_pipe: None,
             head_connection: None,
             tail_connection: None,
             primary_path: "ams7999".into(),

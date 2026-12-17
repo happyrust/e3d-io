@@ -42,6 +42,8 @@ pub struct RollbackFailure {
 pub struct BranchRecovery {
     pub branch: RefNo,
     pub parent_pipe: RefNo,
+    /// ZONE and ordered BRAN members when the PIPE was also created in this commit.
+    pub new_pipe: Option<(RefNo, Vec<(RefNo, String)>)>,
     pub head_connection: Option<ResolvedConnectionPoint>,
     pub tail_connection: Option<ResolvedConnectionPoint>,
     pub primary_path: PathBuf,
@@ -112,6 +114,7 @@ pub(super) struct StagedBranch {
     primary_dbno: u32,
     branch: RefNo,
     pub(super) primary: StagedSession,
+    pub(super) new_pipe: Option<(RefNo, Vec<(RefNo, String)>)>,
     peers: Vec<(PendingPeer, StagedSession)>,
 }
 
@@ -122,6 +125,7 @@ impl StagedBranch {
             branch,
             primary,
             peers: Vec::new(),
+            new_pipe: None,
         }
     }
 
@@ -160,6 +164,7 @@ impl StagedBranch {
             branch,
             primary,
             peers,
+            new_pipe,
         } = self;
         let primary_path = primary.file.path().to_owned();
         let primary_sesno = primary.staged().sesno;
@@ -178,6 +183,7 @@ impl StagedBranch {
                 Box::new(BranchRecovery {
                     branch,
                     parent_pipe,
+                    new_pipe,
                     head_connection: head.cloned(),
                     tail_connection: tail.cloned(),
                     primary_path,
