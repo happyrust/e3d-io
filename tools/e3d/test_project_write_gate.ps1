@@ -100,6 +100,7 @@ $saved = [pscustomobject]@{
     attributes = @(
         [pscustomobject]@{name='NAME'; value='/GATE-CLI-EMPTY'; status=[pscustomobject]@{kind='decoded_explicit'}}
         [pscustomobject]@{name='DESC'; value='E3D-GATE-TOUCHED'; status=[pscustomobject]@{kind='decoded_explicit'}}
+        [pscustomobject]@{name='CACHID'; value=1; status=[pscustomobject]@{kind='decoded_explicit'}}
     )
 }
 Assert-ProjectSavedBranch $saved '24384/26731'
@@ -108,6 +109,7 @@ $badSaves = @{
     wrongNoun = { $copy.noun_name = 'PIPE' }
     wrongBranch = { $copy.attributes[0].value = '/GATE-CLI-OTHER' }
     lostDescription = { $copy.attributes[1].value = 'previous' }
+    lostCache = { $copy.attributes = @($copy.attributes[0], $copy.attributes[1]) }
     default = { $copy.attributes[1].status.kind = 'template_default' }
     duplicate = { $copy.attributes += $copy.attributes[1] }
     missing = { $copy.attributes = @($copy.attributes[0]) }
@@ -238,3 +240,74 @@ foreach ($name in $invalid.Keys) {
     throw "SPAMAP accepted $name"
 }
 Write-Output "PASS SPAMAP control and $($invalid.Count) refusals"
+
+# The headless Studio report must identify the same copy and a single new session.
+$studioDb = Join-Path ([IO.Path]::GetTempPath()) 'ams8000_0001'
+$studioResult = [pscustomobject]@{
+    dry_run=$false; primary_dbno=8000; primary_path=$studioDb; parent_pipe='24384/2516'
+    branch='24384/26732'; written_sesno=1216
+}
+Assert-StudioCommit $studioResult $studioDb 1215 1216
+$studioFailures = @{
+    preview = { $s.dry_run = $true }
+    missingFlag = { $s.PSObject.Properties.Remove('dry_run') }
+    otherPath = { $s.primary_path = "$studioDb.other" }
+    otherDb = { $s.primary_dbno = 7999 }
+    otherPipe = { $s.parent_pipe = '24384/2517' }
+    badBranch = { $s.branch = "24384/26732$([char]10)" }
+    stringSession = { $s.written_sesno = '1216' }
+    wrongSession = { $s.written_sesno = 1215 }
+    noWrite = { $s.written_sesno = 1215; $after.value = 1215 }
+    twoWrites = { $s.written_sesno = 1217; $after.value = 1217 }
+}
+foreach ($name in $studioFailures.Keys) {
+    $s = $studioResult.PSObject.Copy()
+    $after = @{value=1216}
+    & $studioFailures[$name]
+    try { Assert-StudioCommit $s $studioDb 1215 $after.value } catch {
+        if ($_.Exception.Message -notlike 'Studio report*') { throw }
+        continue
+    }
+    throw "Studio accepted $name"
+}
+Write-Output "PASS Studio report and $($studioFailures.Count) refusals"
+
+# The supplied binary must be checked before building, copying, or starting E3D.
+$gate = Join-Path $PSScriptRoot 'project_write_gate.ps1'
+$missingExe = Join-Path $studioDb 'missing.exe'
+$work = Join-Path ([IO.Path]::GetTempPath()) ('studio-preflight-' + [guid]::NewGuid().ToString('N'))
+foreach ($include in $false, $true) {
+    $expected = if ($include) { "Missing Studio executable: $missingExe" } else { 'Use -StudioExe with -IncludeGui.' }
+    $message = $null
+    try {
+        & $gate -OriginalProject $PSScriptRoot -WorkRoot $work -E3dRunner $missingExe -IncludeGui:$include -StudioExe $missingExe
+    } catch { $message = $_.Exception.Message }
+    if ($message -cne $expected -or (Test-Path -LiteralPath $work)) { throw "Invalid Studio preflight result: $message" }
+}
+Write-Output 'PASS Studio preflight without IncludeGui and with a missing executable'
+
+# Both straight branches have a real head tube. A template default must not pass.
+$studioSaved = $saved | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+$studioSaved.refno.display = $studioResult.branch
+$studioSaved.attributes[0].value = '/GATE-GUI-BRAN'
+$studioSaved.attributes = @($studioSaved.attributes[0], $saved.attributes[2])
+Assert-ProjectSavedBranch $studioSaved $studioResult.branch -Studio
+$badStudio = @{
+    otherName = { $copy.attributes[0].value = '/GATE-CLI-EMPTY' }
+    otherId = { $copy.refno.display = '24384/26731' }
+    missingCache = { $copy.attributes = @($copy.attributes[0]) }
+    defaultCache = { $copy.attributes[1].status.kind = 'template_default' }
+    wrongCache = { $copy.attributes[1].value = 0 }
+    stringCache = { $copy.attributes[1].value = '1' }
+    duplicateCache = { $copy.attributes += $copy.attributes[1] }
+}
+foreach ($name in $badStudio.Keys) {
+    $copy = $studioSaved | ConvertTo-Json -Depth 6 | ConvertFrom-Json
+    & $badStudio[$name]
+    try { Assert-ProjectSavedBranch $copy $studioResult.branch -Studio } catch {
+        if ($_.Exception.Message -notlike 'SAVEWORK*') { throw }
+        continue
+    }
+    throw "Studio readback accepted $name"
+}
+Write-Output "PASS Studio readback and $($badStudio.Count) refusals"
