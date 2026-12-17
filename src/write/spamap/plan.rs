@@ -25,8 +25,13 @@ pub(crate) struct SpamapPlan {
     pub(crate) edits: SpamapEditSet,
     pub(crate) report: SpatialReport,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RecordItemPatch {
+#[derive(Default)]
+pub(crate) struct RecordPatches {
+    slots: Vec<RecordItemPatch>,
+    new_head_tubes: Vec<RefNo>,
+}
+
+struct RecordItemPatch {
     refno: RefNo,
     key0: u32,
     k: u32,
@@ -588,7 +593,7 @@ pub(crate) fn plan_with_patches(
     stage: &SpatialStage,
     end: &EndState<'_, '_>,
     read_old_spamap: impl FnOnce() -> Result<Option<Vec<SpamapEntry>>, SpatialError>,
-) -> Result<(SpamapPlan, Vec<RecordItemPatch>), super::super::WriteError> {
+) -> Result<(SpamapPlan, RecordPatches), super::super::WriteError> {
     Ok(plan_stage(stage, end, &stage.reminted, read_old_spamap)?)
 }
 
@@ -597,9 +602,9 @@ pub(crate) fn apply_record_item_patches(
     previous: &super::Snapshot<'_>,
     elements: &mut Vec<super::super::ElementWrite>,
     shared: &super::end_state::Templates<'_>,
-    patches: &[RecordItemPatch],
+    patches: &RecordPatches,
 ) -> Result<(), super::super::WriteError> {
-    if patches.is_empty() {
+    if patches.slots.is_empty() && patches.new_head_tubes.is_empty() {
         return Ok(());
     }
     let text = previous.text_format();
@@ -615,7 +620,12 @@ pub(crate) fn apply_record_item_patches(
             super::super::ElementWrite::Delete(_) => None,
         })
         .collect();
-    for patch in patches {
+    for refno in &patches.new_head_tubes {
+        if let super::super::ElementWrite::Insert(draft) = &mut elements[positions[refno]] {
+            super::super::cachid::initialize_empty_branch(draft);
+        }
+    }
+    for patch in &patches.slots {
         let position = match positions.get(&patch.refno).copied() {
             Some(position) => position,
             None => {
@@ -764,14 +774,14 @@ fn plan_stage(
     end: &EndState<'_, '_>,
     remint: &[(RefNo, RefNo)],
     read_old_spamap: impl FnOnce() -> Result<Option<Vec<SpamapEntry>>, SpatialError>,
-) -> Result<(SpamapPlan, Vec<RecordItemPatch>), SpatialError> {
+) -> Result<(SpamapPlan, RecordPatches), SpatialError> {
     let mut result = SpamapPlan {
         report: stage.report(),
         ..SpamapPlan::default()
     };
-    let mut record_items = Vec::new();
+    let mut patches = RecordPatches::default();
     if stage.policy == SpatialPolicy::Off {
-        return Ok((result, record_items));
+        return Ok((result, patches));
     }
     let remint: HashMap<_, _> = remint.iter().copied().collect();
     let remint_rev: HashMap<RefNo, RefNo> =
@@ -982,6 +992,13 @@ fn plan_stage(
                         if kinds.contains(&EntryKind::Tube) || kinds.contains(&EntryKind::Head) {
                             if let Some(KDisposition::Write(entry)) = by_k.get(&1) {
                                 target.push(*entry);
+                                // A copied fallback or a member's own k=1 is not a new head tube.
+                                if kinds.contains(&EntryKind::Head)
+                                    && end.inserted(r)
+                                    && fallback_raw.is_none()
+                                {
+                                    patches.new_head_tubes.push(r);
+                                }
                             }
                         }
                         target.sort_unstable();
@@ -1257,7 +1274,7 @@ fn plan_stage(
             &old,
             &target,
             &mut result,
-            &mut record_items,
+            &mut patches.slots,
         );
         let is_in_transition = is_branch_element_in_transition_kind(
             end,
@@ -1337,7 +1354,7 @@ fn plan_stage(
             &old,
             &target,
             &mut result,
-            &mut record_items,
+            &mut patches.slots,
         );
         let causes = if end.inserted(r) {
             vec![RecomputeCause::Inserted]
@@ -1374,7 +1391,7 @@ fn plan_stage(
         }
         result.report.skipped = missing;
     }
-    Ok((result, record_items))
+    Ok((result, patches))
 }
 fn spatial_attr(e: crate::spatial::UndecodableAttr) -> SpatialError {
     SpatialError::UndecodableAttr {
