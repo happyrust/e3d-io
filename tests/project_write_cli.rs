@@ -862,9 +862,53 @@ mod phase3_refusals {
         assert_eq!(record.owner, PIPE);
         assert!(record.members.is_empty());
         let draft = e3d_io::write::record::RecordDraft::from_record_bytes(&raw).unwrap();
-        assert!(draft
-            .explicit_words(e3d_attlib::db1_hash("CACHID"))
-            .is_none());
+        assert_eq!(
+            draft.explicit_words(e3d_attlib::db1_hash("CACHID")),
+            Some((0x0C00, vec![1]))
+        );
+    }
+
+    #[test]
+    fn cancelled_elbows_raise_only_the_surviving_new_branch_once() {
+        use e3d_io::write::record::RecordDraft;
+        use e3d_io::ReadOnlyEngine;
+
+        let fixture = Fixture::new();
+        let ops = json!({"ops":[
+            {"op":"insert","id":"b","owner":PIPE.to_string(),"noun":"BRAN","name":"/X5-KEPT"},
+            {"op":"insert","owner":"@b","noun":"ELBO","id":"e1"},
+            {"op":"insert","owner":"@b","noun":"ELBO","id":"e2"},
+            {"op":"delete","refno":"@e1"},
+            {"op":"delete","refno":"@e2"},
+            {"op":"insert","id":"gone","owner":PIPE.to_string(),"noun":"BRAN","name":"/X5-GONE"},
+            {"op":"insert","owner":"@gone","noun":"ELBO","id":"e3"},
+            {"op":"delete","refno":"@e3"},
+            {"op":"delete","refno":"@gone"},
+            {"op":"insert","id":"bare","owner":PIPE.to_string(),"noun":"BRAN","name":"/X5-BARE"},
+            {"op":"insert","id":"fit","owner":PIPE.to_string(),"noun":"BRAN","name":"/X5-FIT"},
+            {"op":"insert","owner":"@fit","noun":"ELBO","id":"e4"},
+            {"op":"insert","owner":"@fit","noun":"ELBO","id":"e5"},
+            {"op":"delete","refno":"@e4"}
+        ]});
+        let run = fixture.apply(&ops, &["--spatial", "off"]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        let mut db = ReadOnlyEngine::open(fixture.db(PRIMARY)).unwrap();
+        assert!(db.find_by_name("/X5-GONE").unwrap().is_none());
+        for (name, members, raised) in [
+            ("/X5-KEPT", 0, true),
+            ("/X5-BARE", 0, false),
+            ("/X5-FIT", 1, true),
+        ] {
+            let branch = db.find_by_name(name).unwrap().unwrap();
+            let raw = db.find_element(branch).unwrap().unwrap().raw_bytes;
+            let record = RecordDraft::from_record_bytes(&raw).unwrap();
+            assert_eq!(record.members().len(), members, "{name}");
+            assert_eq!(
+                record.explicit_words(e3d_attlib::db1_hash("CACHID")),
+                raised.then(|| (0x0C00, vec![1])),
+                "{name}"
+            );
+        }
     }
 
     fn x5_ends() -> Value {
@@ -889,12 +933,18 @@ mod phase3_refusals {
         let mut no_tube = x5_ends();
         no_tube.as_object_mut().unwrap().remove("HSTU");
         let mut empty_header = None;
-        for (label, attrs, cancel) in [
-            ("V1", json!({}), false),
-            ("V2", x5_ends(), false),
-            ("V2H", no_tube, false),
-            ("V3A", x5_ends(), true),
-            ("V3B", json!({}), true),
+        // The generic batch must set the endpoint flags itself. V2 retains the
+        // original low-level input, V2E and V3A match E3D's actual flags.
+        let mut straight = x5_ends();
+        straight["LHEA"] = json!("true");
+        straight["LTAI"] = json!("true");
+        for (label, attrs, cancel, raised) in [
+            ("V1", json!({}), false, false),
+            ("V2", x5_ends(), false, false),
+            ("V2H", no_tube, false, false),
+            ("V2E", straight.clone(), false, true),
+            ("V3A", straight, true, true),
+            ("V3B", json!({}), true, true),
         ] {
             fs::copy(fixture.source.join(PRIMARY), fixture.db(PRIMARY)).unwrap();
             let name = format!("/E3DIO-X5-{label}-BRAN");
@@ -918,15 +968,15 @@ mod phase3_refusals {
             let record = RecordDraft::from_record_bytes(&raw).unwrap();
             assert_eq!(record.owner, PIPE);
             assert!(record.members().is_empty(), "{label}");
-            assert!(
-                record
-                    .explicit_words(e3d_attlib::db1_hash("CACHID"))
-                    .is_none(),
+            assert_eq!(
+                record.explicit_words(e3d_attlib::db1_hash("CACHID")),
+                raised.then(|| (0x0C00, vec![1])),
                 "{label}"
             );
             let header = record.implicit()[10];
             assert_eq!(header & 0x3fff, 0, "{label}");
-            assert_eq!(header, *empty_header.get_or_insert(header), "{label}");
+            let base = *empty_header.get_or_insert(header);
+            assert_eq!(header, base + if raised { 3 << 14 } else { 0 }, "{label}");
             let ctx = ProjectContext::open(&fixture.config).unwrap();
             let tube = ctx.db_set.element(branch).attribute("HSTU").unwrap();
             let expected = if attrs.get("HSTU").is_some() {
