@@ -365,7 +365,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
     fn the_write_lock_is_exclusive_and_released_on_drop() {
         let (_dir, path) = one_page_file();
 
@@ -376,7 +375,7 @@ mod tests {
         let mut second = PageFile::open(&path).expect("open second");
         assert!(
             matches!(second.lock_for_write(), Err(WriteError::Locked { .. })),
-            "the byte core.dll locks admits one writer at a time"
+            "the file admits one writer at a time"
         );
 
         // Dropping the first releases it; the second can then take it.
@@ -385,7 +384,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
     fn truncate_gives_appended_pages_back_without_releasing_the_lock() {
         let (_dir, path) = one_page_file();
         let mut first = PageFile::open(&path).expect("open first");

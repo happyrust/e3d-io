@@ -1,16 +1,8 @@
-//! The write-mode sentinel lock (`docs/plans/2026-09-21-write-path-next-steps.md`
-//! S7): a session write takes an exclusive lock on the one byte `core.dll` locks
-//! while a database is in write mode, so a file another writer — this crate or a
-//! real E3D 3.1 — is mid-write on is refused at once and left untouched. This is
-//! the Rust-level stand-in for the TTY gate's question 17 (E3D holding the copy
-//! in write mode), which needs a live E3D; the lock, its byte and its release
-//! are the same either way.
-//!
-//! Windows only: `LockFileEx` is what `core.dll` uses, and the lock is a no-op
-//! elsewhere (the commit's page-0 re-read still catches a writer that finished).
-#![cfg(windows)]
+//! A second writer must be refused until commit, rollback or drop.
+//! Windows also has to interoperate with the E3D QXMO sentinel.
 
 mod common;
+#[cfg(windows)]
 #[path = "common/windows_byte_lock.rs"]
 mod windows_byte_lock;
 
@@ -37,7 +29,7 @@ fn a_write_is_refused_while_the_file_is_in_write_mode_and_succeeds_once_it_is_fr
 
     let base_sesno = DbView::open(&copy.path).unwrap().session().sesno;
 
-    // Another writer (stand-in for E3D in write mode) holds the sentinel.
+    // Another handle holds the write lock.
     let mut holder = PageFile::open(&copy.path).expect("open holder");
     holder.lock_for_write().expect("holder takes the write-mode lock");
 
@@ -53,7 +45,7 @@ fn a_write_is_refused_while_the_file_is_in_write_mode_and_succeeds_once_it_is_fr
         "the session is still the base one"
     );
 
-    // The writer leaves write mode; the lock is free and the write goes through.
+    // Dropping the holder lets the next writer commit.
     drop(holder);
     let report = write_empty_session(&copy.path, &request).expect("the write succeeds once the lock is free");
     assert_eq!(report.written.sesno, base_sesno + 1, "the empty session committed");
@@ -83,6 +75,22 @@ fn staging_holds_the_lock_until_it_commits() {
     assert_eq!(report.written.sesno, base + 2, "two sessions committed in turn");
 }
 
+#[test]
+fn rollback_releases_the_write_lock_and_preserves_the_original_bytes() {
+    if common::missing(&[AMS8000]) {
+        return;
+    }
+    let copy = DbCopy::of(AMS8000);
+    let request = SessionRequest { user: "e3dio", comment: "e3d-io rollback lock", clock: Some(clock()) };
+    let staged = e3d_io::write::stage_empty_session(&copy.path, &request).expect("stage first");
+    let mut second = PageFile::open(&copy.path).expect("second handle");
+    assert!(matches!(second.lock_for_write(), Err(WriteError::Locked { .. })));
+    staged.rollback().expect("roll back");
+    second.lock_for_write().expect("rollback released the lock");
+    assert_eq!(copy.current_bytes(), copy.original);
+}
+
+#[cfg(windows)]
 #[test]
 fn raw_windows_lock_at_qxmo_offset_refuses_write_and_brief_offset_does_not() {
     use windows_byte_lock::RawByteLock;

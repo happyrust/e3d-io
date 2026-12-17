@@ -1602,7 +1602,6 @@ mod phase3_refusals {
         .expect_err("primary database must refuse a real commit")
     }
 
-    #[cfg(windows)] // The sentinel is a LockFileEx lock, not implemented on other platforms.
     #[test]
     fn locked_tee_tail_refuses_both_databases() {
         let fixture = Fixture::new();
