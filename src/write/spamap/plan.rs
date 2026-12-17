@@ -621,7 +621,9 @@ pub(crate) fn apply_record_item_patches(
         })
         .collect();
     for refno in &patches.new_head_tubes {
-        if let super::super::ElementWrite::Insert(draft) = &mut elements[positions[refno]] {
+        if let super::super::ElementWrite::Insert(draft) | super::super::ElementWrite::Update(draft) =
+            &mut elements[positions[refno]]
+        {
             super::super::cachid::initialize_empty_branch(draft);
         }
     }
@@ -992,9 +994,11 @@ fn plan_stage(
                         if kinds.contains(&EntryKind::Tube) || kinds.contains(&EntryKind::Head) {
                             if let Some(KDisposition::Write(entry)) = by_k.get(&1) {
                                 target.push(*entry);
-                                // A copied fallback or a member's own k=1 is not a new head tube.
+                                // An empty BRAN can first acquire a tube in a later session
+                                // (for example when HSTU is set after the endpoints).
                                 if kinds.contains(&EntryKind::Head)
-                                    && end.inserted(r)
+                                    && end.drafts.contains_key(&r)
+                                    && !old.iter().any(|entry| entry.k() == 1)
                                     && fallback_raw.is_none()
                                 {
                                     patches.new_head_tubes.push(r);

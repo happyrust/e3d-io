@@ -40,8 +40,9 @@
 //! `structure/move-stru` and `structure/reorder-stru`: the STRU, its SCTNs
 //! and its PNODs got `CACHID` 1, its FRMW nothing). A new `SCTN` is born with
 //! 1 (parity case `create/sctn`), where a new EQUI or SUBE is not.
-//! For a new empty BRAN, a computed head tube counts as a member. Only
-//! the branch geometry pass knows whether that tube exists (X5).
+//! For an empty BRAN, the first computed head tube initializes the cache,
+//! including when the tube appears in a later session (X5). Only the branch
+//! geometry pass can distinguish it from a copied fallback.
 //!
 //! Not modelled: the carrier's own implicit change (scenario n raised the EQUI
 //! it moved, but E3D also rewrote the BOX below it, so the cause is not known),
