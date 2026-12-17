@@ -996,6 +996,56 @@ mod phase3_refusals {
     }
 
     #[test]
+    fn first_head_tube_on_a_saved_empty_branch_initializes_the_cache_once() {
+        use e3d_io::index::{read_spamap, SpamapRead};
+        use e3d_io::session::DbView;
+        use e3d_io::write::record::RecordDraft;
+        use e3d_io::ReadOnlyEngine;
+
+        let fixture = Fixture::new();
+        let catalogue = "ams7000_0001";
+        fs::copy(fixture.source.join(catalogue), fixture.db(catalogue)).unwrap();
+        let mut ends = x5_ends();
+        let tube = ends.as_object_mut().unwrap().remove("HSTU").unwrap();
+        ends["LHEA"] = json!("true");
+        ends["LTAI"] = json!("true");
+        let name = "/E3DIO-X5-LATE-TUBE";
+        let create = json!({"op":"insert","owner":PIPE.to_string(),"noun":"BRAN","name":name,"attrs":ends});
+        let set = |attrs: Value| json!({"op":"set","refno":name,"attrs":attrs});
+        for (op, has_tube) in [
+            (create, false),
+            (set(json!({"DESC":"before tube"})), false),
+            (set(json!({"HSTU":tube})), true),
+            (set(json!({"TPOS":"13000 9341.29 -4004.8"})), true),
+            (set(json!({"DESC":"after tube"})), true),
+        ] {
+            let ops = json!({"ops":[op]});
+            let before = super::sha256(&fixture.db(PRIMARY));
+            let preview = fixture.apply(&ops, &["--dry-run"]);
+            assert_eq!(preview.code, 0, "{}", preview.stderr);
+            assert_eq!(super::sha256(&fixture.db(PRIMARY)), before);
+            let run = fixture.apply(&ops, &[]);
+            assert_eq!(run.code, 0, "{}", run.stderr);
+            let mut db = ReadOnlyEngine::open(fixture.db(PRIMARY)).unwrap();
+            let branch = db.find_by_name(name).unwrap().unwrap();
+            let raw = db.find_element(branch).unwrap().unwrap().raw_bytes;
+            let record = RecordDraft::from_record_bytes(&raw).unwrap();
+            assert!(record.members().is_empty());
+            let mut view = DbView::open(fixture.db(PRIMARY)).unwrap();
+            let SpamapRead::Table { table, .. } = read_spamap(&mut view).unwrap() else {
+                panic!("missing SPAMAP");
+            };
+            let head = table.entries().iter().any(|e| e.refno() == branch && e.k() == 1);
+            assert_eq!(head, has_tube, "{ops}");
+            assert_eq!(
+                record.explicit_words(e3d_attlib::db1_hash("CACHID")),
+                has_tube.then(|| (0x0C00, vec![1])),
+                "{ops}"
+            );
+        }
+    }
+
+    #[test]
     fn committed_elbow_then_delete_advances_the_branch_cachid() {
         use e3d_io::write::record::RecordDraft;
         use e3d_io::ReadOnlyEngine;
