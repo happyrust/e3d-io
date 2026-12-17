@@ -3,10 +3,11 @@ param(
     [Parameter(Mandatory)][string]$Project,
     [Parameter(Mandatory)][string]$Root,
     [Parameter(Mandatory)][string]$Bin,
-    [ValidateSet('Straight','Elbow','Valve')][string]$Shape = 'Straight'
+    [ValidateSet('Straight','Elbow','Valve','Nozzle')][string]$Shape = 'Straight'
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/project_parity_fixture.ps1"
+. "$PSScriptRoot/demo_elements.ps1"
 $Root = [IO.Path]::GetFullPath($Root)
 $Project = (Resolve-Path -LiteralPath $Project).Path
 Assert-NoReparse $Root
@@ -29,7 +30,18 @@ Assert-ProjectParityLiveEvars $copy $Root AMS
 $base = Get-ProjectLatestSession $descriptor $target
 $apply = @('project-apply','--root',$Root,'--project','AMS','--mdb','/ALL','--schema',$schema)
 $ops = Get-Content "$PSScriptRoot/demo_pipe.ops.json" -Raw | ConvertFrom-Json
-if ($Shape -ne 'Straight') {
+$prefix = ''
+if ($Shape -eq 'Nozzle') {
+    . "$PSScriptRoot/write_demo_nozzle.ps1"
+    $peer = "$copy\ams000\ams7997_0001"
+    $inputPeer = "$Project\ams000\ams7997_0001"
+    $peerHash = (Get-FileHash -LiteralPath $inputPeer).Hash
+    if ((Get-FileHash -LiteralPath $peer).Hash -ne $peerHash) { throw 'Peer database copy failed' }
+    Assert-DemoNozzlesFree $descriptor $schema $peer
+    $prefix = 'pipe-'
+    $ops.ops = @($ops.ops[0])
+    $ops.ops[0].attrs.NAME = '/IO-N-065'
+} elseif ($Shape -ne 'Straight') {
     # Resolve the catalogue against an existing PIPE without committing the temporary branch.
     $file = "$PSScriptRoot/demo_$($Shape.ToLowerInvariant()).json"
     $query = Get-Content $file -Raw | ConvertFrom-Json
@@ -98,7 +110,7 @@ foreach ($phase in 'preview','commit') {
     $preview = $phase -eq 'preview'
     $extra = @()
     if ($preview) { $extra += '--dry-run' }
-    $file = "$Root/$phase.json"
+    $file = "$Root/$prefix$phase.json"
     & $writer @apply --report $file @extra
     if ($LASTEXITCODE) { throw "Inspect $file before any further write" }
     $result = Get-Content $file -Raw | ConvertFrom-Json
@@ -123,11 +135,13 @@ foreach ($phase in 'preview','commit') {
     } elseif ($result.commit.base_sesno -ne $base -or $result.commit.written.sesno -ne ($base + 1) -or
         (Get-ProjectLatestSession $descriptor $target) -ne ($base + 1)) { throw 'Expected one new design session' }
 }
-foreach ($item in $result.ops) {
-    $key = if ($Shape -eq 'Valve' -and $item.index -gt 1) { $item.id } else { $item.noun }
-    & $descriptor extract --db $target --schema $schema --refno $item.refno > "$Root/$key.json"
-    if ($LASTEXITCODE) { throw "Cannot extract $key" }
+if ($Shape -eq 'Nozzle') {
+    if ((Get-FileHash -LiteralPath $peer).Hash -ne $peerHash) { throw 'PIPE write changed the peer database' }
+    $result = Write-DemoConnectedBranch $Root $Bin $schema $result.ops[0].refno $result.commit.written.sesno
+    if ((Get-FileHash $inputPeer).Hash -ne $peerHash) { throw 'Source peer changed' }
 }
+$refs = Get-DemoElements $Shape $result
+Export-DemoDescriptors $refs $Root $descriptor $schema
 if ((Get-FileHash $inputDb).Hash -ne $hash) { throw 'Source changed' }
 @(
  $ops.ops[0].attrs.NAME

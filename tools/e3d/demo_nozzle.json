@@ -1,0 +1,54 @@
+{
+  "kind": "create_branch",
+  "name": "/IO-N-065/B1",
+  "pspe": "/UAC1",
+  "head": {"mode": "connect_to", "target": "24381/57710", "ppoint": 1, "write_peer_cref": true},
+  "tail": {"mode": "connect_to", "target": "24381/57713", "ppoint": 1, "write_peer_cref": true},
+  "members": [
+    {
+      "noun": "FLAN", "name": "/IO-N-065/B1/F1",
+      "pos": [9206.157047, 10170.327881, -4004.8], "ori": [0, 0, -56], "arrive": 2, "leave": 1, "lstu": "0/0",
+      "spec_query": {"type": "FLAN", "bore": 65, "answers": {"STYP": "FWA"}}
+    },
+    {
+      "noun": "GASK", "name": "/IO-N-065/B1/G1",
+      "pos": [9206.157047, 10170.327881, -4004.8], "ori": [0, 0, 124], "arrive": 1, "leave": 2, "lstu": "0/0",
+      "spec_query": {"type": "GASK", "bore": 65, "answers": {}}
+    },
+    {
+      "noun": "FLAN", "name": "/IO-N-065/B1/F2",
+      "pos": [9204.36763, 10172.980801, -4004.8], "ori": [0, 0, 124], "arrive": 1, "leave": 2,
+      "spec_query": {"type": "FLAN", "bore": 65, "answers": {"STYP": "FWA"}}
+    },
+    {
+      "noun": "VALV", "name": "/IO-N-065/B1/V1",
+      "pos": [8646.964143, 10999.365453, -4004.8], "ori": [0, 0, 124], "arrive": 1, "leave": 2,
+      "spec_query": {"type": "VALV", "bore": 65, "answers": {"SHOP": false, "STYP": "LCHKA"}}
+    },
+    {
+      "noun": "FLAN", "name": "/IO-N-065/B1/F3",
+      "pos": [8087.77124, 11828.403026, -4004.8], "ori": [0, 0, -56], "arrive": 2, "leave": 1, "lstu": "0/0",
+      "spec_query": {"type": "FLAN", "bore": 65, "answers": {"STYP": "FWA"}}
+    },
+    {
+      "noun": "GASK", "name": "/IO-N-065/B1/G2",
+      "pos": [8087.77124, 11828.403026, -4004.8], "ori": [0, 0, 124], "arrive": 1, "leave": 2, "lstu": "0/0",
+      "spec_query": {"type": "GASK", "bore": 65, "answers": {}}
+    },
+    {
+      "noun": "FLAN", "name": "/IO-N-065/B1/F4",
+      "pos": [8085.981823, 11831.055946, -4004.8], "ori": [0, 0, 124], "arrive": 1, "leave": 2,
+      "spec_query": {"type": "FLAN", "bore": 65, "answers": {"STYP": "FWA"}}
+    },
+    {
+      "noun": "ELBO", "name": "/IO-N-065/B1/E1",
+      "pos": [7528.578337, 12657.440598, -4004.8], "ori": [0, 0, 124], "arrive": 1, "leave": 2,
+      "spec_query": {"type": "ELBO", "bore": 65, "answers": {"STYP": "ELA"}}
+    },
+    {
+      "noun": "ELBO", "name": "/IO-N-065/B1/E2",
+      "pos": [7172.921218, 12417.546843, -4004.8], "ori": [0, 0, -146], "arrive": 1, "leave": 2,
+      "spec_query": {"type": "ELBO", "bore": 65, "answers": {"STYP": "ELA"}}
+    }
+  ]
+}
