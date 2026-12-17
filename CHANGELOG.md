@@ -11,6 +11,8 @@
 
 ### Added
 
+- The live AMS gate checks the new SAVEWORK session, persisted BRAN name, description and explicit `CACHID`. Use `-IncludeGui -StudioExe <path>` to exercise a specific Studio build in headless mode. Both live scripts accept `-WaitForIdleSeconds` and refuse immediately by default when another design session is active. See the [live results](docs/evidence/2026-12-17-write-validation.md).
+
 - `e3d-descriptor verify-recovery --root DIR --report FILE` checks a project `create_branch` result against the latest sessions in a copy. It checks appended page digests, session boundaries, the merge base, the previous BRAN index, the parent PIPE, both ends and the records receiving CREF. Older reports without digests cannot return `verified`.
 - `tools/e3d/project_write_gate.ps1 -Offline` runs the CLI, recovery checks, lock refusal, SPAMAP and sample checks on a new AMS copy. The live gate and `project_parity.ps1` require `des.exe` and `core.dll` to exist as files. They no longer check runtime signatures or publishers. Project isolation and database digest checks remain in place.
 - `tools/e3d/test_project_write_offline.ps1` runs eight real project commits on a disposable AMS copy, reads back the changes and records `summary.json` plus per-case evidence.
@@ -44,6 +46,9 @@
 
 ### Fixed
 
+- A new empty BRAN gets an initial `CACHID` once when the writer computes a head tube or a newly inserted member is cancelled in the batch. The writer preserves existing values. See the [six E3D controls](docs/evidence/2026-12-14-x5-empty-bran-cachid-design.md).
+- A committed transaction now spends automatic IDs cancelled before SAVEWORK. Recheck the physical page 1 under the write lock, including when the latest session has stayed the same. Skip reserved numbers during reminting.
+- Project parity now validates a temporary copy before replacing each sandbox database. An interrupted or short copy preserves the previous file.
 - Cancelling an insert in a batch removes its subtree, names, secondary group references and spatial inputs. Moving or deleting an earlier ordering anchor preserves the final sibling order. Fully cancelled placements leave an otherwise untouched owner alone. An empty `set` also checks for a deleted target.
 - Project batches resolve names from `attrs.NAME`, renames and cancellations in transaction order. Routing rejects ambiguous stored names and unreadable candidate databases. Once routed, validation identifies the failing operation, including invalid ordering anchors.
 - `create_branch` refuses conflicting `extra_attrs`, invalid explicit endpoints and non-finite member poses even if spatial checks are off. CREF writes check the latest session under the write lock. Both ends can share a target. Neither `allow-one-way` nor `writer-wins` can replace an occupied CREF.
