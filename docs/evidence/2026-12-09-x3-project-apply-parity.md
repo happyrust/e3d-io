@@ -1,6 +1,6 @@
 # 取证：原型 A 的项目级写入（X3）
 
-日期：2026-12-09。基线：`wp/project-write-next`，`cb6c2c90`；记录的是该基线上的 Phase 3 工作树。以下离线结果不是本轮 E3D 真机对拍。
+2026-12-09 以 `wp/project-write-next` 的 `cb6c2c90` 为基线完成离线验证。2026-12-17 已完成 X3 八例实机对拍，十次逐库比较均无未豁免差异。详见文末的实机记录。
 
 ## 实现与本次验证
 
@@ -35,7 +35,7 @@ foreach ($case in $cases) {
 - `ams000\amssys`：`B07A37D33036E10A18C50FA0B22C5641040AE65C8673D27CBF1CB45C9464AF69`
 - `ams000\amscom`：`BBC963FE89EE74A7ACFC714B9D602AC29B08E08EB0D466C928F283152EE82D07`
 
-## 仍未满足的验收条件
+## 12 月 9 日尚未满足的验收条件
 
 当时默认 E3D 3.1 安装的 `des.exe` 厂商签名有效，但 `core.dll` 的 Authenticode 状态为 `HashMismatch`；检查的其他标准位置也没有确认完整且签名有效的安装。因此没有启动 E3D、没有报告本轮七域字段对拍通过或新 NF。后续对拍使用能正常初始化的 E3D 运行目录、冻结 AMS 的隔离副本和逐例独立 PID，逐例核对 `session/page0/base/elements/record/table/page1` 的原始/未豁免差异。此前 `apply` 的真机记录和 StandIn 不能代替本轮 `project-apply` 的真机验收。compact PIPE 无对应样本，未测。
 
@@ -63,3 +63,28 @@ pwsh -NoProfile -File tools/e3d/project_parity_replay.ps1 -Archive $archive -Pro
 退出 1 表示已正常比较且有未豁免差异，不是四笔事务失败；退出 2 为不可判定。复核 `historical-replay.json` 和各案例的 `replay.commit.json`、`replay.current.db`、`replay.baseline.diff.json`、`replay.diff.json`。四份参考 SHA 固定在[回放脚本](../../tools/e3d/project_parity_replay.ps1)；历史差异的上下文见[原型 A 取证](2026-12-08-n1-prototype-a-bran-under-pipe.md)。
 
 复制的 AMS evars 必须与审过的固定版本哈希一致，且 `AMS000` 解析到私有副本。启动器的 PID 文件限定为当次新路径。启动前再次检查 `des.exe` 和 `core.dll` 两个文件是否存在，以及是否已有设计会话。运行时签名要求已于 `a075920` 移除。已在不启动 E3D 的情况下验证本次副本可通过路径检查、错根会被拒绝。
+
+## 2026-12-17 实机对拍
+
+E3D 3.1 和 `project-apply` 分别使用 AMS 的独立副本。先核对数据库起点哈希，再检查宏的当次标记、退出码、PML 错误和新增的业务会话。级联用例只创建一次父管，把同一份前置库复制给两端。每个对比域均使用原有的 [豁免表](../../tools/e3d/parity_exempt.tsv)。
+
+在 `c71d07f` 上，八例中七例匹配，十次逐库比较中九次匹配。唯一差异出现在 `b-empty-bran-spamap` 的 BRAN `24383/101743`。E3D 的头字 10 为 `0x200E0000`，显式 CACHID 为 1。IO 的头字为 `0x200D4000`，CACHID 为模板默认值 0。record 域的两项差异均未豁免。[X5 实验](2026-12-14-x5-empty-bran-cachid-design.md)给出了触发条件与反例。
+
+以下为写入实现 `40a85ff` 的完整复验。两端业务会话号一致。每个数字为**原始差异数 / 未豁免数**。最后一列的五个域分别为 base、elements、record、table、page1，每个域均为 0/0。
+
+| 案例 | 库号 | 业务会话 | session | page0 | 其余五域各自 |
+|---|---:|---:|---:|---:|---:|
+| a-wide-pipe-1-member | 8000 | 1215 | 7/0 | 2/0 | 0/0 |
+| a-wide-pipe-20-members | 8000 | 1215 | 7/0 | 2/0 | 0/0 |
+| a-pipe-cascade-observe | 8000 | 1216 | 9/0 | 2/0 | 0/0 |
+| a-pipe-cascade-e3d-set | 8000 | 1216 | 10/0 | 3/0 | 0/0 |
+| b-empty-bran-spamap | 7999 | 243 | 10/0 | 2/0 | 0/0 |
+| b-fitted-bran-spamap | 7999 | 243 | 12/0 | 3/0 | 0/0 |
+| d-conn-ph-nozz | 7999 | 243 | 9/0 | 2/0 | 0/0 |
+| d-conn-ph-nozz | 7997 | 524 | 5/0 | 1/0 | 0/0 |
+| d-conn-pt-tee | 7999 | 243 | 9/0 | 2/0 | 0/0 |
+| d-conn-pt-tee | 7997 | 524 | 5/0 | 1/0 | 0/0 |
+
+**八例、十次逐库比较均通过。** 共 103 项原始差异，其中 session 83 项，page0 20 项，未豁免差异为 0。空分支两侧均读到 `0x200E0000` 和显式 CACHID 1。跨库两例分别核对 NOZZ 和 TEE 的 CREF。级联观察的父管读回一致，同一起点未复现 X3-R1。前文记录的历史回放仍保留那一项差异。当前样本仍未覆盖 compact PIPE。
+
+[验收记录](2026-12-17-write-validation.md)给出本轮实机命令和范围。

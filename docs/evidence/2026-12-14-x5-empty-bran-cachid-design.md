@@ -1,6 +1,6 @@
 # X5 实验设计：空 BRAN 的 CACHID 单变量真机变体
 
-2026-12-14 在 `wp/project-write-next` 的 `cb6c2c9` 设计实验。2026-12-17 已完成 IO 副本的五组对照及跨会话删除，结果见第 9 节。E3D 对照仍待运行，保留现有 BRAN 的 CACHID 写入规则。
+2026-12-14 在 `wp/project-write-next` 的 `cb6c2c9` 设计实验。第 1 至 8 节保留当时的代码分析和假设，第 9 节记录修复前的 IO 对照。**第 10 节是 2026-12-17 的实机结果、现行规则和复验命令。**
 
 ## 执行前要先定的事
 
@@ -321,7 +321,7 @@ LEAV 2
 POS E 10800 N 9341.29 D 4004.8
 ORI Y IS N AND Z IS U
 DELETE ELBO
-=/E3DIO-X5-V3A-BRAN
+/E3DIO-X5-V3A-BRAN
 ```
 
 独立 TTY 宏（手工运行，`<RUN_TOKEN>` 换成新 GUID）：
@@ -406,7 +406,7 @@ DELETE ELBO
 handle any
   $P X5-PML-ERR V3A line 19 $!!error.text
 endhandle
-=/E3DIO-X5-V3A-BRAN
+/E3DIO-X5-V3A-BRAN
 handle any
   $P X5-PML-ERR V3A line 20 $!!error.text
 endhandle
@@ -437,7 +437,7 @@ LEAV 2
 POS E 10800 N 9341.29 D 4004.8
 ORI Y IS N AND Z IS U
 DELETE ELBO
-=/E3DIO-X5-V3B-BRAN
+/E3DIO-X5-V3B-BRAN
 ```
 
 独立 TTY 宏（手工运行，`<RUN_TOKEN>` 换成新 GUID）：
@@ -486,7 +486,7 @@ DELETE ELBO
 handle any
   $P X5-PML-ERR V3B line 10 $!!error.text
 endhandle
-=/E3DIO-X5-V3B-BRAN
+/E3DIO-X5-V3B-BRAN
 handle any
   $P X5-PML-ERR V3B line 11 $!!error.text
 endhandle
@@ -518,23 +518,20 @@ V2、V2h、V3a 的 `project.json`（name 换成对应变体名；HSTU 不在 io 
 {"target":"24383/66458","ops":{"kind":"create_branch","name":"/E3DIO-X5-V2-BRAN","head":{"mode":"explicit","pos":[10000.0,9341.29,-4004.8],"dir":[1.0,0.0,0.0],"bore":65.0,"con":"FBD"},"tail":{"mode":"explicit","pos":[12000.0,9341.29,-4004.8],"dir":[-1.0,0.0,0.0],"bore":65.0,"con":"FBD"}}}
 ```
 
-## 7. 执行前检查清单
+## 7. 执行检查清单
 
-- [ ] 运行目录中存在 `des.exe` 和 `core.dll`。
-- [ ] 没有 `des` 进程（脚本会拒绝运行）。
-- [ ] 每例用新的空 Scratch（`D:\e3dio-x5-v1` 等），不复用 N2/W5 目录。
-- [ ] 用例目录在工作树外，例如 `pwsh -File tools/e3d/project_parity.ps1 -Case D:\e3dio-x5-cases\v1 -Scratch D:\e3dio-x5-v1`。
-- [ ] 先跑 `-PrepareOnly` 确认 io 半边被接受；V1/V3b 不被接受时只跑 E3D 半边，并在结果里写明。
-- [ ] 日志有 BEGIN/END 标记、PML-ERR 为 0、E3D 写出新 session，否则判未判。
-- [ ] 按 §4 读盘，结果填进 §5，每例单独下结论。
-- [ ] 运行后工作树 git status 与运行前一致。
+- [x] 确认运行目录中的 `des.exe` 和 `core.dll` 存在，只在没有其他设计会话时启动。
+- [x] 使用有归属标记的独立副本。逐例还原所列库，隔离当次报告。
+- [x] 每例先跑 IO 预演并比较前后哈希，确认 E3D 与 IO 副本起点相同。
+- [x] 检查当次 BEGIN/END 标记、PML 错误和 E3D 新增的业务会话。
+- [x] 按第 4 节读盘，结果汇总在第 10 节。运行日志和副本置于工作树外。
 
 ## 8. 2026-12-14 设计阶段的工作
 
 - 只读核对；未启动 E3D、未写数据库、未改 `src/write/`。
 - CodeGraph 临时目录已删除；工作树 git status 前后一致，没有留下 `.codegraph/`。
 
-## 9. 2026-12-17 的 IO 副本对照
+## 9. 2026-12-17 修复前的 IO 副本对照
 
 在冻结 AMS 的独立副本上用 `project-apply` 执行批次，每例从库 7999 的会话 242 开始，在 PIPE `24383/66458` 下创建 BRAN `24383/101743`。预演后库哈希不变，正式提交得到会话 243。读取新会话的原始记录，以 RefNo、父管和名称定位，解码第 10 号头字和显式字段，再与 `e3d-descriptor extract` 逐项比对。模板给出的零值不算显式 CACHID。
 
@@ -558,4 +555,79 @@ $env:RUST_TEST_THREADS = '1'
 cargo test --locked --offline --test project_write_cli -- x5_empty_branches committed_elbow_then_delete batch_deletes_a_new_elbow
 ```
 
-以上结果只约束 IO 副本。实机初始化及剩余验收条件见[写入验收记录](2026-12-17-write-validation.md)。保留原有豁免表，不使用 `20765113` 作为固定初值。
+上表保留修复前的结果。修复后的最小批次与等价实机输入见下一节。
+
+## 10. 2026-12-17 实机结果与修复
+
+### 对照输入
+
+[六组夹具](../../tools/e3d/parity_cases/project/)从同一份 AMS 库 7999 的会话 242 出发。E3D 和 IO 各提交一次到 243，BRAN 为 `24383/101743`，父 PIPE 为 `24383/66458`。低层批次需要写出 E3D 继承的 PSPE、DELDSG 以及 DUTY、INSC、DSCO、PTSP 中的文本 `|unset|`，按 `at=first` 插入。设置端点时包含 LHEA、LTAI，弯头位姿包含 POSI、ORIL。第 9 节的最小批次省略了这些字段，不能直接用来比较记录长度或是否生成头段。
+
+在 `206ab82` 上从两端保存的新增会话解码记录，再与 `extract` 比对。以大端方式从 page 1 的字节偏移 16 读取下一编号。下表数值两侧相同。“无”表示显式块内找不到该字段，模板读值为 0。
+
+| 夹具 | 头字 10 | 成员字数 / 显式字数 | 显式 CACHID | page 1 字 4 | 原始差异 / 未豁免 |
+|---|---|---:|---:|---:|---:|
+| x5-v1 裸分支 | `0x200D4000` | 0 / 53 | 无 | 101744 | 9 / 0 |
+| x5-v2 两端、HSTU 与有效直管 | `0x200E0000` | 0 / 56 | 1 | 101744 | 12 / 0 |
+| x5-v2h 省略 HSTU | `0x200D4000` | 0 / 53 | 无 | 101744 | 9 / 0 |
+| x5-v3a 直管，同批撤销 ELBO | `0x200E0000` | 0 / 56 | 1 | 101745 | 12 / 0 |
+| x5-v3b 裸分支，同批撤销 ELBO | `0x200E0000` | 0 / 56 | 1 | 101745 | 9 / 0 |
+| x5-fit 保留 ELBO | `0x200E0002` | 2 / 56 | 1 | 101745 | 15 / 0 |
+
+六例均通过七域对拍。共 66 项原始差异，仅 session 53 项、page0 13 项。八组附加实机对照也通过，共 90 项原始差异，仅 session 74 项、page0 16 项。两段有效直管长 2,000 和 6,000 mm，均有显式 CACHID 1。错位、零长、首尾同向、缺尾端、仅给 HSTU、长度 0.5 mm 六种输入均无显式 CACHID。写入器复用空间计算已有的头段判定，没有从这几个样本推导新的长度阈值。
+
+**V2 的历史波动仍须保留。** 修复前四次运行使用相同操作文件，去掉日志路径与每次的起止标记后，宏内容也相同。按顺序从 E3D 记录读到 21028089、10279161、1、1。两次更早的对照读到 20766713 和 20766521。大数与 1 共用类型字 `0x0C000001`，原始记录和描述器读数一致。变动原因未确定。上表只反映指定批次的观测，对拍继续比较精确值，未给 CACHID 增加豁免。
+
+**修复后再次复现波动。** 用新的两份 AMS 副本连续四次运行 `x5-v2`，每轮恢复到相同的 7999 库会话 242。各次操作文件相同，宏去掉运行标记与路径后也相同。四轮双方都只写到业务会话 243。IO 的分支记录逐字节相同，E3D 第三次的原始显式 CACHID 为 `0x005CDBB9`，类型字与其他三次相同，读回值为 6,085,561。其余字段与第一次 E3D 读回一致。
+
+| 复测 | E3D 显式值 | IO 显式值 | 原始差异 / 未豁免 | 结果 |
+|---|---:|---:|---:|---|
+| 1 | 1 | 1 | 12 / 0 | 通过 |
+| 2 | 1 | 1 | 12 / 0 | 通过 |
+| 3 | 6085561 | 1 | 13 / 1 | 仅 `record` 下的 `explicit:CACHID` 不同 |
+| 4 | 1 | 1 | 12 / 0 | 通过 |
+
+这四次重复不计入六组夹具与八组几何对照的主批次。第三次如实返回 1。保留该差异和原有豁免。E3D 随后能打开第四轮 IO 副本，修改同一分支描述并保存到会话 244。读回显式值仍为 1，空间检查通过。
+
+附加几何对照沿用 `b-empty-bran-spamap` 的父管、端部孔径、连接型式、方向和 HSTU，每例使用独立名称。下表坐标为东、北、上，单位为 mm。仅 HSTU 一例以 V1 的低层批次为起点，其余用 `create_branch`。
+
+| 变体 | 相对原始直管的变化 | 显式 CACHID |
+|---|---|---:|
+| s-straight | 只改名称 | 1 |
+| s-second | 头端改为 (3000, 1000, 500)，尾端改为 (9000, 1000, 500) | 1 |
+| s-skew | 尾端北向坐标改为 10000 | 无 |
+| s-zero | 尾端与头端重合 | 无 |
+| s-reverse | 尾端方向改为东 | 无 |
+| s-head-only | 省略整个尾端 | 无 |
+| s-hstu-only | 只给 V1 增加 HSTU `13245/838807` | 无 |
+| s-short | 尾端东向坐标改为 10000.5 | 无 |
+
+### 代码与回归
+
+- `74c7b11` 在[空间计划](../../src/write/spamap/plan.rs)为新建 BRAN 实算出 Head 的 k=1 条目时，才对仍为空且没有显式 CACHID 的草稿[初始化一次](../../src/write/cachid.rs)。仅使用外部回退条目不会触发此路径。
+- `a556958` 在[事务](../../src/write/transaction.rs)中记录同批撤销成员的所属新 BRAN。完成成员解析后只处理仍然存活的空分支。两次撤销、保留其他成员、整支删除、已生成头段均有回归。优化版在第 9 节的最小输入中，V1、V2、V2h 仍无显式值，V3a、V3b 和 FIT 为 1。另起会话 244 删除 FIT 的弯头后读到 2。
+- `40a85ff` 修复 V3a、V3b 的 page 1 差异。撤销弯头后记录已消失，成功提交仍须消耗自动发出的 `24383/101744`。旧 IO 会留下下一编号 101744。现在与 E3D 一样为 101745。提交时在写锁内核对物理计数器，即使 page 0 未前进也不能重复发号。另测迁移时指定的编号、预留号、旧基线合并和不提交时的行为，见[桶计数回归](../../tests/write_stage10_bucket.rs)。
+
+### 复验
+
+在工作树根目录用 PowerShell 7 运行。先按[验收记录](2026-12-17-write-validation.md)设置 `$project`、`$install` 和 `$work`。同一批次复用已标记的两份私有副本，每例还原所列库，已有结果保留。备好足够空间，发生错误时保留当次目录并检查结果。
+
+```powershell
+$env:RUST_TEST_THREADS = '1'
+cargo test --locked --offline --test write_stage10_bucket
+if ($LASTEXITCODE) { throw 'Bucket tests failed' }
+cargo test --locked --offline --test project_write_cli -- empty_branch_cache cancelled_elbows x5_empty_branches committed_elbow_then_delete batch_deletes_a_new_elbow
+if ($LASTEXITCODE) { throw 'BRAN tests failed' }
+$scratch = Join-Path $work 'x5'
+pwsh -NoProfile -File tools/mission/check-samples.ps1
+if ($LASTEXITCODE) { throw 'Frozen input check failed' }
+try {
+    foreach ($name in 'v1','v2','v2h','v3a','v3b','fit') {
+        pwsh -NoProfile -File tools/e3d/project_parity.ps1 -Project $project -InstallDir $install -Scratch $scratch -Case "tools/e3d/parity_cases/project/x5-$name" -WaitForIdleSeconds 150
+        if ($LASTEXITCODE) { throw "Inspect x5-$name and its databases before continuing" }
+    }
+} finally {
+    pwsh -NoProfile -File tools/mission/check-samples.ps1
+    if ($LASTEXITCODE) { throw 'Frozen input changed' }
+}
+```
