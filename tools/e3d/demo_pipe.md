@@ -1,6 +1,6 @@
-# AMS 直管和 L 型管道写入与 E3D 原生导出对比
+# AMS DN65 管道写入与 E3D 原生导出对比
 
-使用两份独立的冻结 AvevaMarineSample 副本，默认创建直管 /IO-DEMO-065，也可选用带 90° 弯头的 /IO-L-065。writer 使用 e3d-write project-apply，native 使用 E3D NEW PIPE、NEW BRAN 和 SAVEWORK。每侧都另起一个 E3D Design TTY 会话，按名称找到管道，执行 Q ATT 和 EXPORT。整个流程不需要图形窗口。
+使用两份独立的冻结 AvevaMarineSample 副本，默认创建直管 /IO-DEMO-065，也可选用带 90° 弯头的 /IO-L-065 或带法兰、垫片和对焊止回阀的 /IO-V-065。writer 使用 e3d-write project-apply，native 使用 E3D NEW PIPE、NEW BRAN 和 SAVEWORK。每侧都另起一个 E3D Design TTY 会话，按名称找到管道，执行 Q ATT 和 EXPORT。整个流程不需要图形窗口。
 
 ## 重跑
 
@@ -14,7 +14,7 @@ if ($LASTEXITCODE) { throw '检查本轮日志，勿重放写入' }
 pwsh -NoProfile -File tools/mission/check-samples.ps1
 ```
 
-单独运行 write_demo_pipe.ps1 只做写入和描述符提取。需要核对几何时，使用上面的 verify_demo_pipe.ps1，一次完成写入、原生建模和两侧重开。出现异常时保留现场，查看各自的 runner.txt、attributes.log 和 writer/commit.json。不要在已有项目中手动执行 demo_pipe_create.mac。
+单独运行 write_demo_pipe.ps1 只做写入和描述符提取。需要核对几何时，使用上面的 verify_demo_pipe.ps1，一次完成写入、原生建模和两侧重开。出现异常时保留现场，查看各自的 runner.txt、attributes.log 和 writer/commit.json。请勿在已有项目中手动执行任一建模宏。
 
 已有完整输出时，从仓库根目录离线复核，不需要再打开 E3D。
 
@@ -78,3 +78,50 @@ E3D 3.1.9.0，AMS /ALL，设计库 8000。两侧从会话 1214 进入 1215。起
 | 离线错误样本 | L 型 18 组、直管 9 组均拒绝 |
 
 RVM 各 1760 字节，归一化后 SHA-256 均为 `8a8d7d2d8068132ffc0074865298f8419b44efc0054763f3f4641f4fb95d888a`。设计库首次重开时 writer 侧 EXPNG 从 2744 变为 2746，native 侧保持 2746，两侧各自其余字节均未变。验收仅覆盖该 AMS 样本中的固定 DN65 线路，两个外端未接设备。
+
+## 法兰、垫片与止回阀组合管道
+
+用 `-Shape Valve` 创建 /IO-V-065，输出目录必须是新目录。已有验收结果可以直接运行下面两条 Python 命令。
+
+```powershell
+pwsh -NoProfile -File tools/e3d/verify_demo_pipe.ps1 -Root $root -Bin $bin -Project $sample -InstallDir $install -Runner $runner -Shape Valve -WaitForIdleSeconds 120
+if ($LASTEXITCODE) { throw '先检查本轮报告，勿重放写入' }
+python -B tools/e3d/compare_demo_pipe.py "$root/native" "$root/writer" --shape Valve
+python -B tools/e3d/test_demo_pipe.py "$root" --shape Valve
+```
+
+只写入独立副本时，运行 `pwsh -NoProfile -File tools/e3d/write_demo_pipe.ps1 -Root $freshRoot -Bin $bin -Project $sample -Shape Valve`。以后需要原生对比时给 verify_demo_pipe.ps1 另一个新目录。
+
+### 选型与布局
+
+从 E 50000 沿东向走到 E 54000，N 和 U 均为 50000，单位 mm。管道和分支下依次挂接 7 个管件。阀门采用 UAC1 的对焊止回阀，两侧各通过一段直管连接到一组配对法兰。每组法兰之间有一片垫片。法兰的 FBH 面接垫片的 GBH 面，BWD 端接直管。
+
+| 顺序 | 类型 | UAC1 选型 | 原点 E（mm） | 到达口 → 离开口 | 出口接管 |
+|---|---|---|---:|---|---|
+| F1 | FLAN | FWA | 51000 | 2 → 1 | 无 |
+| G1 | GASK | 自动 | 51000 | 1 → 2 | 无 |
+| F2 | FLAN | FWA | 51003.2 | 1 → 2 | 有 |
+| V1 | VALV | SHOP=false、LCHKA | 52000 | 1 → 2 | 有 |
+| F3 | FLAN | FWA | 53000 | 2 → 1 | 无 |
+| G2 | GASK | 自动 | 53000 | 1 → 2 | 无 |
+| F4 | FLAN | FWA | 53003.2 | 1 → 2 | 有 |
+
+demo_valve.json 仅用于 create_branch 预演。写入器检查选型顺序和预演得到的出口管段，将管材赋给 BRAN 的 HSTU 及 F2、V1、F4 的 LSTU，再一次提交 PIPE、BRAN 和 7 个管件。重复类型按成员编号保存为 F1.json、G1.json 等独立文件。原生侧以 demo_valve_create.mac 独立建模。两侧分别重开并使用 demo_valve_export.mac，以 PREC 4 DP 查询 14 个管口，避免 3.2 mm 的垫片厚度被舍入。
+
+### 2026-12-17 实测
+
+E3D Design 3.1.9.0，AMS /ALL，设计库 8000。两侧均从会话 1214 进入 1215。PIPE、BRAN 及各管件的引用号依次为 =24384/26731 至 =24384/26739。CHECK CE 只有 A10 和 B10 两个开放端提示。
+
+| 检查 | 结果 |
+|---|---|
+| 完整 Q ATT | 578 行。PIPE 79，BRAN 107，FLAN 各 56，GASK 各 53，VALV 62。两侧日志逐字节相同 |
+| 数据库描述符 | 626 项。PIPE 66，BRAN 98，FLAN 各 67，GASK 各 63，VALV 68。9 份文件逐字节相同 |
+| SPAMAP | 分支头段 1 条、管件本体 7 条、出口管段 3 条。共 11 条，confirmed 规则通过 |
+| RVM | 两侧各 5280 字节，11 个分支子容器，20 个图元。仅 HEAD 中的时间不同 |
+| DN65 直管 | 外径 73 mm，4 段净长依次为 888.88、777.68、780.88、885.68 mm |
+| 连接 | 10 处接缝最大误差 0.001742 mm，小于 0.01 mm |
+| E3D 重开 | writer 的 EXPNG 从 2744 变为 2746，native 保持 2746。各自设计库其余字节未变 |
+
+RVM 仅对 HEAD 导出时间置零后，两侧 SHA-256 均为 `5a1b03b6cebf7a6c47466723e95d112816cadfc687a569320f2bd37788bdac77`。E3D 管口给出的阀门面间距为 216 mm，垫片厚度各为 3.2 mm。RVM 采用单精度米制坐标，换算后测得阀门面间距 215.999 mm，两组法兰间距各 3.197 mm。阀体的 8 个图元中有两个位于焊口的零长锥台。垫片仅有空容器，结合管口、法兰间距、属性和点状空间索引验证。该样本未接外部设备，未做图形界面验收。
+
+三种线路均已用全新工程副本回归。离线测试覆盖直管 9 组、弯头 18 组、阀门组合 35 组错误输入，包含两侧同时缺件或索引出错的情况。
