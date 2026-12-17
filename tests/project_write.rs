@@ -1,5 +1,4 @@
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use e3d_io::mdb::DesignTarget;
 use e3d_io::record::descriptor::DescriptorValue;
@@ -8,7 +7,7 @@ use e3d_io::write::{
     ProjectContext, ProjectOpenConfig, ProjectWriteError, SessionRequest, SpecQuery,
 };
 use e3d_io::{ReadOnlyEngine, RefNo};
-use sha2::{Digest, Sha256};
+use project_write_fixture::file_sha256;
 
 #[path = "common/project_write_fixture.rs"]
 mod project_write_fixture;
@@ -22,11 +21,6 @@ fn setup_sandbox() -> Option<(tempfile::TempDir, ProjectOpenConfig)> {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schema/e3d31"),
     );
     Some((dir, config))
-}
-
-fn file_sha256(path: &Path) -> Vec<u8> {
-    let bytes = fs::read(path).expect("read db bytes");
-    Sha256::digest(&bytes).to_vec()
 }
 
 #[test]

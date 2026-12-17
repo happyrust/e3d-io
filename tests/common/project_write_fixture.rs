@@ -6,6 +6,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Check every byte without holding an entire catalogue in memory.
+pub fn file_sha256(path: &Path) -> sha2::digest::Output<sha2::Sha256> {
+    use sha2::{Digest, Sha256};
+    let mut file = fs::File::open(path).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let mut hash = Sha256::new();
+    io::copy(&mut file, &mut hash).unwrap_or_else(|e| panic!("hash {}: {e}", path.display()));
+    hash.finalize()
+}
+
 const FROZEN_ENV: &str = "E3DIO_SAMPLES_AMS000";
 const INSTALLED_ROOT: &str = r"D:\AVEVA\Projects\E3D3.1";
 const FROZEN_DEFAULT: &str = r"D:\work\plant-code\e3d-io-samples\AvevaMarineSample\ams000";

@@ -7,7 +7,7 @@ use e3d_io::record::descriptor::DescriptorValue;
 use e3d_io::write::{PageFile, ProjectContext, ProjectOpenConfig};
 use e3d_io::RefNo;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use project_write_fixture::file_sha256 as sha256;
 
 #[path = "common/project_write_fixture.rs"]
 mod project_write_fixture;
@@ -19,10 +19,6 @@ fn setup_sandbox() -> Option<(tempfile::TempDir, PathBuf)> {
     let dir = project_write_fixture::legacy_sandbox()?;
     let schema = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schema/e3d31");
     Some((dir, schema))
-}
-
-fn sha256(path: &Path) -> Vec<u8> {
-    Sha256::digest(fs::read(path).expect("read db bytes")).to_vec()
 }
 
 struct CliRun {

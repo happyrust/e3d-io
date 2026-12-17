@@ -12,7 +12,6 @@ use e3d_io::write::{
 };
 use e3d_io::RefNo;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 // The shared fixture also serves binaries that use its legacy helpers.
 #[allow(dead_code)]
@@ -42,8 +41,8 @@ fn hashes(dir: &Path) -> Vec<(String, String)> {
     FILES
         .iter()
         .map(|n| {
-            let bytes = fs::read(dir.join(n)).unwrap_or_else(|e| panic!("read {n}: {e}"));
-            (n.to_string(), format!("{:X}", Sha256::digest(&bytes)))
+            let digest = project_write_fixture::file_sha256(&dir.join(n));
+            (n.to_string(), format!("{digest:X}"))
         })
         .collect()
 }
