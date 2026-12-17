@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use e3d_io::index::IndexCursor;
 use e3d_io::record::read_element_record;
 use e3d_io::session::DbView;
+use e3d_io::write::record::SET_TYPE_CODE;
 use e3d_io::write::RecordDraft;
 
 /// A database file is named `<stem>_<4 digits>` (e.g. `ams8000_0001`); the
@@ -52,7 +53,7 @@ fn collect(inputs: &[PathBuf], out: &mut Vec<PathBuf>) {
 
 fn populated_sets(draft: &RecordDraft) -> impl Iterator<Item = (u32, Vec<u32>)> {
     draft.parse_explicit_fields().into_iter().filter_map(|(hash, type_code, data)| {
-        if type_code != 18 || data.is_empty() {
+        if type_code != SET_TYPE_CODE || data.is_empty() {
             return None;
         }
         Some((hash, data))
@@ -129,7 +130,6 @@ fn main() {
 
 #[test]
 fn census_recognizes_a_stored_set_and_ignores_empty_and_unrelated_fields() {
-    use e3d_io::write::record::SET_TYPE_CODE;
     use e3d_io::RefNo;
 
     let mut draft = RecordDraft::new(
