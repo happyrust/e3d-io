@@ -149,6 +149,20 @@ fn check(shape: &str, peers: bool) {
         read(bran).members().len(),
         r["members"].as_array().unwrap().len()
     );
+    if shape == "valve" {
+        for i in [0, 1, 4, 5] {
+            let m = engine
+                .find_by_name(req["branch"]["members"][i]["name"].as_str().unwrap())
+                .unwrap()
+                .unwrap();
+            let raw = engine.find_element(m).unwrap().unwrap().raw_bytes;
+            let draft = RecordDraft::from_record_bytes(&raw).unwrap();
+            assert!(
+                draft.explicit_words(e3d_attlib::db1_hash("LSTU")).is_none(),
+                "no implied tube across a coincident face at member {i}"
+            );
+        }
+    }
     verify(root, &r, true);
     for (field, v) in [
         ("zone", json!("24384/1")),
@@ -177,4 +191,38 @@ fn zone_to_valve_in_one_savework() {
 #[test]
 fn zone_to_elbow_in_one_savework() {
     check("elbow", false);
+}
+
+#[test]
+fn malformed_routes_leave_all_design_databases_untouched() {
+    let dir = fixture::legacy_sandbox().unwrap();
+    let root = dir.path();
+    let before = state(root);
+    for (shape, pointer, value) in [
+        ("straight", "/branch/tail/pos", json!([4600, 2001, 3000])),
+        ("straight", "/branch/tail/dir", json!([1, 0, 0])),
+        ("straight", "/branch/tail/bore", json!(40)),
+        ("straight", "/branch/tail/pos", json!([1000, 2000, 3000])),
+        ("straight", "/branch/name", json!("/CUSTOM")),
+        (
+            "valve",
+            "/branch/members/2/pos",
+            json!([51004, 50000, 50000]),
+        ),
+        ("valve", "/branch/members/2/arrive", json!(2)),
+        ("elbow", "/branch/members/0/spec_query/type", json!("VALV")),
+        ("elbow", "/branch/members/0/leave", json!(9)),
+        ("elbow", "/branch/members/0/ori", json!([0, 0, 90])),
+        (
+            "nozzle",
+            "/branch/members/4/pos",
+            json!([8000, 11828.403026, -4004.8]),
+        ),
+    ] {
+        let mut req = request(shape);
+        *req.pointer_mut(pointer).unwrap() = value;
+        let report = run(root, &req, &[], false);
+        assert!(!report["error"].is_null(), "{shape} {pointer}: {report}");
+    }
+    assert_eq!(state(root), before);
 }
