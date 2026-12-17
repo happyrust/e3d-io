@@ -27,7 +27,9 @@ foreach($phase in 'preview','commit'){
  if($result.error -or $result.dry_run -ne ($phase -eq 'preview') -or [IO.Path]::GetFullPath($result.primary_path) -ne [IO.Path]::GetFullPath($target)){throw 'wrong result'}
  if($result.ops.Count -ne 2 -or $result.ops[0].noun -ne 'PIPE' -or $result.ops[1].noun -ne 'BRAN' -or
     $result.primary_dbno -ne 8000 -or $result.spatial_policy -ne 'require' -or $result.spatial.skipped.Count -or
-    $result.branch_entries[0].entries[0].k -ne 1){throw "Unexpected pipe or spatial result in $file"}
+    $result.ops[1].owner -ne $result.ops[0].refno -or $result.branch_entries.Count -ne 1 -or
+    $result.branch_entries[0].refno -ne $result.ops[1].refno -or $result.branch_entries[0].entries.Count -ne 1 -or
+    $result.branch_entries[0].entries[0].action -ne 'register' -or $result.branch_entries[0].entries[0].k -ne 1){throw "Unexpected pipe or spatial result in $file"}
  if($phase -eq 'preview' -and (Get-FileHash $target).Hash -ne $hash){throw 'preview changed bytes'}
 }
 foreach($item in $result.ops){

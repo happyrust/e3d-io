@@ -7,8 +7,7 @@
       "id": "p",
       "attrs": {
         "PSPE": "=13245/838763",
-        "NAME": "/IO-DEMO-065",
-        "DELDSG": "TRUE"
+        "NAME": "/IO-DEMO-065"
       }
     },
     {
@@ -18,13 +17,8 @@
       "noun": "BRAN",
       "at": "first",
       "attrs": {
-        "PSPE": "=13245/838763",
-        "DELDSG": "FALS",
-        "DUTY": "|unset|",
-        "INSC": "|unset|",
-        "DSCO": "|unset|",
-        "PTSP": "|unset|",
         "NAME": "/IO-DEMO-065/B1",
+        "PSPE": "=13245/838763",
         "LHEA": "true",
         "LTAI": "true",
         "HPOS": "50000 50000 50000",
