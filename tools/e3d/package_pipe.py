@@ -32,6 +32,10 @@ BASE = [
     "equipment_create.mac",
     "equipment_reconnect.mac",
     "equipment_reconnect_head.mac",
+    "equipment_reconnect_head_offset.mac",
+    "equipment_reconnect_offset.mac",
+    "reconnect_head_offset.json",
+    "reconnect_equipment_offset.json",
     "reconnect_head.json",
     "reconnect_equipment.json",
     "verify_reconnect.ps1",
@@ -129,7 +133,24 @@ def program(bin_dir, demos):
             yield path.relative_to(REPO).as_posix(), path
 
 
-def cases(demos, ext, edits, lifecycle, valve, combined, equipment, reconnect, deletion, head):
+def cases(
+    demos,
+    ext,
+    edits,
+    lifecycle,
+    valve,
+    combined,
+    equipment,
+    reconnect,
+    deletion,
+    head,
+    offset_head,
+    offset_tail,
+):
+    for key, folder in [("head-offset", offset_head), ("tail-offset", offset_tail)]:
+        if folder:
+            for relative in reconnect_files(key):
+                yield f"reconnect-{key}/" + relative, folder / relative
     if head:
         for relative in reconnect_files("head"):
             yield "reconnect-head/" + relative, head / relative
@@ -237,11 +258,12 @@ def main():
         "reconnect",
         "deletion",
         "head",
+        "offset_head",
+        "offset_tail",
     ):
         parser.add_argument(
-            "--" + name,
-            required=name
-            not in ("edits", "lifecycle", "valve", "combined", "equipment", "reconnect", "deletion", "head"),
+            "--" + name.replace("_", "-"),
+            required=name in ("bin", "output", "demos", "extended"),
             type=Path,
         )
     args = parser.parse_args()
@@ -263,6 +285,8 @@ def main():
             args.reconnect,
             args.deletion,
             args.head,
+            args.offset_head,
+            args.offset_tail,
         ),
         revision,
     )
@@ -336,25 +360,38 @@ def main():
             require(
                 before == [sha(p.read_bytes()) for p in dbs], "reconnect readback or refusal changed a DB"
             )
-    if args.head:
-        result["reconnect_head"] = json.loads(
-            run("compare_reconnect.py", docs / "reconnect-head", "--end", "head")
+    for end, folder in [
+        ("head", args.head),
+        ("head-offset", args.offset_head),
+        ("tail-offset", args.offset_tail),
+    ]:
+        if not folder:
+            continue
+        evidence = docs / f"reconnect-{end}"
+        result["reconnect_" + end.replace("-", "_")] = json.loads(
+            run("compare_reconnect.py", evidence, "--end", end)
         )
-        print(run("test_reconnect.py", docs / "reconnect-head", "--end", "head").decode().strip())
+        print(run("test_reconnect.py", evidence, "--end", end).decode().strip())
+        live = folder.resolve() / "writer"
+        dbs = [live / "AvevaMarineSample/ams000" / f"ams{number}_0001" for number in (8000, 7997)]
+        before = [sha(db.read_bytes()) for db in dbs]
         out = subprocess.check_output(
             [
                 exe / "bin/e3d-descriptor.exe",
                 "verify-recovery",
                 "--root",
-                args.head.resolve() / "writer",
+                live,
                 "--schema",
                 exe / "schema/e3d31",
                 "--report",
-                docs / "reconnect-head/commit.json",
+                evidence / "commit.json",
             ],
             cwd=exe,
         )
-        require(json.loads(out)["status"] == "verified", "head reconnection readback failed")
+        require(
+            json.loads(out)["status"] == "verified" and before == [sha(db.read_bytes()) for db in dbs],
+            f"{end} readback failed",
+        )
     if args.combined:
         print(run("test_combined.py", docs / "combined", docs, docs / "extended").decode().strip())
         result["combined"] = json.loads(

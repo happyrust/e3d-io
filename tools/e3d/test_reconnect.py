@@ -74,6 +74,22 @@ def test(source, end="tail"):
         reject(["writer/spatial.json"], lambda d: d["databases"][0].update(entries=8))
         reject(["native/states.json"], lambda d: d["before"][1].update(expng=99999))
 
+    def damage_offset(reject, both):
+        head = end.startswith("head")
+        old, new = (57710, 57711) if head else (57801, 57802)
+        reject(both("attributes.log"), in_nozzle(old, b"Cref Nulref", b"Cref /IO-EQUIP-065/B1"))
+        reject(both("attributes.log"), in_nozzle(new, b"Cref /IO-EQUIP-065/B1", b"Cref Nulref"))
+        reject(both("attributes.log"), (b"NOZZLE 2 of", b"NOZZLE 3 of"))
+        reject(both("check.log"), (b"NO DATA INCONSISTENCIES", b"BAD GEOMETRY"))
+        reject(both("pipe.rvm"), (b"/B1/E2", b"/B1/E1"))
+        reject(["native/change/attributes.log"], None)
+        reject(["commit.json", "preview.json"], lambda d: d.update(adjacent_move=None))
+        reject(["commit.json", "preview.json"], lambda d: d["adjacent_move"].update(position_mm=[0, 0, 0]))
+        reject(["recovery.json"], lambda d: d["primary"].pop("adjacent_move"))
+        reject(["recovery.json"], lambda d: d["primary"]["adjacent_move"].update(refno="24384/26733"))
+        reject(["recovery.json"], lambda d: d["peers"][0]["targets"].reverse())
+        reject(["writer/spatial.json"], lambda d: d["databases"][0].update(entries=0))
+
     def damage_head(reject, both):
         reject(both("attributes.log"), in_nozzle(57710, b"Cref Nulref", b"Cref /IO-EQUIP-065/B1"))
         reject(both("attributes.log"), in_nozzle(57712, b"Cref /IO-EQUIP-065/B1", b"Cref Nulref"))
@@ -93,7 +109,7 @@ def test(source, end="tail"):
         source,
         lambda: files(end),
         lambda root: check(root, end),
-        damage_head if end == "head" else changes,
+        damage_offset if end.endswith("-offset") else damage_head if end == "head" else changes,
         "reconnect " + end,
     )
 
@@ -101,6 +117,6 @@ def test(source, end="tail"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
-    parser.add_argument("--end", choices=("head", "tail"), default="tail")
+    parser.add_argument("--end", choices=("head", "tail", "head-offset", "tail-offset"), default="tail")
     args = parser.parse_args()
     test(args.source, args.end)

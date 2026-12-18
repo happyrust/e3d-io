@@ -1,0 +1,6 @@
+{
+  "kind": "reconnect_nozzle",
+  "end": "head",
+  "expected_old": "24381/57710",
+  "new": "24381/57711"
+}

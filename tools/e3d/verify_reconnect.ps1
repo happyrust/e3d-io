@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][string]$Bin,
     [Parameter(Mandatory)][string]$Runner,
     [Parameter(Mandatory)][string]$InstallDir,
-    [ValidateSet('head','tail')][string]$End='tail',
+    [ValidateSet('head','tail','head-offset','tail-offset')][string]$End='tail',
+    [switch]$CompressCatalogues,
     [ValidateRange(0,3600)][int]$WaitForIdleSeconds=120
 )
 $ErrorActionPreference='Stop'
@@ -52,43 +53,94 @@ function Get-ReconnectSources($Roots){
 }
 function Save-NozzleMaps([string]$Folder,[string]$When){
     $peer=Join-Path $Folder $databases.peer
-    $nozzles=if($End -eq 'head'){@(57710,57712,57801)}else{@(57710,57801,57803)}
+    $nozzles=@(57710,57801,[int]($newRef.Split('/')[1]))
     foreach($id in $nozzles){
         & $desc spamap --db $peer --refno "24381/$id" > "$Folder\$When-$id.json"
         if($LASTEXITCODE){throw 'Failed to read nozzle map'}
     }
 }
-$stem=if($End -eq 'head'){'reconnect_head'}else{'reconnect_equipment'}
-$changeMacro=if($End -eq 'head'){'equipment_reconnect_head.mac'}else{'equipment_reconnect.mac'}
-$oldRef=if($End -eq 'head'){'=24381/57710'}else{'=24381/57801'}
-$newRef=if($End -eq 'head'){'=24381/57712'}else{'=24381/57803'}
+$isHead=$End -like 'head*'
+$stem=if($isHead){'reconnect_head'}else{'reconnect_equipment'}
+$changeMacro=if($isHead){'equipment_reconnect_head.mac'}else{'equipment_reconnect.mac'}
+$oldRef=if($isHead){'=24381/57710'}else{'=24381/57801'}
+if($End -like '*-offset'){
+    $stem+='_offset'
+    $changeMacro=$changeMacro.Replace('.mac','_offset.mac')
+}
+$spec=Get-Content "$PSScriptRoot\$stem.json" -Raw|ConvertFrom-Json
+if(('='+$spec.expected_old) -ne $oldRef -or $spec.end -ne $End.Split('-')[0]){throw 'Wrong reconnect fixture'}
+$newRef='='+$spec.new
 $original=Get-ReconnectSources $source
 $creation=Get-Content "$Equipment\writer\commit.json" -Raw|ConvertFrom-Json
 if($creation.branch -ne '24384/26732' -or $creation.tail_connection.target -ne '24381/57801' -or
    $creation.head_connection.target -ne '24381/57710'){throw 'Expected the verified equipment fixture'}
 & python -B "$PSScriptRoot/compare_equipment.py" $Equipment |Out-Null
 if($LASTEXITCODE){throw 'Check the source equipment evidence'}
-$needed=0
+$needed=@{}
 foreach($folder in $source.Values){
     $project="$folder\AvevaMarineSample"
     Assert-NoReparse $project
     if(Get-ChildItem -LiteralPath $project -Recurse -Force -Attributes ReparsePoint|Select-Object -First 1){
         throw 'Unexpected link in the equipment source'
     }
-    $needed+=(Get-ChildItem -LiteralPath $project -File -Force -Recurse|Measure-Object Length -Sum).Sum
+    $needed[$folder]=(Get-ChildItem -LiteralPath $project -File -Force -Recurse|Measure-Object Length -Sum).Sum
 }
-if([IO.DriveInfo]::new([IO.Path]::GetPathRoot($Root)).AvailableFreeSpace -lt ($needed+150MB)){
-    throw 'Insufficient space for both independent AMS projects'
-}
+$volume=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($Root))
+if($CompressCatalogues -and $volume.DriveFormat -ne 'NTFS'){throw 'Catalogue compression requires NTFS'}
 $null=New-Item -ItemType Directory -Path $Root
 $original|ConvertTo-Json|Set-Content "$Root\source.json" -Encoding utf8NoBOM
+function Copy-ReconnectProject([string]$From,[string]$To,[long]$Bytes){
+    Assert-NoReparse $From
+    Assert-NoReparse $To
+    $files=@()
+    if($CompressCatalogues){
+        foreach($item in $creation.catalogues_mounted){
+            $leaf=Split-Path $item -Leaf
+            if($leaf -notmatch '^ams[0-9]+_0001$' -or $leaf -in 'ams7997_0001','ams8000_0001' -or $leaf -in $files){
+                throw 'Unexpected catalogue'
+            }
+            $file="$From\ams000\$leaf"
+            Assert-NoReparse $file
+            $Bytes-=(Get-Item -LiteralPath $file).Length
+            $files+=$leaf
+        }
+    }
+    if($volume.AvailableFreeSpace -lt ($Bytes+240MB)){throw "Insufficient copy space for $To"}
+    $null=New-Item -ItemType Directory -Path $To
+    $exclude=@()
+    if($files.Count){$exclude=@('/XF')+@($files|ForEach-Object {"$From\ams000\$_"})}
+    robocopy.exe $From $To /E /XJ /XD amspic amsdrg /R:1 /W:1 /NFL /NDL /NJH /NJS /NP @exclude |Out-Null
+    if($LASTEXITCODE -ge 8){throw 'AMS copy failed'}
+    foreach($leaf in $files){
+        $inPath="$From\ams000\$leaf"
+        $outPath="$To\ams000\$leaf"
+        Assert-NoReparse $outPath
+        if(Test-Path -LiteralPath $outPath){throw "Unexpected duplicate $leaf"}
+        $output=[IO.File]::Open($outPath,'CreateNew','Write','None')
+        $output.Dispose()
+        & compact.exe /C /Q $outPath|Out-Null
+        if($LASTEXITCODE -or !((Get-Item -LiteralPath $outPath).Attributes -band [IO.FileAttributes]::Compressed)){
+            throw "Cannot enable NTFS compression for $leaf"
+        }
+        $inputStream=[IO.File]::OpenRead($inPath)
+        try{
+            $output=[IO.File]::Open($outPath,'Open','Write','None')
+            try{
+                $buffer=[byte[]]::new(1MB)
+                while(($count=$inputStream.Read($buffer,0,$buffer.Length)) -gt 0){
+                    if($volume.AvailableFreeSpace -lt 200MB){throw "Insufficient space for $leaf"}
+                    $output.Write($buffer,0,$count)
+                }
+                $output.Flush($true)
+            }finally{$output.Dispose()}
+        }finally{$inputStream.Dispose()}
+        if((Get-FileHash $outPath).Hash -ne (Get-FileHash $inPath).Hash){throw "Catalogue mismatch $leaf"}
+    }
+}
 foreach($side in $source.Keys){
     $from="$($source[$side])\AvevaMarineSample"
     $to="$Root\$side\AvevaMarineSample"
-    Assert-NoReparse $from
-    $null=New-Item -ItemType Directory -Path $to
-    robocopy.exe $from $to /E /XJ /XD amspic amsdrg /R:1 /W:1 /NFL /NDL /NJH /NJS /NP |Out-Null
-    if($LASTEXITCODE -ge 8){throw 'AMS copy failed'}
+    Copy-ReconnectProject $from $to $needed[$source[$side]]
     Assert-ProjectParityLiveEvars $to "$Root\$side" AMS
 }
 $checks=@{copied=Get-ReconnectSources @{native=$native;writer=$io}}

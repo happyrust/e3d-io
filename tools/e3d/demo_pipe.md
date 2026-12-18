@@ -70,7 +70,7 @@ $writeExit = $LASTEXITCODE
 if ($writeExit -or $LASTEXITCODE) { throw '保留两库和报告，核对各库实际会话，勿直接重放' }
 ~~~
 
-新旧管嘴使用 P1。旧管嘴的 CREF 须指回目标分支，原有两端不可共用此次改动的管嘴。校验管口位置、方向、孔径、连接形式和分支的所有管段。优先保留已有管件位置。需要调整时，只允许按新旧管嘴的位移平移该端未外接的 ELBO，并重新验证全部管段及直管选型。无法由这种方式保持连续的路线拒写。不会自动旋转管件、改变管径或搜索其他路线。
+新旧管嘴使用 P1。旧管嘴的 CREF 须指回目标分支，原有两端不可共用此次改动的管嘴。校验管口位置、方向、孔径、连接形式和分支的所有管段。优先保留已有管件位置。需要调整时，按管嘴方向与相邻管段轴线分解位移，最多平移改接端连续的两个未外接 ELBO，并重新验证全部管段及直管选型。无法由这种方式保持连续的路线拒写。不会自动旋转管件、改变管径或搜索其他路线。
 
 改接要求当前会话、双向回写和完整空间检查。两侧都暂存后先发布主库，再按对端库号升序提交。发布过程中出现故障可能部分成功。只读核对命令检查每个库的会话号、追加内容摘要和新旧引用，核对前一会话的旧管嘴归属、当前的清空结果、新管嘴的反向引用，以及分支与移动弯头的位置。发生 page 0 写入错误时，可能留下未发布的尾页。不能按文件长度判断发布状态，也不要截断尾部。
 
@@ -88,6 +88,24 @@ if ($LASTEXITCODE) { throw '先核对各库会话和报告' }
 python -B tools/e3d/compare_reconnect.py $headRoot --end head
 python -B tools/e3d/test_reconnect.py $headRoot --end head
 ~~~
+
+### 横向偏移与高差同时存在
+
+使用相同的 `reconnect_nozzle` 请求。程序先尝试保留原有管件。端点不在原直管轴线上时，按目录管口的方向计算相邻弯头的平移量。若一只弯头即可接通，第二只保持原位。需要两只弯头时，报告中的 `adjacent_move` 给出第二只弯头的引用号和最终位置。用 `verify-recovery` 读回两只弯头。退化轴线、缺少必要弯头、管口错位、直段过短或会改变管材选型时拒写。
+
+例子使用 /IO-EQUIP-065/B1。首端由 57710 改到 57711，尾端由 57801 改到 57802。分别使用独立工程。单独调用写入器时，把前例中的操作文件改成 `tools/e3d/reconnect_head_offset.json` 或 `tools/e3d/reconnect_equipment_offset.json`。成对复验命令如下。
+
+~~~powershell
+foreach ($case in 'head-offset','tail-offset') {
+    $dest = Join-Path $run $case
+    pwsh -NoProfile -File tools/e3d/verify_reconnect.ps1 -Equipment $newRoot -Root $dest -Bin $bin -Runner $runner -InstallDir $install -End $case
+    if ($LASTEXITCODE) { throw '保留副本并检查实际提交会话' }
+    python -B tools/e3d/test_reconnect.py $dest --end $case
+    if ($LASTEXITCODE) { throw '检查验收反例' }
+}
+~~~
+
+在 NTFS 上可以加 `-CompressCatalogues`，脚本逐个复制目录库并对照源摘要。在离线验收包中分别运行 `python -B tools/e3d/compare_reconnect.py reconnect-head-offset --end head-offset` 和 `python -B tools/e3d/compare_reconnect.py reconnect-tail-offset --end tail-offset`。只校验管口、模型和连接，未检查与周边设备的碰撞。
 
 ## 删除后同名重建
 

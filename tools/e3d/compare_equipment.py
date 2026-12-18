@@ -47,7 +47,28 @@ HEAD_PORTS = [(x, y, z - 1242) for x, y, z in PORTS[:3]] + PORTS[3:]
 HEAD_CENTRES = {**CENTRES, "E1": (7581.701663, 12578.682029, -5151.8)}
 
 
+# Independent native P1 observations. Translate the tangent points and
+# centres along the original middle tube, leaving the opposite end fixed.
+def offset_route(head):
+    dy = 11890.263480162268 - 12657.440598 if head else 12872.553871 - 12442.70566375248
+    ports = list(HEAD_PORTS if head else LOWER_PORTS)
+    centres = dict(HEAD_CENTRES if head else LOWER_CENTRES)
+    for i in range(1, 5) if head else range(5, 9):
+        x, y, z = ports[i]
+        ports[i] = (x, round(y + dy, 6), z)
+    for name in ("E1", "E2") if head else ("E3", "E4"):
+        x, y, z = centres[name]
+        centres[name] = (x, y + dy, z)
+    ports[0 if head else -1] = (
+        (9409.692832, 9101.396552, -5246.8) if head else (3087.455402, -12722.117436, -5246.8)
+    )
+    targets = ("24381/57711", TARGETS[1], TARGETS[0]) if head else (TARGETS[0], "24381/57802", TARGETS[1])
+    return targets, ports, centres
+
+
 def route_data(end):
+    if end in ("head-offset", "tail-offset"):
+        return offset_route(end == "head-offset")
     if end == "head":
         return HEAD_TARGETS, HEAD_PORTS, HEAD_CENTRES
     if end == "tail":
@@ -57,12 +78,17 @@ def route_data(end):
 
 
 def nozzle_names(reconnected):
+    replacement = (
+        "NOZZLE 2 of SUBEQUIPMENT "
+        if reconnected in ("head-offset", "tail-offset")
+        else "NOZZLE 3 of SUBEQUIPMENT "
+    )
     first = "NOZZLE 1 of SUBEQUIPMENT "
     original = [first + owner for owner in OWNERS]
-    if reconnected == "head":
-        return ["NOZZLE 3 of SUBEQUIPMENT " + OWNERS[0], original[1], original[0]]
+    if reconnected in ("head", "head-offset"):
+        return [replacement + OWNERS[0], original[1], original[0]]
     if reconnected:
-        original.insert(1, "NOZZLE 3 of SUBEQUIPMENT " + OWNERS[1])
+        original.insert(1, replacement + OWNERS[1])
     return original
 
 
@@ -128,7 +154,7 @@ def attributes(raw, *, reconnected=None):
         owner = (
             ["/1RX03-MSUP", PIPE]
             + [BRANCH] * 4
-            + [OWNERS[0], OWNERS[1], OWNERS[0] if reconnected == "head" else OWNERS[1]]
+            + [OWNERS[0], OWNERS[1], OWNERS[0] if reconnected in ("head", "head-offset") else OWNERS[1]]
         )[i]
         require(lines[j + 2 : j + 5] == ["Ref =" + ref, "Owner " + owner, "Attributes"], "identity mismatch")
         body = lines[j + 5 :]

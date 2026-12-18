@@ -1,4 +1,4 @@
-"""Verify a one-save DN65 tail reconnection on independent AMS projects."""
+"""Verify a one-save DN65 nozzle reconnection on independent AMS projects."""
 
 import argparse
 import json
@@ -54,10 +54,28 @@ def digest(s):
 
 def verify_reports(root, end):
     targets, ports, _ = route_data(end)
-    head = end == "head"
+    head = end.startswith("head")
     changed = 0 if head else 1
     member = "24384/26733" if head else "24384/26736"
     member_pos = (7528.578337, 12657.440598, -5246.8) if head else (7528.578337, -12872.553871, -5246.8)
+    adjacent = None
+    if end.endswith("-offset"):
+        y = 11890.263480 if head else -12442.705664
+        member_pos = (7528.578337, y, -5246.8)
+        adjacent = "24384/26734" if head else "24384/26735"
+
+    def check_adjacent(d):
+        item = d.get("adjacent_move")
+        if adjacent is None:
+            require(item is None, "unexpected second elbow")
+        else:
+            require(
+                isinstance(item, dict)
+                and item["refno"] == adjacent
+                and math.dist(item["position_mm"], (7528.578337, y, -2200)) < 1e-6,
+                "wrong adjacent move",
+            )
+
     preview = value(root / "preview.json")
     commit = value(root / "commit.json")
     require(
@@ -71,7 +89,7 @@ def verify_reports(root, end):
         kind="reconnect_nozzle",
         branch=BRANCH_REF,
         parent_pipe="24384/26731",
-        end=end,
+        end="head" if head else "tail",
         old_nozzle=targets[2],
         new_nozzle=targets[changed],
         other_end=targets[1 - changed],
@@ -83,6 +101,7 @@ def verify_reports(root, end):
         error=None,
     )
     for report in [preview, commit]:
+        check_adjacent(report)
         require(all(report[k] == v for k, v in expected.items()), "wrong reconnect request")
         for key, point in (
             ("new_position_mm", ports[0 if head else -1]),
@@ -120,6 +139,7 @@ def verify_reports(root, end):
         "missing recovery",
     )
     primary = verification["primary"]
+    check_adjacent(primary)
     (side,) = verification["peers"]
     for db, number, session, sha in (
         (primary, 8000, 1216, commit["primary_appended_sha256"]),
@@ -179,7 +199,7 @@ def verify_reports(root, end):
 
 
 def verify_native(root, end):
-    head = end == "head"
+    head = end.startswith("head")
     names = nozzle_names(end)
     new, old = names[0 if head else 1], names[2]
     field = "H" if head else "T"
@@ -202,6 +222,8 @@ def verify_native(root, end):
         "Cref " + BRANCH,
         "RECONNECT-DONE",
     ]
+    if end.endswith("-offset"):
+        expected.insert(8, "ELBOW " + BRANCH + ("/E2" if head else "/E3"))
     lines = (root / "native/change/attributes.log").read_text(encoding="utf-8-sig").splitlines()
     require(lines == expected, "wrong original owner, destination or native change")
 
@@ -262,6 +284,6 @@ def check(root, end="tail"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--end", choices=("head", "tail"), default="tail")
+    parser.add_argument("--end", choices=("head", "tail", "head-offset", "tail-offset"), default="tail")
     args = parser.parse_args()
     print(json.dumps(check(args.root, args.end), indent=2))
