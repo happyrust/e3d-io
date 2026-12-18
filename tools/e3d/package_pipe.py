@@ -1,0 +1,232 @@
+"""Build and independently reopen local E3D writer and offline comparison archives."""
+
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+from compare_demo_pipe import PIPES, comparison_files, require
+from compare_extended import PIPES as EXT
+from verify_pipe_evidence import value, verify
+
+TOOLS = Path(__file__).resolve().parent
+REPO = TOOLS.parent.parent
+BASE = [
+    "project_parity_fixture.ps1",
+    "project_runtime.ps1",
+    "project_write_checks.ps1",
+    "demo_runtime.ps1",
+    "demo_elements.ps1",
+    "write_demo_pipe.ps1",
+    "verify_demo_pipe.ps1",
+    "verify_extended.ps1",
+    "parity_exempt.tsv",
+    "verify_cache_edits.ps1",
+    "v2_evidence.ps1",
+    "demo_pipe.md",
+]
+CHECKS = [
+    "compare_demo_pipe.py",
+    "compare_extended.py",
+    "test_demo_pipe.py",
+    "test_extended.py",
+    "verify_pipe_evidence.py",
+    "compare_edits.py",
+    "test_pipe_evidence.py",
+]
+SECRET = re.compile(rb"(?i)L3_E3D_LOGIN|SYSTEM/XXXXXX|gh[pousr]_[a-zA-Z0-9]{30}|Bearer [0-9A-Za-z_=-]{25}")
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def create(dest, entries, revision):
+    files = {}
+    with zipfile.ZipFile(dest, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as out:
+        for name, source in entries:
+            require(name not in files and not source.is_symlink() and source.is_file(), f"bad input {name}")
+            require(
+                not (
+                    source.suffix.lower() in (".dll", ".bat", ".cmd")
+                    or source.name == "runner.txt"
+                    or re.search(r"_000[1-9]$", name)
+                ),
+                f"prohibited source {name}",
+            )
+            data = source.read_bytes()
+            require(not SECRET.search(data), f"credential-like data in {source}")
+            files[name] = sha(data)
+            out.writestr(name, data)
+        out.writestr("manifest.json", json.dumps(dict(revision=revision, files=files), indent=2))
+    unpack = dest.parent / "unpacked" / dest.stem
+    unpack.mkdir(parents=True)
+    with zipfile.ZipFile(dest) as archive:
+        require(archive.testzip() is None and len(archive.namelist()) == len(files) + 1, "bad zip")
+        for name in archive.namelist():
+            path = (unpack / name).resolve()
+            require(path.is_relative_to(unpack.resolve()) and not path.exists(), "invalid member")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as f:
+                f.write(archive.read(name))
+    require(
+        all(sha((unpack / n).read_bytes()) == v for n, v in value(unpack / "manifest.json")["files"].items()),
+        "hash mismatch",
+    )
+    print(dest, len(files) + 1, sha(dest.read_bytes()), flush=True)
+    return unpack
+
+
+def program(bin_dir):
+    for name in ("e3d-descriptor.exe", "e3d-write.exe"):
+        yield "bin/" + name, bin_dir / name
+    for name in BASE + CHECKS + ["extended_export.mac", "extended_create.mac"]:
+        yield "tools/e3d/" + name, TOOLS / name
+    for shape in PIPES:
+        name = shape.lower()
+        yield f"tools/e3d/demo_{name}.json", TOOLS / f"demo_{name}.json"
+        stem = "pipe" if name == "straight" else name
+        for op in ("create", "export"):
+            mac = f"demo_{stem}_{op}.mac"
+            yield "tools/e3d/" + mac, TOOLS / mac
+    for case in EXT:
+        name = f"pipe_{case}.json"
+        yield "tools/e3d/" + name, TOOLS / name
+    for path in (REPO / "schema/e3d31").rglob("*"):
+        if path.is_file():
+            yield path.relative_to(REPO).as_posix(), path
+
+
+def cases(demos, ext, edits):
+    for name in CHECKS:
+        yield "tools/e3d/" + name, TOOLS / name
+    for shape in PIPES:
+        root = demos / shape
+        for name in [
+            "database-check.json",
+            "comparison.json",
+            "tty-comparison.json",
+            "pipe-session-diff.json",
+        ]:
+            yield f"{shape}/{name}", root / name
+        for side in ("native", "writer"):
+            names = comparison_files(shape) + ["spamap-check.json"]
+            if side == "writer":
+                names += ["preview.json", "commit.json", "recovery.json", "pipe.ops.json"]
+            for name in names:
+                yield f"{shape}/{side}/{name}", root / side / name
+    for name in ("database-check.json", "comparison.json"):
+        yield f"extended/{name}", ext / name
+    for side in ("native", "writer"):
+        for file in ("attributes.log", "check.log", *(f"{case}.rvm" for case in EXT)):
+            yield f"extended/{side}/export/{file}", ext / side / "export" / file
+    for session, case in enumerate(EXT, 1215):
+        yield f"extended/session-{session}.json", ext / f"session-{session}.json"
+        for phase in ("preview", "commit", "recovery"):
+            name = f"{case}-{phase}.json"
+            yield f"extended/writer/{name}", ext / "writer" / name
+        for branch in value(ext / "writer" / f"{case}-commit.json")["branches"]:
+            require(re.fullmatch(r"24384/[0-9]+", branch["branch"]), "bad branch identity")
+            name = case + "-" + branch["branch"].replace("/", "-") + ".json"
+            for side in ("writer", "native"):
+                yield f"extended/{side}/{name}", ext / side / name
+    if edits:
+        for group in ("first-0", "first-1"):
+            for j in range(244, 249):
+                yield f"edits/{group}/diff-{j}.json", edits / group / f"diff-{j}.json"
+            for side in ("writer", "native"):
+                src = edits / group / side
+                for f in ("pipe.rvm", "attributes.log"):
+                    yield f"edits/{group}/{side}/export/{f}", src / "export" / f
+                for j in range(243, 249):
+                    names = ["record.json", "map.json", "check.json", "BRAN.json"]
+                    if side == "writer" and 244 <= j <= 247:
+                        names += ["commit.json", "preview.json", "ops.json"]
+                    for f in names:
+                        yield f"edits/{group}/{side}/{j}/{f}", src / str(j) / f
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("bin", "output", "demos", "extended", "edits"):
+        parser.add_argument("--" + name, required=name != "edits", type=Path)
+    args = parser.parse_args()
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+    root = args.output.resolve()
+    root.mkdir(parents=True)
+    result = verify(args.demos, args.extended)
+    exe = create(root / f"e3d-write-win64-{revision[:8]}.zip", program(args.bin), revision)
+    docs = create(
+        root / f"pipe-evidence-{revision[:8]}.zip", cases(args.demos, args.extended, args.edits), revision
+    )
+
+    def run(name, *args):
+        return subprocess.check_output([sys.executable, "-B", docs / "tools/e3d" / name, *args], cwd=docs)
+
+    require(json.loads(run("verify_pipe_evidence.py", docs, docs / "extended")) == result, "replay differs")
+    for shape in PIPES:
+        print(run("test_demo_pipe.py", docs / shape, "--shape", shape).decode().splitlines()[-1])
+    print(run("test_extended.py", docs / "extended").decode().strip())
+    print(run("test_pipe_evidence.py", docs, docs / "extended").decode().strip())
+    if args.edits:
+        result["cache_edits"] = json.loads(run("compare_edits.py", docs / "edits"))
+    for shape in PIPES:
+        sandbox = args.demos / shape / "writer"
+        report = docs / shape / "writer/commit.json"
+        out = subprocess.check_output(
+            [
+                exe / "bin/e3d-descriptor.exe",
+                "verify-recovery",
+                "--root",
+                sandbox.resolve(),
+                "--report",
+                report,
+                "--schema",
+                exe / "schema/e3d31",
+            ],
+            cwd=exe,
+        )
+        require(json.loads(out)["status"] == "verified", "invalid extracted verifier")
+    sample = args.demos / "Straight" / "writer"
+    live = sample / "AvevaMarineSample/ams000/ams8000_0001"
+    before = sha(live.read_bytes())
+    try:
+        subprocess.run(
+            [
+                exe / "bin/e3d-write.exe",
+                "project-apply",
+                "--project",
+                "AMS",
+                "--mdb",
+                "/ALL",
+                "--root",
+                sample.resolve(),
+                "--target",
+                "/1RX03-MSUP",
+                "--ops",
+                exe / "tools/e3d/pipe_tee.json",
+                "--dry-run",
+                "--report",
+                root / "extracted-preview.json",
+                "--schema",
+                exe / "schema/e3d31",
+            ],
+            check=True,
+            cwd=exe,
+        )
+        preview = value(root / "extracted-preview.json")
+        require(
+            preview["dry_run"] and len(preview["branches"]) == 2 and preview["commit"] is None,
+            "bad extracted writer",
+        )
+    finally:
+        require(before == sha(live.read_bytes()), "preview changed database")
+    (root / "verified.json").write_text(json.dumps(result, indent=2), encoding="utf8")
+
+
+if __name__ == "__main__":
+    main()

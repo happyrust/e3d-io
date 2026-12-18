@@ -1,0 +1,128 @@
+# Restartable by sample. Each invocation writes only to a new scratch directory.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Source,
+    [Parameter(Mandatory)][string]$Root,
+    [Parameter(Mandatory)][string]$Bin,
+    [Parameter(Mandatory)][string]$Runner,
+    [Parameter(Mandatory)][string]$InstallDir,
+    [ValidateRange(0,3600)][int]$WaitForIdleSeconds=120
+)
+$ErrorActionPreference='Stop'
+. "$PSScriptRoot/v2_evidence.ps1"
+. "$PSScriptRoot/project_runtime.ps1"
+. "$PSScriptRoot/demo_runtime.ps1"
+$rel=(Resolve-Path -LiteralPath $Bin).Path
+$schema=(Resolve-Path "$PSScriptRoot/../../schema/e3d31").Path
+$Source=(Resolve-Path -LiteralPath $Source).Path
+$Runner=(Resolve-Path -LiteralPath $Runner).Path
+$InstallDir=(Resolve-Path -LiteralPath $InstallDir).Path
+$pairRoot=[IO.Path]::GetFullPath($Root)
+Assert-NoReparse $Source
+Assert-NoReparse $pairRoot
+if((Test-Path -LiteralPath $pairRoot) -or (Test-PathOverlap $Source $pairRoot) -or
+    (Test-PathOverlap "$PSScriptRoot/../.." $pairRoot) -or $pairRoot -notmatch '^[A-Za-z]:\\[a-zA-Z0-9 _\\.-]+$') {throw 'Use a fresh independent scratch root'}
+Assert-ProjectWriteRuntime $InstallDir
+Wait-ProjectDesignIdle $WaitForIdleSeconds
+$databases=@{design='AvevaMarineSample\ams000\ams7999_0001'}
+$descriptor="$rel\e3d-descriptor.exe"
+$writer="$rel\e3d-write.exe"
+$branch='24383/101743'
+$branchName='/E3DIO-X5-V2-BRAN'
+$leaf='AvevaMarineSample'
+$relDb='ams000\ams7999_0001'
+$elbow='24383/101744'
+function Read-EditedBranch([string]$out,[int]$expected) {
+    if((Get-ProjectLatestSession $descriptor $db) -ne $expected){throw "incorrect session $expected at $db"}
+    & $descriptor extract --db $db --schema $schema --refno $branch > "$out\BRAN.json"
+    if($LASTEXITCODE){throw 'extract failed'}
+    $r=Read-V2Json "$out\BRAN.json"
+    $v=Get-V2BranchCache $r $branch
+    if(($r.attributes|Where-Object name -eq NAME).value -ne $branchName){throw 'wrong object'}
+    & $descriptor spamap --db $db --refno $branch > "$out\map.json"
+    if($LASTEXITCODE){throw 'map failed'}
+    $files=@()
+    foreach($cat in 'ams7000_0001','ams6890_0001','ams5052_0001','ams5053_0001','ams5054_0001','ams7351_0001'){
+        $files+=@('--catalogue',"$copy\ams000\$cat")
+    }
+    & $descriptor spamap-check --input $db --schema $schema --refno $branch --rules confirmed @files > "$out\check.json"
+    if($LASTEXITCODE){throw 'spatial inspection failed'}
+    $map=Read-V2Json "$out\map.json"
+    $stats=Read-V2Json "$out\check.json"
+    $summary=[ordered]@{side=$side;initial=$case;session=$expected;cache=$v.value;explicit=$v.status.kind;description=($r.attributes|Where-Object name -eq DESC).value;keys=$map.entries;spatial=$stats.databases[0].coverage;entries=$stats.databases[0].entries}
+    $summary | ConvertTo-Json -Depth 7|Set-Content "$out\record.json"
+    "$case $side $expected CACHID=$($v.value) DESC=$($summary.description) entries=$($summary.entries)"
+}
+if(Test-Path $pairRoot){throw 'fresh only'}
+$null=New-Item -ItemType Directory -Path $pairRoot
+foreach ($case in 'first-1','first-0'){
+    $baseProject="$Source\$case\e3d\$leaf"
+    Assert-NoReparse $baseProject
+    Assert-ProjectParityLiveEvars $baseProject (Split-Path $baseProject -Parent) AMS
+    $digest=(Get-FileHash "$baseProject\$relDb").Hash
+    $parent="$pairRoot\$case"
+    foreach($side in 'native','writer'){
+        $sandbox="$parent\$side"
+        $copy="$sandbox\$leaf"
+        $db="$copy\$relDb"
+        Assert-NoReparse $copy
+        $null=New-Item -ItemType Directory -Path $copy
+        robocopy $baseProject $copy /E /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP |Out-Null
+        if($LASTEXITCODE -ge 8 -or (Get-FileHash $db).Hash -cne $digest){throw 'copy mismatch'}
+        $null=New-Item -ItemType Directory -Path "$sandbox\243"
+        Read-EditedBranch "$sandbox\243" 243
+        $cache=(Read-V2Json "$sandbox\243\record.json").cache
+        if (($case -eq 'first-0') -ne ($cache -eq 1)) {throw "Incorrect sample class $case"}
+    }
+    $edits=@(
+       @{mac="DESC 'V2-EQUAL-INPUT'";op=@{op='set';refno=$branch;attrs=@{DESC='V2-EQUAL-INPUT'}}},
+       @{mac="TPOS E 13000 N 9341.29 D 4004.8";op=@{op='set';refno=$branch;attrs=@{TPOS='13000 9341.29 -4004.8'}}},
+       @{mac="NEW ELBO /V2-VERIFY-ELBO__NL__SPRE =13245/838941__NL__LSTU =13245/838807__NL__ARRI 1__NL__LEAV 2__NL__POS E 10800 N 9341.29 D 4004.8__NL__ORI Y IS N AND Z IS U";op=@{op='insert';owner=$branch;id='el';noun='ELBO';attrs=[ordered]@{DELDSG='FALS';NAME='/V2-VERIFY-ELBO';POSI='true';ORIL='true';SPRE='=13245/838941';LSTU='=13245/838807';ARRI='1';LEAV='2';POS='10800 9341.29 -4004.8';ORI='0 0 0'}}},
+       @{mac="/V2-VERIFY-ELBO__NL__DELETE ELBO";op=@{op='delete';refno=$elbow}},
+       @{mac="DESC 'V2-REOPENED'"}
+    )
+    for($i=0;$i -lt $edits.Count;$i++) {
+        $expect=244+$i
+        foreach($side in 'native','writer'){
+            $sandbox="$parent\$side"
+            $copy="$sandbox\$leaf"
+            $db="$copy\$relDb"
+            $out="$sandbox\$expect"
+            Assert-NoReparse $db
+            if((Get-ProjectLatestSession $descriptor $db) -ne ($expect-1)){throw "unconfirmed $db"}
+            if($side -eq 'native' -or $expect -eq 248){
+                $lines=@('ALPHA LOG "@DIR@/attributes.log" OVER',$branchName,$edits[$i].mac,$branchName,'SAVEWORK','Q REFNO','Q DESC','Q TPOS','Q MEM','CHECK CE','$P CREATE-DONE','ALPHA LOG END','FINISH')
+                Invoke-DemoPipeMacro $sandbox "$expect" CREATE-DONE (($lines -join [char]10).Replace('__NL__',[string][char]10))
+            }else{
+                $null=New-Item -ItemType Directory -Path $out
+                @{ops=@($edits[$i].op)}|ConvertTo-Json -Depth 9|Set-Content "$out\ops.json" -Encoding utf8NoBOM
+                $cmdArgs=@('project-apply','--root',$sandbox,'--project','AMS','--mdb','/ALL','--schema',$schema,'--target',$branch,'--ops',"$out\ops.json")
+                $before=(Get-FileHash $db).Hash
+                & $writer @cmdArgs --dry-run --report "$out\preview.json" *> "$out\preview.txt"
+                if($LASTEXITCODE -or (Get-FileHash $db).Hash -ne $before){throw "preview failed $out"}
+                & $writer @cmdArgs --report "$out\commit.json" *> "$out\commit.txt"
+                if($LASTEXITCODE){throw "commit failed $out"}
+                if($expect -eq 246 -and (Read-V2Json "$out\commit.json").ops[0].refno -ne $elbow){throw 'unknown elbow'}
+            }
+            Read-EditedBranch $out $expect
+        }
+        $native="$parent\native\$leaf\$relDb"
+        $io="$parent\writer\$leaf\$relDb"
+        & $descriptor session-diff --input-a $native --session-a $expect --input-b $io --session-b $expect --page0 --content --exempt-file "$PSScriptRoot/parity_exempt.tsv" > "$parent\diff-$expect.json"
+        if ($LASTEXITCODE -notin 0,1){throw 'diff failed'}
+    }
+    if((Get-FileHash "$baseProject\$relDb").Hash -ne $digest){throw 'source changed'}
+    foreach($side in 'native','writer'){
+        $sandbox="$parent\$side";$copy="$sandbox\$leaf";$db="$copy\$relDb"
+        $lines=@('ALPHA LOG "@DIR@/attributes.log" OVER','$P BRAN-BEGIN',$branchName,'Q ATT','Q MEM','CHECK CE','$P GEOMETRY-START','REPRE INSU OFF','REPRE OBST OFF','REPRE TUBE ON','EXPORT IMPLIED TUBE INTO SEPARATE CONTAINERS','EXPORT SYSTEM /expdri.so','EXPORT FILE "@DIR@/pipe.rvm"',"EXPORT FILENOTE 'IO V2 post-edit tube'",'EXPORT HOLES ON','EXPORT AUTOCOLOUR DISPLAYEXPORT ON','EXPORT REPR ON',"EXPORT $branchName",'EXPORT FINISH','$P PIPE-EXPORTED','ALPHA LOG END','FINISH')
+        Invoke-DemoPipeMacro $sandbox export PIPE-EXPORTED ($lines -join [char]10)
+        Read-EditedBranch "$sandbox\export" 248
+    }
+}
+
+
+
+$result=& python -B "$PSScriptRoot/compare_edits.py" $pairRoot
+if($LASTEXITCODE){throw 'Incomplete or inconsistent edit evidence'}
+$result|Set-Content "$pairRoot/comparison.json" -Encoding utf8NoBOM
+$result
