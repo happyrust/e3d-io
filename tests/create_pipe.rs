@@ -342,3 +342,83 @@ fn pipe_rejects_conflicting_spec_and_endpoint_details_without_publishing() {
     let res = run(root, &explicit, &[], true);
     verify(root, &res, true);
 }
+
+#[cfg(windows)]
+#[path = "common/windows_byte_lock.rs"]
+mod windows_byte_lock;
+
+#[cfg(windows)]
+#[test]
+fn failed_pipe_publication_preserves_actual_owners_and_recovery_targets() {
+    use windows_byte_lock::RawByteLock;
+    for blocked in [8000, 7997] {
+        let sandbox = fixture::legacy_sandbox().unwrap();
+        let root = sandbox.path();
+        let before = state(root);
+        let mut first = request("straight");
+        let nozzle = request("nozzle");
+        let second = nozzle["branch"].clone();
+        let one = first.as_object_mut().unwrap().remove("branch").unwrap();
+        first["branches"] = json!([one, second]);
+        let lock = RawByteLock::acquire(&db(root, blocked), 0x28, false);
+        let report = run(root, &first, &[], false);
+        drop(lock);
+        let recovery = &report["recovery"];
+        assert_eq!(recovery["operation"], "create_pipe", "{report}");
+        assert_eq!(recovery["branches"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            recovery["branches"][1]["members"].as_array().unwrap().len(),
+            9
+        );
+        let after = state(root);
+        assert_eq!(after[1].0, before[1].0);
+        if blocked == 7997 {
+            assert_eq!(recovery["kind"], "partial_commit");
+            assert_eq!(after[0].0, before[0].0 + 1);
+            assert_eq!(
+                recovery["failed_peer"]["targets"].as_array().unwrap().len(),
+                2
+            );
+            let mut read = ReadOnlyEngine::open(db(root, 8000)).unwrap();
+            assert_eq!(
+                recovery["branches"][1]["branch"],
+                read.find_by_name("/IO-N-065/B1")
+                    .unwrap()
+                    .unwrap()
+                    .to_string()
+            );
+        } else {
+            assert_eq!(recovery["kind"], "primary_commit_uncertain");
+            assert_eq!(after[0].0, before[0].0);
+            assert_eq!(recovery["unattempted_peers"].as_array().unwrap().len(), 1);
+        }
+        verify(root, &report, false);
+        assert_eq!(after, state(root), "inspection is read-only");
+    }
+}
+
+#[test]
+fn historical_pipe_remints_all_created_owners_and_pending_tee_references() {
+    use e3d_io::write::PageFile;
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let dbpath = db(root, 8000);
+    let base = state(root)[0].0.to_string();
+    let original = PageFile::open(&dbpath).unwrap().read_page(1).unwrap();
+    let taken = run(root, &request("straight"), &[], true);
+    {
+        let mut page = PageFile::open(&dbpath).unwrap();
+        page.lock_for_write().unwrap();
+        page.write_page(1, &original).unwrap();
+        page.sync().unwrap();
+    }
+    let spec: Value = serde_json::from_str(include_str!("../tools/e3d/pipe_tee.json")).unwrap();
+    let result = run(root, &spec, &["--base", &base], true);
+    assert_ne!(taken["pipe"], result["pipe"]);
+    assert!(result["commit"]["reminted"].as_array().unwrap().len() >= 2);
+    assert_eq!(
+        result["branches"][1]["head_connection"]["target"],
+        result["members"][0]["refno"]
+    );
+    verify(root, &result, true);
+}
