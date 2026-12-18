@@ -551,6 +551,27 @@ fn replace_and_reorder_valve_rebuilds_the_same_ports_and_spatial_keys() {
             .unwrap();
     assert_eq!(new.owner, before.owner);
     assert_eq!(lstu(&new), lstu(&before));
+    let extracted = Command::new(env!("CARGO_BIN_EXE_e3d-descriptor"))
+        .args(["extract", "--db"])
+        .arg(db(root, 8000))
+        .args(["--schema", "schema/e3d31", "--refno", &new_ref.to_string()])
+        .output()
+        .unwrap();
+    assert!(extracted.status.success());
+    let desc: Value = serde_json::from_slice(&extracted.stdout).unwrap();
+    let deldsg = desc["attributes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "DELDSG")
+        .unwrap();
+    // The template also reports FALSE for an absent value, but E3D Q ATT
+    // reports "unset" unless the word was actually stored.
+    assert_eq!(
+        deldsg["status"]["kind"], "decoded_explicit",
+        "explicit DELDSG"
+    );
+    assert_eq!(deldsg["value"]["text"], "FALSE");
     // A reminted valve sorts after F4 in the record index, but connects F2 and F3.
     // Inspect the persisted route, independently of the transaction's pending view.
     drop(engine);

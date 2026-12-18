@@ -242,6 +242,24 @@ mod tests {
     }
 
     #[test]
+    fn deldsg_stores_boolean_names_as_words_and_keeps_unset_distinct() {
+        let d = attr("DELDSG", 3, 1);
+        for token in ["FALSE", "true", "Fals", "True"] {
+            let name = token.to_ascii_uppercase();
+            assert_eq!(
+                parse(&d, token),
+                Ok(DescriptorValue::Word {
+                    raw: db1_hash(&name),
+                    text: Some(name),
+                })
+            );
+        }
+        assert_eq!(parse(&d, "unset"), Ok(DescriptorValue::Unset));
+        assert_eq!(parse(&attr("LOCK", 3, 1), "FALSE"), Ok(DescriptorValue::Bool(false)));
+        assert_eq!(parse(&attr("POSI", 5, 1), "TRUE"), Ok(DescriptorValue::Bool(true)));
+    }
+
+    #[test]
     fn every_shape_reads_its_text() {
         assert_eq!(parse(&attr("XLEN", 2, 1), " 300 "), Ok(DescriptorValue::Real(300.0)));
         assert_eq!(parse(&attr("XLEN", 2, 1), "300mm"), Ok(DescriptorValue::Real(300.0)));
