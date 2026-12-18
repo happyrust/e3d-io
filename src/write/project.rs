@@ -3,6 +3,8 @@
 //! multi-DB commits after staging).
 
 mod pipe;
+mod reconnect;
+pub use reconnect::{NozzleEnd, ProjectReconnectReport, ReconnectChange, ReconnectSpec};
 mod staged;
 use staged::StagedBranch;
 pub use staged::{BranchRecovery, PendingPeer, RollbackFailure};
@@ -1301,8 +1303,7 @@ impl ProjectContext {
                     &self.catalogue,
                     &parent.frame,
                     (head_values.as_ref().unwrap(), tail_values.as_ref().unwrap()),
-                    spec,
-                    &created_members,
+                    created_members.iter().zip(&spec.members).map(|((id, _), m)| (*id, m.arrive, m.leave)),
                 )
             })?;
             let spec_id = pspe.expect("resolved pipe spec");

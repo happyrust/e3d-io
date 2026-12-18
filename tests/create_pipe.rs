@@ -87,7 +87,7 @@ fn run(root: &Path, spec: &Value, args: &[&str], ok: bool) -> Value {
     );
     serde_json::from_slice(&fs::read(report).unwrap()).unwrap()
 }
-fn verify(root: &Path, r: &Value, ok: bool) {
+fn verify(root: &Path, r: &Value, ok: bool) -> Value {
     let report = tempfile::NamedTempFile::new().unwrap();
     fs::write(report.path(), r.to_string()).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_e3d-descriptor"))
@@ -104,6 +104,7 @@ fn verify(root: &Path, r: &Value, ok: bool) {
         "{report}"
     );
     assert_eq!(report["status"] == "verified", ok, "{report}");
+    report
 }
 fn check(shape: &str, peers: bool) {
     let root = fixture::legacy_sandbox().expect("AMS");
@@ -680,4 +681,115 @@ fn existing_branch_reconnects_both_ways_and_rejects_stale_or_occupied_targets() 
     verify(root, &reversed, true);
     verify(root, &written, false);
     assert_eq!(reversed["new_position_mm"], written["old_position_mm"]);
+}
+#[test]
+fn reconnect_head_uses_the_first_elbow_and_validates_the_whole_route() {
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let mut spec: Value =
+        serde_json::from_str(include_str!("../tools/e3d/pipe_equipment.json")).unwrap();
+    spec["name"] = json!("/REVERSE");
+    spec["branch"]["name"] = json!("/REVERSE/HEAD");
+    let head = spec["branch"]["head"].take();
+    spec["branch"]["head"] = spec["branch"]["tail"].take();
+    spec["branch"]["tail"] = head;
+    let members = spec["branch"]["members"].as_array_mut().unwrap();
+    members.reverse();
+    for (i, m) in members.iter_mut().enumerate() {
+        let arrive = m["arrive"].take();
+        m["arrive"] = m["leave"].take();
+        m["leave"] = arrive;
+        m["name"] = json!(format!("/REVERSE/E{i}"));
+    }
+    let created = run(root, &spec, &[], true);
+    let old = "24381/57801";
+    let new = "24381/57803";
+    let request = reconnect_manifest("head", old, new);
+    let before = state(root);
+    for options in [
+        ["--peer-policy", "allow-one-way"],
+        ["--spatial", "off"],
+        ["--base", "1214"],
+    ] {
+        run(
+            root,
+            &request,
+            &["--target", "/REVERSE/HEAD", options[0], options[1]],
+            false,
+        );
+        assert_eq!(state(root), before);
+    }
+    let report = run(root, &request, &["--target", "/REVERSE/HEAD"], true);
+    assert_eq!(report["moved_member"], created["members"][0]["refno"]);
+    assert_eq!(report["other_end"], "24381/57710");
+    assert_eq!(report["member_position_mm"][2], -5246.8);
+    verify(root, &report, true);
+}
+
+#[cfg(windows)]
+#[test]
+fn reconnect_failure_identifies_which_database_must_be_checked() {
+    use windows_byte_lock::RawByteLock;
+    for blocked in [8000, 7997] {
+        let sandbox = fixture::legacy_sandbox().unwrap();
+        let root = sandbox.path();
+        let create: Value =
+            serde_json::from_str(include_str!("../tools/e3d/pipe_equipment.json")).unwrap();
+        let pipe = run(root, &create, &[], true);
+        let before = state(root);
+        let original = fs::read(db(root, 7997)).unwrap();
+        let r = reconnect_manifest("tail", "24381/57801", "24381/57803");
+        let lock = RawByteLock::acquire(&db(root, blocked), 0x28, false);
+        let report = run(
+            root,
+            &r,
+            &["--target", pipe["branch"].as_str().unwrap()],
+            false,
+        );
+        drop(lock);
+        let rec = &report["recovery"];
+        assert_eq!(rec["operation"], "reconnect_nozzle", "{report}");
+        assert_eq!(rec["old_nozzle"], "24381/57801");
+        assert_eq!(rec["new_nozzle"], "24381/57803");
+        let after = state(root);
+        if blocked == 7997 {
+            assert_eq!(rec["kind"], "partial_commit");
+            assert_eq!(
+                rec["failed_peer"]["targets"],
+                json!(["24381/57801", "24381/57803"])
+            );
+            assert_eq!(after[0].0, before[0].0 + 1);
+        } else {
+            assert_eq!(rec["kind"], "primary_commit_uncertain");
+            assert_eq!(rec["unattempted_peers"][0]["dbno"], 7997);
+            assert_eq!(after[0].0, before[0].0);
+        }
+        let bytes = fs::read(db(root, 7997)).unwrap();
+        assert_eq!(after[1].0, before[1].0);
+        // A failed page-zero write may leave staged bytes beyond the old end.
+        assert!(bytes.starts_with(&original));
+        if blocked == 8000 {
+            assert_eq!(after[1], before[1]);
+        } else {
+            use sha2::{Digest, Sha256};
+            let digest = format!("{:x}", Sha256::digest(&bytes[original.len()..]));
+            assert_eq!(rec["failed_peer"]["appended_sha256"], digest);
+        }
+        let actual = verify(root, &report, false);
+        assert_eq!(actual["operation"], "reconnect_nozzle");
+        assert_eq!(
+            actual["primary"]["session_status"],
+            if blocked == 8000 { "behind" } else { "matched" }
+        );
+        assert_eq!(actual["peers"][0]["session_status"], "behind");
+        assert_eq!(
+            actual["peers"][0]["phase"],
+            if blocked == 8000 {
+                "unattempted"
+            } else {
+                "failed"
+            }
+        );
+        assert_eq!(after, state(root));
+    }
 }

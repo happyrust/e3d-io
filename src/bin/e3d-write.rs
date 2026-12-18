@@ -48,7 +48,7 @@ use e3d_io::write::{
     AppliedOpDetail, BatchParseError, BatchSpec, BranchCreateSpec, BranchEndSpec, BranchMemberSpec,
     CreateRequest, Dictionary, ElementStream, LoadOptions, MemberPosition, OnClash, OneWayPeerNotice,
     PeerCommitRecord, PeerWritePolicy, PendingPeer, ProjectBatchReport, ProjectBranchReport,
-    PipeCreateSpec, ProjectContext, ProjectOpenConfig,
+    NozzleEnd, ReconnectChange, ReconnectSpec, PipeCreateSpec, ProjectContext, ProjectOpenConfig,
     ProjectWriteError, RollbackFailure, SessionClock, SessionRequest, SpecAnswer, SpecQuery,
     Transaction, TransactionError,
 };
@@ -1537,6 +1537,12 @@ fn parse_branch_members(val: Option<&Value>) -> Result<Vec<BranchMemberSpec>, Fa
 }
 
 enum ProjectPayload {
+    Reconnect {
+        target: DesignTarget,
+        spec: ReconnectSpec,
+        user: Option<String>,
+        comment: Option<String>,
+    },
     CreatePipe {
         zone: DesignTarget,
         spec: Box<PipeCreateSpec>,
@@ -1620,9 +1626,32 @@ fn read_project_payload(args: &ProjectArgs) -> Result<ProjectPayload, Failure> {
             .map_err(|e| Failure::Setup(e.to_string()))?;
         return Ok(ProjectPayload::Batch { batch });
     }
+    if kind == Some("reconnect_nozzle") {
+        for key in obj.keys() {
+            if !matches!(key.as_str(), "kind" | "end" | "expected_old" | "new" | "user" | "comment") {
+                return Err(Failure::Setup(format!("unexpected reconnect_nozzle field {key}")));
+            }
+        }
+        let target = args.target.clone().ok_or_else(|| Failure::Usage("reconnect_nozzle requires --target BRAN".into()))?;
+        let nozzle = |key| {
+            let id = optional_str(obj, key, "ops")?
+                .ok_or_else(|| Failure::Setup(format!("ops.{key} is required")))?;
+            DesignTarget::parse(id).map_err(Failure::Setup)
+        };
+        let end = match optional_str(obj, "end", "ops")? {
+            Some("head") => NozzleEnd::Head,
+            Some("tail") => NozzleEnd::Tail,
+            _ => return Err(Failure::Setup("ops.end must be head or tail".into())),
+        };
+        return Ok(ProjectPayload::Reconnect {
+            target, spec: ReconnectSpec { end, expected_old: nozzle("expected_old")?, new: nozzle("new")? },
+            user: optional_str(obj, "user", "ops")?.map(str::to_string),
+            comment: optional_str(obj, "comment", "ops")?.map(str::to_string),
+        });
+    }
     if !matches!(kind, None | Some("create_branch" | "create_pipe")) {
         return Err(Failure::Setup(format!(
-            "unsupported manifest kind {kind:?}; expected \"create_pipe\", \"create_branch\" or \"batch\""
+            "unsupported manifest kind {kind:?}; expected \"create_pipe\", \"create_branch\", \"reconnect_nozzle\" or \"batch\""
         )));
     }
     let parent = match &args.target {
@@ -1795,6 +1824,17 @@ fn rollback_failure_json(failure: &RollbackFailure) -> Value {
     })
 }
 
+fn reconnect_fields(data: &mut Map<String, Value>, change: &ReconnectChange) {
+    data.insert("end".into(), json!(match change.end { NozzleEnd::Head => "head", NozzleEnd::Tail => "tail" }));
+    data.insert("old_nozzle".into(), json!(change.old_nozzle.to_string()));
+    data.insert("new_nozzle".into(), json!(change.new_nozzle.to_string()));
+    data.insert("other_end".into(), json!(change.other_end.map(|id| id.to_string())));
+    data.insert("old_position_mm".into(), json!(change.old_position_mm));
+    data.insert("new_position_mm".into(), json!(change.new_position_mm));
+    data.insert("moved_member".into(), json!(change.moved_member.map(|id| id.to_string())));
+    data.insert("member_position_mm".into(), json!(change.member_position_mm));
+}
+
 fn recovery_json(error: &ProjectWriteError, spec: Option<&BranchCreateSpec>) -> Option<Value> {
     use ProjectWriteError::{PartialCommit, PrimaryCommitUncertain, Rollback};
 
@@ -1830,6 +1870,10 @@ fn recovery_json(error: &ProjectWriteError, spec: Option<&BranchCreateSpec>) -> 
         "rollback_failures": recovery.rollback_failures.iter().map(rollback_failure_json).collect::<Vec<_>>(),
         "one_way_notices": recovery.one_way_notices.iter().map(one_way_json).collect::<Vec<_>>(),
     });
+    if let Some(change) = &recovery.reconnect {
+        data["operation"] = json!("reconnect_nozzle");
+        reconnect_fields(data.as_object_mut().unwrap(), change);
+    }
     if let Some((zone, branches)) = &recovery.new_pipe {
         data["operation"] = json!("create_pipe");
         data["zone"] = json!(zone.to_string());
@@ -1990,7 +2034,8 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
 
     let payload = read_project_payload(args)?;
     let (json_user, json_comment) = match &payload {
-        ProjectPayload::CreatePipe { user, comment, .. }
+        ProjectPayload::Reconnect { user, comment, .. }
+        | ProjectPayload::CreatePipe { user, comment, .. }
         | ProjectPayload::CreateBranch { user, comment, .. } => (user.clone(), comment.clone()),
         ProjectPayload::Batch { batch } => (batch.user.clone(), batch.comment.clone()),
     };
@@ -2029,6 +2074,31 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
     };
 
     match payload {
+        ProjectPayload::Reconnect { target, spec, .. } => {
+            out.report.insert("kind".into(), json!("reconnect_nozzle"));
+            let result = ctx.reconnect_nozzle(&target, &spec, &config, &req, args.dry_run)
+                .map_err(|e| project_failure(&mut out.report, e, None))?;
+            let data = &mut out.report;
+            reconnect_fields(data, &result.change);
+            data.insert("primary_dbno".into(), json!(result.primary_dbno));
+            data.insert("primary_path".into(), json!(result.primary_path.to_string_lossy()));
+            data.insert("branch".into(), json!(result.branch.to_string()));
+            data.insert("parent_pipe".into(), json!(result.parent_pipe.to_string()));
+            data.insert("peer_commits".into(), Value::Array(result.peer_commits.iter().map(peer_commit_json).collect()));
+            data.insert("one_way_notices".into(), json!([]));
+            data.insert("catalogues_mounted".into(), json!(ctx.catalogue_paths));
+            data.insert("commit".into(), result.primary_commit.as_ref().map_or(Value::Null, commit_json));
+            if let Some(c) = &result.primary_commit {
+                data.insert("primary_appended_sha256".into(), json!(c.report.appended_sha256));
+            }
+            if let Some(spatial) = result.staged_spatial.as_ref().or_else(|| result.primary_commit.as_ref().map(|c| &c.spatial)) {
+                data.insert("spatial".into(), spatial_report_json(spatial));
+                data.insert("branch_entries".into(), branch_entries_report_json(spatial));
+            }
+            out.say(format!("e3d-write project-apply: {} BRAN {} {:?} {} -> {}",
+                if args.dry_run { "dry-run" } else { "reconnected" }, result.branch,
+                result.change.end, result.change.old_nozzle, result.change.new_nozzle));
+        }
         ProjectPayload::CreatePipe { zone, spec, additional, .. } => {
             let report = ctx.create_pipe_with_branches(&zone, &spec, &additional, &config, &req, args.dry_run)
                 .map_err(|e| project_failure(&mut out.report, e, Some(&spec.branch)))?;
@@ -2208,6 +2278,7 @@ mod recovery_tests {
             branch: RefNo::new(24383, 66459),
             parent_pipe: RefNo::new(24383, 66458),
             new_pipe: None,
+            reconnect: None,
             head_connection: None,
             tail_connection: None,
             primary_path: "ams7999".into(),

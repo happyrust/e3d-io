@@ -1,4 +1,5 @@
 mod files;
+mod reconnect;
 mod report;
 
 use super::{
@@ -56,7 +57,6 @@ fn inspect(options: &HashMap<String, String>) -> Result<Value, String> {
             }));
         }
     }
-    let branch = report::branch(&report)?;
     let schema = options
         .get("schema")
         .map(String::as_str)
@@ -68,6 +68,10 @@ fn inspect(options: &HashMap<String, String>) -> Result<Value, String> {
         templates: TemplateProvider::open(pack.template("DESI").map_err(|e| e.to_string())?, None)
             .map_err(|e| e.to_string())?,
     };
+    if report["kind"] == "reconnect_nozzle" || report["recovery"]["operation"] == "reconnect_nozzle" {
+        return reconnect::inspect(&mut reader, &report, failures);
+    }
+    let branch = report::branch(&report)?;
     let mut primary = json!({
         "dbno":branch.primary.dbno, "branch":branch.branch.to_string(),
         "parent_pipe":branch.parent.map(|r|r.to_string()), "expected_sesno":branch.primary.sesno,

@@ -129,6 +129,7 @@ pub use project::{
     BranchCreateSpec, BranchEndSpec, BranchMemberSpec, BranchRecovery, OneWayPeerNotice,
     PeerCommitRecord, PeerWritePolicy, PendingPeer, ProjectBatchReport, ProjectBranchReport,
     PipeBranchReport, PipeCreateSpec, ProjectContext, ProjectOpenConfig, ProjectPipeReport, ProjectWriteError,
+    NozzleEnd, ProjectReconnectReport, ReconnectChange, ReconnectSpec,
     ResolvedConnectionPoint, RollbackFailure,
 };
 pub use spamap::SpamapFallback;

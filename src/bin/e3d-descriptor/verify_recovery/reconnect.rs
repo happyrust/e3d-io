@@ -1,0 +1,315 @@
+use super::*;
+use report::{list, number, string};
+use std::collections::BTreeSet;
+
+fn id(data: &Value, key: &str) -> Result<RefNo, String> {
+    let id = parse_refno(string(data, key)?)?;
+    if !id.is_valid() {
+        return Err(format!("invalid {key}"));
+    }
+    Ok(id)
+}
+fn optional(data: &Value, key: &str) -> Result<Option<RefNo>, String> {
+    match data.get(key) {
+        Some(Value::Null) => Ok(None),
+        Some(_) => id(data, key).map(Some),
+        None => Err(format!("missing {key}")),
+    }
+}
+fn position(data: &Value, key: &str) -> Result<[f64; 3], String> {
+    serde_json::from_value(data[key].clone()).map_err(|_| format!("invalid {key}"))
+}
+fn actual_position(element: &ElementExtraction, key: &str) -> Result<[f64; 3], String> {
+    match element.find_attribute(key).and_then(|a| a.value.as_ref()) {
+        Some(DescriptorValue::RealArray(v)) if v.len() == 3 => Ok([v[0], v[1], v[2]]),
+        _ => Err(format!("invalid {key} on {}", element.refno)),
+    }
+}
+fn matches_pos(a: [f64; 3], b: [f64; 3]) -> bool {
+    a.into_iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
+}
+
+struct Change {
+    branch: RefNo,
+    pipe: RefNo,
+    head: bool,
+    old: RefNo,
+    new: RefNo,
+    other: Option<RefNo>,
+    old_pos: [f64; 3],
+    new_pos: [f64; 3],
+    moved: Option<(RefNo, [f64; 3])>,
+}
+
+impl Change {
+    fn parse(d: &Value) -> Result<Self, String> {
+        let branch = id(d, "branch")?;
+        let pipe = id(d, "parent_pipe")?;
+        let old = id(d, "old_nozzle")?;
+        let new = id(d, "new_nozzle")?;
+        let other = optional(d, "other_end")?;
+        let head = match string(d, "end")? {
+            "head" => true,
+            "tail" => false,
+            _ => return Err("invalid end".into()),
+        };
+        let moved = match optional(d, "moved_member")? {
+            Some(m) if m.dbno() == branch.dbno() => Some((m, position(d, "member_position_mm")?)),
+            None if d.get("member_position_mm") == Some(&Value::Null) => None,
+            _ => return Err("inconsistent moved elbow evidence".into()),
+        };
+        if old == new
+            || other == Some(old)
+            || other == Some(new)
+            || pipe.dbno() != branch.dbno()
+            || branch.dbno() != number(d, "primary_dbno")?
+        {
+            return Err("invalid nozzle or branch identities".into());
+        }
+        Ok(Self {
+            branch,
+            pipe,
+            old,
+            new,
+            head,
+            other,
+            moved,
+            old_pos: position(d, "old_position_mm")?,
+            new_pos: position(d, "new_position_mm")?,
+        })
+    }
+
+    fn inspect(
+        &self,
+        reader: &mut Reader,
+        info: &Database<'_>,
+        row: &mut Value,
+        commit: Option<&Value>,
+    ) -> Result<(), String> {
+        if info.appended_sha256.is_none() {
+            return Err("missing staged digest".into());
+        }
+        let mut db = reader.database(info, row)?;
+        if row["session_status"] != "matched" || row["content_status"] != "matched" {
+            return Err("expected session and appended data not confirmed".into());
+        }
+        let previous = db.previous.as_ref().ok_or("missing prior session")?;
+        if let Some(c) = commit {
+            report::check_history(c, db.engine.session(), previous)?;
+        }
+        let mut prior = ReadOnlyEngine::open_at(
+            string(row, "path")?,
+            e3d_io::session::SessionSelector::Exact(previous.sesno),
+        )
+        .map_err(|e| e.to_string())?;
+        if prior.session().page != previous.page {
+            return Err("incorrect prior session".into());
+        }
+        let mut extract = |engine: &mut ReadOnlyEngine, r: RefNo| {
+            engine
+                .extract_element_with_descriptors(r, &reader.attlib, &mut reader.templates)
+                .map_err(|e| e.to_string())
+        };
+        if info.dbno == self.branch.dbno() {
+            let before = extract(&mut prior, self.branch)?;
+            let after = extract(&mut db.engine, self.branch)?;
+            let (changed, other, pos) = if self.head {
+                ("HREF", "TREF", "HPOS")
+            } else {
+                ("TREF", "HREF", "TPOS")
+            };
+            row["actual_parent_pipe"] = json!(after.owner.to_string());
+            row["href"] = json!(reference(&after, "HREF")?.map(|r| r.to_string()));
+            row["tref"] = json!(reference(&after, "TREF")?.map(|r| r.to_string()));
+            let p = db.element(self.pipe)?;
+            let b = db.element(self.branch)?;
+            let old_branch = prior
+                .find_element(self.branch)
+                .map_err(|e| e.to_string())?
+                .ok_or("missing prior BRAN")?;
+            let old_branch = ParsedElement::parse_as(&old_branch.raw_bytes, prior.text_format())?;
+            if p.noun_hash != db1_hash("PIPE")
+                || !p.members.contains(&self.branch)
+                || b.members != old_branch.members
+                || before.noun_hash != db1_hash("BRAN")
+                || after.noun_hash != before.noun_hash
+                || before.owner != self.pipe
+                || after.owner != self.pipe
+                || db.written_in_session(self.branch)? != Some(true)
+                || reference(&before, changed)? != Some(self.old)
+                || reference(&after, changed)? != Some(self.new)
+                || reference(&before, other)? != self.other
+                || reference(&after, other)? != self.other
+                || !matches_pos(actual_position(&before, pos)?, self.old_pos)
+                || !matches_pos(actual_position(&after, pos)?, self.new_pos)
+            {
+                return Err("branch identity, membership or endpoint mismatch".into());
+            }
+            let terminal = if self.head {
+                b.members.first()
+            } else {
+                b.members.last()
+            }
+            .copied();
+            if let Some((member, expected)) = self.moved {
+                if terminal != Some(member) || db.written_in_session(member)? != Some(true) {
+                    return Err("wrong terminal elbow".into());
+                }
+                let old = extract(&mut prior, member)?;
+                let new = extract(&mut db.engine, member)?;
+                let origin = actual_position(&old, "POS")?;
+                if old.noun_hash != db1_hash("ELBO")
+                    || new.noun_hash != old.noun_hash
+                    || old.owner != self.branch
+                    || new.owner != self.branch
+                    || !matches_pos(actual_position(&new, "POS")?, expected)
+                    || !matches_pos(
+                        std::array::from_fn(|i| origin[i] + self.new_pos[i] - self.old_pos[i]),
+                        expected,
+                    )
+                {
+                    return Err("elbow position mismatch".into());
+                }
+                row["moved_member"] = json!(member.to_string());
+            } else if let Some(member) = terminal {
+                let old = extract(&mut prior, member)?;
+                let new = extract(&mut db.engine, member)?;
+                if old.find_attribute("POS").map(|a| &a.value)
+                    != new.find_attribute("POS").map(|a| &a.value)
+                {
+                    return Err("unreported terminal movement".into());
+                }
+            }
+            row["written_in_session"] = json!(true);
+        }
+        let mut targets = vec![];
+        for nozzle in [self.old, self.new]
+            .into_iter()
+            .filter(|r| r.dbno() == info.dbno)
+        {
+            let previous = extract(&mut prior, nozzle)?;
+            let current = extract(&mut db.engine, nozzle)?;
+            let was = reference(&previous, "CREF")?;
+            let now = reference(&current, "CREF")?;
+            let expected = (nozzle == self.new).then_some(self.branch);
+            if previous.noun_hash != db1_hash("NOZZ")
+                || current.noun_hash != previous.noun_hash
+                || current.owner != previous.owner
+                || was != (nozzle == self.old).then_some(self.branch)
+                || now != expected
+                || db.written_in_session(nozzle)? != Some(true)
+            {
+                return Err(format!("incorrect CREF transition for {nozzle}"));
+            }
+            targets.push(json!({"target":nozzle.to_string(),"previous_cref":was.map(|r|r.to_string()),"actual_cref":now.map(|r|r.to_string()),"status":"matched"}));
+        }
+        row["targets"] = json!(targets);
+        Ok(())
+    }
+}
+
+pub(super) fn inspect(
+    reader: &mut Reader,
+    report: &Value,
+    failures: Vec<Value>,
+) -> Result<Value, String> {
+    if report["dry_run"] != false
+        || report["peer_policy"] != "require-both"
+        || report["kind"] != "reconnect_nozzle"
+    {
+        return Err("expected a reciprocal reconnect report".into());
+    }
+    let mut peers = vec![];
+    let (data, kind, sesno, commit) = if let Some(d) = report.get("recovery") {
+        if d["operation"] != "reconnect_nozzle"
+            || !report["error"]["message"].is_string()
+            || !report["commit"].is_null()
+        {
+            return Err("inconsistent reconnect recovery report".into());
+        }
+        for item in list(d, "committed_peers")? {
+            peers.push(report::peer(item, "committed")?);
+        }
+        match string(d, "kind")? {
+            "partial_commit" if d["primary_status"] == "committed" => {
+                peers.push(report::peer(&d["failed_peer"], "failed")?)
+            }
+            "primary_commit_uncertain"
+                if d["primary_status"] == "verify"
+                    && d["failed_peer"].is_null()
+                    && peers.is_empty() => {}
+            _ => return Err("invalid recovery status".into()),
+        }
+        for item in list(d, "unattempted_peers")? {
+            peers.push(report::peer(item, "unattempted")?);
+        }
+        (d, string(d, "kind")?, number(d, "primary_sesno")?, None)
+    } else {
+        if report.get("error") != Some(&Value::Null) {
+            return Err("error without recovery".into());
+        }
+        for item in list(report, "peer_commits")? {
+            peers.push(report::peer(item, "committed")?);
+        }
+        let c = &report["commit"];
+        (
+            report,
+            "reconnect_nozzle",
+            number(&c["written"], "sesno")?,
+            Some(c),
+        )
+    };
+    if !list(data, "one_way_notices")?.is_empty() {
+        return Err("one-way reconnection is unsupported".into());
+    }
+    let change = Change::parse(data)?;
+    let primary = Database {
+        dbno: change.branch.dbno(),
+        path: string(data, "primary_path")?,
+        sesno,
+        previous_sesno: None,
+        appended_sha256: report::digest(data, "primary_appended_sha256")?,
+    };
+    let mut required: BTreeSet<_> = [change.old, change.new]
+        .into_iter()
+        .filter(|r| r.dbno() != primary.dbno)
+        .collect();
+    let mut last = 0;
+    for p in &peers {
+        if p.database.dbno <= last
+            || !p.targets.iter().all(|t| required.remove(t))
+            || (p.phase == "committed"
+                && p.database.previous_sesno != p.database.sesno.checked_sub(1))
+        {
+            return Err("invalid reconnect peer evidence".into());
+        }
+        last = p.database.dbno;
+    }
+    if !required.is_empty() {
+        return Err("missing reconnect peers".into());
+    }
+    let mut inspect = |d: &Database<'_>, phase: &str, c: Option<&Value>| {
+        let mut row = json!({"dbno":d.dbno,"expected_sesno":d.sesno,"phase":phase});
+        if let Err(reason) = change.inspect(reader, d, &mut row, c) {
+            row["status"] = json!("indeterminate");
+            row["reason"] = json!(reason);
+        } else {
+            row["status"] = json!("matched");
+        }
+        row
+    };
+    let primary = inspect(&primary, "primary", commit);
+    let rows: Vec<_> = peers
+        .iter()
+        .map(|p| inspect(&p.database, p.phase, None))
+        .collect();
+    let ok = failures.is_empty()
+        && primary["status"] == "matched"
+        && rows
+            .iter()
+            .all(|p| p["status"] == "matched" && p["phase"] != "unattempted");
+    Ok(
+        json!({"status":if ok{"verified"}else{"indeterminate"},"kind":kind,"operation":"reconnect_nozzle",
+        "branch":change.branch.to_string(),"primary":primary,"peers":rows,"rollback_failures":failures}),
+    )
+}

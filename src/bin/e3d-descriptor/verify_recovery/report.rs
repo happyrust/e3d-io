@@ -78,7 +78,7 @@ fn connection(item: &Value, key: &str) -> Result<Option<RefNo>, String> {
     }
 }
 
-fn digest<'a>(item: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+pub(super) fn digest<'a>(item: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
     if item.get(key).is_none() {
         return Ok(None);
     }
@@ -89,7 +89,7 @@ fn digest<'a>(item: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
     Ok(Some(hash))
 }
 
-fn peer<'a>(item: &'a Value, phase: &'static str) -> Result<Peer<'a>, String> {
+pub(super) fn peer<'a>(item: &'a Value, phase: &'static str) -> Result<Peer<'a>, String> {
     let dbno = number(item, "dbno")?;
     let targets = list(item, "targets")?
         .iter()

@@ -1,0 +1,350 @@
+use super::*;
+use crate::spatial::aabb::{vec_len, vec_sub};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NozzleEnd {
+    Head,
+    Tail,
+}
+
+/// Replace one existing reciprocal NOZZ connection. Old and new are P1.
+/// The previous identity is mandatory so delayed requests cannot disconnect a different nozzle.
+#[derive(Clone, Debug)]
+pub struct ReconnectSpec {
+    pub end: NozzleEnd,
+    pub expected_old: DesignTarget,
+    pub new: DesignTarget,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReconnectChange {
+    pub end: NozzleEnd,
+    pub old_nozzle: RefNo,
+    pub new_nozzle: RefNo,
+    pub other_end: Option<RefNo>,
+    pub old_position_mm: [f64; 3],
+    pub new_position_mm: [f64; 3],
+    pub moved_member: Option<RefNo>,
+    pub member_position_mm: Option<[f64; 3]>,
+}
+
+#[derive(Debug)]
+pub struct ProjectReconnectReport {
+    pub primary_dbno: u32,
+    pub primary_path: PathBuf,
+    pub parent_pipe: RefNo,
+    pub branch: RefNo,
+    pub change: ReconnectChange,
+    pub primary_commit: Option<TransactionCommit>,
+    pub staged_spatial: Option<SpatialReport>,
+    pub peer_commits: Vec<PeerCommitRecord>,
+}
+
+fn invalid(message: impl Into<String>) -> ProjectWriteError {
+    ProjectWriteError::InvalidPipe(message.into())
+}
+
+fn close(a: [f64; 3], b: [f64; 3], tolerance: f64) -> bool {
+    vec_len(vec_sub(a, b)) < tolerance
+}
+
+fn require_wide(
+    tx: &mut Transaction<'_>,
+    id: RefNo,
+    role: &'static str,
+) -> Result<(), ProjectWriteError> {
+    if tx.layout_of(id)? == StorageLayout::Compact {
+        return Err(ProjectWriteError::CompactRecordUnsupported { refno: id, role });
+    }
+    Ok(())
+}
+
+impl ProjectContext {
+    fn existing_end(
+        &self,
+        branch: RefNo,
+        head: bool,
+    ) -> Result<ResolvedEndAttrs, ProjectWriteError> {
+        let (pos, dir, bore, con, reference) = if head {
+            ("HPOS", "HDIR", "HBOR", "HCON", "HREF")
+        } else {
+            ("TPOS", "TDIR", "TBOR", "TCON", "TREF")
+        };
+        let el = self.db_set.element(branch);
+        let missing = |name: &str| invalid(format!("missing {name} on {branch}"));
+        let connection = match el.attribute(con)? {
+            Some(DescriptorValue::Word { text, .. }) => text,
+            _ => None,
+        };
+        Ok(ResolvedEndAttrs {
+            pos_mm: el.get_position(pos)?.ok_or_else(|| missing(pos))?,
+            dir: el.get_direction(dir)?.ok_or_else(|| missing(dir))?,
+            bore_mm: el.get_double(bore)?.ok_or_else(|| missing(bore))?,
+            connection,
+            href_or_tref: el.get_ref(reference)?,
+        })
+    }
+
+    /// Reconnect a BRAN end without changing the bore, connection type or orientation.
+    /// First try the existing route, then translate only the end elbow when necessary.
+    /// All affected sessions must still match the snapshots used to validate the route.
+    pub fn reconnect_nozzle(
+        &self,
+        target: &DesignTarget,
+        spec: &ReconnectSpec,
+        config: &ProjectOpenConfig,
+        request: &SessionRequest<'_>,
+        dry_run: bool,
+    ) -> Result<ProjectReconnectReport, ProjectWriteError> {
+        if config.peer_policy != PeerWritePolicy::RequireBoth
+            || !matches!(config.spatial, SpatialPolicy::Require)
+        {
+            return Err(invalid(
+                "reconnection requires reciprocal writes and spatial validation",
+            ));
+        }
+        let resolved = self.resolve_target(target)?;
+        let branch = resolved.refno;
+        let dbno = resolved.db.declared.dbno;
+        let primary_path = self.validate_writable_single_extent(resolved.db)?;
+        let el = self.db_set.element(branch);
+        if el.element_type()? != "BRAN" {
+            return Err(invalid("expected a BRAN target"));
+        }
+        let pipe = el.owner()?.ok_or_else(|| invalid("BRAN has no owner"))?;
+        if pipe.element_type()? != "PIPE" || !pipe.member_refnos()?.contains(&branch) {
+            return Err(invalid("inconsistent PIPE membership"));
+        }
+        let parent_pipe = pipe.refno();
+        let head = spec.end == NozzleEnd::Head;
+        let (ref_attr, pos_attr) = if head {
+            ("HREF", "HPOS")
+        } else {
+            ("TREF", "TPOS")
+        };
+        let old = self.resolve_target(&spec.expected_old)?;
+        let new = self.resolve_target(&spec.new)?;
+        let (old_id, new_id) = (old.refno, new.refno);
+        let mut ends = [
+            self.existing_end(branch, true)?,
+            self.existing_end(branch, false)?,
+        ];
+        let index = usize::from(!head);
+        let other_end = ends[1 - index].href_or_tref;
+        if ends[index].href_or_tref != Some(old_id)
+            || old_id == new_id
+            || other_end == Some(old_id)
+            || other_end == Some(new_id)
+        {
+            return Err(invalid("stale, unchanged or shared endpoint"));
+        }
+        let mut peers: BTreeMap<u32, (PathBuf, Vec<RefNo>)> = BTreeMap::new();
+        for (nozzle, expected) in [(&old, Some(branch)), (&new, None)] {
+            let id = nozzle.refno;
+            let path = self.validate_writable_single_extent(nozzle.db)?;
+            let obj = self.db_set.element(id);
+            if obj.element_type()? != "NOZZ"
+                || !obj.has_attribute("CREF")?
+                || obj.get_ref("CREF")? != expected
+            {
+                return Err(invalid(format!(
+                    "NOZZ {id} has unexpected CREF or is occupied"
+                )));
+            }
+            peers
+                .entry(nozzle.db.declared.dbno)
+                .or_insert_with(|| (path, vec![]))
+                .1
+                .push(id);
+        }
+        let template = self.schema.template("DESI")?;
+        let mut provider = TemplateProvider::open(&template, None)?;
+        let mut tx = self.open_transaction(
+            &primary_path,
+            SessionSelector::Latest,
+            &mut provider,
+            config,
+        )?;
+        let base = tx.base_sesno();
+        let check_snapshot = |number, sesno| {
+            if self.db_set.pinned_sesno(number) != Some(sesno) {
+                Err(invalid(format!(
+                    "database {number} changed since it was opened"
+                )))
+            } else {
+                Ok(())
+            }
+        };
+        check_snapshot(dbno, base)?;
+        if config.base_sesno.is_some_and(|n| n != base) {
+            return Err(invalid("reconnect requires the current primary session"));
+        }
+        require_wide(&mut tx, branch, "branch")?;
+        let frame = {
+            let state = self.open_read_state(&primary_path, SessionSelector::Exact(base))?;
+            let rules = RuleSet::confirmed();
+            let composer = ChainComposer::new(rules);
+            match composer.world_frame(&state, parent_pipe) {
+                Ok(FrameOutcome::Frame(frame)) => frame,
+                _ => return Err(invalid("could not resolve PIPE world frame")),
+            }
+        };
+        let from = self.evaluate_connection_point(&DesignTarget::RefNo(old_id), Some(1))?;
+        let to = self.evaluate_connection_point(&DesignTarget::RefNo(new_id), Some(1))?;
+        let original = &ends[index];
+        if !close(frame.point(original.pos_mm), from.world_pos_mm, 0.01)
+            || !close(original.dir, frame.inverse_dir(from.world_dir), 1e-6)
+            || !close(from.world_dir, to.world_dir, 1e-6)
+            || from.connection.is_none()
+            || from.connection != to.connection
+            || original.connection != from.connection
+            || !(from.bore_mm > 0.0
+                && (from.bore_mm - to.bore_mm).abs() < 0.001
+                && (original.bore_mm - from.bore_mm).abs() < 0.001)
+        {
+            return Err(invalid("nozzle P1 and branch must have matching position, orientation, bore and connection"));
+        }
+        let old_pos = original.pos_mm;
+        let new_pos = frame.inverse_point(to.world_pos_mm);
+        let ids = el.member_refnos()?;
+        let mut ports = Vec::with_capacity(ids.len());
+        for &id in &ids {
+            let part = self.db_set.element(id);
+            if tx.owner_of(id)? != Some(branch) {
+                return Err(invalid("inconsistent fitting owner"));
+            }
+            ports.push((id, part.get_integer("ARRI")?, part.get_integer("LEAV")?));
+        }
+        let route = |tx: &mut Transaction<'_>, values: &[ResolvedEndAttrs; 2]| {
+            tx.inspect_pending(|state| {
+                pipe::route(
+                    state,
+                    &self.catalogue,
+                    &frame,
+                    (&values[0], &values[1]),
+                    ports.iter().copied(),
+                )
+            })
+        };
+        let spans = route(&mut tx, &ends)?;
+        ends[index].pos_mm = new_pos;
+        tx.set_value(branch, ref_attr, &DescriptorValue::RefNo(new_id))?;
+        tx.set_value(
+            branch,
+            pos_attr,
+            &DescriptorValue::RealArray(new_pos.to_vec()),
+        )?;
+        let mut change = ReconnectChange {
+            end: spec.end,
+            old_nozzle: old_id,
+            new_nozzle: new_id,
+            other_end,
+            old_position_mm: old_pos,
+            new_position_mm: new_pos,
+            moved_member: None,
+            member_position_mm: None,
+        };
+        if !route(&mut tx, &ends).is_ok_and(|result| result == spans) {
+            let id = (if head { ids.first() } else { ids.last() })
+                .copied()
+                .ok_or_else(|| invalid("new nozzle would break the straight span"))?;
+            let part = self.db_set.element(id);
+            if part.element_type()? != "ELBO" || part.get_ref("CREF")?.is_some() {
+                return Err(invalid("cannot shift the terminal fitting safely"));
+            }
+            require_wide(&mut tx, id, "terminal elbow")?;
+            let mut pos = part
+                .get_position("POS")?
+                .ok_or_else(|| invalid("missing elbow position"))?;
+            for (v, delta) in pos.iter_mut().zip(vec_sub(new_pos, old_pos)) {
+                *v += delta;
+            }
+            tx.set_value(id, "POS", &DescriptorValue::RealArray(pos.to_vec()))?;
+            if route(&mut tx, &ends)? != spans {
+                return Err(invalid("reconnect would alter tube selection"));
+            }
+            change.moved_member = Some(id);
+            change.member_position_mm = Some(pos);
+        }
+        let update =
+            |tx: &mut Transaction<'_>, targets: &[RefNo]| -> Result<(), ProjectWriteError> {
+                for &id in targets {
+                    require_wide(tx, id, "nozzle")?;
+                    let owner = if id == old_id {
+                        RefNo::new(0, 0)
+                    } else {
+                        branch
+                    };
+                    tx.set_value(id, "CREF", &DescriptorValue::RefNo(owner))?;
+                    tx.preserve_existing_spamap(id);
+                }
+                Ok(())
+            };
+        if let Some((_, ids)) = peers.remove(&dbno) {
+            update(&mut tx, &ids)?;
+        }
+        let first = tx
+            .stage(request)
+            .map_err(|e| ProjectWriteError::transaction_failed(dbno, &primary_path, e))?;
+        let mut staged = StagedBranch::new(dbno, branch, first);
+        staged.reconnect = Some(change.clone());
+        if staged.primary.previous().sesno != base {
+            return staged.rollback(Err(invalid("branch changed during staging")));
+        }
+        for (number, (path, targets)) in peers {
+            let staged_peer = (|| -> Result<StagedSession, ProjectWriteError> {
+                let mut provider = TemplateProvider::open(&template, None)?;
+                let mut tx = self.open_transaction_with_spatial(
+                    &path,
+                    SessionSelector::Latest,
+                    &mut provider,
+                    config,
+                    SpatialPolicy::Off,
+                )?;
+                check_snapshot(number, tx.base_sesno())?;
+                update(&mut tx, &targets)?;
+                tx.stage(request)
+                    .map_err(|e| ProjectWriteError::transaction_failed(number, &path, e))
+            })();
+            match staged_peer {
+                Ok(peer) => {
+                    let result = check_snapshot(number, peer.previous().sesno);
+                    staged.add_peer(number, targets, peer);
+                    if let Err(e) = result {
+                        return staged.rollback(Err(e));
+                    }
+                }
+                Err(e) => return staged.rollback(Err(e)),
+            }
+        }
+        let spatial = staged.primary.spatial().clone();
+        let (primary_commit, staged_spatial, peer_commits) = if dry_run {
+            staged.rollback(Ok(()))?;
+            (None, Some(spatial), vec![])
+        } else {
+            let (report, records) = staged.commit(parent_pipe, None, None, &[])?;
+            (
+                Some(TransactionCommit {
+                    report,
+                    base_sesno: base,
+                    merged_onto: None,
+                    reminted: vec![],
+                    retried_after_move: false,
+                    spatial,
+                }),
+                None,
+                records,
+            )
+        };
+        Ok(ProjectReconnectReport {
+            primary_dbno: dbno,
+            primary_path,
+            parent_pipe,
+            branch,
+            change,
+            primary_commit,
+            staged_spatial,
+            peer_commits,
+        })
+    }
+}

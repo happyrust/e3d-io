@@ -44,6 +44,7 @@ pub struct BranchRecovery {
     pub parent_pipe: RefNo,
     /// ZONE and ordered BRAN members when the PIPE was also created in this commit.
     pub new_pipe: Option<(RefNo, Vec<super::PipeBranchReport>)>,
+    pub reconnect: Option<super::ReconnectChange>,
     pub head_connection: Option<ResolvedConnectionPoint>,
     pub tail_connection: Option<ResolvedConnectionPoint>,
     pub primary_path: PathBuf,
@@ -115,6 +116,7 @@ pub(super) struct StagedBranch {
     branch: RefNo,
     pub(super) primary: StagedSession,
     pub(super) new_pipe: Option<(RefNo, Vec<super::PipeBranchReport>)>,
+    pub(super) reconnect: Option<super::ReconnectChange>,
     peers: Vec<(PendingPeer, StagedSession)>,
 }
 
@@ -126,6 +128,7 @@ impl StagedBranch {
             primary,
             peers: Vec::new(),
             new_pipe: None,
+            reconnect: None,
         }
     }
 
@@ -165,6 +168,7 @@ impl StagedBranch {
             primary,
             peers,
             new_pipe,
+            reconnect,
         } = self;
         let primary_path = primary.file.path().to_owned();
         let primary_sesno = primary.staged().sesno;
@@ -184,6 +188,7 @@ impl StagedBranch {
                     branch,
                     parent_pipe,
                     new_pipe,
+                    reconnect,
                     head_connection: head.cloned(),
                     tail_connection: tail.cloned(),
                     primary_path,

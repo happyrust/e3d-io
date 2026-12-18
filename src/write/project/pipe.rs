@@ -1,4 +1,4 @@
-use super::{BranchCreateSpec, ProjectWriteError, ResolvedEndAttrs};
+use super::{ProjectWriteError, ResolvedEndAttrs};
 use crate::core_rules::RuleSet;
 use crate::refno::RefNo;
 use crate::spatial::aabb::{
@@ -82,8 +82,7 @@ pub(super) fn route(
     catalogue: &CatalogueSource,
     frame: &WorldFrame,
     ends: (&ResolvedEndAttrs, &ResolvedEndAttrs),
-    spec: &BranchCreateSpec,
-    members: &[(RefNo, String)],
+    members: impl ExactSizeIterator<Item = (RefNo, Option<i32>, Option<i32>)>,
 ) -> Result<Vec<Option<f64>>, ProjectWriteError> {
     let rules = RuleSet::confirmed();
     let composer = ChainComposer::new(rules);
@@ -91,13 +90,14 @@ pub(super) fn route(
     let mut prev = Port::endpoint(ends.0, frame)?;
     let tail = Port::endpoint(ends.1, frame)?;
     let mut spans = Vec::with_capacity(members.len() + 1);
-    for (i, ((id, _), m)) in members.iter().zip(&spec.members).enumerate() {
+    let count = members.len();
+    for (i, (id, arrive_no, leave_no)) in members.enumerate() {
         let point = |number: Option<i32>| -> Result<Port, ProjectWriteError> {
             let n = number
                 .filter(|n| *n > 0)
                 .ok_or_else(|| invalid(format!("members[{i}]: expected positive ARRI and LEAV")))?;
             let p = geometry
-                .element_p_point(state, *id, n)
+                .element_p_point(state, id, n)
                 .map_err(|e| invalid(format!("members[{i}].P{n}: {e}")))?;
             Ok(Port {
                 pos: p.point.position_mm,
@@ -106,18 +106,18 @@ pub(super) fn route(
                 code: p.connection,
             })
         };
-        if m.arrive == m.leave {
+        if arrive_no == leave_no {
             return Err(invalid(format!(
                 "members[{i}]: ARRI and LEAV must be distinct"
             )));
         }
-        let arrive = point(m.arrive)?;
-        let leave = point(m.leave)?;
+        let arrive = point(arrive_no)?;
+        let leave = point(leave_no)?;
         spans.push(prev.joins(&arrive, i)?.then_some(prev.bore));
         prev = leave;
     }
-    let tube = prev.joins(&tail, members.len())?;
-    if !tube && members.is_empty() {
+    let tube = prev.joins(&tail, count)?;
+    if !tube && count == 0 {
         return Err(invalid("a straight pipe requires a nonempty tube"));
     }
     spans.push(tube.then_some(prev.bore));
