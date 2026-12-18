@@ -810,14 +810,14 @@ fn reconnect_offset_moves_two_elbows_and_preserves_the_other_end() {
             "24381/57710",
             "24381/57711",
             0,
-            [7528.578337, 11890.263480, -5246.8],
+            [7528.578337, 11890.263480162268, -5246.8],
         ),
         (
             "tail",
             "24381/57801",
             "24381/57802",
             3,
-            [7528.578337, -12442.705664, -5246.8],
+            [7528.578337, -12442.70566375248, -5246.8],
         ),
     ] {
         let before = state(root);
@@ -838,7 +838,7 @@ fn reconnect_offset_moves_two_elbows_and_preserves_the_other_end() {
         let p = &preview["adjacent_move"]["position_mm"];
         assert_eq!(p[0], 7528.578337);
         assert_eq!(p[2], -2200.0);
-        assert!((p[1].as_f64().unwrap() - expected[1]).abs() < 1e-6);
+        assert_eq!(p[1].as_f64().unwrap(), expected[1], "native E3D coordinate");
         for (i, v) in expected.iter().enumerate() {
             assert!(
                 (preview["member_position_mm"][i].as_f64().unwrap() - v).abs() < 1e-6,
@@ -847,6 +847,10 @@ fn reconnect_offset_moves_two_elbows_and_preserves_the_other_end() {
         }
         let commit = run(root, &request, &target, true);
         assert_eq!(commit["member_position_mm"], preview["member_position_mm"]);
+        assert_eq!(
+            commit["member_position_mm"][1].as_f64().unwrap(),
+            expected[1]
+        );
         verify(root, &commit, true);
         let mut forged = commit.clone();
         forged["member_position_mm"][0] = json!(7529.0);
