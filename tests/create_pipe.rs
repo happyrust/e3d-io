@@ -795,27 +795,29 @@ fn reconnect_failure_identifies_which_database_must_be_checked() {
 }
 
 #[test]
-fn reconnect_offset_resizes_the_end_span_and_shifts_only_the_elbow() {
+fn reconnect_offset_moves_two_elbows_and_preserves_the_other_end() {
     let sandbox = fixture::legacy_sandbox().unwrap();
     let root = sandbox.path();
     let spec: Value =
         serde_json::from_str(include_str!("../tools/e3d/pipe_equipment.json")).unwrap();
     let created = run(root, &spec, &[], true);
     let target = ["--target", "/IO-EQUIP-065/B1"];
+    // Native controls show that lowering only the terminal elbow produces
+    // D410/E710. The neighbouring elbow must follow the horizontal offset.
     for (end, old, new, idx, expected) in [
         (
             "head",
             "24381/57710",
             "24381/57711",
             0,
-            [7528.578337, 12657.440598, -5246.8],
+            [7528.578337, 11890.263480, -5246.8],
         ),
         (
             "tail",
             "24381/57801",
             "24381/57802",
             3,
-            [7528.578337, -12872.553871, -5246.8],
+            [7528.578337, -12442.705664, -5246.8],
         ),
     ] {
         let before = state(root);
@@ -828,6 +830,15 @@ fn reconnect_offset_resizes_the_end_span_and_shifts_only_the_elbow() {
         );
         assert_eq!(before, state(root));
         assert_eq!(preview["moved_member"], created["members"][idx]["refno"]);
+        let adjacent = if idx == 0 { 1 } else { 2 };
+        assert_eq!(
+            preview["adjacent_move"]["refno"],
+            created["members"][adjacent]["refno"]
+        );
+        let p = &preview["adjacent_move"]["position_mm"];
+        assert_eq!(p[0], 7528.578337);
+        assert_eq!(p[2], -2200.0);
+        assert!((p[1].as_f64().unwrap() - expected[1]).abs() < 1e-6);
         for (i, v) in expected.iter().enumerate() {
             assert!(
                 (preview["member_position_mm"][i].as_f64().unwrap() - v).abs() < 1e-6,
@@ -840,6 +851,19 @@ fn reconnect_offset_resizes_the_end_span_and_shifts_only_the_elbow() {
         let mut forged = commit.clone();
         forged["member_position_mm"][0] = json!(7529.0);
         verify(root, &forged, false);
+        for invalid in [
+            Value::Null,
+            json!({"refno":created["members"][idx]["refno"],"position_mm":expected}),
+            json!({"refno":created["members"][adjacent]["refno"],"position_mm":[0,0,0]}),
+        ] {
+            let mut damaged = commit.clone();
+            damaged["adjacent_move"] = invalid;
+            verify(root, &damaged, false);
+        }
+        let mut missing = commit.clone();
+        missing.as_object_mut().unwrap().remove("adjacent_move");
+        verify(root, &missing, false);
+        assert_eq!(state(root)[0].0, before[0].0 + 1);
         let undo = run(root, &reconnect_manifest(end, new, old), &target, true);
         verify(root, &undo, true);
         assert_eq!(undo["new_position_mm"], commit["old_position_mm"]);
