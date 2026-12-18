@@ -287,3 +287,58 @@ fn reducer_selects_the_actual_outlet_and_tee_connects_in_one_session() {
     bad["branches"].as_array_mut().unwrap().pop();
     verify(root, &bad, false);
 }
+
+#[test]
+fn pipe_rejects_conflicting_spec_and_endpoint_details_without_publishing() {
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let before = state(root);
+    let mut wrong_tube = request("straight");
+    wrong_tube["branch"]["hstu"] = json!("13245/839100");
+    let mut alias = request("straight");
+    alias["branch"]["head"]["bore_mm"] = json!(80);
+    let mut fitting = request("elbow");
+    fitting["branch"]["members"][0]["arrvie"] = json!(2);
+    let mut wrong_noun = request("elbow");
+    let member = &mut wrong_noun["branch"]["members"][0];
+    member.as_object_mut().unwrap().remove("spec_query");
+    member["spre"] = json!("13245/838941");
+    member["noun"] = json!("VALV");
+    let mut repeated = request("elbow");
+    repeated["branch"]["members"][0]["spec_query"]["answers"]["styp"] = json!("ELA");
+    let mut alias_tube = request("straight");
+    alias_tube["branch"]["tail"]["connection"] = json!("FBH");
+    let mut duplicate = request("straight");
+    duplicate["branch"]["name"] = json!("/custom");
+    let mut duplicate_port: Value =
+        serde_json::from_str(include_str!("../tools/e3d/pipe_tee.json")).unwrap();
+    let mut third = duplicate_port["branches"][1].clone();
+    third["name"] = json!("/IO-TEE-65/B3");
+    duplicate_port["branches"]
+        .as_array_mut()
+        .unwrap()
+        .push(third);
+    let mut forged = request("elbow");
+    forged["branch"]["members"][0]["extra_attrs"] = json!({"CREF":"=24384/47"});
+    for spec in [
+        wrong_tube,
+        alias,
+        fitting,
+        wrong_noun,
+        repeated,
+        alias_tube,
+        duplicate,
+        duplicate_port,
+        forged,
+    ] {
+        run(root, &spec, &["--dry-run"], false);
+        assert_eq!(before, state(root));
+    }
+    let mut explicit = request("elbow");
+    explicit["branch"]["hstu"] = json!("13245/838807");
+    let m = &mut explicit["branch"]["members"][0];
+    m.as_object_mut().unwrap().remove("spec_query");
+    m["spre"] = json!("13245/838941");
+    let res = run(root, &explicit, &[], true);
+    verify(root, &res, true);
+}
