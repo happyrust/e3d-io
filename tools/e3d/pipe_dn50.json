@@ -1,0 +1,39 @@
+{
+  "kind": "create_pipe",
+  "name": "/IO-NORTH-50",
+  "pspe": "/UAC1",
+  "branch": {
+    "name": "/IO-NORTH-50/B1",
+    "head": {
+      "mode": "explicit",
+      "pos": [
+        25000,
+        11000,
+        12000
+      ],
+      "dir": [
+        0,
+        1,
+        0
+      ],
+      "bore": 50,
+      "con": "FBD"
+    },
+    "tail": {
+      "mode": "explicit",
+      "pos": [
+        25000,
+        13750,
+        12000
+      ],
+      "dir": [
+        0,
+        -1,
+        0
+      ],
+      "bore": 50,
+      "con": "FBD"
+    },
+    "members": []
+  }
+}

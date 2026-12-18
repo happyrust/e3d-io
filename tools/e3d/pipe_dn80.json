@@ -1,0 +1,39 @@
+{
+  "kind": "create_pipe",
+  "name": "/IO-UP-80",
+  "pspe": "/UAC1",
+  "branch": {
+    "name": "/IO-UP-80/B1",
+    "head": {
+      "mode": "explicit",
+      "pos": [
+        22000,
+        10000,
+        9000
+      ],
+      "dir": [
+        0,
+        0,
+        1
+      ],
+      "bore": 80,
+      "con": "FBD"
+    },
+    "tail": {
+      "mode": "explicit",
+      "pos": [
+        22000,
+        10000,
+        14500
+      ],
+      "dir": [
+        0,
+        0,
+        -1
+      ],
+      "bore": 80,
+      "con": "FBD"
+    },
+    "members": []
+  }
+}

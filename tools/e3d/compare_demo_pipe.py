@@ -65,7 +65,7 @@ class Primitive(NamedTuple):
     radii: tuple
 
 
-def primitive(body, bend_centre):
+def primitive(body, bend_centre, elbow_radii=(95, 36.5)):
     kind = struct.unpack_from(">I", body)[0]
     sizes = {4: 21, 5: 20, 7: 27, 8: 20}
     require(kind in sizes, f"Unexpected RVM primitive {kind}")
@@ -95,8 +95,9 @@ def primitive(body, bend_centre):
         require(values[12:18] == (-radius, -radius, lo, radius, radius, hi), "Wrong local bounds or length")
         return Primitive(kind, [world(0, 0, lo), world(0, 0, hi)], length, radii)
 
+    require(bend_centre is not None, "Unexpected elbow")
     bend, radius, sweep = values[18:]
-    require(bend == 95 and radius == 36.5, "Wrong elbow radii")
+    require((bend, radius) == elbow_radii, "Wrong elbow radii")
     require(abs(sweep - math.pi / 2) < 1e-6, "Wrong elbow sweep")
     expected = (0, 0, -radius, bend + radius, bend + radius, radius)
     require(math.dist(values[12:18], expected) < TOLERANCE_MM, "Wrong elbow bounds")

@@ -1,0 +1,63 @@
+{
+  "kind": "create_pipe",
+  "name": "/IO-L-080",
+  "pspe": "/UAC1",
+  "branch": {
+    "name": "/IO-L-080/B1",
+    "head": {
+      "mode": "explicit",
+      "pos": [
+        50000,
+        50000,
+        50000
+      ],
+      "dir": [
+        1,
+        0,
+        0
+      ],
+      "bore": 80,
+      "con": "FBD"
+    },
+    "tail": {
+      "mode": "explicit",
+      "pos": [
+        54000,
+        52000,
+        50000
+      ],
+      "dir": [
+        0,
+        -1,
+        0
+      ],
+      "bore": 80,
+      "con": "FBD"
+    },
+    "members": [
+      {
+        "noun": "ELBO",
+        "name": "/IO-L-080/B1/E1",
+        "pos": [
+          54000,
+          50000,
+          50000
+        ],
+        "ori": [
+          0,
+          0,
+          0
+        ],
+        "arrive": 1,
+        "leave": 2,
+        "spec_query": {
+          "type": "ELBO",
+          "bore": 80,
+          "answers": {
+            "STYP": "ELA"
+          }
+        }
+      }
+    ]
+  }
+}
