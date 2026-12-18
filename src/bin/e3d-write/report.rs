@@ -106,7 +106,7 @@ pub(super) fn failure(mut stderr: impl Write, path: &Path, error: io::Error, mut
                     | "primary_appended_sha256"
                     | "primary_path"
                     | "end" | "old_nozzle" | "new_nozzle" | "other_end"
-                    | "old_position_mm" | "new_position_mm" | "moved_member" | "member_position_mm" | "adjacent_move"
+                    | "old_position_mm" | "new_position_mm" | "moved_member" | "member_position_mm" | "adjacent_move" | "rotation"
                     | "branch"
                     | "parent_pipe"
                     | "kind"

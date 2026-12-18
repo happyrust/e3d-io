@@ -4,7 +4,7 @@
 
 mod pipe;
 mod reconnect;
-pub use reconnect::{NozzleEnd, ProjectReconnectReport, ReconnectChange, ReconnectSpec};
+pub use reconnect::{ElbowRotation, NozzleEnd, ProjectReconnectReport, ReconnectChange, ReconnectSpec};
 mod staged;
 use staged::StagedBranch;
 pub use staged::{BranchRecovery, PendingPeer, RollbackFailure};
@@ -1309,7 +1309,7 @@ impl ProjectContext {
             let spec_id = pspe.expect("resolved pipe spec");
             for (i, ((id, _), member)) in created_members.iter().zip(&spec.members).enumerate() {
                 let selected = match spans[i + 1] {
-                    Some(bore) => select_head_tube(&self.db_set, spec_id, bore)?.spco,
+                    Some(tube) => select_head_tube(&self.db_set, spec_id, tube.bore)?.spco,
                     None => RefNo::new(0, 0),
                 };
                 if member.lstu.is_some_and(|value| value != selected) {

@@ -15,6 +15,7 @@ from compare_equipment import files as equipment_files
 from compare_extended import PIPES as EXT
 from compare_pipe_delete import files as deletion_files
 from compare_reconnect import files as reconnect_files
+from compare_rotate import files as rotate_files, verify_rotation
 from verify_pipe_evidence import value, verify
 
 TOOLS = Path(__file__).resolve().parent
@@ -39,6 +40,10 @@ BASE = [
     "reconnect_head.json",
     "reconnect_equipment.json",
     "verify_reconnect.ps1",
+    "reconnect_rotate.json",
+    "rotate_create.mac",
+    "rotate_export.mac",
+    "verify_rotate.ps1",
     "verify_pipe_delete.ps1",
     "equipment_export.mac",
     "pipe_equipment.json",
@@ -58,6 +63,8 @@ CHECKS = [
     "test_equipment.py",
     "compare_reconnect.py",
     "test_reconnect.py",
+    "compare_rotate.py",
+    "test_rotate.py",
     "compare_pipe_delete.py",
     "test_pipe_delete.py",
     "test_demo_pipe.py",
@@ -75,7 +82,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def create(dest, entries, revision):
+def create(dest, entries, revision, history=None):
     files = {}
     with zipfile.ZipFile(dest, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as out:
         for name, source in entries:
@@ -92,7 +99,10 @@ def create(dest, entries, revision):
             require(not SECRET.search(data), f"credential-like data in {source}")
             files[name] = sha(data)
             out.writestr(name, data)
-        out.writestr("manifest.json", json.dumps(dict(revision=revision, files=files), indent=2))
+        manifest = dict(revision=revision, files=files)
+        if history:
+            manifest["historical_evidence"] = history
+        out.writestr("manifest.json", json.dumps(manifest, indent=2))
     unpack = dest.parent / "unpacked" / dest.stem
     unpack.mkdir(parents=True)
     with zipfile.ZipFile(dest) as archive:
@@ -146,7 +156,11 @@ def cases(
     head,
     offset_head,
     offset_tail,
+    rotate=None,
 ):
+    if rotate:
+        for relative in rotate_files():
+            yield "rotate/" + relative, rotate / relative
     for key, folder in [("head-offset", offset_head), ("tail-offset", offset_tail)]:
         if folder:
             for relative in reconnect_files(key):
@@ -243,92 +257,80 @@ def cases(
                         yield f"edits/{group}/{side}/{j}/{f}", src / str(j) / f
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in (
-        "bin",
-        "output",
-        "demos",
-        "extended",
-        "edits",
-        "lifecycle",
-        "valve",
-        "combined",
-        "equipment",
-        "reconnect",
-        "deletion",
-        "head",
-        "offset_head",
-        "offset_tail",
-    ):
-        parser.add_argument(
-            "--" + name.replace("_", "-"),
-            required=name in ("bin", "output", "demos", "extended"),
-            type=Path,
-        )
-    args = parser.parse_args()
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
-    root = args.output.resolve()
-    root.mkdir(parents=True)
-    result = verify(args.demos, args.extended)
-    exe = create(root / f"e3d-write-win64-{revision[:8]}.zip", program(args.bin, args.demos), revision)
-    docs = create(
-        root / f"pipe-evidence-{revision[:8]}.zip",
-        cases(
-            args.demos,
-            args.extended,
-            args.edits,
-            args.lifecycle,
-            args.valve,
-            args.combined,
-            args.equipment,
-            args.reconnect,
-            args.deletion,
-            args.head,
-            args.offset_head,
-            args.offset_tail,
-        ),
-        revision,
+# Groups in the previous delivery. Reuse only data from the archive. All
+# comparison scripts are taken from this checkout and run after extraction.
+GROUPS = {
+    "demos": "",
+    "extended": "extended",
+    "edits": "edits",
+    "lifecycle": "lifecycle",
+    "valve": "valve-edit",
+    "combined": "combined",
+    "equipment": "equipment",
+    "reconnect": "reconnect",
+    "deletion": "deletion",
+    "head": "reconnect-head",
+    "offset_head": "reconnect-head-offset",
+    "offset_tail": "reconnect-tail-offset",
+}
+
+
+def reuse_evidence(args):
+    source = args.prior_evidence.resolve(strict=True)
+    path = source / "manifest.json"
+    require(path.is_file() and not path.is_symlink(), "expected an unpacked evidence archive")
+    manifest = value(path)
+    require(re.fullmatch("[0-9a-f]{40}", manifest["revision"]), "bad evidence revision")
+    actual = {}
+    for item in source.rglob("*"):
+        require(not item.is_symlink() and item.resolve().is_relative_to(source), "linked evidence")
+        if item.is_file() and item != path:
+            actual[item.relative_to(source).as_posix()] = sha(item.read_bytes())
+    require(actual == manifest["files"], "incomplete or modified evidence archive")
+    reused = []
+    for name, group in GROUPS.items():
+        if getattr(args, name) is None:
+            setattr(args, name, source / group)
+            reused.extend([group] if group else PIPES)
+    require(reused, "no historical cases selected")
+    history = dict(
+        revision=manifest["revision"],
+        manifest_sha256=sha(path.read_bytes()),
+        offline_only=sorted(reused),
     )
+    if "historical_evidence" in manifest:
+        history["previous"] = manifest["historical_evidence"]
+    return history, actual
 
-    def run(name, *args):
-        return subprocess.check_output([sys.executable, "-B", docs / "tools/e3d" / name, *args], cwd=docs)
 
-    require(json.loads(run("verify_pipe_evidence.py", docs, docs / "extended")) == result, "replay differs")
-    for shape in PIPES:
-        print(run("test_demo_pipe.py", docs / shape, "--shape", shape).decode().splitlines()[-1])
-    print(run("test_extended.py", docs / "extended").decode().strip())
-    print(run("test_pipe_evidence.py", docs, docs / "extended").decode().strip())
-    if args.equipment:
-        print(run("test_equipment.py", docs / "equipment").decode().strip())
-        result["equipment"] = json.loads(run("compare_equipment.py", docs / "equipment"))
-        result["total_creation_rows"] = result["q_att_rows"] + result["equipment"]["q_att_rows"]
-        result["total_creation_models"] = result["rvm_files"] + 1
-    if args.reconnect:
-        print(run("test_reconnect.py", docs / "reconnect").decode().strip())
-        result["reconnect"] = json.loads(run("compare_reconnect.py", docs / "reconnect"))
-        live = args.reconnect.resolve() / "writer"
-        dbs = [live / "AvevaMarineSample/ams000" / f"ams{n}_0001" for n in (8000, 7997)]
-        before = [sha(p.read_bytes()) for p in dbs]
-        try:
-            actual = subprocess.check_output(
-                [
-                    exe / "bin/e3d-descriptor.exe",
-                    "verify-recovery",
-                    "--root",
-                    live,
-                    "--schema",
-                    exe / "schema/e3d31",
-                    "--report",
-                    docs / "reconnect/commit.json",
-                ],
-                cwd=exe,
-            )
-            verified = json.loads(actual)
-            require(
-                verified["status"] == "verified" and verified["operation"] == "reconnect_nozzle",
-                "extracted verifier could not confirm nozzle reconnection",
-            )
+def verify_reconnect_program(exe, root, folder, evidence, case):
+    live = folder.resolve() / "writer"
+    dbs = [live / "AvevaMarineSample/ams000" / f"ams{n}_0001" for n in (8000, 7997)]
+    before = [sha(p.read_bytes()) for p in dbs]
+    try:
+        actual = subprocess.check_output(
+            [
+                exe / "bin/e3d-descriptor.exe",
+                "verify-recovery",
+                "--root",
+                live,
+                "--schema",
+                exe / "schema/e3d31",
+                "--report",
+                evidence / "commit.json",
+            ],
+            cwd=exe,
+        )
+        verified = json.loads(actual)
+        require(
+            verified["status"] == "verified" and verified["operation"] == "reconnect_nozzle",
+            f"{case} readback failed",
+        )
+        if case == "rotate":
+            verify_rotation(verified["primary"]["rotation"])
+        if case in ("reconnect", "rotate"):
+            ops = "reconnect_rotate.json" if case == "rotate" else "reconnect_equipment.json"
+            refusal = "extracted-rotate-stale.json" if case == "rotate" else "extracted-stale.json"
             rejected = subprocess.run(
                 [
                     exe / "bin/e3d-write.exe",
@@ -344,10 +346,10 @@ def main():
                     "--schema",
                     exe / "schema/e3d31",
                     "--ops",
-                    exe / "tools/e3d/reconnect_equipment.json",
+                    exe / "tools/e3d" / ops,
                     "--dry-run",
                     "--report",
-                    root / "extracted-stale.json",
+                    root / refusal,
                 ],
                 cwd=exe,
                 capture_output=True,
@@ -356,63 +358,13 @@ def main():
                 rejected.returncode == 1 and b"stale, unchanged or shared endpoint" in rejected.stderr,
                 "extracted writer accepted a stale nozzle request",
             )
-        finally:
-            require(
-                before == [sha(p.read_bytes()) for p in dbs], "reconnect readback or refusal changed a DB"
-            )
-    for end, folder in [
-        ("head", args.head),
-        ("head-offset", args.offset_head),
-        ("tail-offset", args.offset_tail),
-    ]:
-        if not folder:
-            continue
-        evidence = docs / f"reconnect-{end}"
-        result["reconnect_" + end.replace("-", "_")] = json.loads(
-            run("compare_reconnect.py", evidence, "--end", end)
-        )
-        print(run("test_reconnect.py", evidence, "--end", end).decode().strip())
-        live = folder.resolve() / "writer"
-        dbs = [live / "AvevaMarineSample/ams000" / f"ams{number}_0001" for number in (8000, 7997)]
-        before = [sha(db.read_bytes()) for db in dbs]
-        out = subprocess.check_output(
-            [
-                exe / "bin/e3d-descriptor.exe",
-                "verify-recovery",
-                "--root",
-                live,
-                "--schema",
-                exe / "schema/e3d31",
-                "--report",
-                evidence / "commit.json",
-            ],
-            cwd=exe,
-        )
-        require(
-            json.loads(out)["status"] == "verified" and before == [sha(db.read_bytes()) for db in dbs],
-            f"{end} readback failed",
-        )
-    if args.combined:
-        print(run("test_combined.py", docs / "combined", docs, docs / "extended").decode().strip())
-        result["combined"] = json.loads(
-            run("compare_combined.py", docs / "combined", docs, docs / "extended")
-        )
-    if args.deletion:
-        print(run("test_pipe_delete.py", docs / "deletion").decode().strip())
-        result["deletion"] = json.loads(run("compare_pipe_delete.py", docs / "deletion"))
-        require(
-            result["deletion"]["normalized_rvm_sha256"]
-            == value(docs / "Elbow/comparison.json")["normalized_rvm_sha256"],
-            "recreated elbow differs",
-        )
-    if args.valve:
-        result["valve_edit"] = json.loads(run("compare_valve_edit.py", docs / "valve-edit", docs / "Valve"))
-    if args.lifecycle:
-        result["pipe_edits"] = json.loads(run("compare_pipe_edits.py", docs / "lifecycle"))
-    if args.edits:
-        result["cache_edits"] = json.loads(run("compare_edits.py", docs / "edits"))
+    finally:
+        require(before == [sha(p.read_bytes()) for p in dbs], f"{case} readback or refusal changed a DB")
+
+
+def verify_demo_program(exe, root, demos, docs):
     for shape in PIPES:
-        sandbox = args.demos / shape / "writer"
+        sandbox = demos / shape / "writer"
         report = docs / shape / "writer/commit.json"
         out = subprocess.check_output(
             [
@@ -428,7 +380,7 @@ def main():
             cwd=exe,
         )
         require(json.loads(out)["status"] == "verified", "invalid extracted verifier")
-    sample = args.demos / "Straight" / "writer"
+    sample = demos / "Straight" / "writer"
     live = sample / "AvevaMarineSample/ams000/ams8000_0001"
     before = sha(live.read_bytes())
     try:
@@ -462,6 +414,108 @@ def main():
         )
     finally:
         require(before == sha(live.read_bytes()), "preview changed database")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--prior-evidence",
+        type=Path,
+        help="Unpacked full evidence archive with manifest.json. Missing legacy groups replay offline only.",
+    )
+    for name in ("bin", "output", *GROUPS, "rotate"):
+        parser.add_argument("--" + name.replace("_", "-"), required=name in ("bin", "output"), type=Path)
+    args = parser.parse_args()
+    history = None
+    historical = set()
+    if args.prior_evidence:
+        history, previous = reuse_evidence(args)
+        historical = set(history["offline_only"])
+    elif not args.demos or not args.extended:
+        parser.error("--demos and --extended are required without --prior-evidence")
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+    root = args.output.resolve()
+    root.mkdir(parents=True)
+    result = verify(args.demos, args.extended)
+    exe = create(root / f"e3d-write-win64-{revision[:8]}.zip", program(args.bin, args.demos), revision)
+    docs = create(
+        root / f"pipe-evidence-{revision[:8]}.zip",
+        cases(
+            args.demos,
+            args.extended,
+            args.edits,
+            args.lifecycle,
+            args.valve,
+            args.combined,
+            args.equipment,
+            args.reconnect,
+            args.deletion,
+            args.head,
+            args.offset_head,
+            args.offset_tail,
+            args.rotate,
+        ),
+        revision,
+        history,
+    )
+    if history:
+        def reused(files):
+            return {k: v for k, v in files.items() if k.partition("/")[0] in historical}
+
+        require(reused(value(docs / "manifest.json")["files"]) == reused(previous), "historical data changed")
+
+    def run(name, *args):
+        return subprocess.check_output([sys.executable, "-B", docs / "tools/e3d" / name, *args], cwd=docs)
+
+    require(json.loads(run("verify_pipe_evidence.py", docs, docs / "extended")) == result, "replay differs")
+    for shape in PIPES:
+        print(run("test_demo_pipe.py", docs / shape, "--shape", shape).decode().splitlines()[-1])
+    print(run("test_extended.py", docs / "extended").decode().strip())
+    print(run("test_pipe_evidence.py", docs, docs / "extended").decode().strip())
+    if args.equipment:
+        print(run("test_equipment.py", docs / "equipment").decode().strip())
+        result["equipment"] = json.loads(run("compare_equipment.py", docs / "equipment"))
+        result["total_creation_rows"] = result["q_att_rows"] + result["equipment"]["q_att_rows"]
+        result["total_creation_models"] = result["rvm_files"] + 1
+    for case, folder, end in [
+        ("reconnect", args.reconnect, "tail"),
+        ("reconnect-head", args.head, "head"),
+        ("reconnect-head-offset", args.offset_head, "head-offset"),
+        ("reconnect-tail-offset", args.offset_tail, "tail-offset"),
+        ("rotate", args.rotate, None),
+    ]:
+        if not folder:
+            continue
+        evidence = docs / case
+        script = "rotate" if case == "rotate" else "reconnect"
+        options = ["--end", end] if end else []
+        result[case.replace("-", "_")] = json.loads(run(f"compare_{script}.py", evidence, *options))
+        print(run(f"test_{script}.py", evidence, *options).decode().strip())
+        if case not in historical:
+            verify_reconnect_program(exe, root, folder, evidence, case)
+    if args.combined:
+        print(run("test_combined.py", docs / "combined", docs, docs / "extended").decode().strip())
+        result["combined"] = json.loads(
+            run("compare_combined.py", docs / "combined", docs, docs / "extended")
+        )
+    if args.deletion:
+        print(run("test_pipe_delete.py", docs / "deletion").decode().strip())
+        result["deletion"] = json.loads(run("compare_pipe_delete.py", docs / "deletion"))
+        require(
+            result["deletion"]["normalized_rvm_sha256"]
+            == value(docs / "Elbow/comparison.json")["normalized_rvm_sha256"],
+            "recreated elbow differs",
+        )
+    if args.valve:
+        result["valve_edit"] = json.loads(run("compare_valve_edit.py", docs / "valve-edit", docs / "Valve"))
+    if args.lifecycle:
+        result["pipe_edits"] = json.loads(run("compare_pipe_edits.py", docs / "lifecycle"))
+    if args.edits:
+        result["cache_edits"] = json.loads(run("compare_edits.py", docs / "edits"))
+    if "Straight" not in historical:
+        verify_demo_program(exe, root, args.demos, docs)
+    if history:
+        result["historical_evidence"] = history
     (root / "verified.json").write_text(json.dumps(result, indent=2), encoding="utf8")
 
 

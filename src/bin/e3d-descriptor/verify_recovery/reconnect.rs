@@ -29,6 +29,22 @@ fn matches_pos(a: [f64; 3], b: [f64; 3]) -> bool {
     a.into_iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
 }
 
+// Use the same Euclidean tolerance as the writer in the PIPE frame.
+fn matches_dir(a: [f64; 3], b: [f64; 3]) -> bool {
+    a.into_iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).powi(2))
+        .sum::<f64>()
+        .sqrt()
+        < 1e-6
+}
+
+struct Rotation {
+    old_dir: [f64; 3],
+    new_dir: [f64; 3],
+    old_ori: [f64; 3],
+    new_ori: [f64; 3],
+}
 struct Change {
     branch: RefNo,
     pipe: RefNo,
@@ -40,6 +56,7 @@ struct Change {
     new_pos: [f64; 3],
     moved: Option<(RefNo, [f64; 3])>,
     adjacent: Option<(RefNo, [f64; 3])>,
+    rotation: Option<Rotation>,
 }
 
 impl Change {
@@ -66,6 +83,16 @@ impl Change {
             }
             _ => return Err("a second elbow requires the terminal move".into()),
         };
+        let rotation = match d.get("rotation") {
+            None | Some(Value::Null) => None,
+            Some(r) if moved.is_some() => Some(Rotation {
+                old_dir: position(r, "old_direction")?,
+                new_dir: position(r, "new_direction")?,
+                old_ori: position(r, "old_orientation_deg")?,
+                new_ori: position(r, "orientation_deg")?,
+            }),
+            _ => return Err("rotation requires terminal elbow".into()),
+        };
         if old == new
             || other == Some(old)
             || other == Some(new)
@@ -83,6 +110,7 @@ impl Change {
             other,
             moved,
             adjacent,
+            rotation,
             old_pos: position(d, "old_position_mm")?,
             new_pos: position(d, "new_position_mm")?,
         })
@@ -154,6 +182,19 @@ impl Change {
             {
                 return Err("branch identity, membership or endpoint mismatch".into());
             }
+            let dir = if self.head { "HDIR" } else { "TDIR" };
+            let was = actual_position(&before, dir)?;
+            let now = actual_position(&after, dir)?;
+            if let Some(r) = &self.rotation {
+                if !matches_dir(was, r.old_dir)
+                    || !matches_dir(now, r.new_dir)
+                    || matches_dir(was, now)
+                {
+                    return Err("wrong changed nozzle direction".into());
+                }
+            } else if !matches_dir(was, now) {
+                return Err("unreported nozzle direction change".into());
+            }
             for (n, movement) in [self.moved, self.adjacent].into_iter().enumerate() {
                 let actual = if self.head {
                     b.members.get(n)
@@ -173,8 +214,10 @@ impl Change {
                 let old = extract(&mut prior, member)?;
                 let new = extract(&mut db.engine, member)?;
                 let Some((id, expected)) = movement else {
-                    if old.find_attribute("POS").map(|a| &a.value)
-                        != new.find_attribute("POS").map(|a| &a.value)
+                    if old.find_attribute("ORI").map(|a| &a.value)
+                        != new.find_attribute("ORI").map(|a| &a.value)
+                        || old.find_attribute("POS").map(|a| &a.value)
+                            != new.find_attribute("POS").map(|a| &a.value)
                     {
                         return Err("unreported elbow movement".into());
                     }
@@ -187,12 +230,41 @@ impl Change {
                     || old.owner != self.branch
                     || new.owner != self.branch
                     || !matches_pos(actual_position(&new, "POS")?, expected)
-                    || old.find_attribute("ORI").map(|a| &a.value)
-                        != new.find_attribute("ORI").map(|a| &a.value)
                 {
                     return Err("wrong elbow, position or orientation".into());
                 }
                 let origin = actual_position(&old, "POS")?;
+                if let Some(turn) = self.rotation.as_ref().filter(|_| n == 0) {
+                    let old_ori = actual_position(&old, "ORI")?;
+                    let new_ori = actual_position(&new, "ORI")?;
+                    if !matches_pos(old_ori, turn.old_ori)
+                        || !matches_pos(new_ori, turn.new_ori)
+                        || matches_pos(old_ori, new_ori)
+                    {
+                        return Err("incorrect terminal elbow rotation".into());
+                    }
+                    let offset: [f64; 3] = std::array::from_fn(|i| expected[i] - self.new_pos[i]);
+                    let span: f64 = now.iter().zip(offset).map(|(a, b)| a * b).sum();
+                    if span <= 0.0
+                        || !offset
+                            .iter()
+                            .zip(now)
+                            .all(|(a, b)| (*a - b * span).abs() < 0.01)
+                    {
+                        return Err("new nozzle is not aligned with the elbow".into());
+                    }
+                    row["rotation"] = json!({
+                        "old_direction": was, "new_direction": now,
+                        "old_orientation_deg": old_ori, "orientation_deg": new_ori
+                    });
+                    row["moved_member"] = json!(member.to_string());
+                    continue;
+                }
+                if old.find_attribute("ORI").map(|a| &a.value)
+                    != new.find_attribute("ORI").map(|a| &a.value)
+                {
+                    return Err("unexpected elbow rotation".into());
+                }
                 if n == 0 {
                     // A change in the length of the terminal tube can only
                     // contribute displacement along the branch end direction.
@@ -342,4 +414,16 @@ pub(super) fn inspect(
         json!({"status":if ok{"verified"}else{"indeterminate"},"kind":kind,"operation":"reconnect_nozzle",
         "branch":change.branch.to_string(),"primary":primary,"peers":rows,"rollback_failures":failures}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches_dir;
+
+    #[test]
+    fn direction_tolerance_applies_to_the_whole_vector() {
+        let z = [0., 0., 1.];
+        assert!(matches_dir(z, [6e-7, 6e-7, 1.]));
+        assert!(!matches_dir(z, [8e-7, 8e-7, 1.]));
+    }
 }

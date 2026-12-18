@@ -8,6 +8,18 @@ use crate::spatial::branch::catalogue::CatalogueSource;
 use crate::spatial::branch::geometry::BranchGeometry;
 use crate::spatial::SpatialState;
 
+#[derive(Clone, Copy)]
+pub(super) struct Tube {
+    pub bore: f64,
+    pub start: [f64; 3],
+    pub end: [f64; 3],
+}
+
+pub(super) fn same_selection(a: &[Option<Tube>], b: &[Option<Tube>]) -> bool {
+    let bore = |tube: &Option<Tube>| tube.map(|t| t.bore);
+    a.iter().map(bore).eq(b.iter().map(bore))
+}
+
 struct Port {
     pos: [f64; 3],
     axis: [f64; 3],
@@ -35,7 +47,7 @@ impl Port {
     }
 
     // Both directions point out of the component and into the connecting span.
-    fn joins(&self, next: &Port, index: usize) -> Result<bool, ProjectWriteError> {
+    fn joins(&self, next: &Port, index: usize) -> Result<Option<Tube>, ProjectWriteError> {
         let fail = |why: &str| invalid(format!("span {index}: {why}"));
         if !self.bore.is_finite()
             || !next.bore.is_finite()
@@ -61,7 +73,7 @@ impl Port {
             {
                 return Err(fail("incompatible flange or gasket faces"));
             }
-            return Ok(false);
+            return Ok(None);
         }
         if distance < 1.0 || flange_gasket {
             return Err(fail("joint gap cannot form a tube"));
@@ -71,7 +83,11 @@ impl Port {
                 return Err(fail("tube is not aligned with its ports"));
             }
         }
-        Ok(true)
+        Ok(Some(Tube {
+            bore: self.bore,
+            start: self.pos,
+            end: next.pos,
+        }))
     }
 }
 
@@ -83,7 +99,7 @@ pub(super) fn route(
     frame: &WorldFrame,
     ends: (&ResolvedEndAttrs, &ResolvedEndAttrs),
     members: impl ExactSizeIterator<Item = (RefNo, Option<i32>, Option<i32>)>,
-) -> Result<Vec<Option<f64>>, ProjectWriteError> {
+) -> Result<Vec<Option<Tube>>, ProjectWriteError> {
     let rules = RuleSet::confirmed();
     let composer = ChainComposer::new(rules);
     let geometry = BranchGeometry::new(rules, catalogue, &composer);
@@ -113,13 +129,13 @@ pub(super) fn route(
         }
         let arrive = point(arrive_no)?;
         let leave = point(leave_no)?;
-        spans.push(prev.joins(&arrive, i)?.then_some(prev.bore));
+        spans.push(prev.joins(&arrive, i)?);
         prev = leave;
     }
     let tube = prev.joins(&tail, count)?;
-    if !tube && count == 0 {
+    if tube.is_none() && count == 0 {
         return Err(invalid("a straight pipe requires a nonempty tube"));
     }
-    spans.push(tube.then_some(prev.bore));
+    spans.push(tube);
     Ok(spans)
 }

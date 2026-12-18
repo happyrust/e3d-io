@@ -1833,6 +1833,12 @@ fn reconnect_fields(data: &mut Map<String, Value>, change: &ReconnectChange) {
     data.insert("new_position_mm".into(), json!(change.new_position_mm));
     data.insert("moved_member".into(), json!(change.moved_member.map(|id| id.to_string())));
     data.insert("member_position_mm".into(), json!(change.member_position_mm));
+    if let Some(r) = &change.rotation {
+        data.insert("rotation".into(), json!({
+            "old_direction": r.old_direction, "new_direction": r.new_direction,
+            "old_orientation_deg": r.old_orientation_deg, "orientation_deg": r.orientation_deg,
+        }));
+    }
     data.insert("adjacent_move".into(), json!(change.adjacent_move.map(|(id, pos)| {
         json!({"refno":id.to_string(), "position_mm":pos})
     })));

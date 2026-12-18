@@ -682,10 +682,7 @@ fn existing_branch_reconnects_both_ways_and_rejects_stale_or_occupied_targets() 
     verify(root, &written, false);
     assert_eq!(reversed["new_position_mm"], written["old_position_mm"]);
 }
-#[test]
-fn reconnect_head_uses_the_first_elbow_and_validates_the_whole_route() {
-    let sandbox = fixture::legacy_sandbox().unwrap();
-    let root = sandbox.path();
+fn reversed_equipment() -> Value {
     let mut spec: Value =
         serde_json::from_str(include_str!("../tools/e3d/pipe_equipment.json")).unwrap();
     spec["name"] = json!("/REVERSE");
@@ -701,6 +698,14 @@ fn reconnect_head_uses_the_first_elbow_and_validates_the_whole_route() {
         m["leave"] = arrive;
         m["name"] = json!(format!("/REVERSE/E{i}"));
     }
+    spec
+}
+
+#[test]
+fn reconnect_head_uses_the_first_elbow_and_validates_the_whole_route() {
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let spec = reversed_equipment();
     let created = run(root, &spec, &[], true);
     let old = "24381/57801";
     let new = "24381/57803";
@@ -874,6 +879,38 @@ fn reconnect_offset_moves_two_elbows_and_preserves_the_other_end() {
     }
 }
 
+fn assert_reversed_turn(forward: &Value, undo: &Value, expected: [[f64; 3]; 2]) {
+    assert_eq!(undo["new_nozzle"], forward["old_nozzle"]);
+    assert_eq!(undo["new_position_mm"], forward["old_position_mm"]);
+    assert_eq!(undo["other_end"], forward["other_end"]);
+    assert_eq!(
+        undo["rotation"]["old_direction"],
+        forward["rotation"]["new_direction"]
+    );
+    assert_eq!(
+        undo["rotation"]["new_direction"],
+        forward["rotation"]["old_direction"]
+    );
+    assert_eq!(
+        undo["rotation"]["orientation_deg"],
+        forward["rotation"]["old_orientation_deg"]
+    );
+    for (pos, xyz) in [
+        &undo["member_position_mm"],
+        &undo["adjacent_move"]["position_mm"],
+    ]
+    .into_iter()
+    .zip(expected)
+    {
+        for (i, coord) in xyz.into_iter().enumerate() {
+            assert!(
+                (pos[i].as_f64().unwrap() - coord).abs() < 1e-6,
+                "{pos} != {xyz:?}"
+            );
+        }
+    }
+}
+
 /// A four-elbow DN65 run is already present in the two isolated projects.
 /// Set E3DIO_ROTATE_SAMPLES to the paired head-offset/tail-offset project root.
 #[test]
@@ -972,6 +1009,61 @@ fn rotates_to_another_nozzle_and_rejects_the_short_span() {
             true,
         );
         verify(root, &undo, true);
-        assert_eq!(undo["rotation"]["orientation_deg"], json!([90.0, 0.0, 3.6]));
+        assert_reversed_turn(
+            &result,
+            &undo,
+            [
+                [7528.578337, -12442.70566375248, -5246.8],
+                [7528.578337, -12442.70566375248, -2200.],
+            ],
+        );
     }
+}
+
+#[test]
+fn reconnect_rotates_head_from_reversed_route() {
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let spec = reversed_equipment();
+    let created = run(root, &spec, &[], true);
+    let request = reconnect_manifest("head", "24381/57801", "24381/57717");
+    let before = state(root);
+    let preview = run(
+        root,
+        &request,
+        &["--target", "/REVERSE/HEAD", "--dry-run"],
+        true,
+    );
+    assert_eq!(before, state(root));
+    assert_eq!(preview["moved_member"], created["members"][0]["refno"]);
+    assert_eq!(
+        preview["adjacent_move"]["refno"],
+        created["members"][1]["refno"]
+    );
+    let committed = run(root, &request, &["--target", "/REVERSE/HEAD"], true);
+    assert_eq!(committed["rotation"], preview["rotation"]);
+    assert_eq!(
+        committed["rotation"]["orientation_deg"],
+        json!([90.0, 0.0, 124.0])
+    );
+    assert_eq!(committed["other_end"], "24381/57710");
+    verify(root, &committed, true);
+    let mut wrong = committed.clone();
+    wrong["rotation"]["old_direction"] = wrong["rotation"]["new_direction"].clone();
+    verify(root, &wrong, false);
+    let undo = run(
+        root,
+        &reconnect_manifest("head", "24381/57717", "24381/57801"),
+        &["--target", "/REVERSE/HEAD"],
+        true,
+    );
+    verify(root, &undo, true);
+    assert_reversed_turn(
+        &committed,
+        &undo,
+        [
+            [7528.578337, -12872.553871, -3966.8],
+            [7528.578337, -12872.553871, -2200.],
+        ],
+    );
 }

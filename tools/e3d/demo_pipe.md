@@ -70,7 +70,7 @@ $writeExit = $LASTEXITCODE
 if ($writeExit -or $LASTEXITCODE) { throw '保留两库和报告，核对各库实际会话，勿直接重放' }
 ~~~
 
-新旧管嘴使用 P1。旧管嘴的 CREF 须指回目标分支，原有两端不可共用此次改动的管嘴。校验管口位置、方向、孔径、连接形式和分支的所有管段。优先保留已有管件位置。需要调整时，按管嘴方向与相邻管段轴线分解位移，最多平移改接端连续的两个未外接 ELBO，并重新验证全部管段及直管选型。无法由这种方式保持连续的路线拒写。不会自动旋转管件、改变管径或搜索其他路线。
+新旧管嘴使用 P1。旧管嘴的 CREF 须指回目标分支，原有两端不可共用此次改动的管嘴。校验管口位置、方向、孔径、连接形式和分支的所有管段。优先保留已有管件位置。需要调整时，按管嘴方向与相邻管段轴线分解位移，最多平移改接端连续的两个未外接 ELBO，并重新验证全部管段及直管选型。无法由这种方式保持连续的路线拒写。新管嘴方向改变时，允许端部弯头绕内侧管口轴线转动，下一只弯头仅平移。不会改变弯头夹角、管径或管件顺序，也不搜索其他路线。
 
 改接要求当前会话、双向回写和完整空间检查。两侧都暂存后先发布主库，再按对端库号升序提交。发布过程中出现故障可能部分成功。只读核对命令检查每个库的会话号、追加内容摘要和新旧引用，核对前一会话的旧管嘴归属、当前的清空结果、新管嘴的反向引用，以及分支与移动弯头的位置。发生 page 0 写入错误时，可能留下未发布的尾页。不能按文件长度判断发布状态，也不要截断尾部。
 
@@ -106,6 +106,27 @@ foreach ($case in 'head-offset','tail-offset') {
 ~~~
 
 在 NTFS 上可以加 `-CompressCatalogues`，脚本逐个复制目录库并对照源摘要。在离线验收包中分别运行 `python -B tools/e3d/compare_reconnect.py reconnect-head-offset --end head-offset` 和 `python -B tools/e3d/compare_reconnect.py reconnect-tail-offset --end tail-offset`。只校验管口、模型和连接，未检查与周边设备的碰撞。
+
+### 新旧管嘴方向不同
+
+在上述两组偏移工程中，尾端偏移组的分支已接到 =24381/57802。对该组的独立副本使用同一个 project-apply 命令，将 --ops 换为 tools/e3d/reconnect_rotate.json，可把尾端接到 =24381/57717。程序从目录 P1 读取目标方向，在 PIPE 坐标系中计算端部弯头的转角和位置，必要时平移紧邻的第二只弯头。首端使用相同的接口，end 填 head，按实际的首端引用填写 expected_old。
+
+换向时报告增加 rotation。old_direction 和 new_direction 是分支端点的方向向量，old_orientation_deg 和 orientation_deg 是端部弯头的三个存储角度，单位为度。verify-recovery 对照提交前后的两个会话核验这四个值。若是同向改接，报告沿用已有字段。
+
+无法保持弯头夹角、交点在管嘴后方、管件已有外接或轴线无法稳定求交时拒写。AMS 的 /UAC1/CPP00124:P,65 在换向后管口位置发生变化的直段须长于 100 mm，边界比较容差为 0.000001 mm。此实测规则仅适用于上述管材。其他管材的最小管长及整厂碰撞仍需另行检查。
+
+实机复验要求 $offsetRoot 下已有 head-offset 和 tail-offset 两组完整对照工程。脚本创建三个独立副本，用原生宏和写入器交叉改接，另在短管副本中检查 D400。NTFS 卷可加 -CompressCopies 为新工程启用压缩。
+
+~~~powershell
+$offsetRoot = $run
+$rotationRoot = Join-Path (Split-Path -Parent $run) ('rotate-' + [guid]::NewGuid().ToString('N'))
+pwsh -NoProfile -File tools/e3d/verify_rotate.ps1 -OffsetRoot $offsetRoot -Root $rotationRoot -Bin $bin -Runner $runner -InstallDir $install
+if ($LASTEXITCODE) { throw '保留现场并检查两库会话，勿重复提交' }
+python -B tools/e3d/compare_rotate.py $rotationRoot
+python -B tools/e3d/test_rotate.py $rotationRoot
+~~~
+
+离线证据包内将后两条命令的 $rotationRoot 换为 rotate。项目打包脚本支持 --rotate 指向本次实测目录。需要复用已有工况时，--prior-evidence 指向已解压的完整历史证据包。打包会核对清单与原始摘要，重新执行离线检查，manifest.json 的 historical_evidence.offline_only 列出仅复算的工况。
 
 ## 删除后同名重建
 

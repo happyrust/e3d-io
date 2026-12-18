@@ -1,5 +1,7 @@
 use super::*;
+mod rotation;
 use crate::spatial::aabb::{cross, dot, normalize, rotate_vec, vec_add_scaled, vec_len, vec_sub};
+pub use rotation::ElbowRotation;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NozzleEnd {
@@ -28,6 +30,7 @@ pub struct ReconnectChange {
     pub member_position_mm: Option<[f64; 3]>,
     /// Second elbow from the changed end, in the same PIPE frame as the first.
     pub adjacent_move: Option<(RefNo, [f64; 3])>,
+    pub rotation: Option<ElbowRotation>,
 }
 
 #[derive(Debug)]
@@ -179,8 +182,9 @@ impl ProjectContext {
         })
     }
 
-    /// Reconnect a BRAN end without changing the bore, connection type or orientation.
-    /// First try the existing route, then translate up to two free end elbows.
+    /// Reconnect a BRAN end without changing bore or connection type.
+    /// Keep fittings fixed when possible. A changed direction rotates the
+    /// terminal elbow about its inner port axis. Up to two free elbows may move.
     /// All affected sessions must still match the snapshots used to validate the route.
     pub fn reconnect_nozzle(
         &self,
@@ -288,7 +292,6 @@ impl ProjectContext {
         let original = &ends[index];
         if !close(frame.point(original.pos_mm), from.world_pos_mm, 0.01)
             || !close(original.dir, frame.inverse_dir(from.world_dir), 1e-6)
-            || !close(from.world_dir, to.world_dir, 1e-6)
             || from.connection.is_none()
             || from.connection != to.connection
             || original.connection != from.connection
@@ -296,8 +299,13 @@ impl ProjectContext {
                 && (from.bore_mm - to.bore_mm).abs() < 0.001
                 && (original.bore_mm - from.bore_mm).abs() < 0.001)
         {
-            return Err(invalid("nozzle P1 and branch must have matching position, orientation, bore and connection"));
+            return Err(invalid(
+                "incompatible existing endpoint or new nozzle bore/connection",
+            ));
         }
+        let old_direction = original.dir;
+        let new_direction = frame.inverse_dir(to.world_dir);
+        let rotate = !close(old_direction, new_direction, 1e-6);
         let old_pos = original.pos_mm;
         let new_pos = frame.inverse_point(to.world_pos_mm);
         let ids = el.member_refnos()?;
@@ -321,6 +329,14 @@ impl ProjectContext {
             })
         };
         let spans = route(&mut tx, &ends)?;
+        if rotate {
+            ends[index].dir = new_direction;
+            tx.set_value(
+                branch,
+                if head { "HDIR" } else { "TDIR" },
+                &DescriptorValue::RealArray(new_direction.to_vec()),
+            )?;
+        }
         ends[index].pos_mm = new_pos;
         tx.set_value(branch, ref_attr, &DescriptorValue::RefNo(new_id))?;
         tx.set_value(
@@ -338,8 +354,11 @@ impl ProjectContext {
             moved_member: None,
             member_position_mm: None,
             adjacent_move: None,
+            rotation: None,
         };
-        if !route(&mut tx, &ends).is_ok_and(|result| result == spans) {
+        if rotate
+            || !route(&mut tx, &ends).is_ok_and(|result| pipe::same_selection(&spans, &result))
+        {
             let at = |n: usize| {
                 if head {
                     ports.get(n)
@@ -366,20 +385,52 @@ impl ProjectContext {
                     .ok_or_else(|| invalid("invalid internal port direction"))?;
                 axes.push(axis);
             }
-            let delta =
-                self.nozzle_displacement(old_id, new_id, &frame, vec_sub(new_pos, old_pos))?;
-            let (first, second) = elbow_offsets(delta, &axes)?;
-            for (n, delta) in std::iter::once(first).chain(second).enumerate() {
-                let id = at(n).ok_or_else(|| invalid("missing elbow"))?.0;
-                require_wide(&mut tx, id, "end elbow")?;
-                let mut pos = self
-                    .db_set
+            let position = |n: usize| -> Result<[f64; 3], ProjectWriteError> {
+                let id = at(n).ok_or_else(|| invalid("missing terminal elbow"))?.0;
+                self.db_set
                     .element(id)
                     .get_position("POS")?
-                    .ok_or_else(|| invalid("missing elbow position"))?;
-                for (v, d) in pos.iter_mut().zip(delta) {
-                    *v += d;
-                }
+                    .ok_or_else(|| invalid("missing elbow position"))
+            };
+            let (first, second) = if rotate {
+                let inner = *axes
+                    .get(1)
+                    .ok_or_else(|| invalid("direction change requires a free terminal elbow"))?;
+                let id = at(0).ok_or_else(|| invalid("missing terminal elbow"))?.0;
+                require_wide(&mut tx, id, "terminal elbow")?;
+                let ori = self
+                    .db_set
+                    .element(id)
+                    .get_orientation("ORI")?
+                    .ok_or_else(|| invalid("missing elbow orientation"))?;
+                let rotation = ElbowRotation::new(old_direction, new_direction, inner, ori)?;
+                let adjacent = match axes.get(2) {
+                    Some(&w) => Some((position(1)?, w)),
+                    None => None,
+                };
+                let positions =
+                    rotation::centres(new_pos, new_direction, inner, position(0)?, adjacent)?;
+                tx.set_value(
+                    id,
+                    "ORI",
+                    &DescriptorValue::RealArray(rotation.orientation_deg.to_vec()),
+                )?;
+                change.rotation = Some(rotation);
+                positions
+            } else {
+                let delta =
+                    self.nozzle_displacement(old_id, new_id, &frame, vec_sub(new_pos, old_pos))?;
+                let (a, b) = elbow_offsets(delta, &axes)?;
+                let first = vec_add_scaled(position(0)?, a, 1.);
+                let second = match b {
+                    Some(v) => Some(vec_add_scaled(position(1)?, v, 1.)),
+                    None => None,
+                };
+                (first, second)
+            };
+            for (n, pos) in std::iter::once(first).chain(second).enumerate() {
+                let id = at(n).ok_or_else(|| invalid("missing elbow"))?.0;
+                require_wide(&mut tx, id, "end elbow")?;
                 tx.set_value(id, "POS", &DescriptorValue::RealArray(pos.to_vec()))?;
                 if n == 0 {
                     change.moved_member = Some(id);
@@ -388,8 +439,27 @@ impl ProjectContext {
                     change.adjacent_move = Some((id, pos));
                 }
             }
-            if route(&mut tx, &ends)? != spans {
+            let adjusted = route(&mut tx, &ends)?;
+            if !pipe::same_selection(&spans, &adjusted) {
                 return Err(invalid("reconnect would alter tube selection"));
+            }
+            if rotate {
+                rotation::check_tubes(&spans, &adjusted, |i| {
+                    let (owner, attr) = if i == 0 {
+                        (branch, "HSTU")
+                    } else {
+                        (ids[i - 1], "LSTU")
+                    };
+                    let tube = self
+                        .db_set
+                        .element(owner)
+                        .get_ref(attr)?
+                        .ok_or_else(|| invalid(format!("span {i}: missing {attr}")))?;
+                    self.db_set
+                        .element(tube)
+                        .stored_name()?
+                        .ok_or_else(|| invalid(format!("span {i}: unknown tube selection")))
+                })?;
             }
         }
         let update =
