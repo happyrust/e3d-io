@@ -524,7 +524,7 @@ fn replace_and_reorder_valve_rebuilds_the_same_ports_and_spatial_keys() {
     let ops = json!([
         {"op":"delete","refno":old},
         {"op":"insert","id":"replacement","owner":b,"noun":"VALV","attrs":{
-            "NAME":name,"DELDSG":"FALS","POS":"52000 50000 50000","POSI":"true","ORIL":"true",
+            "NAME":name,"DELDSG":"FALSE","POS":"52000 50000 50000","POSI":"true","ORIL":"true",
             "ORI":"0 0 0","ARRI":"1","LEAV":"2","SPRE":"=13245/844877","LSTU":"=13245/838807"
         }},
         {"op":"reorder","refno":"@replacement","at":{"after":members[2]["refno"]}}
@@ -551,4 +551,39 @@ fn replace_and_reorder_valve_rebuilds_the_same_ports_and_spatial_keys() {
             .unwrap();
     assert_eq!(new.owner, before.owner);
     assert_eq!(lstu(&new), lstu(&before));
+    // A reminted valve sorts after F4 in the record index, but connects F2 and F3.
+    // Inspect the persisted route, independently of the transaction's pending view.
+    drop(engine);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_e3d-descriptor"));
+    cmd.arg("spamap-check")
+        .arg("--input")
+        .arg(db(root, 8000))
+        .args([
+            "--schema",
+            "schema/e3d31",
+            "--refno",
+            b.as_str().unwrap(),
+            "--rules",
+            "confirmed",
+        ]);
+    for path in r["catalogues_mounted"].as_array().unwrap() {
+        cmd.arg("--catalogue").arg(path.as_str().unwrap());
+    }
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let checked: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(checked["errors"], json!([]));
+    let database = &checked["databases"][0];
+    assert_eq!(database["entries"], 11);
+    assert_eq!(
+        database["branch"]["tube"]["agree"], 7,
+        "{}",
+        database["branch"]["tube"]
+    );
+    assert_eq!(database["branch"]["tube"]["counterexamples"], 0);
+    assert_eq!(database["flags"]["agree"], 11);
 }
