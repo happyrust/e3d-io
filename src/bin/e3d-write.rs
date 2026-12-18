@@ -1555,6 +1555,49 @@ enum ProjectPayload {
     },
 }
 
+// Only the new operation has a closed field set. Keep legacy create_branch parsing intact.
+fn check_pipe_fields(row: &Map<String, Value>) -> Result<(), Failure> {
+    fn fields(map: &Map<String, Value>, scope: &str, groups: &[&str]) -> Result<(), Failure> {
+        let mut seen = std::collections::HashSet::new();
+        for key in map.keys() {
+            let group = groups.iter().find(|g| g.split('|').any(|k| k == key))
+                .ok_or_else(|| Failure::Setup(format!("unexpected {scope} field {key}")))?;
+            if !seen.insert(*group) {
+                return Err(Failure::Setup(format!("{scope} has multiple values for {group}")));
+            }
+        }
+        Ok(())
+    }
+    for side in ["head", "tail"] {
+        if let Some(end) = row.get(side).and_then(Value::as_object) {
+            let allowed: &[&str] = if end.get("mode").and_then(Value::as_str) == Some("connect_to") {
+                &["mode", "target", "ppoint", "write_peer_cref"]
+            } else {
+                &["mode", "pos|pos_mm", "dir", "bore|bore_mm", "connection|con"]
+            };
+            fields(end,side,allowed)?;
+        }
+    }
+    if let Some(members) = row.get("members").and_then(Value::as_array) {
+        for member in members.iter().filter_map(Value::as_object) {
+            fields(member,"member",&["noun","name","pos|pos_mm","ori|ori_deg","spre","lstu","arrive","leave","spec_query","extra_attrs"])?;
+            if let Some(spec) = member.get("spec_query").and_then(Value::as_object) {
+                fields(spec,"spec_query",&["type|component_type","bore|bore_mm|bores|bores_mm","answers"])?;
+                if let Some(answers) = spec.get("answers").and_then(Value::as_object) {
+                    let mut keys = std::collections::HashSet::new();
+                    for key in answers.keys() {
+                        let normal=key.trim().to_ascii_uppercase();
+                        if matches!(normal.as_str(), ""|"TYPE"|"PBOR") || !keys.insert(normal) {
+                            return Err(Failure::Setup(format!("invalid or duplicate answer {key}")));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn read_project_payload(args: &ProjectArgs) -> Result<ProjectPayload, Failure> {
     let raw = fs::read_to_string(&args.ops)
         .map_err(|e| Failure::Setup(format!("{}: {e}", args.ops.display())))?;
@@ -1607,6 +1650,7 @@ fn read_project_payload(args: &ProjectArgs) -> Result<ProjectPayload, Failure> {
                     return Err(Failure::Setup(format!("unexpected branches[{i}] field {key}")));
                 }
             }
+            check_pipe_fields(row)?;
             parse_branch_spec(row)
         });
         for key in obj.keys() {

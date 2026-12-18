@@ -789,6 +789,40 @@ impl ProjectContext {
                 validate_parent_child("BRAN", &m.noun)?;
             }
         }
+        if let Some(pipe) = pipe {
+            let mut names = HashSet::new();
+            for label in std::iter::once(&pipe.name).chain(
+                std::iter::once(spec).chain(additional).flat_map(|b| {
+                    b.name
+                        .iter()
+                        .chain(b.members.iter().filter_map(|m| m.name.as_ref()))
+                }),
+            ) {
+                if !label.starts_with('/')
+                    || label.trim_matches('/').is_empty()
+                    || label.chars().any(char::is_whitespace)
+                    || !names.insert(label.to_ascii_uppercase())
+                {
+                    return Err(ProjectWriteError::InvalidPipe(format!(
+                        "invalid or repeated element name: {label}"
+                    )));
+                }
+            }
+            for member in std::iter::once(spec)
+                .chain(additional)
+                .flat_map(|b| &b.members)
+            {
+                if member
+                    .extra_attrs
+                    .keys()
+                    .any(|k| db1_hash(k) == db1_hash("CREF"))
+                {
+                    return Err(ProjectWriteError::InvalidPipe(
+                        "CREF must come from a connection".into(),
+                    ));
+                }
+            }
+        }
         let resolved_parent = self.resolve_target(parent)?;
         let parent_refno = resolved_parent.refno;
         let primary_db = resolved_parent.db;
@@ -1088,6 +1122,18 @@ impl ProjectContext {
         one_way_notices.dedup_by_key(|notice| notice.target);
 
         let (hstu, selected_hstu) = if let Some(explicit) = spec.hstu {
+            if parent.new_pipe {
+                let expected = select_head_tube(
+                    &self.db_set,
+                    pspe.expect("resolved spec"),
+                    head_values.as_ref().expect("required head").bore_mm,
+                )?;
+                if explicit != expected.spco {
+                    return Err(ProjectWriteError::InvalidPipe(format!(
+                        "HSTU {explicit} conflicts with the head bore or pipe spec"
+                    )));
+                }
+            }
             (Some(explicit), None)
         } else if let (Some(spec_ref), Some(end)) = (pspe, head_values.as_ref()) {
             let selected = select_head_tube(&self.db_set, spec_ref, end.bore_mm)?;
@@ -1116,6 +1162,19 @@ impl ProjectContext {
                 }
             }
             let (spre, selected) = if let Some(explicit) = member.spre {
+                if parent.new_pipe
+                    && !super::spec_select::component_of_spec(
+                        &self.db_set,
+                        pspe.expect("resolved spec"),
+                        explicit,
+                        &member.noun,
+                    )?
+                {
+                    return Err(ProjectWriteError::InvalidPipe(format!(
+                        "members[{idx}]: SPRE {explicit} is not a {} in this spec",
+                        member.noun
+                    )));
+                }
                 (Some(explicit), None)
             } else if let Some(query) = &member.spec_query {
                 let spec_ref = pspe.ok_or_else(|| ProjectWriteError::SpecNotFound {
@@ -1323,9 +1382,11 @@ impl ProjectContext {
         }
 
         for (m, (id, _)) in spec.members.iter().zip(&created_members) {
-            if m.noun.eq_ignore_ascii_case("TEE") {
+            if m.noun.eq_ignore_ascii_case("TEE") && m.arrive != Some(3) && m.leave != Some(3) {
                 if let Some(name) = &m.name {
-                    connections.pending_tees.insert(name.clone(), *id);
+                    connections
+                        .pending_tees
+                        .insert(name.to_ascii_uppercase(), *id);
                 }
             }
         }
@@ -1362,7 +1423,7 @@ impl ProjectContext {
             write_peer_cref,
         } = end
         {
-            if let Some(&target) = tees.get(name) {
+            if let Some(&target) = tees.get(&name.to_ascii_uppercase()) {
                 if *ppoint != Some(3) || !write_peer_cref {
                     return Err(ProjectWriteError::InvalidPipe(
                         "pending TEE requires P3 and reciprocal CREF".into(),

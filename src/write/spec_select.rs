@@ -39,8 +39,10 @@ impl SpecQuery {
     }
 
     pub fn with_text(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.answers
-            .insert(key.into().to_ascii_uppercase(), SpecAnswer::Text(value.into()));
+        self.answers.insert(
+            key.into().to_ascii_uppercase(),
+            SpecAnswer::Text(value.into()),
+        );
         self
     }
 
@@ -75,7 +77,9 @@ pub enum SpecSelectError {
     MissingSpec { refno: RefNo },
     #[error("元素 {refno} 的类型是 {noun}，不是 SPEC")]
     NotASpec { refno: RefNo, noun: String },
-    #[error("SPEC {spec} 在节点 {at} 处找不到匹配 {question} = {given} 的分支（候选：{candidates:?}）")]
+    #[error(
+        "SPEC {spec} 在节点 {at} 处找不到匹配 {question} = {given} 的分支（候选：{candidates:?}）"
+    )]
     NoMatch {
         spec: RefNo,
         at: RefNo,
@@ -83,7 +87,9 @@ pub enum SpecSelectError {
         given: String,
         candidates: Vec<String>,
     },
-    #[error("SPEC {spec} 在节点 {at} 处缺少问题 {question} 的输入且无默认值（候选：{candidates:?}）")]
+    #[error(
+        "SPEC {spec} 在节点 {at} 处缺少问题 {question} 的输入且无默认值（候选：{candidates:?}）"
+    )]
     Ambiguous {
         spec: RefNo,
         at: RefNo,
@@ -172,10 +178,7 @@ pub fn select_spco(
                 spec,
                 at: cursor.refno(),
                 question: "QUES".to_string(),
-                candidates: children
-                    .iter()
-                    .map(|c| c.refno().to_string())
-                    .collect(),
+                candidates: children.iter().map(|c| c.refno().to_string()).collect(),
             });
         };
         let question_key = question.trim().to_ascii_uppercase();
@@ -217,6 +220,40 @@ pub fn select_spco(
     }
 
     Err(SpecSelectError::DepthExceeded { spec })
+}
+
+/// Check an explicit SPCO through its real owner chain. Read the TYPE answer
+/// at the same selection node used by select_spco, including nested SELEs.
+pub(super) fn component_of_spec(
+    db_set: &Arc<DbSet>,
+    spec: RefNo,
+    spco: RefNo,
+    expected: &str,
+) -> Result<bool, DbElementError> {
+    let mut node = db_set.element(spco);
+    if !node.exists()? || node.element_type()? != "SPCO" || ref_attr(&node, "CATR")?.is_none() {
+        return Ok(false);
+    }
+    let mut correct_type = false;
+    for _ in 0..MAX_SELECTION_DEPTH {
+        let Some(parent) = node.owner()? else {
+            return Ok(false);
+        };
+        if word_or_text_attr(&parent, "QUES")?
+            .is_some_and(|q| q.trim().eq_ignore_ascii_case("TYPE"))
+        {
+            correct_type = word_or_text_attr(&node, "TANS")?
+                .is_some_and(|name| name.trim().eq_ignore_ascii_case(expected));
+        }
+        if parent.refno() == spec {
+            return Ok(correct_type && parent.element_type()? == "SPEC");
+        }
+        if parent.element_type()? != "SELE" {
+            return Ok(false);
+        }
+        node = parent;
+    }
+    Ok(false)
 }
 
 fn non_text_children(parent: &DbElement) -> Result<Vec<DbElement>, DbElementError> {
@@ -410,8 +447,7 @@ mod tests {
         let location = locate_code(&scans, "AMS").ok()?;
         let sys = find_sys_file(&location.db_dirs, &location.code)?;
         let decl = MdbDeclaration::read(&schema, &sys, "/ALL").ok().flatten()?;
-        let binding =
-            MdbBinding::bind(&decl, &location.code, &location.db_dirs, &scans).ok()?;
+        let binding = MdbBinding::bind(&decl, &location.code, &location.db_dirs, &scans).ok()?;
         let (set, _) = binding.open_db_set(&schema).ok()?;
         Some(set)
     }
