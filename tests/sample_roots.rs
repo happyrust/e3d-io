@@ -7,8 +7,8 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::sample_roots::{
-    ams000, AMS000_DIR, AMS000_ENV, AMS000_INSTALLED, PINNED_DIR, RETIRED_SAMPLE_DIRS, TES000_DIR,
-    TES000_ENV, TES000_INSTALLED,
+    ams000, AMS000_DIR, AMS000_ENV, AMS000_INSTALLED, DEFAULT_PINNED_DIR, PINNED_DIR, PINNED_ENV,
+    RETIRED_SAMPLE_DIRS, TES000_DIR, TES000_ENV, TES000_INSTALLED,
 };
 
 const AMS8000: &str = common::ams000!("ams8000_0001");
@@ -33,6 +33,7 @@ fn this_binary_was_built_for_the_roots_the_environment_names() {
     for (variable, built, installed) in [
         (AMS000_ENV, AMS000_DIR, AMS000_INSTALLED),
         (TES000_ENV, TES000_DIR, TES000_INSTALLED),
+        (PINNED_ENV, PINNED_DIR, DEFAULT_PINNED_DIR),
     ] {
         let named = std::env::var(variable).ok().filter(|root| !root.is_empty());
         assert_eq!(
@@ -64,7 +65,7 @@ fn no_test_names_an_installed_sample_root_directly() {
 /// the directories they moved out of must not come back.
 #[test]
 fn no_test_names_the_pinned_fixtures_directly() {
-    let mut roots = vec![spelled(PINNED_DIR)];
+    let mut roots = vec![spelled(DEFAULT_PINNED_DIR), spelled(PINNED_DIR)];
     roots.extend(RETIRED_SAMPLE_DIRS.iter().copied().map(spelled));
     let offenders = lines_naming(&roots);
     assert!(
@@ -79,7 +80,10 @@ fn no_test_names_the_pinned_fixtures_directly() {
 /// the roots, that spells one of `roots` out. `roots` are as [`spelled`].
 fn lines_naming(roots: &[String]) -> Vec<String> {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let definition = crate_dir.join("tests").join("common").join("sample_roots.rs");
+    let definition = crate_dir
+        .join("tests")
+        .join("common")
+        .join("sample_roots.rs");
 
     let mut offenders = Vec::new();
     for dir in ["tests", "src"] {

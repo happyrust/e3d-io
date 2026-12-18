@@ -22,10 +22,8 @@
 //! at run time.
 //!
 //! The pinned write fixtures (`PINNED_DIR`) are defined here too. They are a
-//! third thing: copies of single files, taken once, that the write tests copy
-//! again before writing. Their directory is not compiled in the same way:
-//! `E3DIO_WRITE_FIXTURES` names another one when a test runs
-//! (`tests/common/write_fixture.rs`).
+//! third set of copies. E3DIO_WRITE_FIXTURES also applies to read-only
+//! tests using pinned! paths, so they share the writer's fixture directory.
 //!
 //! This file is the one place that spells the installed directories and the
 //! pinned directory out. It is also compiled into the library's own unit tests
@@ -61,7 +59,7 @@ pub const TES000_DIR: &str = match option_env!("E3DIO_SAMPLES_TES000") {
 };
 
 /// Names another directory than [`PINNED_DIR`] for the pinned write fixtures.
-/// Read when a test runs, by `write_fixture::copy_source`.
+/// Used at compile time by pinned! and at run time by write_fixture::copy_source.
 pub const PINNED_ENV: &str = "E3DIO_WRITE_FIXTURES";
 
 /// The pinned write fixtures: the copies `tools/golden/snapshot.ps1` takes of
@@ -72,7 +70,11 @@ pub const PINNED_ENV: &str = "E3DIO_WRITE_FIXTURES";
 /// on 2026-12-02), and the second time the frozen project copy under
 /// `D:\e3dio-parity`, a gate's scratch directory, went with it. Nothing in
 /// this repository deletes either.
-pub const PINNED_DIR: &str = r"D:\work\plant-code\e3d-io-samples\phase3";
+pub const DEFAULT_PINNED_DIR: &str = r"D:\work\plant-code\e3d-io-samples\phase3";
+pub const PINNED_DIR: &str = match option_env!("E3DIO_WRITE_FIXTURES") {
+    Some(root) if !root.is_empty() => root,
+    _ => DEFAULT_PINNED_DIR,
+};
 
 /// Where the pinned fixtures and the frozen project copy used to be. Named
 /// here, in the one file `tests/sample_roots.rs` does not scan, so that the
