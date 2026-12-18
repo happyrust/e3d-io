@@ -793,3 +793,55 @@ fn reconnect_failure_identifies_which_database_must_be_checked() {
         assert_eq!(after, state(root));
     }
 }
+
+#[test]
+fn reconnect_offset_resizes_the_end_span_and_shifts_only_the_elbow() {
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let spec: Value =
+        serde_json::from_str(include_str!("../tools/e3d/pipe_equipment.json")).unwrap();
+    let created = run(root, &spec, &[], true);
+    let target = ["--target", "/IO-EQUIP-065/B1"];
+    for (end, old, new, idx, expected) in [
+        (
+            "head",
+            "24381/57710",
+            "24381/57711",
+            0,
+            [7528.578337, 12657.440598, -5246.8],
+        ),
+        (
+            "tail",
+            "24381/57801",
+            "24381/57802",
+            3,
+            [7528.578337, -12872.553871, -5246.8],
+        ),
+    ] {
+        let before = state(root);
+        let request = reconnect_manifest(end, old, new);
+        let preview = run(
+            root,
+            &request,
+            &["--target", "/IO-EQUIP-065/B1", "--dry-run"],
+            true,
+        );
+        assert_eq!(before, state(root));
+        assert_eq!(preview["moved_member"], created["members"][idx]["refno"]);
+        for (i, v) in expected.iter().enumerate() {
+            assert!(
+                (preview["member_position_mm"][i].as_f64().unwrap() - v).abs() < 1e-6,
+                "{preview}"
+            );
+        }
+        let commit = run(root, &request, &target, true);
+        assert_eq!(commit["member_position_mm"], preview["member_position_mm"]);
+        verify(root, &commit, true);
+        let mut forged = commit.clone();
+        forged["member_position_mm"][0] = json!(7529.0);
+        verify(root, &forged, false);
+        let undo = run(root, &reconnect_manifest(end, new, old), &target, true);
+        verify(root, &undo, true);
+        assert_eq!(undo["new_position_mm"], commit["old_position_mm"]);
+    }
+}
