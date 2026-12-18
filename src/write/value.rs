@@ -70,6 +70,12 @@ pub fn parse_value(attr: &TemplateAttr, input: &str, resolve: &mut NameResolver<
             }
             if let Ok(int) = text.parse::<i32>() {
                 DescriptorValue::Int(int)
+            } else if attr.hash == e3d_attlib::db1_hash("DELDSG")
+                && (text.eq_ignore_ascii_case("TRUE") || text.eq_ignore_ascii_case("FALSE"))
+            {
+                // DELDSG is a named word. A numeric zero removes the explicit
+                // entry, which E3D reports as unset even with a FALSE default.
+                DescriptorValue::Word { raw: word(text)?, text: Some(text.to_ascii_uppercase()) }
             } else if let Some(set) = boolean(text) {
                 DescriptorValue::Bool(set)
             } else {

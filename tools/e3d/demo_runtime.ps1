@@ -50,8 +50,8 @@ function Invoke-DemoPipeMacro([string]$Sandbox, [string]$Step, [string]$Marker, 
         foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key, $previous[$key]) }
         Pop-Location
     }
-    $lines = Get-Content -LiteralPath "$out\attributes.log"
-    if ($lines[-1] -cne $Marker -or $lines -match '^\s*\(\d+,\d+\)|PML-ERR') {
+    $lines = @(Get-Content -LiteralPath "$out\attributes.log")
+    if (!$lines.Count -or $lines[-1] -cne $Marker -or @($lines -ceq $Marker).Count -ne 1 -or $lines -match '^\s*\(\d+,\d+\)|PML-ERR') {
         throw "Incomplete E3D $Step. Inspect $out before any further writes"
     }
 }
