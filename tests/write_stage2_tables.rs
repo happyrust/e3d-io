@@ -902,3 +902,148 @@ fn native_set_rewrite_and_restore_every_entry() {
     }
     eprintln!("verified {} databases, {} sets, {} keys", totals.0, totals.1, totals.2);
 }
+
+/// Two writers open the same populated ENGITE / XPITEM database before either
+/// saves. Check published words and the complete independently walked index.
+#[test]
+#[ignore = "requires populated E3DIO_SET_SAMPLES"]
+fn native_set_concurrent_edits_keep_committed_keys_and_historical_indexes() {
+    use e3d_io::index::IndexCursor;
+    use e3d_io::record::descriptor::DescriptorValue;
+    use e3d_io::record::read_element_record;
+    use e3d_io::write::{SpatialPolicy, Transaction};
+
+    let dir = std::env::var_os("E3DIO_SET_SAMPLES").expect("set E3DIO_SET_SAMPLES");
+    let paths = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file() && p.to_string_lossy().ends_with("_0001"));
+    let hash = db1_hash("UDASTB");
+    let req = SessionRequest {
+        user: "e3dio",
+        comment: "set merge",
+        clock: Some(clock()),
+    };
+    let mut cases = [0; 2];
+    for source in paths {
+        let bytes = std::fs::read(&source).unwrap();
+        let mut data = DbView::open(&source).unwrap();
+        let ext = data.index_root().ext;
+        let entries = IndexCursor::new(&mut data)
+            .walk()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let mut field = None;
+        for entry in entries {
+            let rec = read_element_record(data.pages_mut(), ext, &entry.entry()).unwrap();
+            let draft = RecordDraft::from_record_bytes(&rec.raw_bytes).unwrap();
+            if let Some((code, raw)) = draft.explicit_words(hash) {
+                assert_eq!(code, SET_TYPE_CODE);
+                if raw[0] == 0 {
+                    continue;
+                }
+                let first = 1 + raw[1] as usize;
+                let distinct = raw[0] > 1 && raw[2] != raw[first + 1];
+                if field.is_none() || distinct {
+                    field = Some((draft.refno, raw, distinct));
+                }
+                if distinct {
+                    break;
+                }
+            }
+        }
+        let (id, original, distinct) = field.expect("expected a populated set");
+        let original_index = set_index_words(&mut data);
+        let as_entries = |raw: &[u32]| {
+            let mut list = Vec::new();
+            let mut at = 1;
+            for _ in 0..raw[0] {
+                let end = at + raw[at] as usize;
+                let mut item = raw[at + 1..end].to_vec();
+                item.extend([0, id.word0, id.word1]);
+                list.push(item);
+                at = end;
+            }
+            assert_eq!(at, raw.len());
+            list.sort();
+            list
+        };
+        let expected_index = |raw: &[u32]| {
+            let mut entries = original_index.clone();
+            for key in as_entries(&original) {
+                let i = entries.binary_search(&key).unwrap();
+                entries.remove(i);
+            }
+            entries.extend(as_entries(raw));
+            entries.sort();
+            entries
+        };
+        let first = 1 + original[1] as usize;
+        for overlap in [false, true] {
+            if !overlap && !distinct {
+                continue;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let copy = tmp.path().join(source.file_name().unwrap());
+            std::fs::write(&copy, &bytes).unwrap();
+            let mut old = DbView::open(&copy).unwrap();
+            let templates =
+                || TemplateProvider::open("schema/e3d31/binaries/engvir.dat", None).unwrap();
+            let (mut t1, mut t2) = (templates(), templates());
+            let mut one = Transaction::open(&copy, &mut t1)
+                .unwrap()
+                .with_spatial(SpatialPolicy::Off);
+            let mut two = Transaction::open(&copy, &mut t2)
+                .unwrap()
+                .with_spatial(SpatialPolicy::Off);
+            let base = one.base_sesno();
+            assert_eq!(two.base_sesno(), base);
+            let mut left = original.clone();
+            left[first - 1] ^= 1;
+            let mut right = original.clone();
+            let pos = if overlap {
+                first - 1
+            } else {
+                first + original[first] as usize - 1
+            };
+            right[pos] ^= 2;
+            let mut expected = left.clone();
+            if !overlap {
+                expected[pos] ^= 2;
+            }
+            one.set_value(id, "UDASTB", &DescriptorValue::RawWords(left.clone()))
+                .unwrap();
+            two.set_value(id, "UDASTB", &DescriptorValue::RawWords(right))
+                .unwrap();
+            let a = one.commit(&req).unwrap();
+            assert_eq!(a.written.sesno, base + 1);
+            let mut mid = DbView::open(&copy).unwrap();
+            assert_eq!(set_index_words(&mut mid), expected_index(&left));
+            let merged = two.commit_reporting(&req).unwrap();
+            assert_eq!(merged.merged_onto, Some(base + 1));
+            let b = merged.report;
+            assert_eq!(b.previous.sesno, base + 1);
+            assert_eq!(b.written.sesno, base + 2);
+            let mut end = DbView::open(&copy).unwrap();
+            let mut reader = ReadOnlyEngine::open(&copy).unwrap();
+            let (code, actual) = draft_of(&mut reader, id).explicit_words(hash).unwrap();
+            assert_eq!(code, SET_TYPE_CODE);
+            assert_eq!(
+                as_entries(&actual),
+                as_entries(&expected),
+                "{source:?} {id} overlap={overlap}"
+            );
+            assert_eq!(set_index_words(&mut end), expected_index(&expected));
+            assert_eq!(set_index_words(&mut mid), expected_index(&left));
+            assert_eq!(set_index_words(&mut old), original_index);
+            cases[usize::from(overlap)] += 1;
+        }
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        eprintln!("{source:?}: checked {id}, disjoint={distinct}, same-key=true");
+    }
+    assert!(cases[0] > 0 && cases[1] > 0);
+    eprintln!(
+        "native set merge cases: {} disjoint, {} same-key",
+        cases[0], cases[1]
+    );
+}
