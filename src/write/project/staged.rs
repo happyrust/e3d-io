@@ -58,7 +58,14 @@ pub struct BranchRecovery {
 
 impl fmt::Display for BranchRecovery {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "BRAN {}，请读回核对，勿重放 create_branch", self.branch)?;
+        let operation = if self.reconnect.is_some() {
+            "reconnect_nozzle"
+        } else if self.new_pipe.is_some() {
+            "create_pipe"
+        } else {
+            "create_branch"
+        };
+        write!(f, "BRAN {}，请读回核对，勿重放 {operation}", self.branch)?;
         if let Some(peer) = &self.failed_peer {
             write!(f, "，待核实{peer}")?;
         }

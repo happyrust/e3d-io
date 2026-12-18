@@ -39,6 +39,7 @@ struct Change {
     old_pos: [f64; 3],
     new_pos: [f64; 3],
     moved: Option<(RefNo, [f64; 3])>,
+    adjacent: Option<(RefNo, [f64; 3])>,
 }
 
 impl Change {
@@ -58,6 +59,13 @@ impl Change {
             None if d.get("member_position_mm") == Some(&Value::Null) => None,
             _ => return Err("inconsistent moved elbow evidence".into()),
         };
+        let adjacent = match d.get("adjacent_move") {
+            None | Some(Value::Null) => None,
+            Some(item) if moved.is_some() => {
+                Some((id(item, "refno")?, position(item, "position_mm")?))
+            }
+            _ => return Err("a second elbow requires the terminal move".into()),
+        };
         if old == new
             || other == Some(old)
             || other == Some(new)
@@ -74,6 +82,7 @@ impl Change {
             head,
             other,
             moved,
+            adjacent,
             old_pos: position(d, "old_position_mm")?,
             new_pos: position(d, "new_position_mm")?,
         })
@@ -145,39 +154,60 @@ impl Change {
             {
                 return Err("branch identity, membership or endpoint mismatch".into());
             }
-            let terminal = if self.head {
-                b.members.first()
-            } else {
-                b.members.last()
-            }
-            .copied();
-            if let Some((member, expected)) = self.moved {
-                if terminal != Some(member) || db.written_in_session(member)? != Some(true) {
-                    return Err("wrong terminal elbow".into());
+            for (n, movement) in [self.moved, self.adjacent].into_iter().enumerate() {
+                let actual = if self.head {
+                    b.members.get(n)
+                } else {
+                    b.members.iter().rev().nth(n)
+                }
+                .copied();
+                let Some(member) = actual else {
+                    if movement.is_some() {
+                        return Err("missing end elbow".into());
+                    }
+                    continue;
+                };
+                if movement.is_none() && db.written_in_session(member)? != Some(true) {
+                    continue;
                 }
                 let old = extract(&mut prior, member)?;
                 let new = extract(&mut db.engine, member)?;
-                let origin = actual_position(&old, "POS")?;
-                if old.noun_hash != db1_hash("ELBO")
+                let Some((id, expected)) = movement else {
+                    if old.find_attribute("POS").map(|a| &a.value)
+                        != new.find_attribute("POS").map(|a| &a.value)
+                    {
+                        return Err("unreported elbow movement".into());
+                    }
+                    continue;
+                };
+                if id != member
+                    || db.written_in_session(member)? != Some(true)
+                    || old.noun_hash != db1_hash("ELBO")
                     || new.noun_hash != old.noun_hash
                     || old.owner != self.branch
                     || new.owner != self.branch
                     || !matches_pos(actual_position(&new, "POS")?, expected)
-                    || !matches_pos(
-                        std::array::from_fn(|i| origin[i] + self.new_pos[i] - self.old_pos[i]),
-                        expected,
-                    )
+                    || old.find_attribute("ORI").map(|a| &a.value)
+                        != new.find_attribute("ORI").map(|a| &a.value)
                 {
-                    return Err("elbow position mismatch".into());
+                    return Err("wrong elbow, position or orientation".into());
                 }
-                row["moved_member"] = json!(member.to_string());
-            } else if let Some(member) = terminal {
-                let old = extract(&mut prior, member)?;
-                let new = extract(&mut db.engine, member)?;
-                if old.find_attribute("POS").map(|a| &a.value)
-                    != new.find_attribute("POS").map(|a| &a.value)
-                {
-                    return Err("unreported terminal movement".into());
+                let origin = actual_position(&old, "POS")?;
+                if n == 0 {
+                    // A change in the length of the terminal tube can only
+                    // contribute displacement along the branch end direction.
+                    let axis = actual_position(&before, if self.head { "HDIR" } else { "TDIR" })?;
+                    let residual: [f64; 3] = std::array::from_fn(|i| {
+                        self.new_pos[i] - self.old_pos[i] - (expected[i] - origin[i])
+                    });
+                    let axial: f64 = axis.iter().zip(residual).map(|(a, d)| a * d).sum();
+                    if !matches_pos(residual, axis.map(|a| a * axial)) {
+                        return Err("terminal displacement mismatch".into());
+                    }
+                    row["moved_member"] = json!(member.to_string());
+                } else {
+                    row["adjacent_move"] =
+                        json!({"refno":member.to_string(),"position_mm":expected});
                 }
             }
             row["written_in_session"] = json!(true);

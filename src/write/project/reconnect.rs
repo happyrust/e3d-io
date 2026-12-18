@@ -1,5 +1,5 @@
 use super::*;
-use crate::spatial::aabb::{vec_len, vec_sub};
+use crate::spatial::aabb::{cross, dot, normalize, rotate_vec, vec_add_scaled, vec_len, vec_sub};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NozzleEnd {
@@ -26,6 +26,8 @@ pub struct ReconnectChange {
     pub new_position_mm: [f64; 3],
     pub moved_member: Option<RefNo>,
     pub member_position_mm: Option<[f64; 3]>,
+    /// Second elbow from the changed end, in the same PIPE frame as the first.
+    pub adjacent_move: Option<(RefNo, [f64; 3])>,
 }
 
 #[derive(Debug)]
@@ -48,6 +50,53 @@ fn close(a: [f64; 3], b: [f64; 3], tolerance: f64) -> bool {
     vec_len(vec_sub(a, b)) < tolerance
 }
 
+// Distribute the endpoint displacement over the straight spans, starting
+// at the changed nozzle. Orientations and fitting take-outs stay fixed.
+// If d = a*u + b*v + c*w, the first elbow shifts by b*v + c*w,
+// the second by c*w. The rest of the branch does not move.
+fn elbow_offsets(
+    delta: [f64; 3],
+    axes: &[[f64; 3]],
+) -> Result<([f64; 3], Option<[f64; 3]>), ProjectWriteError> {
+    let [u, v, ..] = axes else {
+        return Err(invalid("no terminal elbow"));
+    };
+    let (u, v) = (*u, *v);
+    let uv = dot(u, v);
+    let det = 1.0 - uv * uv;
+    if det <= 1e-10 {
+        return Err(invalid("terminal span axes are nearly parallel"));
+    }
+    let b = (dot(delta, v) - uv * dot(delta, u)) / det;
+    let along = vec_add_scaled([0.0; 3], v, b);
+    let residual = vec_sub(delta, along);
+    if vec_len(vec_add_scaled(residual, u, -dot(residual, u))) < 1e-6 {
+        // Preserve exact input coordinates for a pure translation.
+        return Ok((
+            if close(delta, along, 1e-7) {
+                delta
+            } else {
+                along
+            },
+            None,
+        ));
+    }
+    let w = *axes
+        .get(2)
+        .ok_or_else(|| invalid("offset requires two free end elbows"))?;
+    let normal = cross(u, v);
+    let volume = dot(normal, w);
+    if volume.abs() < 1e-6 {
+        return Err(invalid("offset outside the plane of the available spans"));
+    }
+    let second = vec_add_scaled([0.; 3], w, dot(normal, delta) / volume);
+    let first = vec_add_scaled(delta, u, -dot(cross(v, w), delta) / volume);
+    if first.iter().chain(&second).any(|x| !x.is_finite()) {
+        return Err(invalid("non-finite elbow displacement"));
+    }
+    Ok((first, Some(second)))
+}
+
 fn require_wide(
     tx: &mut Transaction<'_>,
     id: RefNo,
@@ -60,6 +109,51 @@ fn require_wide(
 }
 
 impl ProjectContext {
+    // Subtracting two large world positions can lose significant bits. For
+    // sibling nozzles with the same P1 offset, rotate the local displacement
+    // once. Check it against the evaluated P points to cover variable take-outs.
+    fn nozzle_displacement(
+        &self,
+        old: RefNo,
+        new: RefNo,
+        frame: &WorldFrame,
+        delta: [f64; 3],
+    ) -> Result<[f64; 3], ProjectWriteError> {
+        if old.dbno() != new.dbno() {
+            return Ok(delta);
+        }
+        let a = self.db_set.element(old);
+        let b = self.db_set.element(new);
+        let (Some(owner), Some(other)) = (a.owner()?, b.owner()?) else {
+            return Ok(delta);
+        };
+        if owner.refno() != other.refno() {
+            return Ok(delta);
+        }
+        let (Some(pos_a), Some(pos_b)) = (a.get_position("POS")?, b.get_position("POS")?) else {
+            return Ok(delta);
+        };
+        let resolved = self.resolve_target(&DesignTarget::RefNo(old))?;
+        let path = resolved
+            .db
+            .path
+            .as_deref()
+            .ok_or_else(|| invalid("unbound nozzle database"))?;
+        let state = self.open_read_state(path, SessionSelector::Latest)?;
+        let rules = RuleSet::confirmed();
+        let composer = ChainComposer::new(rules);
+        let Ok(FrameOutcome::Frame(owner_frame)) = composer.world_frame(&state, owner.refno())
+        else {
+            return Ok(delta);
+        };
+        let local = frame.inverse_dir(rotate_vec(&owner_frame.rotation, vec_sub(pos_b, pos_a)));
+        Ok(if close(local, delta, 1e-9) {
+            local
+        } else {
+            delta
+        })
+    }
+
     fn existing_end(
         &self,
         branch: RefNo,
@@ -86,7 +180,7 @@ impl ProjectContext {
     }
 
     /// Reconnect a BRAN end without changing the bore, connection type or orientation.
-    /// First try the existing route, then translate only the end elbow when necessary.
+    /// First try the existing route, then translate up to two free end elbows.
     /// All affected sessions must still match the snapshots used to validate the route.
     pub fn reconnect_nozzle(
         &self,
@@ -243,28 +337,60 @@ impl ProjectContext {
             new_position_mm: new_pos,
             moved_member: None,
             member_position_mm: None,
+            adjacent_move: None,
         };
         if !route(&mut tx, &ends).is_ok_and(|result| result == spans) {
-            let id = (if head { ids.first() } else { ids.last() })
-                .copied()
-                .ok_or_else(|| invalid("new nozzle would break the straight span"))?;
-            let part = self.db_set.element(id);
-            if part.element_type()? != "ELBO" || part.get_ref("CREF")?.is_some() {
-                return Err(invalid("cannot shift the terminal fitting safely"));
+            let at = |n: usize| {
+                if head {
+                    ports.get(n)
+                } else {
+                    ports.iter().rev().nth(n)
+                }
+            };
+            let mut axes =
+                vec![normalize(ends[index].dir, 1e-9)
+                    .ok_or_else(|| invalid("invalid end direction"))?];
+            for n in 0..2 {
+                let Some(&(id, arrive, leave)) = at(n) else {
+                    break;
+                };
+                let part = self.db_set.element(id);
+                if part.element_type()? != "ELBO" || part.get_ref("CREF")?.is_some() {
+                    break;
+                }
+                let point = self.evaluate_connection_point(
+                    &DesignTarget::RefNo(id),
+                    if head { leave } else { arrive },
+                )?;
+                let axis = normalize(frame.inverse_dir(point.world_dir), 1e-9)
+                    .ok_or_else(|| invalid("invalid internal port direction"))?;
+                axes.push(axis);
             }
-            require_wide(&mut tx, id, "terminal elbow")?;
-            let mut pos = part
-                .get_position("POS")?
-                .ok_or_else(|| invalid("missing elbow position"))?;
-            for (v, delta) in pos.iter_mut().zip(vec_sub(new_pos, old_pos)) {
-                *v += delta;
+            let delta =
+                self.nozzle_displacement(old_id, new_id, &frame, vec_sub(new_pos, old_pos))?;
+            let (first, second) = elbow_offsets(delta, &axes)?;
+            for (n, delta) in std::iter::once(first).chain(second).enumerate() {
+                let id = at(n).ok_or_else(|| invalid("missing elbow"))?.0;
+                require_wide(&mut tx, id, "end elbow")?;
+                let mut pos = self
+                    .db_set
+                    .element(id)
+                    .get_position("POS")?
+                    .ok_or_else(|| invalid("missing elbow position"))?;
+                for (v, d) in pos.iter_mut().zip(delta) {
+                    *v += d;
+                }
+                tx.set_value(id, "POS", &DescriptorValue::RealArray(pos.to_vec()))?;
+                if n == 0 {
+                    change.moved_member = Some(id);
+                    change.member_position_mm = Some(pos);
+                } else {
+                    change.adjacent_move = Some((id, pos));
+                }
             }
-            tx.set_value(id, "POS", &DescriptorValue::RealArray(pos.to_vec()))?;
             if route(&mut tx, &ends)? != spans {
                 return Err(invalid("reconnect would alter tube selection"));
             }
-            change.moved_member = Some(id);
-            change.member_position_mm = Some(pos);
         }
         let update =
             |tx: &mut Transaction<'_>, targets: &[RefNo]| -> Result<(), ProjectWriteError> {
