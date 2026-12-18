@@ -13,6 +13,7 @@ from compare_combined import files as combined_files
 from compare_demo_pipe import PIPES, comparison_files, require
 from compare_equipment import files as equipment_files
 from compare_extended import PIPES as EXT
+from compare_pipe_delete import files as deletion_files
 from compare_reconnect import files as reconnect_files
 from verify_pipe_evidence import value, verify
 
@@ -31,6 +32,7 @@ BASE = [
     "equipment_create.mac",
     "equipment_reconnect.mac",
     "verify_reconnect.ps1",
+    "verify_pipe_delete.ps1",
     "equipment_export.mac",
     "pipe_equipment.json",
     "parity_exempt.tsv",
@@ -49,6 +51,8 @@ CHECKS = [
     "test_equipment.py",
     "compare_reconnect.py",
     "test_reconnect.py",
+    "compare_pipe_delete.py",
+    "test_pipe_delete.py",
     "test_demo_pipe.py",
     "test_extended.py",
     "verify_pipe_evidence.py",
@@ -125,7 +129,10 @@ def program(bin_dir, demos, reconnect):
             yield path.relative_to(REPO).as_posix(), path
 
 
-def cases(demos, ext, edits, lifecycle, valve, combined, equipment, reconnect):
+def cases(demos, ext, edits, lifecycle, valve, combined, equipment, reconnect, deletion):
+    if deletion:
+        for relative in deletion_files():
+            yield "deletion/" + relative, deletion / relative
     if reconnect:
         for relative in reconnect_files():
             yield "reconnect/" + relative, reconnect / relative
@@ -225,10 +232,12 @@ def main():
         "combined",
         "equipment",
         "reconnect",
+        "deletion",
     ):
         parser.add_argument(
             "--" + name,
-            required=name not in ("edits", "lifecycle", "valve", "combined", "equipment", "reconnect"),
+            required=name
+            not in ("edits", "lifecycle", "valve", "combined", "equipment", "reconnect", "deletion"),
             type=Path,
         )
     args = parser.parse_args()
@@ -250,6 +259,7 @@ def main():
             args.combined,
             args.equipment,
             args.reconnect,
+            args.deletion,
         ),
         revision,
     )
@@ -287,6 +297,14 @@ def main():
         print(run("test_combined.py", docs / "combined", docs, docs / "extended").decode().strip())
         result["combined"] = json.loads(
             run("compare_combined.py", docs / "combined", docs, docs / "extended")
+        )
+    if args.deletion:
+        print(run("test_pipe_delete.py", docs / "deletion").decode().strip())
+        result["deletion"] = json.loads(run("compare_pipe_delete.py", docs / "deletion"))
+        require(
+            result["deletion"]["normalized_rvm_sha256"]
+            == value(docs / "Elbow/comparison.json")["normalized_rvm_sha256"],
+            "recreated elbow differs",
         )
     if args.valve:
         result["valve_edit"] = json.loads(run("compare_valve_edit.py", docs / "valve-edit", docs / "Valve"))

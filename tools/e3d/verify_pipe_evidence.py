@@ -17,7 +17,22 @@ def value(path):
     return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
 
 
-def check_session(path, number):
+def check_strict_details(pair):
+    scopes = pair["summary"]["scopes"]
+    for key in ("session", "page0"):
+        details = pair[key]
+        words = [d["word"] for d in details["diffs"]]
+        require(
+            len(set(words)) == len(words)
+            and len(set(details["unexempted"])) == len(details["unexempted"])
+            and set(details["unexempted"]) <= set(words)
+            and len(details["diffs"]) == scopes[key]["diffs"]
+            and len(details["unexempted"]) == scopes[key]["unexempted"],
+            "missing strict evidence",
+        )
+
+
+def check_session(path, number, *, exact_records=None):
     data = value(path)
     require(
         data["session_a"] == data["session_b"] == number and data["input_a"] != data["input_b"],
@@ -35,7 +50,8 @@ def check_session(path, number):
     require(data["summary"]["pass"] is passed, "contradictory session status")
     rec = data["content"]["record"]
     require(
-        rec["compared"] >= 2
+        type(rec["compared"]) is int
+        and (rec["compared"] >= 2 if exact_records is None else rec["compared"] == exact_records)
         and len(rec["diffs"]) == scopes["record"]["diffs"]
         and sum(1 for d in rec["diffs"] if d["exempt"] is False)
         == rec["unexempted_count"]

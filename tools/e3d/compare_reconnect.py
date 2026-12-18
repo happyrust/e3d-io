@@ -16,7 +16,7 @@ from compare_equipment import (
     nozzle_names,
     position,
 )
-from verify_pipe_evidence import check_session, value
+from verify_pipe_evidence import check_session, check_strict_details, value
 
 SIDES = ("native", "writer")
 BRANCH_REF = "24384/26732"
@@ -160,6 +160,7 @@ def check(root):
                 "wrong database",
             )
         scopes = pair["summary"]["scopes"]
+        check_strict_details(pair)
         for key in ("record", "table", "elements", "base", "page1"):
             report = pair["content"][key]
             require(
@@ -167,17 +168,6 @@ def check(root):
                 and scopes[key]["diffs"] == 0
                 and report.get("diffs", []) == [],
                 f"{db} {key} differs",
-            )
-        for key in ("session", "page0"):
-            details = pair[key]
-            words = [d["word"] for d in details["diffs"]]
-            require(
-                len(set(words)) == len(words)
-                and len(set(details["unexempted"])) == len(details["unexempted"])
-                and set(details["unexempted"]) <= set(words)
-                and len(details["diffs"]) == scopes[key]["diffs"]
-                and len(details["unexempted"]) == scopes[key]["unexempted"],
-                "missing strict evidence",
             )
     result.update(sessions=sessions, cleared=RECONNECTED[2], check_ce=4, unchanged_nozzle_maps=3)
     return result
