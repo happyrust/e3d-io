@@ -49,6 +49,11 @@ fn request(shape: &str) -> Value {
     json!({"kind":"create_pipe","name":pipe,"pspe":"/UAC1","branch":b})
 }
 fn run(root: &Path, spec: &Value, args: &[&str], ok: bool) -> Value {
+    let default_target: &[&str] = if args.contains(&"--target") {
+        &[]
+    } else {
+        &["--target", "24384/47"]
+    };
     let out = tempfile::tempdir().unwrap();
     let ops = out.path().join("ops.json");
     let report = out.path().join("result.json");
@@ -64,9 +69,8 @@ fn run(root: &Path, spec: &Value, args: &[&str], ok: bool) -> Value {
             "AMS",
             "--mdb",
             "/ALL",
-            "--target",
-            "24384/47",
         ])
+        .args(default_target)
         .arg("--ops")
         .arg(ops)
         .arg("--report")
@@ -607,4 +611,73 @@ fn replace_and_reorder_valve_rebuilds_the_same_ports_and_spatial_keys() {
     );
     assert_eq!(database["branch"]["tube"]["counterexamples"], 0);
     assert_eq!(database["flags"]["agree"], 11);
+}
+
+fn reconnect_manifest(end: &str, old: &str, new: &str) -> Value {
+    json!({"kind":"reconnect_nozzle","end":end,"expected_old":old,"new":new})
+}
+
+#[test]
+fn existing_branch_reconnects_both_ways_and_rejects_stale_or_occupied_targets() {
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let create: Value =
+        serde_json::from_str(include_str!("../tools/e3d/pipe_equipment.json")).unwrap();
+    let created = run(root, &create, &[], true);
+    let branch = created["branch"].as_str().unwrap();
+    let name = "/IO-EQUIP-065/B1";
+    let old = "24381/57801";
+    let new = "24381/57803";
+    let head = "24381/57710";
+    let spec = reconnect_manifest("tail", old, new);
+    let start = state(root);
+    let preview = run(root, &spec, &["--target", name, "--dry-run"], true);
+    assert_eq!(preview["branch"], branch);
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["moved_member"], created["members"][3]["refno"]);
+    assert_eq!(state(root), start);
+    for bad in [
+        reconnect_manifest("tail", head, new),
+        reconnect_manifest("tail", old, old),
+        reconnect_manifest("tail", old, head),
+        reconnect_manifest("tail", old, branch),
+        reconnect_manifest("head", old, new),
+        reconnect_manifest("side", old, new),
+        json!({"kind":"reconnect_nozzle","end":"tail","new":new}),
+        json!({"kind":"reconnect_nozzle","end":"tail","new":new,"expected_old":old,"write_peer_cref":false}),
+    ] {
+        run(root, &bad, &["--target", branch], false);
+        assert_eq!(start, state(root));
+    }
+    let written = run(root, &spec, &["--target", branch], true);
+    assert_eq!(written["kind"], "reconnect_nozzle");
+    assert_eq!(written["old_nozzle"], old);
+    assert_eq!(written["new_nozzle"], new);
+    assert_eq!(written["moved_member"], preview["moved_member"]);
+    assert_eq!(written["commit"]["written"]["sesno"], start[0].0 + 1);
+    assert_eq!(written["peer_commits"][0]["written_sesno"], start[1].0 + 1);
+    let after = state(root);
+    verify(root, &written, true);
+    for (field, bad) in [
+        ("old_nozzle", json!(head)),
+        ("new_nozzle", json!(old)),
+        ("end", json!("head")),
+        ("moved_member", Value::Null),
+        ("new_position_mm", json!([1, 2, 3])),
+    ] {
+        let mut damaged = written.clone();
+        damaged[field] = bad;
+        verify(root, &damaged, false);
+    }
+    run(root, &spec, &["--target", branch], false);
+    assert_eq!(state(root), after);
+    let reversed = run(
+        root,
+        &reconnect_manifest("tail", new, old),
+        &["--target", name],
+        true,
+    );
+    verify(root, &reversed, true);
+    verify(root, &written, false);
+    assert_eq!(reversed["new_position_mm"], written["old_position_mm"]);
 }
