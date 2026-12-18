@@ -12,7 +12,7 @@ from compare_equipment import check, files
 from verify_pipe_evidence import value
 
 
-def test(source):
+def exercise(source, files, check, changes, label):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         for name in files():
@@ -33,6 +33,10 @@ def test(source):
                         data = value(path)
                         change(data)
                         path.write_text(json.dumps(data), encoding="utf8")
+                    elif callable(change):
+                        altered = change(raw)
+                        require(altered != raw, "missing mutation target")
+                        path.write_bytes(altered)
                     else:
                         before, after = change
                         require(before in raw, "missing mutation token")
@@ -50,6 +54,13 @@ def test(source):
         def both(name):
             return [side + "/export/" + name for side in ("native", "writer")]
 
+        changes(reject, both)
+        require(check(root) == result, "mutation restoration failed")
+        print(f"PASS {count} {label} evidence refusals")
+
+
+def test(source):
+    def changes(reject, both):
         for change in [
             (b"Ref =24381/57801", b"Ref =24381/57710"),
             (b"Owner /-RX-CCV-002RF", b"Owner /-RX-CCV-001RF"),
@@ -69,8 +80,8 @@ def test(source):
             ["native/spatial.json"], lambda d: d["databases"][0]["branch"]["tube"].update(counterexamples=1)
         )
         reject(["writer/states.json"], lambda d: d["after"][1].update(sha256_except_expng="changed"))
-        require(check(root) == result, "mutation restoration failed")
-        print(f"PASS {count} equipment evidence refusals")
+
+    exercise(source, files, check, changes, "equipment")
 
 
 if __name__ == "__main__":

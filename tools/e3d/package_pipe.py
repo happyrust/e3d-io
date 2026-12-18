@@ -13,6 +13,7 @@ from compare_combined import files as combined_files
 from compare_demo_pipe import PIPES, comparison_files, require
 from compare_equipment import files as equipment_files
 from compare_extended import PIPES as EXT
+from compare_reconnect import files as reconnect_files
 from verify_pipe_evidence import value, verify
 
 TOOLS = Path(__file__).resolve().parent
@@ -28,6 +29,8 @@ BASE = [
     "verify_extended.ps1",
     "verify_equipment.ps1",
     "equipment_create.mac",
+    "equipment_reconnect.mac",
+    "verify_reconnect.ps1",
     "equipment_export.mac",
     "pipe_equipment.json",
     "parity_exempt.tsv",
@@ -44,6 +47,8 @@ CHECKS = [
     "test_combined.py",
     "compare_equipment.py",
     "test_equipment.py",
+    "compare_reconnect.py",
+    "test_reconnect.py",
     "test_demo_pipe.py",
     "test_extended.py",
     "verify_pipe_evidence.py",
@@ -95,7 +100,10 @@ def create(dest, entries, revision):
     return unpack
 
 
-def program(bin_dir, demos):
+def program(bin_dir, demos, reconnect):
+    if reconnect:
+        yield "bin/examples/reconnect_equipment.exe", bin_dir / "examples/reconnect_equipment.exe"
+        yield "examples/reconnect_equipment.rs", REPO / "examples/reconnect_equipment.rs"
     for shape in PIPES:
         yield f"examples/{shape.lower()}.json", demos / shape / "writer/pipe.ops.json"
     for name in ("e3d-descriptor.exe", "e3d-write.exe"):
@@ -117,7 +125,10 @@ def program(bin_dir, demos):
             yield path.relative_to(REPO).as_posix(), path
 
 
-def cases(demos, ext, edits, lifecycle, valve, combined, equipment):
+def cases(demos, ext, edits, lifecycle, valve, combined, equipment, reconnect):
+    if reconnect:
+        for relative in reconnect_files():
+            yield "reconnect/" + relative, reconnect / relative
     if equipment:
         for relative in equipment_files():
             yield "equipment/" + relative, equipment / relative
@@ -213,10 +224,11 @@ def main():
         "valve",
         "combined",
         "equipment",
+        "reconnect",
     ):
         parser.add_argument(
             "--" + name,
-            required=name not in ("edits", "lifecycle", "valve", "combined", "equipment"),
+            required=name not in ("edits", "lifecycle", "valve", "combined", "equipment", "reconnect"),
             type=Path,
         )
     args = parser.parse_args()
@@ -224,11 +236,20 @@ def main():
     root = args.output.resolve()
     root.mkdir(parents=True)
     result = verify(args.demos, args.extended)
-    exe = create(root / f"e3d-write-win64-{revision[:8]}.zip", program(args.bin, args.demos), revision)
+    exe = create(
+        root / f"e3d-write-win64-{revision[:8]}.zip", program(args.bin, args.demos, args.reconnect), revision
+    )
     docs = create(
         root / f"pipe-evidence-{revision[:8]}.zip",
         cases(
-            args.demos, args.extended, args.edits, args.lifecycle, args.valve, args.combined, args.equipment
+            args.demos,
+            args.extended,
+            args.edits,
+            args.lifecycle,
+            args.valve,
+            args.combined,
+            args.equipment,
+            args.reconnect,
         ),
         revision,
     )
@@ -246,6 +267,22 @@ def main():
         result["equipment"] = json.loads(run("compare_equipment.py", docs / "equipment"))
         result["total_creation_rows"] = result["q_att_rows"] + result["equipment"]["q_att_rows"]
         result["total_creation_models"] = result["rvm_files"] + 1
+    if args.reconnect:
+        print(run("test_reconnect.py", docs / "reconnect").decode().strip())
+        result["reconnect"] = json.loads(run("compare_reconnect.py", docs / "reconnect"))
+        rejected = subprocess.run(
+            [
+                exe / "bin/examples/reconnect_equipment.exe",
+                args.reconnect.resolve() / "writer",
+                exe / "schema/e3d31",
+            ],
+            cwd=exe,
+            capture_output=True,
+        )
+        require(
+            rejected.returncode == 1 and b"expected pristine sessions 1215/524" in rejected.stderr,
+            "extracted example failed to reject advanced sessions",
+        )
     if args.combined:
         print(run("test_combined.py", docs / "combined", docs, docs / "extended").decode().strip())
         result["combined"] = json.loads(

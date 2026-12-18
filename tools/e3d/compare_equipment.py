@@ -36,6 +36,20 @@ CENTRES = {
 PAIRED = ("export/attributes.log", "export/pipe.rvm", "export/check.log", "states.json", "spatial.json")
 
 
+RECONNECTED = (TARGETS[0], "24381/57803", TARGETS[1])
+# Only E4 and the last nozzle drop by 1280 mm. E3 stays put.
+LOWER_PORTS = PORTS[:7] + [(x, y, z - 1280) for x, y, z in PORTS[7:]]
+LOWER_CENTRES = {**CENTRES, "E4": (7433.765798, -12878.518970, -5151.8)}
+
+
+def nozzle_names(reconnected):
+    first = "NOZZLE 1 of SUBEQUIPMENT "
+    original = [first + owner for owner in OWNERS]
+    if reconnected:
+        original.insert(1, "NOZZLE 3 of SUBEQUIPMENT " + OWNERS[1])
+    return original
+
+
 def files():
     yield from (
         "design.json",
@@ -49,18 +63,18 @@ def files():
             yield f"{side}/{name}"
 
 
-def geometry(data):
+def geometry(data, ports=PORTS, centres=CENTRES):
     layout = {}
     for i in range(1, 6):
         layout[f"TUBE {i}"] = [8]
         if i < 5:
             layout[f"E{i}"] = [4]
-    normalized, groups = read_groups(data, PIPE, layout, CENTRES)
+    normalized, groups = read_groups(data, PIPE, layout, centres)
     gaps = []
     previous = None
     for i, group in enumerate(groups.values()):
         (part,) = group
-        a, b = PORTS[i : i + 2]
+        a, b = ports[i : i + 2]
         start, end = sorted(part.ends, key=lambda p: math.dist(a, p))
         require(
             part.radii == (36.5,) and abs(part.size - (95 if i % 2 else math.dist(a, b))) < 0.01,
@@ -81,40 +95,47 @@ def position(point):
     )
 
 
-def attributes(raw):
+def attributes(raw, *, reconnected=False):
+    ports = LOWER_PORTS if reconnected else PORTS
+    targets = RECONNECTED if reconnected else TARGETS
+    nozzles = nozzle_names(reconnected)
     lines = raw.decode("utf-8-sig").splitlines()
     require(
         lines[0] == "EQUIPMENT-BEGIN" and lines[-2:] == ["GEOMETRY-START", "PIPE-EXPORTED"], "incomplete log"
     )
     require(not any(re.search(r"^\s*\(\d+,\d+\)|PML-ERR", line) for line in lines), "TTY error")
-    names = [PIPE, BRANCH] + [BRANCH + f"/E{i}" for i in range(1, 5)] + ["=" + t for t in TARGETS]
+    names = [PIPE, BRANCH] + [BRANCH + f"/E{i}" for i in range(1, 5)] + ["=" + t for t in targets]
     require([line[8:] for line in lines if line.startswith("ELEMENT ")] == names, "wrong element order")
     counts = []
-    for i, (name, noun) in enumerate(zip(names, ["PIPE", "BRAN"] + ["ELBO"] * 4 + ["NOZZ"] * 2)):
+    for i, (name, noun) in enumerate(zip(names, ["PIPE", "BRAN"] + ["ELBO"] * 4 + ["NOZZ"] * len(targets))):
         j = lines.index("ELEMENT " + name)
-        ref = f"24384/{26731 + i}" if i < 6 else TARGETS[i - 6]
-        owner = (["/1RX03-MSUP", PIPE] + [BRANCH] * 4 + list(OWNERS))[i]
+        ref = f"24384/{26731 + i}" if i < 6 else targets[i - 6]
+        owner = (["/1RX03-MSUP", PIPE] + [BRANCH] * 4 + [OWNERS[0], OWNERS[1], OWNERS[1]])[i]
         require(lines[j + 2 : j + 5] == ["Ref =" + ref, "Owner " + owner, "Attributes"], "identity mismatch")
         body = lines[j + 5 :]
-        stop = next(n for n, s in enumerate(body) if s.startswith(("Members", "Pposition ")))
+        stop = next(
+            n for n, s in enumerate(body) if s.startswith(("Members", "Pposition ", "GEOMETRY-START"))
+        )
         rows = body[:stop]
         require(
-            len(rows) == [79, 107, 60, 60, 60, 60, 23, 23][i]
+            len(rows) == ([79, 107] + [60] * 4 + [23] * len(targets))[i]
             and len({s.partition(" ")[0] for s in rows}) == len(rows),
             "missing or duplicate attribute",
         )
         counts.append(len(rows))
-        display = name if i < 6 else "NOZZLE 1 of SUBEQUIPMENT " + owner
+        display = name if i < 6 else nozzles[i - 6]
+        title = (["PIPE", "BRANCH"] + ["ELBOW"] * 4)[i] + " " + name if i < 6 else display
+        require(lines[j + 1] == title, "wrong element heading")
         require({"Name " + display, "Owner " + owner, "Type " + noun} <= set(rows), "incorrect owner")
         if noun in ("PIPE", "BRAN", "ELBO"):
             require("Deldsg FALSE" in rows, f"wrong DELDSG for {name}")
         if i == 1:
             require(
                 {
-                    "Href NOZZLE 1 of SUBEQUIPMENT " + OWNERS[0],
-                    "Tref NOZZLE 1 of SUBEQUIPMENT " + OWNERS[1],
-                    "Hposition " + position(PORTS[0]),
-                    "Tposition " + position(PORTS[-1]),
+                    "Href " + nozzles[0],
+                    "Tref " + nozzles[1],
+                    "Hposition " + position(ports[0]),
+                    "Tposition " + position(ports[-1]),
                     "Hbore 65mm",
                     "Tbore 65mm",
                     "Hstube /UAC1/CPP00124:P,65",
@@ -125,10 +146,13 @@ def attributes(raw):
                 "incorrect ends",
             )
         elif 2 <= i < 6:
+            if i == 5:
+                require("Position " + position((ports[7][0], ports[7][1], ports[8][2])) in rows, "wrong E4")
             require(
                 {
                     "Arrive " + str(i % 2 + 1),
                     "Leave " + str(2 - i % 2),
+                    "Cref Nulref",
                     "Spref /UAC1/CPE00508:EL,65,65",
                     "Lstube /UAC1/CPP00124:P,65",
                 }
@@ -136,7 +160,8 @@ def attributes(raw):
                 "wrong fitting",
             )
         elif i >= 6:
-            require("Cref " + BRANCH in rows, "missing reciprocal CREF")
+            expected_cref = "Nulref" if reconnected and ref == TARGETS[1] else BRANCH
+            require("Cref " + expected_cref in rows, f"wrong CREF on {name}")
     expected = [" 1 BRAN 1 " + BRANCH] + [f" {i} ELBO {i} {BRANCH}/E{i}" for i in range(1, 5)]
     require([s for s in lines if re.match(r"^ +\d+ ", s)] == expected, "wrong member order")
     dirs = ["S 34 E", "U", "S", "D", "N", "D", "W 3.6 S", "U", "N 34 W", "E 3.6 N"]
@@ -144,7 +169,7 @@ def attributes(raw):
     for index, direction in zip([1, 2, 4, 3, 5, 6, 8, 7, 0, 9], dirs):
         points.extend(
             [
-                "Pposition " + position(PORTS[index]),
+                "Pposition " + position(ports[index]),
                 "Pdirection " + direction,
                 "Ppbore 65mm",
                 "Ppconnect " + ("FBD" if index in (0, 9) else "BWD"),
@@ -158,9 +183,7 @@ def attributes(raw):
 
 
 def check(root):
-    native, writer = root / "native", root / "writer"
-    for name in PAIRED:
-        require(not (native / name).samefile(writer / name), "shared evidence")
+    writer = root / "writer"
     commit = check_commit(writer, "", 1215, True, targets=TARGETS)
     require(
         [commit[k]["target"] for k in ("head_connection", "tail_connection")] == list(TARGETS), "wrong nozzle"
@@ -171,37 +194,50 @@ def check(root):
         and commit["members"] == [{"noun": "ELBO", "refno": f"24384/{n}"} for n in range(26733, 26737)],
         "wrong fittings",
     )
+    result = check_exports(root, 1215)
+    result["sessions"] = {
+        db: check_session(root / (db + ".json"), s) for db, s in [("design", 1215), ("peer", 524)]
+    }
+    return result
+
+
+def check_exports(root, session, *, reconnected=False):
+    native, writer = root / "native", root / "writer"
+    for name in PAIRED:
+        require(not (native / name).samefile(writer / name), "shared evidence")
+    targets = RECONNECTED if reconnected else TARGETS
     logs = [(side / "export/attributes.log").read_bytes() for side in (native, writer)]
     require(logs[0] == logs[1], "different Q ATT")
-    count = attributes(logs[0])
+    count = attributes(logs[0], reconnected=reconnected)
     clean = "*--* NO DATA INCONSISTENCIES *--*"
     expected = ["BRANCH " + BRANCH] * 2 + ["END", clean]
-    for owner, ref in zip(OWNERS, TARGETS):
-        expected += ["NOZZLE 1 of SUBEQUIPMENT " + owner, "NOZZLE =" + ref, "END", clean]
+    for display, ref in zip(nozzle_names(reconnected), targets):
+        expected += [display, "NOZZLE =" + ref, "END", clean]
     for side in (native, writer):
         diagnostics = (side / "export/check.log").read_text(encoding="utf-8-sig").splitlines()
         require(
             [s for s in diagnostics if not s.startswith("Date ")] == expected + ["CHECK-DONE"],
             "CHECK CE failed",
         )
-        spatial(side / "spatial.json", commit["branch"], 1215, 4, 9)
+        spatial(side / "spatial.json", "24384/26732", session, 4, 9)
         states = value(side / "states.json")
         require(len(states["before"]) == len(states["after"]) == 2, "missing state")
         for a, b in zip(states["before"], states["after"]):
             require(
                 a["sha256_except_expng"] == b["sha256_except_expng"]
                 and re.fullmatch(r"[0-9a-fA-F]{64}", a["sha256_except_expng"])
-                and a["expng"] <= b["expng"],
+                and type(a["expng"]) is type(b["expng"]) is int
+                and 0 <= a["expng"] <= b["expng"] < 2**32,
                 "export changed DB",
             )
-    a, b = [geometry((side / "export/pipe.rvm").read_bytes()) for side in (native, writer)]
+    ports, centres = (LOWER_PORTS, LOWER_CENTRES) if reconnected else (PORTS, CENTRES)
+    a, b = [geometry((side / "export/pipe.rvm").read_bytes(), ports, centres) for side in (native, writer)]
     require(a[0] == b[0], "RVM differs outside timestamp")
-    diffs = {db: check_session(root / (db + ".json"), s) for db, s in [("design", 1215), ("peer", 524)]}
     return dict(
         result="PASS",
         pipe=PIPE,
         devices=list(OWNERS),
-        nozzles=list(TARGETS),
+        nozzles=list(targets[:2]),
         q_att_rows=count,
         attribute_sha256=hashlib.sha256(logs[0]).hexdigest(),
         normalized_rvm_sha256=hashlib.sha256(a[0]).hexdigest(),
@@ -209,7 +245,6 @@ def check(root):
         tubes=5,
         elbows=4,
         spatial_entries=9,
-        sessions=diffs,
     )
 
 
