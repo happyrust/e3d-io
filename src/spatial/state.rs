@@ -125,7 +125,7 @@ impl ReadState {
     }
 
     /// Every indexed element in the selected session, cached from a single header scan
-    /// shared with [`SpatialState::members`].
+    /// shared with [`SpatialState::members`] for non-branch owners.
     pub fn indexed_elements(&self) -> Result<Vec<RefNo>, String> {
         self.scan_headers()
             .map(|scan| scan.all_elements.clone())
@@ -157,10 +157,11 @@ impl ReadState {
             .iter()
             .filter_map(|(refno, element)| match &**element {
                 Element::Unreadable(why) => Some((*refno, why.clone())),
-                Element::Read { attributes, .. } => match attributes.get() {
-                    Some(Err(why)) => Some((*refno, why.clone())),
-                    _ => None,
-                },
+                Element::Read { parsed, attributes, .. } => {
+                    let why = parsed.get().and_then(|r| r.as_ref().err())
+                        .or_else(|| attributes.get().and_then(|r| r.as_ref().err()));
+                    why.map(|message| (*refno, message.clone()))
+                }
                 Element::Absent => None,
             })
             .collect();
@@ -268,6 +269,12 @@ impl SpatialState for ReadState {
     }
 
     fn members(&self, refno: RefNo) -> Option<Vec<RefNo>> {
+        // A replacement can have a larger RefNo than its downstream neighbour.
+        // Only the stored list defines which P points each tube connects.
+        if self.noun(refno).is_some_and(super::rules::records_its_members) {
+            let owner = self.element(refno);
+            return Some(self.parsed_element(&owner, refno)?.members.clone());
+        }
         self.scan_headers()
             .ok()
             .map(|scan| scan.members.get(&refno).cloned().unwrap_or_default())
