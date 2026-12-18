@@ -17,6 +17,8 @@ function Invoke-DemoPipeMacro([string]$Sandbox, [string]$Step, [string]$Marker, 
     Assert-ProjectParityLiveEvars $copy $Sandbox AMS
     foreach ($relative in $databases.Values) { Assert-NoReparse "$Sandbox\$relative" }
     $out = Join-Path $Sandbox $Step
+    Assert-NoReparse $out
+    if ([IO.Path]::GetPathRoot($out) -ieq 'C:\') {throw "Use a non-system volume for E3D runs"}
     $null = New-Item -ItemType Directory -Path $out
     $macro = Join-Path $out 'run.mac'
     $template.Replace('@DIR@', $out.Replace('\','/')) | Set-Content -LiteralPath $macro -Encoding ascii
@@ -32,6 +34,7 @@ function Invoke-DemoPipeMacro([string]$Sandbox, [string]$Step, [string]$Marker, 
         L3_E3D_CONSOLE_MODE = $null
         TEMP = $out
         TMP = $out
+        TMPDIR = $out
     }
     $previous = @{}
     Push-Location $out
@@ -40,6 +43,7 @@ function Invoke-DemoPipeMacro([string]$Sandbox, [string]$Step, [string]$Marker, 
             $previous[$key] = [Environment]::GetEnvironmentVariable($key)
             [Environment]::SetEnvironmentVariable($key, $settings[$key])
         }
+        if ([IO.Path]::GetTempPath().TrimEnd('\') -ine $out.TrimEnd('\')) { throw "Unexpected temporary folder" }
         & $Runner ($macro.Replace('\','/')) *> "$out\runner.txt"
         if ($LASTEXITCODE) { throw "TTY failed. Inspect $out before any further writes" }
     } finally {

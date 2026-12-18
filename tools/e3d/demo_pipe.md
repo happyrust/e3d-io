@@ -1,8 +1,46 @@
-# AMS DN65 管道写入与 E3D 原生导出对比
+# 从 ZONE 写入整条管道并用 E3DTTY 复核
 
-使用两份独立的冻结 AvevaMarineSample 副本，默认创建直管 /IO-DEMO-065，也可选用带 90° 弯头的 /IO-L-065、带法兰、垫片和对焊止回阀的 /IO-V-065，或连接设备两个管嘴的 /IO-N-065。writer 使用 e3d-write project-apply，native 使用 E3D NEW PIPE、NEW BRAN 和 SAVEWORK。每侧都另起一个 E3D Design TTY 会话，按名称找到管道，执行 Q ATT 和 EXPORT。整个流程不需要图形窗口。
+`e3d-write project-apply` 接受 `kind=create_pipe`。一个请求创建 PIPE、一个或多个 BRAN 和管件。支持名称或 RefNo 指定已有 ZONE。既有 `create_branch` 和 `batch` 输入继续有效。示例使用 E3D 3.1、AMS 和 /ALL。运行目录与原工程分离。
 
-最新结果见[四种管道验收和重复试验](../../docs/evidence/2026-12-17-dn65-tty-final.md)。四种组合均检查空间索引。若只有导出文件，可用下方的 `--tty-only` 复查。
+## 直接写入
+
+将程序包解压到非 C 盘目录。以下命令在解压根目录执行，假定 D 盘的独立工程副本已准备好。每次新建不同的工作目录和报告名。避免将原始工程或已有设计会话正在使用的数据库作为测试目标。
+
+```powershell
+$run = Join-Path 'D:\CodexTests\e3d-io' ([guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $run
+$env:TEMP = $env:TMP = $env:TMPDIR = $run
+if ([IO.Path]::GetTempPath().TrimEnd('\') -ne $run) { throw '临时目录与预期不符' }
+$root = 'D:\PrivateAMS'
+$schema = (Resolve-Path .\schema\e3d31).Path
+$cmd = @('project-apply','--root',$root,'--project','AMS','--mdb','/ALL',
+         '--schema',$schema,'--target','/1RX03-MSUP','--ops','tools/e3d/pipe_tee.json')
+& .\bin\e3d-write.exe @cmd --dry-run --report "$run\preview.json"
+if ($LASTEXITCODE) { throw '检查预演报告' }
+& .\bin\e3d-write.exe @cmd --report "$run\commit.json"
+if ($LASTEXITCODE) { throw '检查实际会话和恢复报告，禁止直接重放' }
+& .\bin\e3d-descriptor.exe verify-recovery --root $root --schema $schema --report "$run\commit.json"
+if ($LASTEXITCODE) { throw '请先核对已发布的主库和对端会话' }
+```
+
+- `--root` 指向包含 AvevaMarineSample 的目录。使用与工程相符的 MDB、目录和 schema。范例路径都应由操作者预先核实实际卷、联接目标、权限和可用空间。
+- `pipe_dn50.json`、`pipe_dn80.json`、`pipe_elbow80.json`、`pipe_reducer.json` 和 `pipe_tee.json` 可直接作为整管请求。程序包的 `examples` 还含四个完整 DN65 请求。
+- 顶层 `name` 和 `pspe` 分别给出管名和规格。单分支用 `branch`，多分支用非空 `branches`。每条分支指定 `head`、`tail` 和按流向排列的 `members`。显式端点的 `pos` 和 `bore` 使用毫米，`dir` 为朝管段的方向。连接端点用 `mode=connect_to`、`target`、`ppoint`。同次新建的 TEE 在较早分支命名，后续分支通过名称连接空闲 P3，需开启 `write_peer_cref`。
+- 管件填 `noun`、`pos`、`ori`、`arrive`、`leave`，通过 `spec_query` 选型或给出同规格同类型的 `spre`。方向与位置由调用者给定，写入器按目录 P 点验证连续性，根据出口孔径选择 LSTU。法兰和垫片贴合时不产生隐式直管。贴合与轴线误差上限为 0.01 mm，实际直管至少 1 mm。此入口不执行自动布管或碰撞检查。
+- 预演和提交均会暂存。已提交的分支在 PIPE 下按 E3D 的插首规则排列。报告 `branches` 按输入顺序列出，顶层 `branch`、`members` 等兼容字段对应首条输入。历史合并时使用提交报告里的最终编号。
+- 每次提交先发布主库，再按库号升序发布对端。单库 page 1 同步先于 page 0 发布。跨库缺少原子提交保证。遇到 `partial_commit` 或 `primary_commit_uncertain` 时，保留报告和工程现场，立即执行只读核对。核对不重放写入，不自动修复对端。下一次保存可能使本轮报告无法按最新会话核实。
+
+## 九种模型的实机和离线复验
+
+`verify_demo_pipe.ps1` 分别运行 Straight、Elbow、Valve、Nozzle。各场景在新目录使用独立原生和写入器副本。另用 `verify_extended.ps1` 在新的一对副本连续创建异径、三通双分支、DN50 北向直管、DN80 立管和 DN80 弯头。两个脚本接收 `-Root -Project -Bin -Runner -InstallDir -WaitForIdleSeconds`，设计会话串行运行。
+
+```powershell
+python -B tools/e3d/verify_pipe_evidence.py $demos $extended
+python -B tools/e3d/test_extended.py $extended
+python -B tools/e3d/test_pipe_evidence.py $demos $extended
+```
+
+离线包解压根目录即 `$demos`，其下的 `extended` 子目录即 `$extended`。命令重新读取两侧属性、RVM、预演、提交、恢复和 SPAMAP 记录。仅排除 HEAD 的时间字符串。功能通过时仍需查看 `strict_database_pass` 和每轮 `sessions`。缺文件、重复标记、反向引用不一致和汇总冲突均会失败。开放端和空分支检查接受各夹具预期的 A10、B10、C540。双管嘴闭合回路要求分支及两个管嘴均无数据不一致。
 
 ## 重跑
 
@@ -77,8 +115,8 @@ python -B tools/e3d/test_demo_pipe.py "$root" --shape Elbow
 
 单独写入可运行 `pwsh -NoProfile -File tools/e3d/write_demo_pipe.ps1 -Root $freshRoot -Bin $bin -Project $sample -Shape Elbow`。这个命令只创建 writer 侧工程。原生参考宏 demo_elbow_create.mac 仅由验证脚本在独立副本内运行。
 
-1. writer 读取 demo_elbow.json，在副本内借已有 PIPE =24384/2516 做 create_branch 选型预演。通过 UAC1、DN65 和 STYP ELA 选出 /UAC1/CPP00124:P,65 和 /UAC1/CPE00508:EL,65,65。selection.json 里的临时分支编号只供预演使用。
-2. 以查询结果填写 PSPE、HSTU、SPRE 和 LSTU。在 /1RX03-MSUP 下预演并一次提交 PIPE、BRAN、ELBO。两次预演均核对设计库哈希，正式提交只增加一次会话。实际编号见 writer/commit.json。
+1. 脚本把 demo_elbow.json 中的分支装入整管请求。UAC1、DN65 和 STYP ELA 选出 /UAC1/CPP00124:P,65 和 /UAC1/CPE00508:EL,65,65。
+2. 在 /1RX03-MSUP 下预演并一次提交 PIPE、BRAN、ELBO。预演后核对库哈希，实际编号见 writer/commit.json。
 3. native 用 E3D 的 NEW PIPE、NEW BRAN、NEW ELBO 和 SAVEWORK 独立建模。两侧各重开一个 TTY 会话，按名称查属性和管口，导出 RVM，执行 CHECK CE。只允许 A10 和 B10 两项开放端提示。spamap-check.json 记录 confirmed 规则检查，spamap.json 保存实际读取的三条空间索引。
 4. 离线程序校验管道层级、两个圆柱和圆环弯头，按 RVM 变换换算世界坐标。管口与两段直管的接缝误差均须小于 0.01 mm。RVM 只排除 HEAD 内的导出时间，其余字节必须一致。完整属性日志、PIPE、BRAN 和 ELBO 的描述符文件分别逐字节比较。
 
@@ -125,7 +163,7 @@ python -B tools/e3d/test_demo_pipe.py "$root" --shape Valve
 | G2 | GASK | 自动 | 53000 | 1 → 2 | 无 |
 | F4 | FLAN | FWA | 53003.2 | 1 → 2 | 有 |
 
-demo_valve.json 仅用于 create_branch 预演。写入器检查选型顺序和预演得到的出口管段，将管材赋给 BRAN 的 HSTU 及 F2、V1、F4 的 LSTU，再一次提交 PIPE、BRAN 和 7 个管件。重复类型按成员编号保存为 F1.json、G1.json 等独立文件。原生侧以 demo_valve_create.mac 独立建模。两侧分别重开并使用 demo_valve_export.mac，以 PREC 4 DP 查询 14 个管口，避免 3.2 mm 的垫片厚度被舍入。
+demo_valve.json 提供分支输入。整管写入器按目录和接合面计算 HSTU 与 LSTU，一次提交 PIPE、BRAN 和 7 个管件。对照工程用 demo_valve_create.mac 独立建模。
 
 ### 2026-12-17 实测
 
@@ -158,11 +196,11 @@ python -B tools/e3d/test_demo_pipe.py "$root" --shape Nozzle
 
 只创建写入器副本时，运行 `pwsh -NoProfile -File tools/e3d/write_demo_pipe.ps1 -Root $freshRoot -Bin $bin -Project $sample -Shape Nozzle`。这两个入口均要求新的输出目录。已有成对产物时，只需运行上面的两条 Python 命令。
 
-### 两次保存和双向引用
+### 一次主库保存和双向引用
 
-1. 脚本先检查两只 NOZZ 的 CREF 为空。写入器预演并单独提交 PIPE，管道库 8000 从会话 1214 进入 1215。首轮操作和报告分别保存在 writer/pipe.ops.json、pipe-preview.json 和 pipe-commit.json。
-2. 脚本用新的 PIPE 引用号执行 demo_nozzle.json 中的 create_branch。两端均用 connect_to 和 P1，开启 write_peer_cref。UAC1 选出管材、4 片法兰、2 片垫片、1 个对焊止回阀和 2 个弯头。F1、G1、F3、G2 的 lstu 显式设为 `0/0`，不在接触面间生成管材。其余出口按规格选管。
-3. 分支和管件写入管道库会话 1216。设备库 7997 从 523 进入 524，两只管嘴的反向引用在同一次设备库提交中写入。writer/branch.ops.json、preview.json 和 commit.json 记录这一轮。两库按顺序提交，失败时先检查实际会话和两端引用。若已写入，切勿直接重放。
+1. writer/pipe.ops.json 中的整管请求在已核对的 ZONE 下创建 PIPE、BRAN 和九个管件。预演前后核对管道库与设备库摘要。
+2. 两端的 connect_to 均使用 P1，开启 write_peer_cref。管件包括四片法兰、两片垫片、一个对焊止回阀和两个弯头。
+3. 管道库 8000 从会话 1214 进入 1215，设备库 7997 从 523 进入 524。保存后立即用 writer/commit.json 检查两侧的实际会话、追加数据及双向连接。旧版两次保存结果仅作历史参考。
 4. 原生侧使用 NEW PIPE、NEW BRAN、CONN PH 和 CONN PT，在另一份副本中独立保存。两侧各自另起 E3D TTY 会话，按名称查询管道、分支和管件，按引用号查询管嘴。宏用 PREC 6 DP 查询管口，导出整条 PIPE 的 RVM，再对分支和两个 NOZZ 分别执行 CHECK CE。RVM 包含管道和管件，设备管嘴的位置及连接由 Q ATT、P1 和描述符核对。
 
 | 引用 | E3D 读回结果 |

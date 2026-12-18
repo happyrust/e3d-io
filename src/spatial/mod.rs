@@ -254,8 +254,8 @@ pub trait SpatialState {
     /// such attribute or does not exist, an error when it has one that cannot
     /// be decoded.
     fn attr(&self, refno: RefNo, hash: u32) -> Result<Option<DescriptorValue>, UndecodableAttr>;
-    /// Every element whose owner the element is, in refno order, or `None`
-    /// when this state cannot list them.
+    /// Children of this element, or `None` if they cannot be listed. For
+    /// branch owners the stored member order defines tube adjacency.
     fn members(&self, _refno: RefNo) -> Option<Vec<RefNo>> {
         None
     }

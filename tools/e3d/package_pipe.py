@@ -26,6 +26,8 @@ BASE = [
     "verify_extended.ps1",
     "parity_exempt.tsv",
     "verify_cache_edits.ps1",
+    "verify_pipe_edits.ps1",
+    "verify_valve_edit.ps1",
     "v2_evidence.ps1",
     "demo_pipe.md",
 ]
@@ -36,6 +38,8 @@ CHECKS = [
     "test_extended.py",
     "verify_pipe_evidence.py",
     "compare_edits.py",
+    "compare_pipe_edits.py",
+    "compare_valve_edit.py",
     "test_pipe_evidence.py",
 ]
 SECRET = re.compile(rb"(?i)L3_E3D_LOGIN|SYSTEM/XXXXXX|gh[pousr]_[a-zA-Z0-9]{30}|Bearer [0-9A-Za-z_=-]{25}")
@@ -81,7 +85,9 @@ def create(dest, entries, revision):
     return unpack
 
 
-def program(bin_dir):
+def program(bin_dir, demos):
+    for shape in PIPES:
+        yield f"examples/{shape.lower()}.json", demos / shape / "writer/pipe.ops.json"
     for name in ("e3d-descriptor.exe", "e3d-write.exe"):
         yield "bin/" + name, bin_dir / name
     for name in BASE + CHECKS + ["extended_export.mac", "extended_create.mac"]:
@@ -101,7 +107,7 @@ def program(bin_dir):
             yield path.relative_to(REPO).as_posix(), path
 
 
-def cases(demos, ext, edits):
+def cases(demos, ext, edits, lifecycle, valve):
     for name in CHECKS:
         yield "tools/e3d/" + name, TOOLS / name
     for shape in PIPES:
@@ -134,6 +140,35 @@ def cases(demos, ext, edits):
             name = case + "-" + branch["branch"].replace("/", "-") + ".json"
             for side in ("writer", "native"):
                 yield f"extended/{side}/{name}", ext / side / name
+    if valve:
+        for name in ("writer/preview.json", "writer/commit.json", "writer/ops.json", "session-1216.json"):
+            yield "valve-edit/" + name, valve / name
+        for side in ("native", "writer"):
+            for name in (
+                "export/attributes.log",
+                "export/check.log",
+                "export/pipe.rvm",
+                "map-26736.json",
+                "map-26740.json",
+                "spatial.json",
+            ):
+                yield f"valve-edit/{side}/{name}", valve / side / name
+    if lifecycle:
+        for session, step in enumerate(("rename", "extend", "shorten", "turn", "remove"), 1216):
+            diff = f"session-{session}.json"
+            yield "lifecycle/" + diff, lifecycle / diff
+            for side in ("native", "writer"):
+                for name in ("attributes.log", "check.log", "pipe.rvm"):
+                    file = f"{side}/export-{step}/{name}"
+                    yield "lifecycle/" + file, lifecycle / file
+                names = ["spatial.json", "26731.json", "26732.json"]
+                if step == "turn":
+                    names.append("26733.json")
+                if side == "writer":
+                    names += ["commit.json", "preview.json", "ops.json"]
+                for name in names:
+                    file = f"{side}/{step}/{name}"
+                    yield "lifecycle/" + file, lifecycle / file
     if edits:
         for group in ("first-0", "first-1"):
             for j in range(244, 249):
@@ -152,16 +187,18 @@ def cases(demos, ext, edits):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("bin", "output", "demos", "extended", "edits"):
-        parser.add_argument("--" + name, required=name != "edits", type=Path)
+    for name in ("bin", "output", "demos", "extended", "edits", "lifecycle", "valve"):
+        parser.add_argument("--" + name, required=name not in ("edits", "lifecycle", "valve"), type=Path)
     args = parser.parse_args()
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
     root = args.output.resolve()
     root.mkdir(parents=True)
     result = verify(args.demos, args.extended)
-    exe = create(root / f"e3d-write-win64-{revision[:8]}.zip", program(args.bin), revision)
+    exe = create(root / f"e3d-write-win64-{revision[:8]}.zip", program(args.bin, args.demos), revision)
     docs = create(
-        root / f"pipe-evidence-{revision[:8]}.zip", cases(args.demos, args.extended, args.edits), revision
+        root / f"pipe-evidence-{revision[:8]}.zip",
+        cases(args.demos, args.extended, args.edits, args.lifecycle, args.valve),
+        revision,
     )
 
     def run(name, *args):
@@ -172,6 +209,10 @@ def main():
         print(run("test_demo_pipe.py", docs / shape, "--shape", shape).decode().splitlines()[-1])
     print(run("test_extended.py", docs / "extended").decode().strip())
     print(run("test_pipe_evidence.py", docs, docs / "extended").decode().strip())
+    if args.valve:
+        result["valve_edit"] = json.loads(run("compare_valve_edit.py", docs / "valve-edit", docs / "Valve"))
+    if args.lifecycle:
+        result["pipe_edits"] = json.loads(run("compare_pipe_edits.py", docs / "lifecycle"))
     if args.edits:
         result["cache_edits"] = json.loads(run("compare_edits.py", docs / "edits"))
     for shape in PIPES:

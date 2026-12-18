@@ -77,7 +77,7 @@ foreach ($case in 'first-1','first-0'){
     $edits=@(
        @{mac="DESC 'V2-EQUAL-INPUT'";op=@{op='set';refno=$branch;attrs=@{DESC='V2-EQUAL-INPUT'}}},
        @{mac="TPOS E 13000 N 9341.29 D 4004.8";op=@{op='set';refno=$branch;attrs=@{TPOS='13000 9341.29 -4004.8'}}},
-       @{mac="NEW ELBO /V2-VERIFY-ELBO__NL__SPRE =13245/838941__NL__LSTU =13245/838807__NL__ARRI 1__NL__LEAV 2__NL__POS E 10800 N 9341.29 D 4004.8__NL__ORI Y IS N AND Z IS U";op=@{op='insert';owner=$branch;id='el';noun='ELBO';attrs=[ordered]@{DELDSG='FALS';NAME='/V2-VERIFY-ELBO';POSI='true';ORIL='true';SPRE='=13245/838941';LSTU='=13245/838807';ARRI='1';LEAV='2';POS='10800 9341.29 -4004.8';ORI='0 0 0'}}},
+       @{mac="NEW ELBO /V2-VERIFY-ELBO__NL__SPRE =13245/838941__NL__LSTU =13245/838807__NL__ARRI 1__NL__LEAV 2__NL__POS E 10800 N 9341.29 D 4004.8__NL__ORI Y IS N AND Z IS U";op=@{op='insert';owner=$branch;id='el';noun='ELBO';attrs=[ordered]@{DELDSG='FALSE';NAME='/V2-VERIFY-ELBO';POSI='true';ORIL='true';SPRE='=13245/838941';LSTU='=13245/838807';ARRI='1';LEAV='2';POS='10800 9341.29 -4004.8';ORI='0 0 0'}}},
        @{mac="/V2-VERIFY-ELBO__NL__DELETE ELBO";op=@{op='delete';refno=$elbow}},
        @{mac="DESC 'V2-REOPENED'"}
     )
