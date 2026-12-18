@@ -422,3 +422,133 @@ fn historical_pipe_remints_all_created_owners_and_pending_tee_references() {
     );
     verify(root, &result, true);
 }
+
+fn batch(root: &Path, ops: Value, dry: bool, expected: bool) -> Value {
+    run(
+        root,
+        &json!({"kind":"batch","ops":ops}),
+        if dry { &["--dry-run"] } else { &[] },
+        expected,
+    )
+}
+
+#[test]
+fn rename_resize_and_delete_leave_no_names_members_or_spatial_residue() {
+    let dir = fixture::legacy_sandbox().unwrap();
+    let root = dir.path();
+    let r = run(root, &request("elbow"), &[], true);
+    let original = state(root);
+    let pipe = &r["pipe"];
+    let branch = &r["branch"];
+    let elbow = &r["members"][0]["refno"];
+    let ops = json!([
+        {"op":"set","refno":pipe,"attrs":{"NAME":"/IO-NEW","DESC":"moved"}},
+        {"op":"set","refno":branch,"attrs":{"TPOS":"54000 53500 50000"}}
+    ]);
+    batch(root, ops.clone(), true, true);
+    assert_eq!(state(root), original);
+    batch(root, ops, false, true);
+    let mut read = ReadOnlyEngine::open(db(root, 8000)).unwrap();
+    assert_eq!(read.find_by_name("/IO-L-065").unwrap(), None);
+    assert_eq!(
+        read.find_by_name("/IO-NEW").unwrap().unwrap().to_string(),
+        pipe.as_str().unwrap()
+    );
+    let br = read.find_by_name("/IO-L-065/B1").unwrap().unwrap();
+    let member = read.find_by_name("/IO-L-065/B1/E1").unwrap().unwrap();
+    let id = read.find_by_name("/IO-NEW").unwrap().unwrap();
+    assert_eq!(
+        RecordDraft::from_record_bytes(&read.find_element(br).unwrap().unwrap().raw_bytes)
+            .unwrap()
+            .owner,
+        id
+    );
+    assert_eq!(
+        RecordDraft::from_record_bytes(&read.find_element(member).unwrap().unwrap().raw_bytes)
+            .unwrap()
+            .owner,
+        br
+    );
+    drop(read);
+    let before = state(root);
+    let delete = json!([{"op":"delete","refno":elbow},{"op":"delete","refno":branch},{"op":"delete","refno":pipe}]);
+    batch(root, delete.clone(), true, true);
+    assert_eq!(before, state(root));
+    batch(root, delete, false, true);
+    let after = state(root);
+    assert_eq!(before[0].0 + 1, after[0].0);
+    assert_eq!(before[1], after[1]);
+    let mut read = ReadOnlyEngine::open(db(root, 8000)).unwrap();
+    for name in ["/IO-NEW", "/IO-L-065", "/IO-L-065/B1", "/IO-L-065/B1/E1"] {
+        assert_eq!(read.find_by_name(name).unwrap(), None, "{name}");
+    }
+    let zone = read.find_element(RefNo::new(24384, 47)).unwrap().unwrap();
+    assert!(!RecordDraft::from_record_bytes(&zone.raw_bytes)
+        .unwrap()
+        .members()
+        .contains(&id));
+    drop(read);
+    for key in [id, br, member] {
+        let result = Command::new(env!("CARGO_BIN_EXE_e3d-descriptor"))
+            .args(["spamap", "--db"])
+            .arg(db(root, 8000))
+            .args(["--refno", &key.to_string()])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["entries"], json!([]), "{key}");
+    }
+}
+
+#[test]
+fn replace_and_reorder_valve_rebuilds_the_same_ports_and_spatial_keys() {
+    let dir = fixture::legacy_sandbox().unwrap();
+    let root = dir.path();
+    let r = run(root, &request("valve"), &[], true);
+    let members = &r["members"];
+    let b = &r["branch"];
+    let old = &members[3]["refno"];
+    let mut engine = ReadOnlyEngine::open(db(root, 8000)).unwrap();
+    let name = "/IO-V-065/B1/V1";
+    let old_ref = engine.find_by_name(name).unwrap().unwrap();
+    let before =
+        RecordDraft::from_record_bytes(&engine.find_element(old_ref).unwrap().unwrap().raw_bytes)
+            .unwrap();
+    let branch_id = before.owner;
+    drop(engine);
+    let ops = json!([
+        {"op":"delete","refno":old},
+        {"op":"insert","id":"replacement","owner":b,"noun":"VALV","attrs":{
+            "NAME":name,"DELDSG":"FALS","POS":"52000 50000 50000","POSI":"true","ORIL":"true",
+            "ORI":"0 0 0","ARRI":"1","LEAV":"2","SPRE":"=13245/844877","LSTU":"=13245/838807"
+        }},
+        {"op":"reorder","refno":"@replacement","at":{"after":members[2]["refno"]}}
+    ]);
+    let prior = state(root);
+    batch(root, ops.clone(), true, true);
+    assert_eq!(prior, state(root));
+    batch(root, ops, false, true);
+    let mut engine = ReadOnlyEngine::open(db(root, 8000)).unwrap();
+    let new_ref = engine.find_by_name(name).unwrap().unwrap();
+    assert_ne!(new_ref, old_ref);
+    let branch =
+        RecordDraft::from_record_bytes(&engine.find_element(branch_id).unwrap().unwrap().raw_bytes)
+            .unwrap();
+    assert_eq!(branch.members().len(), 7);
+    assert_eq!(branch.members()[3], new_ref);
+    for (i, member) in branch.members().iter().enumerate() {
+        if i != 3 {
+            assert_eq!(member.to_string(), members[i]["refno"].as_str().unwrap());
+        }
+    }
+    let new =
+        RecordDraft::from_record_bytes(&engine.find_element(new_ref).unwrap().unwrap().raw_bytes)
+            .unwrap();
+    assert_eq!(new.owner, before.owner);
+    assert_eq!(lstu(&new), lstu(&before));
+}
