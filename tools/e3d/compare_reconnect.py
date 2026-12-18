@@ -9,9 +9,9 @@ from pathlib import Path
 from compare_demo_pipe import require
 from compare_equipment import (
     BRANCH,
-    LOWER_PORTS,
+    PORTS,
     PAIRED,
-    RECONNECTED,
+    route_data,
     check_exports,
     nozzle_names,
     position,
@@ -20,15 +20,20 @@ from verify_pipe_evidence import check_session, check_strict_details, value
 
 SIDES = ("native", "writer")
 BRANCH_REF = "24384/26732"
-NOZZLES = (57710, 57801, 57803)
 
 
-def files():
+def nozzle_ids(end):
+    return [int(target.split("/")[1]) for target in route_data(end)[0]]
+
+
+def files(end="tail"):
     yield from (
         "preview.json",
         "commit.json",
         "repeat.json",
         "repeat.log",
+        "recovery.json",
+        "refused.json",
         "source.json",
         "design.json",
         "peer.json",
@@ -38,7 +43,7 @@ def files():
     for side in SIDES:
         for name in PAIRED:
             yield f"{side}/{name}"
-        for n in NOZZLES:
+        for n in nozzle_ids(end):
             for when in ("before", "after"):
                 yield f"{side}/{when}-{n}.json"
 
@@ -47,32 +52,109 @@ def digest(s):
     return isinstance(s, str) and re.fullmatch(r"[0-9A-Fa-f]{64}", s) and len(set(s.lower())) > 1
 
 
-def verify_reports(root):
+def verify_reports(root, end):
+    targets, ports, _ = route_data(end)
+    head = end == "head"
+    changed = 0 if head else 1
+    member = "24384/26733" if head else "24384/26736"
+    member_pos = (7528.578337, 12657.440598, -5246.8) if head else (7528.578337, -12872.553871, -5246.8)
     preview = value(root / "preview.json")
     commit = value(root / "commit.json")
-    require(preview["dry_run"] is True and commit["dry_run"] is False, "wrong commit flags")
-    fields = dict(
+    require(
+        preview["dry_run"] is True
+        and preview["commit"] is None
+        and preview["peer_commits"] == []
+        and commit["dry_run"] is False,
+        "wrong commit flags",
+    )
+    expected = dict(
+        kind="reconnect_nozzle",
         branch=BRANCH_REF,
-        head=RECONNECTED[0],
-        old=RECONNECTED[2],
-        new=RECONNECTED[1],
-        design_session=1216,
-        peer_session=525,
+        parent_pipe="24384/26731",
+        end=end,
+        old_nozzle=targets[2],
+        new_nozzle=targets[changed],
+        other_end=targets[1 - changed],
+        primary_dbno=8000,
+        moved_member=member,
+        peer_policy="require-both",
+        spatial_policy="require",
+        one_way_notices=[],
+        error=None,
     )
-    require(all(commit[k] == v for k, v in fields.items()), "wrong reconnection")
-    for k, point in [("tail_mm", LOWER_PORTS[-1]), ("elbow_mm", (7528.578337, -12872.553871, -5246.8))]:
-        require(math.dist(commit[k], point) < 1e-6, "bad position")
-    added = ("primary_appended_sha256", "peer_appended_sha256")
+    for report in [preview, commit]:
+        require(all(report[k] == v for k, v in expected.items()), "wrong reconnect request")
+        for key, point in (
+            ("new_position_mm", ports[0 if head else -1]),
+            ("old_position_mm", PORTS[0 if head else -1]),
+            ("member_position_mm", member_pos),
+        ):
+            require(math.dist(report[key], point) < 1e-6, "incorrect route position")
+        require(
+            report["spatial"]["skipped"] == report["spatial"]["unreachable"] == [],
+            "incomplete spatial report",
+        )
     require(
-        all(digest(commit[k]) for k in added) and commit[added[0]] != commit[added[1]],
-        "missing distinct appended digests",
-    )
-    require(
-        {k: v for k, v in commit.items() if k not in added} == {**preview, "dry_run": False}
-        and set(preview) == set(fields) | {"dry_run", "tail_mm", "elbow_mm"},
+        all(
+            preview[k] == commit[k]
+            for k in ("new_position_mm", "old_position_mm", "member_position_mm", "branch_entries")
+        ),
         "preview differs",
     )
-
+    (peer,) = commit["peer_commits"]
+    require(
+        commit["commit"]["previous"]["sesno"] == 1215
+        and commit["commit"]["written"]["sesno"] == 1216
+        and peer["previous_sesno"] == 524
+        and peer["written_sesno"] == 525
+        and peer["dbno"] == 7997
+        and peer["targets"] == [targets[2], targets[changed]],
+        "unexpected publication",
+    )
+    verification = value(root / "recovery.json")
+    require(
+        verification["status"] == "verified"
+        and verification["operation"] == "reconnect_nozzle"
+        and verification["branch"] == BRANCH_REF
+        and verification["rollback_failures"] == [],
+        "missing recovery",
+    )
+    primary = verification["primary"]
+    (side,) = verification["peers"]
+    for db, number, session, sha in (
+        (primary, 8000, 1216, commit["primary_appended_sha256"]),
+        (side, 7997, 525, peer["appended_sha256"]),
+    ):
+        require(
+            db["dbno"] == number
+            and db["status"] == db["session_status"] == db["content_status"] == "matched"
+            and digest(sha)
+            and db["actual_sha256"] == db["expected_sha256"] == sha
+            and db["previous_sesno"] == session - 1
+            and db["actual_sesno"] == db["expected_sesno"] == session,
+            "bad recovery",
+        )
+    require(
+        primary["href"] == targets[0]
+        and primary["tref"] == targets[1]
+        and primary["moved_member"] == member
+        and primary["written_in_session"] is True
+        and primary["actual_parent_pipe"] == "24384/26731"
+        and side["phase"] == "committed"
+        and side["targets"]
+        == [
+            dict(target=targets[2], previous_cref=BRANCH_REF, actual_cref=None, status="matched"),
+            dict(target=targets[changed], previous_cref=None, actual_cref=BRANCH_REF, status="matched"),
+        ],
+        "invalid CREF transition",
+    )
+    refused = value(root / "refused.json")
+    require(
+        refused["dry_run"] is False
+        and refused.get("commit") is None
+        and "stale, unchanged or shared endpoint" in refused["error"]["message"],
+        "unexpected refusal",
+    )
     initial = value(root / "source.json")
     evidence = value(root / "integrity.json")
     require(
@@ -86,31 +168,34 @@ def verify_reports(root):
     )
     repeat = value(root / "repeat.json")
     require(
-        repeat["exit_code"] == 1
+        repeat["exit_code"] > 0
         and type(repeat["exit_code"]) is int
         and repeat["before"] == repeat["after"] == evidence["after_commit"]
         and len(repeat["before"]) == 2
         and all(digest(a) and a != b for a, b in zip(repeat["before"], evidence["after_preview"]))
-        and (root / "repeat.log").read_text(encoding="utf-8-sig").strip()
-        == 'Error: "expected pristine sessions 1215/524"',
+        and "stale, unchanged or shared endpoint" in (root / "repeat.log").read_text(encoding="utf-8-sig"),
         "unsafe replay",
     )
 
 
-def verify_native(root):
-    _, new, old = nozzle_names(True)
+def verify_native(root, end):
+    head = end == "head"
+    names = nozzle_names(end)
+    new, old = names[0 if head else 1], names[2]
+    field = "H" if head else "T"
+    port = route_data(end)[1][0 if head else -1]
     expected = [
         "BRANCH " + BRANCH,
-        "Tref " + old,
+        field + "ref " + old,
         old,
         "Cref " + BRANCH,
         new,
         "Cref Nulref",
         "BRANCH " + BRANCH,
-        "ELBOW " + BRANCH + "/E4",
+        "ELBOW " + BRANCH + ("/E1" if head else "/E4"),
         "BRANCH " + BRANCH,
-        "Tref " + new,
-        "Tposition " + position(LOWER_PORTS[-1]),
+        field + "ref " + new,
+        field + "position " + position(port),
         old,
         "Cref Nulref",
         new,
@@ -121,8 +206,8 @@ def verify_native(root):
     require(lines == expected, "wrong original owner, destination or native change")
 
 
-def verify_maps(root):
-    for n in NOZZLES:
+def verify_maps(root, end):
+    for n in nozzle_ids(end):
         baseline = None
         for side in SIDES:
             for when, session in [("before", 524), ("after", 525)]:
@@ -144,11 +229,12 @@ def verify_maps(root):
                 require(raw["entries"] == baseline, "nozzle geometry changed")
 
 
-def check(root):
-    verify_reports(root)
-    verify_native(root)
-    verify_maps(root)
-    result = check_exports(root, 1216, reconnected=True)
+def check(root, end="tail"):
+    targets = route_data(end)[0]
+    verify_reports(root, end)
+    verify_native(root, end)
+    verify_maps(root, end)
+    result = check_exports(root, 1216, reconnected=end)
     sessions = {}
     for db, number, suffix in [("design", 1216, "ams8000_0001"), ("peer", 525, "ams7997_0001")]:
         path = root / f"{db}.json"
@@ -169,11 +255,13 @@ def check(root):
                 and report.get("diffs", []) == [],
                 f"{db} {key} differs",
             )
-    result.update(sessions=sessions, cleared=RECONNECTED[2], check_ce=4, unchanged_nozzle_maps=3)
+    result.update(sessions=sessions, cleared=targets[2], check_ce=4, unchanged_nozzle_maps=3)
     return result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    print(json.dumps(check(parser.parse_args().root), indent=2))
+    parser.add_argument("--end", choices=("head", "tail"), default="tail")
+    args = parser.parse_args()
+    print(json.dumps(check(args.root, args.end), indent=2))

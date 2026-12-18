@@ -46,17 +46,48 @@ python -B tools/e3d/test_equipment.py $newRoot
 
 ## 既有跨设备管道改接
 
-使用独立的原生侧和写入侧跨设备工程。先运行前一节的 verify_equipment.ps1，在新的路径执行下面的改接脚本。它复制两份工程并交换两侧来源，E3D 修改写入器创建的管线，写入器修改原生管线。输入须为主库 1215 和设备库 524。改接示例仅适用于这个 AMS 路线和这两个库。程序包中包含示例源码和 bin/examples/reconnect_equipment.exe，源码工作树可用 cargo build --locked --release --example reconnect_equipment 构建。
+用 `project-apply` 的 `reconnect_nozzle` 更换既有 BRAN 的一个管嘴。Rust 接口为 `ProjectContext::reconnect_nozzle`。通过 `--target` 指定分支名称或 RefNo。JSON 中 `end` 为 `head` 或 `tail`，`expected_old` 必须指向当前已连接的管嘴，`new` 必须指向一个空闲管嘴。两者均支持名称或 RefNo。下面的例子用于刚完成跨设备创建的独立工程。
+
+~~~json
+{
+  "kind": "reconnect_nozzle",
+  "end": "tail",
+  "expected_old": "24381/57801",
+  "new": "24381/57803"
+}
+~~~
+
+按上文设置独立工程副本 `$root`、非 C 盘临时目录 `$run` 和 `$schema`，在程序包解压目录执行。每次使用新报告路径。
+
+~~~powershell
+$argsReconnect = @('project-apply','--root',$root,'--project','AMS','--mdb','/ALL',
+    '--schema',$schema,'--target','/IO-EQUIP-065/B1','--ops','tools/e3d/reconnect_equipment.json')
+& .\bin\e3d-write.exe @argsReconnect --dry-run --report "$run\change-preview.json"
+if ($LASTEXITCODE) { throw '预演拒写，请检查分支和管嘴' }
+& .\bin\e3d-write.exe @argsReconnect --report "$run\change.json"
+$writeExit = $LASTEXITCODE
+& .\bin\e3d-descriptor.exe verify-recovery --root $root --schema $schema --report "$run\change.json"
+if ($writeExit -or $LASTEXITCODE) { throw '保留两库和报告，核对各库实际会话，勿直接重放' }
+~~~
+
+新旧管嘴使用 P1。旧管嘴的 CREF 须指回目标分支，原有两端不可共用此次改动的管嘴。校验管口位置、方向、孔径、连接形式和分支的所有管段。优先保留已有管件位置。需要调整时，只允许按新旧管嘴的位移平移该端未外接的 ELBO，并重新验证全部管段及直管选型。无法由这种方式保持连续的路线拒写。不会自动旋转管件、改变管径或搜索其他路线。
+
+改接要求当前会话、双向回写和完整空间检查。两侧都暂存后先发布主库，再按对端库号升序提交。发布过程中出现故障可能部分成功。只读核对命令检查每个库的会话号、追加内容摘要和新旧引用，核对前一会话的旧管嘴归属、当前的清空结果、新管嘴的反向引用，以及分支与移动弯头的位置。发生 page 0 写入错误时，可能留下未发布的尾页。不能按文件长度判断发布状态，也不要截断尾部。
+
+首端改接可用 `tools/e3d/reconnect_head.json`，把首端从 `24381/57710` 改到 `24381/57712`。它与尾端示例各自使用一份新副本。完整实机复验先运行上一节的 `verify_equipment.ps1`。下列脚本从原生与写入器的创建结果分别复制新的 AMS 工程并交换编辑来源。该回归夹具要求 1215/524 起点，普通改接接口从实际工程读取会话号。
 
 ~~~powershell
 $reconnectRoot = Join-Path $run 'reconnect'
 pwsh -NoProfile -File tools/e3d/verify_reconnect.ps1 -Equipment $newRoot -Root $reconnectRoot -Bin $bin -Runner $runner -InstallDir $install
-if ($LASTEXITCODE) { throw '核对实际会话、双向引用和报告，勿重放' }
+if ($LASTEXITCODE) { throw '先核对各库会话和报告' }
 python -B tools/e3d/compare_reconnect.py $reconnectRoot
 python -B tools/e3d/test_reconnect.py $reconnectRoot
+$headRoot = Join-Path $run 'reconnect-head'
+pwsh -NoProfile -File tools/e3d/verify_reconnect.ps1 -End head -Equipment $newRoot -Root $headRoot -Bin $bin -Runner $runner -InstallDir $install
+if ($LASTEXITCODE) { throw '先核对各库会话和报告' }
+python -B tools/e3d/compare_reconnect.py $headRoot --end head
+python -B tools/e3d/test_reconnect.py $headRoot --end head
 ~~~
-
-示例默认预演，正式操作需要 --commit。先检查分支、末弯头、三只管嘴的占用状态和 P1，确认同为 DN65、FBD、同向且高差 −1280 mm。主库更新 TREF、TPOS 和 E4 的 POS，设备库清空旧管嘴的 CREF，令新管嘴指向原 BRAN。双库都暂存后依次发布主库与设备库。对已前进的会话拒绝再次提交。跨库发布可能部分成功，失败后先核对实际会话、分支及三只管嘴。示例输出使用独立格式，不作为 create_pipe 的恢复报告。
 
 ## 删除后同名重建
 
@@ -72,7 +103,7 @@ python -B tools/e3d/test_pipe_delete.py $deleteRoot
 
 此例为两端开放的 /IO-L-065。写入器在一笔 batch 中依次删除 ELBO、BRAN、PIPE。原生侧执行 DELETE PIPE。两侧再起独立 TTY 查询父 ZONE，随后使用相同名称重建并重开。检查旧编号在两个会话均无空间条目、新编号及其恢复报告正确、重建模型与原生一致。此流程没有对外部连接的管线执行自动解连接。
 
-离线复验包中，改接的两条 Python 命令用 reconnect 作为输入，删除与重建用 deletion。实机脚本依赖独立 AMS 工程和已配置的 E3D 3.1，离线复算只需 Python 3.10 以上。
+离线复验包中，尾端改接用 reconnect 作为输入，首端用 reconnect-head 并加 --end head，删除与重建用 deletion。实机脚本依赖独立 AMS 工程和已配置的 E3D 3.1，离线复算只需 Python 3.10 以上。
 
 ## 九种模型的实机和离线复验
 

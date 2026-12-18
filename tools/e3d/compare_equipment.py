@@ -42,9 +42,25 @@ LOWER_PORTS = PORTS[:7] + [(x, y, z - 1280) for x, y, z in PORTS[7:]]
 LOWER_CENTRES = {**CENTRES, "E4": (7433.765798, -12878.518970, -5151.8)}
 
 
+HEAD_TARGETS = ("24381/57712", TARGETS[1], TARGETS[0])
+HEAD_PORTS = [(x, y, z - 1242) for x, y, z in PORTS[:3]] + PORTS[3:]
+HEAD_CENTRES = {**CENTRES, "E1": (7581.701663, 12578.682029, -5151.8)}
+
+
+def route_data(end):
+    if end == "head":
+        return HEAD_TARGETS, HEAD_PORTS, HEAD_CENTRES
+    if end == "tail":
+        return RECONNECTED, LOWER_PORTS, LOWER_CENTRES
+    require(end is None, "invalid changed end")
+    return TARGETS, PORTS, CENTRES
+
+
 def nozzle_names(reconnected):
     first = "NOZZLE 1 of SUBEQUIPMENT "
     original = [first + owner for owner in OWNERS]
+    if reconnected == "head":
+        return ["NOZZLE 3 of SUBEQUIPMENT " + OWNERS[0], original[1], original[0]]
     if reconnected:
         original.insert(1, "NOZZLE 3 of SUBEQUIPMENT " + OWNERS[1])
     return original
@@ -95,9 +111,8 @@ def position(point):
     )
 
 
-def attributes(raw, *, reconnected=False):
-    ports = LOWER_PORTS if reconnected else PORTS
-    targets = RECONNECTED if reconnected else TARGETS
+def attributes(raw, *, reconnected=None):
+    targets, ports, _ = route_data(reconnected)
     nozzles = nozzle_names(reconnected)
     lines = raw.decode("utf-8-sig").splitlines()
     require(
@@ -110,7 +125,11 @@ def attributes(raw, *, reconnected=False):
     for i, (name, noun) in enumerate(zip(names, ["PIPE", "BRAN"] + ["ELBO"] * 4 + ["NOZZ"] * len(targets))):
         j = lines.index("ELEMENT " + name)
         ref = f"24384/{26731 + i}" if i < 6 else targets[i - 6]
-        owner = (["/1RX03-MSUP", PIPE] + [BRANCH] * 4 + [OWNERS[0], OWNERS[1], OWNERS[1]])[i]
+        owner = (
+            ["/1RX03-MSUP", PIPE]
+            + [BRANCH] * 4
+            + [OWNERS[0], OWNERS[1], OWNERS[0] if reconnected == "head" else OWNERS[1]]
+        )[i]
         require(lines[j + 2 : j + 5] == ["Ref =" + ref, "Owner " + owner, "Attributes"], "identity mismatch")
         body = lines[j + 5 :]
         stop = next(
@@ -146,6 +165,8 @@ def attributes(raw, *, reconnected=False):
                 "incorrect ends",
             )
         elif 2 <= i < 6:
+            if i == 2:
+                require("Position " + position((ports[2][0], ports[2][1], ports[1][2])) in rows, "wrong E1")
             if i == 5:
                 require("Position " + position((ports[7][0], ports[7][1], ports[8][2])) in rows, "wrong E4")
             require(
@@ -160,7 +181,7 @@ def attributes(raw, *, reconnected=False):
                 "wrong fitting",
             )
         elif i >= 6:
-            expected_cref = "Nulref" if reconnected and ref == TARGETS[1] else BRANCH
+            expected_cref = "Nulref" if i == 8 else BRANCH
             require("Cref " + expected_cref in rows, f"wrong CREF on {name}")
     expected = [" 1 BRAN 1 " + BRANCH] + [f" {i} ELBO {i} {BRANCH}/E{i}" for i in range(1, 5)]
     require([s for s in lines if re.match(r"^ +\d+ ", s)] == expected, "wrong member order")
@@ -201,11 +222,11 @@ def check(root):
     return result
 
 
-def check_exports(root, session, *, reconnected=False):
+def check_exports(root, session, *, reconnected=None):
     native, writer = root / "native", root / "writer"
     for name in PAIRED:
         require(not (native / name).samefile(writer / name), "shared evidence")
-    targets = RECONNECTED if reconnected else TARGETS
+    targets, ports, centres = route_data(reconnected)
     logs = [(side / "export/attributes.log").read_bytes() for side in (native, writer)]
     require(logs[0] == logs[1], "different Q ATT")
     count = attributes(logs[0], reconnected=reconnected)
@@ -230,7 +251,6 @@ def check_exports(root, session, *, reconnected=False):
                 and 0 <= a["expng"] <= b["expng"] < 2**32,
                 "export changed DB",
             )
-    ports, centres = (LOWER_PORTS, LOWER_CENTRES) if reconnected else (PORTS, CENTRES)
     a, b = [geometry((side / "export/pipe.rvm").read_bytes(), ports, centres) for side in (native, writer)]
     require(a[0] == b[0], "RVM differs outside timestamp")
     return dict(

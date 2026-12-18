@@ -8,7 +8,7 @@ from compare_reconnect import check, files
 from test_equipment import exercise
 
 
-def test(source):
+def test(source, end="tail"):
     def in_nozzle(number, before, after):
         def change(raw):
             start, marker, tail = raw.partition(f"ELEMENT =24381/{number}".encode())
@@ -49,10 +49,22 @@ def test(source):
         reject(["native/after-57801.json"], lambda d: d["entries"][0].__setitem__(6, 1234))
         reject(["writer/before-57803.json"], lambda d: d.update(sesno=525))
         reject(["writer/after-57710.json"], lambda d: d.update(entries=[]))
-        reject(["commit.json"], lambda d: d.update(old="24381/57710"))
-        reject(["preview.json"], lambda d: d.update(tail_mm=[0, 0, 0]))
-        reject(["preview.json", "commit.json"], lambda d: d.update(elbow_mm=[0, 0, 0]))
-        reject(["commit.json"], lambda d: d.update(peer_appended_sha256=""))
+        reject(["commit.json"], lambda d: d.update(old_nozzle="24381/57710"))
+        reject(["preview.json"], lambda d: d.update(new_position_mm=[0, 0, 0]))
+        reject(["preview.json", "commit.json"], lambda d: d.update(member_position_mm=[0, 0, 0]))
+        reject(["commit.json"], lambda d: d["peer_commits"][0].update(appended_sha256=""))
+        reject(["commit.json"], lambda d: d.update(end="head"))
+        reject(["commit.json"], lambda d: d.update(moved_member=None))
+        reject(["commit.json"], lambda d: d["peer_commits"][0]["targets"].reverse())
+        reject(["commit.json"], lambda d: d["commit"]["previous"].update(sesno=1214))
+        reject(["preview.json"], lambda d: d.update(peer_policy="allow-one-way"))
+        reject(["refused.json"], None)
+        reject(["recovery.json"], None)
+        reject(["recovery.json"], lambda d: d["peers"][0]["targets"][0].update(actual_cref="24384/26732"))
+        reject(["recovery.json"], lambda d: d["peers"][0]["targets"][1].update(previous_cref="24384/26732"))
+        reject(["recovery.json"], lambda d: d["primary"].update(status="indeterminate"))
+        reject(["recovery.json"], lambda d: d["primary"].update(actual_sha256="0" * 64))
+        reject(["recovery.json"], lambda d: d["primary"].update(href="24381/57803"))
         reject(["repeat.json"], lambda d: d.update(exit_code=0))
         reject(["repeat.log"], None)
         reject(["integrity.json"], lambda d: d["after_preview"].reverse())
@@ -62,10 +74,33 @@ def test(source):
         reject(["writer/spatial.json"], lambda d: d["databases"][0].update(entries=8))
         reject(["native/states.json"], lambda d: d["before"][1].update(expng=99999))
 
-    exercise(source, files, check, changes, "reconnect")
+    def damage_head(reject, both):
+        reject(both("attributes.log"), in_nozzle(57710, b"Cref Nulref", b"Cref /IO-EQUIP-065/B1"))
+        reject(both("attributes.log"), in_nozzle(57712, b"Cref /IO-EQUIP-065/B1", b"Cref Nulref"))
+        reject(both("attributes.log"), (b"Href NOZZLE 3", b"Href NOZZLE 1"))
+        reject(both("attributes.log"), (b"D 5151.8mm", b"D 3909.8mm"))
+        reject(both("check.log"), (b"NOZZLE =24381/57710", b"NOZZLE =24381/57712"))
+        reject(both("pipe.rvm"), (b"/B1/E1", b"/B1/E2"))
+        reject(["native/change/attributes.log"], None)
+        reject(["writer/before-57712.json"], lambda d: d.update(entries=[]))
+        reject(["commit.json", "preview.json"], lambda d: d.update(end="tail"))
+        reject(["recovery.json"], lambda d: d["primary"].update(moved_member="24384/26736"))
+        reject(["recovery.json"], lambda d: d["peers"][0]["targets"].reverse())
+        reject(["commit.json"], lambda d: d.update(member_position_mm=[0, 0, 0]))
+        reject(["writer/spatial.json"], lambda d: d["databases"][0].update(entries=0))
+
+    exercise(
+        source,
+        lambda: files(end),
+        lambda root: check(root, end),
+        damage_head if end == "head" else changes,
+        "reconnect " + end,
+    )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
-    test(parser.parse_args().source)
+    parser.add_argument("--end", choices=("head", "tail"), default="tail")
+    args = parser.parse_args()
+    test(args.source, args.end)

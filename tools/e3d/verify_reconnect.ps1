@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory)][string]$Bin,
     [Parameter(Mandatory)][string]$Runner,
     [Parameter(Mandatory)][string]$InstallDir,
+    [ValidateSet('head','tail')][string]$End='tail',
     [ValidateRange(0,3600)][int]$WaitForIdleSeconds=120
 )
 $ErrorActionPreference='Stop'
@@ -25,7 +26,7 @@ if((Test-Path -LiteralPath $Root) -or (Test-PathOverlap $Equipment $Root) -or
     throw 'Expected a fresh isolated directory on a non-system volume'
 }
 $desc="$Bin\e3d-descriptor.exe"
-$exe="$Bin\examples\reconnect_equipment.exe"
+$exe="$Bin\e3d-write.exe"
 foreach($f in $desc,$exe,$Runner){if(!(Test-Path -LiteralPath $f -PathType Leaf)){throw "Missing $f"}}
 Assert-ProjectWriteRuntime $InstallDir
 Wait-ProjectDesignIdle $WaitForIdleSeconds
@@ -51,11 +52,16 @@ function Get-ReconnectSources($Roots){
 }
 function Save-NozzleMaps([string]$Folder,[string]$When){
     $peer=Join-Path $Folder $databases.peer
-    foreach($id in 57710,57801,57803){
+    $nozzles=if($End -eq 'head'){@(57710,57712,57801)}else{@(57710,57801,57803)}
+    foreach($id in $nozzles){
         & $desc spamap --db $peer --refno "24381/$id" > "$Folder\$When-$id.json"
         if($LASTEXITCODE){throw 'Failed to read nozzle map'}
     }
 }
+$stem=if($End -eq 'head'){'reconnect_head'}else{'reconnect_equipment'}
+$changeMacro=if($End -eq 'head'){'equipment_reconnect_head.mac'}else{'equipment_reconnect.mac'}
+$oldRef=if($End -eq 'head'){'=24381/57710'}else{'=24381/57801'}
+$newRef=if($End -eq 'head'){'=24381/57712'}else{'=24381/57803'}
 $original=Get-ReconnectSources $source
 $creation=Get-Content "$Equipment\writer\commit.json" -Raw|ConvertFrom-Json
 if($creation.branch -ne '24384/26732' -or $creation.tail_connection.target -ne '24381/57801' -or
@@ -92,29 +98,32 @@ foreach($side in $native,$io){
        (Get-ProjectLatestSession $desc "$side\$($databases.peer)") -ne 524){throw 'Unexpected baseline'}
     Save-NozzleMaps $side before
 }
-& $exe $io $schema > "$Root\preview.json"
+$params=@('project-apply','--root',$io,'--schema',$schema,'--project','AMS','--mdb','/ALL',
+    '--target','/IO-EQUIP-065/B1','--ops',"$PSScriptRoot\$stem.json")
+& $exe @params --dry-run --report "$Root\preview.json"
 if($LASTEXITCODE){throw 'Preview failed'}
 $checks.after_preview=@(Get-ReconnectHashes $io)
 if(($checks.after_preview -join ',') -ne "$($original['writer-design']),$($original['writer-peer'])"){
     throw 'Preview modified the fixture'
 }
-& $exe $io $schema --commit > "$Root\commit.json"
+& $exe @params --report "$Root\commit.json"
 if($LASTEXITCODE){throw 'Inspect both DBs before any further write'}
 $checks.after_commit=@(Get-ReconnectHashes $io)
 if((Get-ProjectLatestSession $desc "$io\$($databases.design)") -ne 1216 -or
    (Get-ProjectLatestSession $desc "$io\$($databases.peer)") -ne 525){throw 'Inspect committed sessions'}
-# A guarded duplicate on this disposable, verified copy must fail before staging.
-& $exe $io $schema --commit *> "$Root\repeat.log"
+& $desc verify-recovery --root $io --schema $schema --report "$Root\commit.json" > "$Root\recovery.json"
+if($LASTEXITCODE){throw 'Reconnect read-back failed'}
+& $exe @params --report "$Root\refused.json" *> "$Root\repeat.log"
 $rc=$LASTEXITCODE
 $repeat=@(Get-ReconnectHashes $io)
-if($rc -ne 1 -or (Get-Content "$Root\repeat.log" -Raw) -notmatch 'expected pristine sessions 1215/524' -or
+if(!$rc -or (Get-Content "$Root\refused.json" -Raw) -notmatch 'stale, unchanged or shared endpoint' -or
    ($checks.after_commit -join ',') -ne ($repeat -join ',')){throw 'Replay protection failed'}
 @{before=$checks.after_commit;after=$repeat;exit_code=$rc}|ConvertTo-Json|Set-Content "$Root\repeat.json" -Encoding utf8NoBOM
-Invoke-DemoPipeMacro $native change RECONNECT-DONE (Get-Content "$PSScriptRoot\equipment_reconnect.mac" -Raw)
+Invoke-DemoPipeMacro $native change RECONNECT-DONE (Get-Content "$PSScriptRoot\$changeMacro" -Raw)
 $export=Get-Content "$PSScriptRoot\equipment_export.mac" -Raw
-$oldQuery=('$P ELEMENT =24381/57801','=24381/57801','Q REFNO','Q OWNER','Q ATT','$P GEOMETRY-START') -join [char]10
-$oldCheck=('=24381/57801','CHECK CE','$P CHECK-DONE') -join [char]10
-$export=$export.Replace('=24381/57801','=24381/57803')
+$oldQuery=(('$P ELEMENT '+$oldRef),$oldRef,'Q REFNO','Q OWNER','Q ATT','$P GEOMETRY-START') -join [char]10
+$oldCheck=($oldRef,'CHECK CE','$P CHECK-DONE') -join [char]10
+$export=$export.Replace($oldRef,$newRef)
 $export=$export.Replace('$P GEOMETRY-START',$oldQuery).Replace('$P CHECK-DONE',$oldCheck)
 foreach($side in $native,$io){
     $db="$side\$($databases.design)"
@@ -148,7 +157,7 @@ foreach($key in $databases.Keys){
 }
 $checks.original_after=Get-ReconnectSources $source
 $checks|ConvertTo-Json -Depth 5|Set-Content "$Root\integrity.json" -Encoding utf8NoBOM
-$result=& python -B "$PSScriptRoot/compare_reconnect.py" $Root
+$result=& python -B "$PSScriptRoot/compare_reconnect.py" $Root --end $End
 if($LASTEXITCODE){throw 'Reconnect comparison failed'}
 $result|Set-Content "$Root\comparison.json" -Encoding utf8NoBOM
 $result

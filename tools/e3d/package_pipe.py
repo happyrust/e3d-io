@@ -31,6 +31,9 @@ BASE = [
     "verify_equipment.ps1",
     "equipment_create.mac",
     "equipment_reconnect.mac",
+    "equipment_reconnect_head.mac",
+    "reconnect_head.json",
+    "reconnect_equipment.json",
     "verify_reconnect.ps1",
     "verify_pipe_delete.ps1",
     "equipment_export.mac",
@@ -104,10 +107,7 @@ def create(dest, entries, revision):
     return unpack
 
 
-def program(bin_dir, demos, reconnect):
-    if reconnect:
-        yield "bin/examples/reconnect_equipment.exe", bin_dir / "examples/reconnect_equipment.exe"
-        yield "examples/reconnect_equipment.rs", REPO / "examples/reconnect_equipment.rs"
+def program(bin_dir, demos):
     for shape in PIPES:
         yield f"examples/{shape.lower()}.json", demos / shape / "writer/pipe.ops.json"
     for name in ("e3d-descriptor.exe", "e3d-write.exe"):
@@ -129,7 +129,10 @@ def program(bin_dir, demos, reconnect):
             yield path.relative_to(REPO).as_posix(), path
 
 
-def cases(demos, ext, edits, lifecycle, valve, combined, equipment, reconnect, deletion):
+def cases(demos, ext, edits, lifecycle, valve, combined, equipment, reconnect, deletion, head):
+    if head:
+        for relative in reconnect_files("head"):
+            yield "reconnect-head/" + relative, head / relative
     if deletion:
         for relative in deletion_files():
             yield "deletion/" + relative, deletion / relative
@@ -233,11 +236,12 @@ def main():
         "equipment",
         "reconnect",
         "deletion",
+        "head",
     ):
         parser.add_argument(
             "--" + name,
             required=name
-            not in ("edits", "lifecycle", "valve", "combined", "equipment", "reconnect", "deletion"),
+            not in ("edits", "lifecycle", "valve", "combined", "equipment", "reconnect", "deletion", "head"),
             type=Path,
         )
     args = parser.parse_args()
@@ -245,9 +249,7 @@ def main():
     root = args.output.resolve()
     root.mkdir(parents=True)
     result = verify(args.demos, args.extended)
-    exe = create(
-        root / f"e3d-write-win64-{revision[:8]}.zip", program(args.bin, args.demos, args.reconnect), revision
-    )
+    exe = create(root / f"e3d-write-win64-{revision[:8]}.zip", program(args.bin, args.demos), revision)
     docs = create(
         root / f"pipe-evidence-{revision[:8]}.zip",
         cases(
@@ -260,6 +262,7 @@ def main():
             args.equipment,
             args.reconnect,
             args.deletion,
+            args.head,
         ),
         revision,
     )
@@ -280,19 +283,78 @@ def main():
     if args.reconnect:
         print(run("test_reconnect.py", docs / "reconnect").decode().strip())
         result["reconnect"] = json.loads(run("compare_reconnect.py", docs / "reconnect"))
-        rejected = subprocess.run(
+        live = args.reconnect.resolve() / "writer"
+        dbs = [live / "AvevaMarineSample/ams000" / f"ams{n}_0001" for n in (8000, 7997)]
+        before = [sha(p.read_bytes()) for p in dbs]
+        try:
+            actual = subprocess.check_output(
+                [
+                    exe / "bin/e3d-descriptor.exe",
+                    "verify-recovery",
+                    "--root",
+                    live,
+                    "--schema",
+                    exe / "schema/e3d31",
+                    "--report",
+                    docs / "reconnect/commit.json",
+                ],
+                cwd=exe,
+            )
+            verified = json.loads(actual)
+            require(
+                verified["status"] == "verified" and verified["operation"] == "reconnect_nozzle",
+                "extracted verifier could not confirm nozzle reconnection",
+            )
+            rejected = subprocess.run(
+                [
+                    exe / "bin/e3d-write.exe",
+                    "project-apply",
+                    "--root",
+                    live,
+                    "--project",
+                    "AMS",
+                    "--mdb",
+                    "/ALL",
+                    "--target",
+                    "/IO-EQUIP-065/B1",
+                    "--schema",
+                    exe / "schema/e3d31",
+                    "--ops",
+                    exe / "tools/e3d/reconnect_equipment.json",
+                    "--dry-run",
+                    "--report",
+                    root / "extracted-stale.json",
+                ],
+                cwd=exe,
+                capture_output=True,
+            )
+            require(
+                rejected.returncode == 1 and b"stale, unchanged or shared endpoint" in rejected.stderr,
+                "extracted writer accepted a stale nozzle request",
+            )
+        finally:
+            require(
+                before == [sha(p.read_bytes()) for p in dbs], "reconnect readback or refusal changed a DB"
+            )
+    if args.head:
+        result["reconnect_head"] = json.loads(
+            run("compare_reconnect.py", docs / "reconnect-head", "--end", "head")
+        )
+        print(run("test_reconnect.py", docs / "reconnect-head", "--end", "head").decode().strip())
+        out = subprocess.check_output(
             [
-                exe / "bin/examples/reconnect_equipment.exe",
-                args.reconnect.resolve() / "writer",
+                exe / "bin/e3d-descriptor.exe",
+                "verify-recovery",
+                "--root",
+                args.head.resolve() / "writer",
+                "--schema",
                 exe / "schema/e3d31",
+                "--report",
+                docs / "reconnect-head/commit.json",
             ],
             cwd=exe,
-            capture_output=True,
         )
-        require(
-            rejected.returncode == 1 and b"expected pristine sessions 1215/524" in rejected.stderr,
-            "extracted example failed to reject advanced sessions",
-        )
+        require(json.loads(out)["status"] == "verified", "head reconnection readback failed")
     if args.combined:
         print(run("test_combined.py", docs / "combined", docs, docs / "extended").decode().strip())
         result["combined"] = json.loads(
