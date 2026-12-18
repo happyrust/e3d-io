@@ -873,3 +873,105 @@ fn reconnect_offset_moves_two_elbows_and_preserves_the_other_end() {
         assert_eq!(undo["new_position_mm"], commit["old_position_mm"]);
     }
 }
+
+/// A four-elbow DN65 run is already present in the two isolated projects.
+/// Set E3DIO_ROTATE_SAMPLES to the paired head-offset/tail-offset project root.
+#[test]
+#[ignore = "requires E3DIO_ROTATE_SAMPLES from the two offset fixtures"]
+fn rotates_to_another_nozzle_and_rejects_the_short_span() {
+    let inputs = std::path::PathBuf::from(
+        std::env::var_os("E3DIO_ROTATE_SAMPLES").expect("rotation fixtures"),
+    );
+    for (source, old, ok) in [
+        ("head-offset", "24381/57801", false),
+        ("tail-offset", "24381/57802", true),
+    ] {
+        let folder = inputs
+            .join(source)
+            .join("native")
+            .join("AvevaMarineSample/ams000");
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = root.join("AvevaMarineSample/ams000");
+        fs::create_dir_all(&dir).unwrap();
+        for file in [
+            "amssys",
+            "amscom",
+            "ams1112_0001",
+            "ams5052_0001",
+            "ams5053_0001",
+            "ams5054_0001",
+            "ams6890_0001",
+            "ams7000_0001",
+            "ams7326_0001",
+            "ams7327_0001",
+            "ams7742_0001",
+            "ams7997_0001",
+            "ams7998_0001",
+            "ams7999_0001",
+            "ams8000_0001",
+        ] {
+            fs::copy(folder.join(file), dir.join(file)).unwrap();
+        }
+        let initial = state(root);
+        let target = ["--target", "/IO-EQUIP-065/B1"];
+        let req = reconnect_manifest("tail", old, "24381/57717");
+        let preview = run(
+            root,
+            &req,
+            &["--target", "/IO-EQUIP-065/B1", "--dry-run"],
+            ok,
+        );
+        assert_eq!(state(root), initial);
+        if !ok {
+            assert!(
+                preview["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("minimum"),
+                "{preview}"
+            );
+            run(root, &req, &target, false);
+            assert_eq!(state(root), initial);
+            continue;
+        }
+        let result = run(root, &req, &target, true);
+        assert_eq!(result["rotation"], preview["rotation"]);
+        assert_eq!(
+            result["rotation"]["orientation_deg"],
+            json!([90.0, 0.0, 124.0])
+        );
+        assert_eq!(result["moved_member"], "24384/26736");
+        assert_eq!(result["adjacent_move"]["refno"], "24384/26735");
+        for (i, x) in [7528.578337, 11630.96119049149, -4918.8].iter().enumerate() {
+            assert!((result["member_position_mm"][i].as_f64().unwrap() - x).abs() < 1e-6);
+        }
+        let after = state(root);
+        assert_eq!(after[0].0, initial[0].0 + 1);
+        assert_eq!(after[1].0, initial[1].0 + 1);
+        verify(root, &result, true);
+        for field in [
+            "orientation_deg",
+            "old_direction",
+            "new_direction",
+            "old_orientation_deg",
+        ] {
+            let mut bad = result.clone();
+            bad["rotation"][field] = json!([0, 0, 0]);
+            verify(root, &bad, false);
+        }
+        let mut bad = result.clone();
+        bad.as_object_mut().unwrap().remove("rotation");
+        verify(root, &bad, false);
+        run(root, &req, &target, false);
+        assert_eq!(state(root), after);
+        let undo = run(
+            root,
+            &reconnect_manifest("tail", "24381/57717", old),
+            &target,
+            true,
+        );
+        verify(root, &undo, true);
+        assert_eq!(undo["rotation"]["orientation_deg"], json!([90.0, 0.0, 3.6]));
+    }
+}
