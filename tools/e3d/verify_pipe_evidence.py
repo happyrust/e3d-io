@@ -74,7 +74,7 @@ def check_export(folder, connected):
         )
 
 
-def check_commit(folder, prefix, session, peers=False):
+def check_commit(folder, prefix, session, peers=False, *, targets=("24381/57710", "24381/57713")):
     commit, preview, recovery = [
         value(folder / (prefix + name + ".json")) for name in ["commit", "preview", "recovery"]
     ]
@@ -167,7 +167,7 @@ def check_commit(folder, prefix, session, peers=False):
             and peer["dbno"] == 7997
             and peer["status"] == "matched"
             and len(peer["targets"]) == 2
-            and {t["target"] for t in peer["targets"]} == {"24381/57710", "24381/57713"}
+            and {t["target"] for t in peer["targets"]} == set(targets)
             and all(
                 t["actual_cref"] == t["expected_cref"] == commit["branch"] and t["status"] == "matched"
                 for t in peer["targets"]

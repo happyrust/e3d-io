@@ -1,6 +1,6 @@
 # 整管写入和 E3D 3.1 TTY 重开验收
 
-2026-12-18，分支 `wp/project-write-next`。以 `522b61a` 为起点，空间检查修复见 `a393168`，最终程序包和离线复算入口见 `57e9e67`。按[操作说明](../../tools/e3d/demo_pipe.md)在独立的 AMS 副本中执行。使用已安装的 E3D Design 3.1.9.0 和 MDB /ALL，验收覆盖命令行重开、查询和导出。
+2026-12-18，分支 `wp/project-write-next`。以 `522b61a` 为起点，空间检查修复见 `a393168`，九管离线复算入口见 `57e9e67`。按[操作说明](../../tools/e3d/demo_pipe.md)在独立的 AMS 副本中执行。使用已安装的 E3D Design 3.1.9.0 和 MDB /ALL，验收覆盖命令行重开、查询和导出。
 
 ## 整管创建
 
@@ -37,7 +37,7 @@
 | 1220 | 删除弯头并恢复直管 | 186 | 恢复 4 m，RVM 与改名后相同 |
 | 1216，另一对副本 | 替换并重排阀门 | 578 | 旧件无残留，新件两条索引，几何不变 |
 
-六次编辑共 1568 行属性，均通过 E3DTTY 属性与 RVM 验收。[阀门复验明细](https://github.com/happyrust/e3d-io/issues/37#issuecomment-7836134010)。各次原始 session-diff 仍保留严格差异。九管共存工程由 82a768b 解压版创建，后续的编辑复验使用了包含 b0353cf 的优化程序。交付包版本为 57e9e67b。
+六次编辑共 1568 行属性，均通过 E3DTTY 属性与 RVM 验收。[阀门复验明细](https://github.com/happyrust/e3d-io/issues/37#issuecomment-7836134010)。各次原始 session-diff 仍保留严格差异。九管共存工程由 82a768b 解压版创建，后续的编辑复验使用了包含 b0353cf 的优化程序。九管基础验收包版本为 57e9e67b。后续交付另含独立跨设备工况。
 
 在离线验收包解压目录使用 Python 3.10 以上执行下列命令。请将临时目录和解压目录置于非 C 盘并核实实际位置。
 
@@ -47,6 +47,19 @@ python -B tools/e3d/compare_combined.py combined . extended
 python -B tools/e3d/compare_pipe_edits.py lifecycle
 python -B tools/e3d/compare_valve_edit.py valve-edit Valve
 python -B tools/e3d/compare_edits.py edits
+~~~
+
+## 独立的跨设备工况
+
+使用 b0353cf 修复后的优化版另建 /IO-EQUIP-065，从 =24381/57710 接到 =24381/57801。两个管嘴分属不同设备，直接所有者分别为 /-RX-CCV-001RF 与 /-RX-CCV-002RF。此工况与九管副本中的回路共用首端，分别使用独立工程。最初预演因第二段方向错误而拒写，两库摘要不变。修正弯头方向后一次写入 PIPE、BRAN 和四个弯头，主库会话为 1215，设备库为 524。双向引用和九个空间条目通过复核。
+
+E3D 原生独立建模后，两侧重新打开。472 行 Q ATT、十个管口的位置与方向以及两只管嘴的反向引用一致。分支和两只管嘴均报告 NO DATA INCONSISTENCIES。RVM 包含五段直管与四个弯头，八处接缝最大误差为 0.000752 mm，低于 0.01 mm。去除 HEAD 导出时间后的 SHA-256 为 2593df4173121f9aa8dc09f844130620c57263f4b4ac010f72d85172f2fa1745。两库严格比较各有十处未豁免的会话字段差异，记录、表和元素均无差异。
+
+合计十个创建工况、3442 行属性、十对 RVM。离线包的 combined 对应九管共存工程，equipment 对应这组跨设备工程。复算命令如下。
+
+~~~powershell
+python -B tools/e3d/compare_equipment.py equipment
+python -B tools/e3d/test_equipment.py equipment
 ~~~
 
 ## 数据库与故障核对
@@ -59,6 +72,6 @@ python -B tools/e3d/compare_edits.py edits
 
 ## 回归与边界
 
-显式词值修复后的最终完整 Rust 回归 1460 项通过、0 失败、36 项默认忽略。另行启用 12 个数据库、527 个集合、2352 个键的原生集合测试。Clippy、Linux 目标编译和 e3d-model、e3d-sdk、e3d-studio、gen-model 中 aios-database 的编译检查均通过。检查依赖树确认实际工作树。575 份冻结样本前后摘要一致。独立解压后复验 113 个 DN65 反例、45 个扩展反例、16 个汇总反例和 12 个合并工程反例，并使用解压后的程序预演三通、只读核对已提交的工程。
+显式词值修复后的最终完整 Rust 回归 1460 项通过、0 失败、36 项默认忽略。另行启用 12 个数据库、527 个集合、2352 个键的原生集合测试。Clippy、Linux 目标编译和 e3d-model、e3d-sdk、e3d-studio、gen-model 中 aios-database 的编译检查均通过。检查依赖树确认实际工作树。575 份冻结样本前后摘要一致。独立解压后复验 113 个 DN65 反例、45 个扩展反例、16 个汇总反例、12 个合并工程反例和 14 个跨设备反例，并使用解压后的程序预演三通、只读核对已提交的工程。
 
-验收范围不含真实 Linux 写锁运行、第二套 E3D 安装、compact PIPE、缺少 GMRE 的平滑 BEND、不同设备间的重新接管，以及 UDASTB 的原生业务赋值与并发合并。Windows 的 WSL 返回 REGDB_E_CLASSNOTREG。下游构建中保留了 e3d-model 未使用方法和 wide 未来兼容性警告。没有发布发行版或向远端推送。
+验收范围不含真实 Linux 写锁运行、第二套 E3D 安装、compact PIPE、缺少 GMRE 的平滑 BEND、既有管道改接另一设备时的旧 CREF 清理，以及 UDASTB 的原生业务赋值与并发合并。Windows 的 WSL 返回 REGDB_E_CLASSNOTREG。下游构建中保留了 e3d-model 未使用方法和 wide 未来兼容性警告。没有发布发行版或向远端推送。

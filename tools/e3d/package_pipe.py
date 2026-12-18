@@ -11,6 +11,7 @@ from pathlib import Path
 
 from compare_combined import files as combined_files
 from compare_demo_pipe import PIPES, comparison_files, require
+from compare_equipment import files as equipment_files
 from compare_extended import PIPES as EXT
 from verify_pipe_evidence import value, verify
 
@@ -25,6 +26,10 @@ BASE = [
     "write_demo_pipe.ps1",
     "verify_demo_pipe.ps1",
     "verify_extended.ps1",
+    "verify_equipment.ps1",
+    "equipment_create.mac",
+    "equipment_export.mac",
+    "pipe_equipment.json",
     "parity_exempt.tsv",
     "verify_cache_edits.ps1",
     "verify_pipe_edits.ps1",
@@ -37,6 +42,8 @@ CHECKS = [
     "compare_extended.py",
     "compare_combined.py",
     "test_combined.py",
+    "compare_equipment.py",
+    "test_equipment.py",
     "test_demo_pipe.py",
     "test_extended.py",
     "verify_pipe_evidence.py",
@@ -110,7 +117,10 @@ def program(bin_dir, demos):
             yield path.relative_to(REPO).as_posix(), path
 
 
-def cases(demos, ext, edits, lifecycle, valve, combined):
+def cases(demos, ext, edits, lifecycle, valve, combined, equipment):
+    if equipment:
+        for relative in equipment_files():
+            yield "equipment/" + relative, equipment / relative
     if combined:
         for relative in combined_files(combined):
             yield "combined/" + relative, combined / relative
@@ -193,9 +203,21 @@ def cases(demos, ext, edits, lifecycle, valve, combined):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("bin", "output", "demos", "extended", "edits", "lifecycle", "valve", "combined"):
+    for name in (
+        "bin",
+        "output",
+        "demos",
+        "extended",
+        "edits",
+        "lifecycle",
+        "valve",
+        "combined",
+        "equipment",
+    ):
         parser.add_argument(
-            "--" + name, required=name not in ("edits", "lifecycle", "valve", "combined"), type=Path
+            "--" + name,
+            required=name not in ("edits", "lifecycle", "valve", "combined", "equipment"),
+            type=Path,
         )
     args = parser.parse_args()
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
@@ -205,7 +227,9 @@ def main():
     exe = create(root / f"e3d-write-win64-{revision[:8]}.zip", program(args.bin, args.demos), revision)
     docs = create(
         root / f"pipe-evidence-{revision[:8]}.zip",
-        cases(args.demos, args.extended, args.edits, args.lifecycle, args.valve, args.combined),
+        cases(
+            args.demos, args.extended, args.edits, args.lifecycle, args.valve, args.combined, args.equipment
+        ),
         revision,
     )
 
@@ -217,6 +241,11 @@ def main():
         print(run("test_demo_pipe.py", docs / shape, "--shape", shape).decode().splitlines()[-1])
     print(run("test_extended.py", docs / "extended").decode().strip())
     print(run("test_pipe_evidence.py", docs, docs / "extended").decode().strip())
+    if args.equipment:
+        print(run("test_equipment.py", docs / "equipment").decode().strip())
+        result["equipment"] = json.loads(run("compare_equipment.py", docs / "equipment"))
+        result["total_creation_rows"] = result["q_att_rows"] + result["equipment"]["q_att_rows"]
+        result["total_creation_models"] = result["rvm_files"] + 1
     if args.combined:
         print(run("test_combined.py", docs / "combined", docs, docs / "extended").decode().strip())
         result["combined"] = json.loads(

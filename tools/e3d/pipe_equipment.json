@@ -1,0 +1,114 @@
+{
+  "kind": "create_pipe",
+  "name": "/IO-EQUIP-065",
+  "pspe": "/UAC1",
+  "branch": {
+    "name": "/IO-EQUIP-065/B1",
+    "head": {
+      "mode": "connect_to",
+      "target": "24381/57710",
+      "ppoint": 1,
+      "write_peer_cref": true
+    },
+    "tail": {
+      "mode": "connect_to",
+      "target": "24381/57801",
+      "ppoint": 1,
+      "write_peer_cref": true
+    },
+    "members": [
+      {
+        "name": "/IO-EQUIP-065/B1/E1",
+        "noun": "ELBO",
+        "pos": [
+          7528.578337,
+          12657.440598,
+          -4004.8
+        ],
+        "ori": [
+          90,
+          0,
+          124
+        ],
+        "arrive": 1,
+        "leave": 2,
+        "spec_query": {
+          "type": "ELBO",
+          "bore": 65,
+          "answers": {
+            "STYP": "ELA"
+          }
+        }
+      },
+      {
+        "name": "/IO-EQUIP-065/B1/E2",
+        "noun": "ELBO",
+        "pos": [
+          7528.578337,
+          12657.440598,
+          -2200
+        ],
+        "ori": [
+          -90,
+          0,
+          90
+        ],
+        "arrive": 2,
+        "leave": 1,
+        "spec_query": {
+          "type": "ELBO",
+          "bore": 65,
+          "answers": {
+            "STYP": "ELA"
+          }
+        }
+      },
+      {
+        "name": "/IO-EQUIP-065/B1/E3",
+        "noun": "ELBO",
+        "pos": [
+          7528.578337,
+          -12872.553871,
+          -2200
+        ],
+        "ori": [
+          -90,
+          0,
+          -90
+        ],
+        "arrive": 1,
+        "leave": 2,
+        "spec_query": {
+          "type": "ELBO",
+          "bore": 65,
+          "answers": {
+            "STYP": "ELA"
+          }
+        }
+      },
+      {
+        "name": "/IO-EQUIP-065/B1/E4",
+        "noun": "ELBO",
+        "pos": [
+          7528.578337,
+          -12872.553871,
+          -3966.8
+        ],
+        "ori": [
+          90,
+          0,
+          3.6
+        ],
+        "arrive": 2,
+        "leave": 1,
+        "spec_query": {
+          "type": "ELBO",
+          "bore": 65,
+          "answers": {
+            "STYP": "ELA"
+          }
+        }
+      }
+    ]
+  }
+}

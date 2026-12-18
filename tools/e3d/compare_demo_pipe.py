@@ -227,10 +227,9 @@ def container_layout(shape):
     return {"TUBE 1": [8]}
 
 
-def read_rvm(data, pipe, shape):
+def read_groups(data, pipe, layout, bend_centres):
     branch = pipe + "/B1"
     hierarchy = ["/1RX03-PIPEBJ", "/1RX03-MSUP", pipe, branch]
-    layout = container_layout(shape)
     owners = list(layout)
     groups = {}
     current = None
@@ -277,7 +276,7 @@ def read_rvm(data, pipe, shape):
             stack.pop()
         elif tag == "PRIM":
             require(current is not None and len(stack) == 5, "Wrong primitive depth")
-            centre = LOOP_BENDS[key][3] if shape == "Nozzle" and key in LOOP_BENDS else (53905, 50095, 50000)
+            centre = bend_centres.get(key)
             current.append(primitive(body, centre))
         elif tag == "END:":
             require(not stack and not any(data[end:]), "Unclosed container or nonzero trailing data")
@@ -288,6 +287,14 @@ def read_rvm(data, pipe, shape):
         expected += ["CNTB"] + ["PRIM"] * len(kinds) + ["CNTE"]
     require(tags == expected + ["CNTE"] * 4 + ["COLR", "END:"], "Wrong RVM chunk layout")
     require({key: [p.kind for p in parts] for key, parts in groups.items()} == layout, "Wrong primitive layout")
+    return normalized, groups
+
+
+def read_rvm(data, pipe, shape):
+    layout = container_layout(shape)
+    centres = {key: LOOP_BENDS[key][3] if shape == "Nozzle" and key in LOOP_BENDS else (53905, 50095, 50000)
+               for key in layout}
+    normalized, groups = read_groups(data, pipe, layout, centres)
     if shape in ("Valve", "Nozzle"):
         return normalized, validate_valve(groups, shape == "Nozzle")
     return normalized, validate_geometry([parts[0] for parts in groups.values()], shape == "Elbow")

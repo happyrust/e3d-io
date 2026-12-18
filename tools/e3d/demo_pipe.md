@@ -30,6 +30,20 @@ if ($LASTEXITCODE) { throw '请先核对已发布的主库和对端会话' }
 - 预演和提交均会暂存。已提交的分支在 PIPE 下按 E3D 的插首规则排列。报告 `branches` 按输入顺序列出，顶层 `branch`、`members` 等兼容字段对应首条输入。历史合并时使用提交报告里的最终编号。
 - 每次提交先发布主库，再按库号升序发布对端。单库 page 1 同步先于 page 0 发布。跨库缺少原子提交保证。遇到 `partial_commit` 或 `primary_commit_uncertain` 时，保留报告和工程现场，立即执行只读核对。核对不重放写入，不自动修复对端。下一次保存可能使本轮报告无法按最新会话核实。
 
+## 两台设备之间的 DN65 管道
+
+另用一份原始 AMS 副本运行跨设备示例。它与同设备回路共用首个管嘴，不能在已经连接该管嘴的九管工程里直接追加。使用 tools/e3d/pipe_equipment.json 创建 /IO-EQUIP-065，首端接 =24381/57710，尾端接 =24381/57801。四个 90° 弯头连接五段直管，主管提高到 Z = −2200 mm 后跨越两台设备。此路线验证几何与管口连接，未做全工程碰撞检查。
+
+实机脚本使用已配置的本地 E3D 3.1 环境。Project 指向原始 AvevaMarineSample，Root 为新建工程对所在的空闲路径。先按上面的说明准备非 C 盘工作目录和临时目录。脚本需要两个工程副本的空间。离线包已带原生和写入器两侧的导出、会话和恢复证据。
+
+~~~powershell
+pwsh -NoProfile -File tools/e3d/verify_equipment.ps1 -Project $sample -Root $newRoot -Bin $bin -Runner $runner -InstallDir $install
+python -B tools/e3d/compare_equipment.py $newRoot
+python -B tools/e3d/test_equipment.py $newRoot
+~~~
+
+在离线包根目录运行时，把后两条命令中的 $newRoot 换成 equipment。
+
 ## 九种模型的实机和离线复验
 
 `verify_demo_pipe.ps1` 分别运行 Straight、Elbow、Valve、Nozzle。各场景在新目录使用独立原生和写入器副本。另用 `verify_extended.ps1` 在新的一对副本连续创建异径、三通双分支、DN50 北向直管、DN80 立管和 DN80 弯头。两个脚本接收 `-Root -Project -Bin -Runner -InstallDir -WaitForIdleSeconds`，设计会话串行运行。
