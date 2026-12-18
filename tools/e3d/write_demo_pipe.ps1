@@ -29,122 +29,74 @@ if ($LASTEXITCODE -ge 8 -or (Get-FileHash $target).Hash -ne $hash) { throw 'Copy
 Assert-ProjectParityLiveEvars $copy $Root AMS
 $base = Get-ProjectLatestSession $descriptor $target
 $apply = @('project-apply','--root',$Root,'--project','AMS','--mdb','/ALL','--schema',$schema)
-$ops = Get-Content "$PSScriptRoot/demo_pipe.ops.json" -Raw | ConvertFrom-Json
-$prefix = ''
+$peer = $null
+$file = if ($Shape -eq 'Straight') { 'demo_straight.json' } else { "demo_$($Shape.ToLowerInvariant()).json" }
+$branch = Get-Content -LiteralPath "$PSScriptRoot/$file" -Raw | ConvertFrom-Json
+$spec = [ordered]@{kind='create_pipe';name=($branch.name -replace '/B1$','');pspe=$branch.pspe;branch=$branch}
+$branch.PSObject.Properties.Remove('kind')
+$branch.PSObject.Properties.Remove('pspe')
+$spec | ConvertTo-Json -Depth 12 | Set-Content "$Root/pipe.ops.json" -Encoding utf8NoBOM
+$apply += @('--target','24384/47','--ops',"$Root/pipe.ops.json")
 if ($Shape -eq 'Nozzle') {
-    . "$PSScriptRoot/write_demo_nozzle.ps1"
     $peer = "$copy\ams000\ams7997_0001"
     $inputPeer = "$Project\ams000\ams7997_0001"
-    $peerHash = (Get-FileHash -LiteralPath $inputPeer).Hash
-    if ((Get-FileHash -LiteralPath $peer).Hash -ne $peerHash) { throw 'Peer database copy failed' }
+    $peerHash = (Get-FileHash $inputPeer).Hash
+    if ((Get-FileHash $peer).Hash -ne $peerHash) { throw 'Peer database copy failed' }
     Assert-DemoNozzlesFree $descriptor $schema $peer
-    $prefix = 'pipe-'
-    $ops.ops = @($ops.ops[0])
-    $ops.ops[0].attrs.NAME = '/IO-N-065'
-} elseif ($Shape -ne 'Straight') {
-    # Resolve the catalogue against an existing PIPE without committing the temporary branch.
-    $file = "$PSScriptRoot/demo_$($Shape.ToLowerInvariant()).json"
-    $query = Get-Content $file -Raw | ConvertFrom-Json
-    & $writer @apply --target 24384/2516 --ops $file --dry-run --report "$Root/selection.json"
-    if ($LASTEXITCODE -or (Get-FileHash $target).Hash -ne $hash) { throw 'Catalogue selection failed' }
-    $choice = Get-Content "$Root/selection.json" -Raw | ConvertFrom-Json
-    $tube = $choice.selected_hstu
-    [array]$expectedIds = if ($Shape -eq 'Elbow') { @('E1') } else { @('F1','G1','F2','V1','F3','G2','F4') }
-    $catalogue = @{
-        ELBO = '/UAC1/CPE00508:EL,65,65'
-        FLAN = '/UAC1/CPF00016:FW,65,65'
-        GASK = '/UAC1/CPG00341:GA,65'
-        VALV = '/UAC1/LDVJ22BNN0-D16:65x65'
-    }
-    if ($choice.dry_run -isnot [bool] -or !$choice.dry_run -or $choice.error -or $choice.commit -or
-        $choice.primary_path -ne $target -or $choice.parent_pipe -ne '24384/2516' -or
-        $choice.members.Count -ne $query.members.Count -or $choice.branch_entries.Count -ne ($query.members.Count + 1) -or
-        $choice.pspe -notmatch '^\d+/\d+$' -or $tube.name -cne '/UAC1/CPP00124:P,65' -or !$tube.spco -or
-        $query.members.Count -ne $expectedIds.Count -or $choice.selected_members.Count -ne $query.members.Count) {
-        throw 'Invalid UAC1 selection preview'
-    }
-    $ops.ops[0].attrs.NAME = $query.name -replace '/B1$', ''
-    $ops.ops[0].attrs.PSPE = "=$($choice.pspe)"
-    $branch = $ops.ops[1].attrs
-    $branch.NAME = $query.name
-    $branch.PSPE = $ops.ops[0].attrs.PSPE
-    $branch.HPOS = $query.head.pos -join ' '
-    $branch.HDIR = $query.head.dir -join ' '
-    $branch.HBOR = [string]$query.head.bore
-    $branch.HCON = $query.head.con
-    $branch.TBOR = [string]$query.tail.bore
-    $branch.TCON = $query.tail.con
-    $branch.HSTU = "=$($tube.spco)"
-    $branch.TPOS = $query.tail.pos -join ' '
-    $branch.TDIR = $query.tail.dir -join ' '
-    for ($i = 0; $i -lt $query.members.Count; $i++) {
-        $member = $query.members[$i]
-        $id = $member.name.Split('/')[-1]
-        $selection = $choice.selected_members[$i]
-        $fitting = $selection.selected
-        $group = $choice.branch_entries[$i + 1]
-        if ($choice.members[$i].noun -cne $member.noun -or $group.refno -ne $choice.members[$i].refno -or
-            $selection.index -ne $i -or $member.name -cne "$($query.name)/$($expectedIds[$i])" -or
-            !$catalogue.ContainsKey($member.noun) -or $fitting.name -cne $catalogue[$member.noun] -or !$fitting.spco) {
-            throw "Unexpected UAC1 selection for member $i"
-        }
-        $attrs = [ordered]@{
-            NAME=$member.name; POSI='true'; ORIL='true'
-            SPRE="=$($fitting.spco)"
-            ARRI=[string]$member.arrive; LEAV=[string]$member.leave
-            POS=($member.pos -join ' '); ORI=($member.ori -join ' ')
-        }
-        # Mating flange and gasket faces are coincident. Only a real outgoing tube gets LSTU.
-        $expected = if ($id -in 'E1','F2','V1','F4') { '0,1' } else { '0' }
-        if (($group.entries.k -join ',') -ne $expected) { throw "Unexpected outgoing tube at $id" }
-        if ($group.entries.k -contains 1) { $attrs.LSTU = $branch.HSTU }
-        if ($Shape -eq 'Elbow') { $id = 'e' }
-        $ops.ops += [ordered]@{
-            op='insert'; owner='@b'; id=$id; noun=$member.noun; attrs=$attrs
-        }
-    }
+    $peerSession = Get-ProjectLatestSession $descriptor $peer
 }
-$ops | ConvertTo-Json -Depth 10 | Set-Content "$Root/pipe.ops.json" -Encoding utf8NoBOM
-$apply += @('--ops',"$Root/pipe.ops.json")
 foreach ($phase in 'preview','commit') {
     $preview = $phase -eq 'preview'
     $extra = @()
     if ($preview) { $extra += '--dry-run' }
-    $file = "$Root/$prefix$phase.json"
-    & $writer @apply --report $file @extra
-    if ($LASTEXITCODE) { throw "Inspect $file before any further write" }
-    $result = Get-Content $file -Raw | ConvertFrom-Json
-    if ($result.error -or $result.dry_run -isnot [bool] -or $result.dry_run -ne $preview -or [IO.Path]::GetFullPath($result.primary_path) -ne $target -or
-        $result.primary_dbno -ne 8000 -or $result.spatial_policy -ne 'require' -or $result.spatial.skipped.Count -or
-        $result.spatial.unreachable.Count -or $result.ops.Count -ne $ops.ops.Count -or
-        $result.branch_entries.Count -ne ($ops.ops.Count - 1)) { throw "Unexpected project result in $file" }
-    for ($i = 0; $i -lt $ops.ops.Count; $i++) {
-        $spec = $ops.ops[$i]
-        $op = $result.ops[$i]
-        $owner = if ($i -eq 0) { $spec.owner } elseif ($i -eq 1) { $result.ops[0].refno } else { $result.ops[1].refno }
-        if ($op.op -ne 'insert' -or $op.index -ne $i -or $op.id -cne $spec.id -or $op.noun -cne $spec.noun -or
-            $op.owner -ne $owner -or !$op.refno -or ($i -eq 0 -and $op.at -cne 'first')) { throw "Wrong hierarchy in $file" }
-        if ($i -eq 0) { continue }
-        $group = $result.branch_entries[$i - 1]
-        $expected = if ($i -eq 1) { '1' } elseif ($spec.attrs.LSTU) { '0,1' } else { '0' }
-        if ($group.refno -ne $op.refno -or ($group.entries.k -join ',') -ne $expected -or
-            @($group.entries | Where-Object action -ne 'register').Count) { throw "Wrong spatial entries in $file" }
+    $reportPath = "$Root/$phase.json"
+    & $writer @apply --report $reportPath @extra
+    if ($LASTEXITCODE) { throw "Inspect $reportPath before any further write" }
+    $result = Get-Content $reportPath -Raw | ConvertFrom-Json
+    if ($result.error -or $result.dry_run -isnot [bool] -or $result.dry_run -ne $preview -or
+        $result.kind -cne 'create_pipe' -or $result.primary_path -ne $target -or $result.zone -ne '24384/47' -or
+        !$result.pipe -or $result.parent_pipe -ne $result.pipe -or !$result.branch -or $result.primary_dbno -ne 8000 -or
+        $result.spatial_policy -ne 'require' -or $result.spatial.skipped.Count -or $result.spatial.unreachable.Count -or
+        $result.selected_hstu.name -cne '/UAC1/CPP00124:P,65' -or $result.members.Count -ne $branch.members.Count -or
+        $result.selected_members.Count -ne $branch.members.Count -or $result.branch_entries.Count -ne ($branch.members.Count + 1)) {
+        throw "Unexpected pipe result in $reportPath"
+    }
+    $refs = Get-DemoElements $Shape $result
+    $expected = @{ELBO='/UAC1/CPE00508:EL,65,65';FLAN='/UAC1/CPF00016:FW,65,65';GASK='/UAC1/CPG00341:GA,65';VALV='/UAC1/LDVJ22BNN0-D16:65x65'}
+    for ($i=0; $i -lt $branch.members.Count; $i++) {
+        $noun = $branch.members[$i].noun
+        $selection = $result.selected_members[$i]
+        if ($result.members[$i].noun -cne $noun -or $selection.index -ne $i -or
+            !$selection.selected.spco -or $selection.selected.name -cne $expected[$noun]) { throw "Wrong selection $i" }
+    }
+    if ($Shape -eq 'Nozzle' -and ($refs.N1 -ne '24381/57710' -or $refs.N4 -ne '24381/57713' -or $result.one_way_notices.Count)) {
+        throw 'Unexpected nozzle targets'
     }
     if ($preview) {
-        if ((Get-FileHash $target).Hash -ne $hash) { throw 'Preview changed bytes' }
-    } elseif ($result.commit.base_sesno -ne $base -or $result.commit.written.sesno -ne ($base + 1) -or
-        (Get-ProjectLatestSession $descriptor $target) -ne ($base + 1)) { throw 'Expected one new design session' }
+        if ($result.commit -or $result.peer_commits.Count -or (Get-FileHash $target).Hash -ne $hash -or
+            ($peer -and (Get-FileHash $peer).Hash -ne $peerHash)) { throw 'Preview changed a database' }
+        $planned = $result
+    } else {
+        foreach ($field in 'pipe','branch','members','selected_hstu','selected_members','branch_entries','head_connection','tail_connection') {
+            if ((ConvertTo-Json -InputObject $planned.$field -Depth 15 -Compress) -cne
+                (ConvertTo-Json -InputObject $result.$field -Depth 15 -Compress)) { throw "Plan changed for $field" }
+        }
+        if ($result.commit.base_sesno -ne $base -or $result.commit.written.sesno -ne ($base + 1) -or
+            (Get-ProjectLatestSession $descriptor $target) -ne ($base + 1)) { throw 'Expected one new design session' }
+        if ($peer -and ($result.peer_commits.Count -ne 1 -or $result.peer_commits[0].dbno -ne 7997 -or
+            $result.peer_commits[0].written_sesno -ne ($peerSession + 1) -or (Get-FileHash $inputPeer).Hash -ne $peerHash)) {
+            throw 'Unexpected peer commit'
+        }
+        & $descriptor verify-recovery --root $Root --report $reportPath --schema $schema > "$Root/recovery.json"
+        if ($LASTEXITCODE -or (Get-Content "$Root/recovery.json" -Raw|ConvertFrom-Json).status -ne 'verified') {
+            throw 'Verify actual sessions before continuing'
+        }
+    }
 }
-if ($Shape -eq 'Nozzle') {
-    if ((Get-FileHash -LiteralPath $peer).Hash -ne $peerHash) { throw 'PIPE write changed the peer database' }
-    $result = Write-DemoConnectedBranch $Root $Bin $schema $result.ops[0].refno $result.commit.written.sesno
-    if ((Get-FileHash $inputPeer).Hash -ne $peerHash) { throw 'Source peer changed' }
-}
-$refs = Get-DemoElements $Shape $result
 Export-DemoDescriptors $refs $Root $descriptor $schema
 if ((Get-FileHash $inputDb).Hash -ne $hash) { throw 'Source changed' }
 @(
- $ops.ops[0].attrs.NAME
+ $spec.name
  'Q NAME'
  '!pipe = !!ce'
  '!view = !!gphViews.views[1]'

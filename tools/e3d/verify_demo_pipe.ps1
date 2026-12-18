@@ -175,12 +175,7 @@ foreach ($name in $databases.Keys) {
 }
 $report = & python -B "$PSScriptRoot/compare_demo_pipe.py" $native $writer --shape $Shape --tty-report "$Root/tty-comparison.json"
 $compareExit = $LASTEXITCODE
-# Compare the session in which the PIPE was created. In the nozzle case
-# this is the first SAVEWORK, before the separate cross-database connection.
-$creation = if ($Shape -eq 'Nozzle') {
-    Get-Content "$writer/pipe-commit.json" -Raw | ConvertFrom-Json
-} else { $commit }
-$sesno = $creation.commit.written.sesno
+$sesno = $commit.commit.written.sesno
 $nativeDb = Join-Path $native $db
 $writerDb = Join-Path $writer $db
 $diff = & $descriptor session-diff --input-a $nativeDb --session-a $sesno --input-b $writerDb --session-b $sesno --page0 --content --exempt-file "$PSScriptRoot/parity_exempt.tsv"

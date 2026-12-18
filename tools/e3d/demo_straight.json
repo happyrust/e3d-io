@@ -1,0 +1,8 @@
+{
+  "kind": "create_branch",
+  "name": "/IO-DEMO-065/B1",
+  "pspe": "/UAC1",
+  "head": {"mode":"explicit","pos":[50000,50000,50000],"dir":[1,0,0],"bore":65,"con":"FBD"},
+  "tail": {"mode":"explicit","pos":[54000,50000,50000],"dir":[-1,0,0],"bore":65,"con":"FBD"},
+  "members": []
+}
