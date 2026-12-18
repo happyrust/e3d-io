@@ -1,0 +1,93 @@
+{
+  "kind": "create_pipe",
+  "name": "/IO-TEE-65",
+  "pspe": "/UAC1",
+  "branches": [
+    {
+      "name": "/IO-TEE-65/B1",
+      "head": {
+        "mode": "explicit",
+        "pos": [
+          10000,
+          10000,
+          10000
+        ],
+        "dir": [
+          1,
+          0,
+          0
+        ],
+        "bore": 65,
+        "con": "FBD"
+      },
+      "tail": {
+        "mode": "explicit",
+        "pos": [
+          14000,
+          10000,
+          10000
+        ],
+        "dir": [
+          -1,
+          0,
+          0
+        ],
+        "bore": 65,
+        "con": "FBD"
+      },
+      "members": [
+        {
+          "name": "/IO-TEE-65/B1/T1",
+          "noun": "TEE",
+          "pos": [
+            12000,
+            10000,
+            10000
+          ],
+          "ori": [
+            0,
+            0,
+            0
+          ],
+          "arrive": 1,
+          "leave": 2,
+          "spec_query": {
+            "type": "TEE",
+            "bores": [
+              65,
+              65
+            ],
+            "answers": {
+              "SHOP": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "/IO-TEE-65/B2",
+      "head": {
+        "mode": "connect_to",
+        "target": "/IO-TEE-65/B1/T1",
+        "ppoint": 3,
+        "write_peer_cref": true
+      },
+      "tail": {
+        "mode": "explicit",
+        "pos": [
+          12000,
+          10000,
+          12500
+        ],
+        "dir": [
+          0,
+          0,
+          -1
+        ],
+        "bore": 65,
+        "con": "FBD"
+      },
+      "members": []
+    }
+  ]
+}

@@ -24,6 +24,13 @@ fn state(root: &Path) -> Vec<(u32, Vec<u8>)> {
         })
         .to_vec()
 }
+fn lstu(draft: &RecordDraft) -> Option<RefNo> {
+    let mut provider =
+        e3d_io::record::template::TemplateProvider::open("schema/e3d31/binaries/desvir.dat", None)
+            .unwrap();
+    let template = provider.template_for(draft.noun_hash).unwrap().unwrap();
+    e3d_io::write::reference_value(draft, template, e3d_attlib::db1_hash("LSTU"))
+}
 fn request(shape: &str) -> Value {
     let mut b = if shape == "straight" {
         json!({"name":"/CUSTOM/B1",
@@ -158,7 +165,7 @@ fn check(shape: &str, peers: bool) {
             let raw = engine.find_element(m).unwrap().unwrap().raw_bytes;
             let draft = RecordDraft::from_record_bytes(&raw).unwrap();
             assert!(
-                draft.explicit_words(e3d_attlib::db1_hash("LSTU")).is_none(),
+                lstu(&draft).is_none(),
                 "no implied tube across a coincident face at member {i}"
             );
         }
@@ -225,4 +232,45 @@ fn malformed_routes_leave_all_design_databases_untouched() {
         assert!(!report["error"].is_null(), "{shape} {pointer}: {report}");
     }
     assert_eq!(state(root), before);
+}
+
+#[test]
+fn reducer_selects_the_actual_outlet_and_tee_connects_in_one_session() {
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let reducer: Value =
+        serde_json::from_str(include_str!("../tools/e3d/pipe_reducer.json")).unwrap();
+    let r = run(root, &reducer, &[], true);
+    assert_eq!(r["selected_hstu"]["name"], "/UAC1/CPP00172:P,100");
+    let mut engine = ReadOnlyEngine::open(db(root, 8000)).unwrap();
+    let id = engine.find_by_name("/IO-REDU-100/B1/R1").unwrap().unwrap();
+    let d = RecordDraft::from_record_bytes(&engine.find_element(id).unwrap().unwrap().raw_bytes)
+        .unwrap();
+    assert_eq!(lstu(&d), Some(RefNo::new(13245, 838807)));
+    drop(engine);
+    verify(root, &r, true);
+    let tee: Value = serde_json::from_str(include_str!("../tools/e3d/pipe_tee.json")).unwrap();
+    let before = state(root);
+    let mut misaligned = tee.clone();
+    misaligned["branches"][1]["tail"]["pos"][0] = json!(13000);
+    run(root, &misaligned, &[], false);
+    let preview = run(root, &tee, &["--dry-run"], true);
+    assert_eq!(before, state(root));
+    let report = run(root, &tee, &[], true);
+    assert_eq!(report["branches"], preview["branches"]);
+    assert_eq!(report["branches"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        report["branches"][1]["head_connection"]["target"],
+        report["branches"][0]["members"][0]["refno"]
+    );
+    let after = state(root);
+    assert_eq!(after[0].0, before[0].0 + 1);
+    assert_eq!(after[1], before[1]);
+    verify(root, &report, true);
+    let mut bad = report.clone();
+    bad["branches"][1]["head_connection"] = Value::Null;
+    verify(root, &bad, false);
+    let mut bad = report.clone();
+    bad["branches"].as_array_mut().unwrap().pop();
+    verify(root, &bad, false);
 }

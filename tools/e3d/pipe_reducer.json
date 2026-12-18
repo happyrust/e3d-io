@@ -1,0 +1,66 @@
+{
+  "kind": "create_pipe",
+  "name": "/IO-REDU-100",
+  "pspe": "/UAC1",
+  "branch": {
+    "name": "/IO-REDU-100/B1",
+    "head": {
+      "mode": "explicit",
+      "pos": [
+        10000,
+        10000,
+        10000
+      ],
+      "dir": [
+        1,
+        0,
+        0
+      ],
+      "bore": 100,
+      "con": "FBD"
+    },
+    "tail": {
+      "mode": "explicit",
+      "pos": [
+        14000,
+        10000,
+        10000
+      ],
+      "dir": [
+        -1,
+        0,
+        0
+      ],
+      "bore": 65,
+      "con": "FBD"
+    },
+    "members": [
+      {
+        "name": "/IO-REDU-100/B1/R1",
+        "noun": "REDU",
+        "pos": [
+          12000,
+          10000,
+          10000
+        ],
+        "ori": [
+          0,
+          0,
+          0
+        ],
+        "arrive": 1,
+        "leave": 2,
+        "spec_query": {
+          "type": "REDU",
+          "bores": [
+            100,
+            65
+          ],
+          "answers": {
+            "STYP": "RCA"
+          }
+        }
+      }
+    ]
+  }
+}
