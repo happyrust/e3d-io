@@ -9,6 +9,7 @@ import sys
 import zipfile
 from pathlib import Path
 
+from compare_combined import files as combined_files
 from compare_demo_pipe import PIPES, comparison_files, require
 from compare_extended import PIPES as EXT
 from verify_pipe_evidence import value, verify
@@ -34,6 +35,8 @@ BASE = [
 CHECKS = [
     "compare_demo_pipe.py",
     "compare_extended.py",
+    "compare_combined.py",
+    "test_combined.py",
     "test_demo_pipe.py",
     "test_extended.py",
     "verify_pipe_evidence.py",
@@ -107,7 +110,10 @@ def program(bin_dir, demos):
             yield path.relative_to(REPO).as_posix(), path
 
 
-def cases(demos, ext, edits, lifecycle, valve):
+def cases(demos, ext, edits, lifecycle, valve, combined):
+    if combined:
+        for relative in combined_files(combined):
+            yield "combined/" + relative, combined / relative
     for name in CHECKS:
         yield "tools/e3d/" + name, TOOLS / name
     for shape in PIPES:
@@ -187,8 +193,10 @@ def cases(demos, ext, edits, lifecycle, valve):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("bin", "output", "demos", "extended", "edits", "lifecycle", "valve"):
-        parser.add_argument("--" + name, required=name not in ("edits", "lifecycle", "valve"), type=Path)
+    for name in ("bin", "output", "demos", "extended", "edits", "lifecycle", "valve", "combined"):
+        parser.add_argument(
+            "--" + name, required=name not in ("edits", "lifecycle", "valve", "combined"), type=Path
+        )
     args = parser.parse_args()
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
     root = args.output.resolve()
@@ -197,7 +205,7 @@ def main():
     exe = create(root / f"e3d-write-win64-{revision[:8]}.zip", program(args.bin, args.demos), revision)
     docs = create(
         root / f"pipe-evidence-{revision[:8]}.zip",
-        cases(args.demos, args.extended, args.edits, args.lifecycle, args.valve),
+        cases(args.demos, args.extended, args.edits, args.lifecycle, args.valve, args.combined),
         revision,
     )
 
@@ -209,6 +217,11 @@ def main():
         print(run("test_demo_pipe.py", docs / shape, "--shape", shape).decode().splitlines()[-1])
     print(run("test_extended.py", docs / "extended").decode().strip())
     print(run("test_pipe_evidence.py", docs, docs / "extended").decode().strip())
+    if args.combined:
+        print(run("test_combined.py", docs / "combined", docs, docs / "extended").decode().strip())
+        result["combined"] = json.loads(
+            run("compare_combined.py", docs / "combined", docs, docs / "extended")
+        )
     if args.valve:
         result["valve_edit"] = json.loads(run("compare_valve_edit.py", docs / "valve-edit", docs / "Valve"))
     if args.lifecycle:
