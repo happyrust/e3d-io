@@ -128,7 +128,7 @@ pub use hierarchy::{validate_parent_child, HierarchyError};
 pub use project::{
     BranchCreateSpec, BranchEndSpec, BranchMemberSpec, BranchRecovery, OneWayPeerNotice,
     PeerCommitRecord, PeerWritePolicy, PendingPeer, ProjectBatchReport, ProjectBranchReport,
-    PipeCreateSpec, ProjectContext, ProjectOpenConfig, ProjectPipeReport, ProjectWriteError,
+    PipeBranchReport, PipeCreateSpec, ProjectContext, ProjectOpenConfig, ProjectPipeReport, ProjectWriteError,
     ResolvedConnectionPoint, RollbackFailure,
 };
 pub use spamap::SpamapFallback;

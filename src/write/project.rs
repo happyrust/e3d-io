@@ -4,8 +4,8 @@
 
 mod pipe;
 mod staged;
-pub use staged::{BranchRecovery, PendingPeer, RollbackFailure};
 use staged::StagedBranch;
+pub use staged::{BranchRecovery, PendingPeer, RollbackFailure};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -31,7 +31,7 @@ use crate::spatial::branch::geometry::BranchGeometry;
 use crate::spatial::branch::ElementPPoint;
 use crate::spatial::state::ReadState;
 use crate::spatial::{SpatialPolicy, SpatialReport};
-use crate::{ReadOnlyEngine, E3dReaderError};
+use crate::{E3dReaderError, ReadOnlyEngine};
 
 use super::batch::{
     apply_batch_checked, AppliedBatch, BatchApplyError, BatchOp, BatchPosition, BatchSpec,
@@ -40,9 +40,7 @@ use super::batch::{
 use super::dictionary::{Dictionary, DictionaryLoadError};
 use super::hierarchy::{validate_parent_child, HierarchyError};
 use super::merge::OnClash;
-use super::spec_select::{
-    select_head_tube, select_spco, SelectedSpco, SpecQuery, SpecSelectError,
-};
+use super::spec_select::{select_head_tube, select_spco, SelectedSpco, SpecQuery, SpecSelectError};
 use super::transaction::{MemberPosition, Transaction, TransactionCommit, TransactionError};
 use super::{CommitReport, SessionRequest, StagedSession, WriteError};
 
@@ -333,6 +331,37 @@ pub struct ProjectPipeReport {
     pub zone: RefNo,
     pub pipe: RefNo,
     pub branch: ProjectBranchReport,
+    /// All BRANs in request order. The first also supplies the legacy report fields.
+    pub branches: Vec<PipeBranchReport>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PipeBranchReport {
+    pub branch: RefNo,
+    pub members: Vec<(RefNo, String)>,
+    pub head_connection: Option<ResolvedConnectionPoint>,
+    pub tail_connection: Option<ResolvedConnectionPoint>,
+    pub write_cref: [bool; 2],
+    pub selected_hstu: Option<SelectedSpco>,
+    pub selected_members: Vec<(usize, SelectedSpco)>,
+}
+
+#[derive(Default)]
+struct Connections {
+    pending_tees: HashMap<String, RefNo>,
+    owners: HashMap<RefNo, RefNo>,
+    local: Vec<(RefNo, &'static str)>,
+    peers: BTreeMap<u32, (PathBuf, Vec<RefNo>)>,
+    notices: Vec<OneWayPeerNotice>,
+}
+
+struct BranchParent<'a> {
+    pipe: RefNo,
+    pspe: Option<RefNo>,
+    inherited: &'a [(&'static str, DescriptorValue)],
+    frame: WorldFrame,
+    new_pipe: bool,
+    policy: PeerWritePolicy,
 }
 
 /// Full structured report from [`ProjectContext::create_branch`].
@@ -686,6 +715,7 @@ impl ProjectContext {
         dry_run: bool,
     ) -> Result<ProjectBranchReport, ProjectWriteError> {
         self.create_branch_in(parent, spec, None, config, request, dry_run)
+            .map(|(_, r, _)| r)
     }
 
     /// Resolve the ZONE using the MDB and stage PIPE, BRAN, members and all requested CREFs together.
@@ -697,24 +727,68 @@ impl ProjectContext {
         request: &SessionRequest<'_>,
         dry_run: bool,
     ) -> Result<ProjectPipeReport, ProjectWriteError> {
-        let zone = self.resolve_target(zone)?.refno;
-        let branch = self.create_branch_in(
-            &DesignTarget::RefNo(zone), &spec.branch, Some(spec), config, request, dry_run,
+        self.create_pipe_with_branches(zone, spec, &[], config, request, dry_run)
+    }
+
+    /// Add further branches in the same transaction. A later branch can
+    /// refer to a named TEE on an earlier branch via its third port.
+    pub fn create_pipe_with_branches(
+        &self,
+        zone: &DesignTarget,
+        spec: &PipeCreateSpec,
+        additional: &[BranchCreateSpec],
+        config: &ProjectOpenConfig,
+        request: &SessionRequest<'_>,
+        dry_run: bool,
+    ) -> Result<ProjectPipeReport, ProjectWriteError> {
+        let (zone, branch, branches) = self.create_branch_in(
+            zone,
+            &spec.branch,
+            Some((spec, additional)),
+            config,
+            request,
+            dry_run,
         )?;
-        Ok(ProjectPipeReport { zone, pipe: branch.parent_pipe, branch })
+        Ok(ProjectPipeReport {
+            zone,
+            pipe: branch.parent_pipe,
+            branch,
+            branches,
+        })
     }
 
     fn create_branch_in(
         &self,
         parent: &DesignTarget,
         spec: &BranchCreateSpec,
-        pipe: Option<&PipeCreateSpec>,
+        new_pipe: Option<(&PipeCreateSpec, &[BranchCreateSpec])>,
         config: &ProjectOpenConfig,
         request: &SessionRequest<'_>,
         dry_run: bool,
-    ) -> Result<ProjectBranchReport, ProjectWriteError> {
-        spec.validate_extras()?;
-        spec.validate_geometry()?;
+    ) -> Result<(RefNo, ProjectBranchReport, Vec<PipeBranchReport>), ProjectWriteError> {
+        let pipe = new_pipe.map(|(p, _)| p);
+        let additional = new_pipe.map_or(&[][..], |(_, b)| b);
+        for branch in std::iter::once(spec).chain(additional) {
+            branch.validate_extras()?;
+            branch.validate_geometry()?;
+            if pipe.is_some() {
+                if branch.pspe.is_some() {
+                    return Err(ProjectWriteError::InvalidPipe(
+                        "specify PSPE on the pipe only".into(),
+                    ));
+                }
+                if matches!(branch.head, BranchEndSpec::Unset)
+                    || matches!(branch.tail, BranchEndSpec::Unset)
+                {
+                    return Err(ProjectWriteError::InvalidPipe(
+                        "both branch ends are required".into(),
+                    ));
+                }
+            }
+            for m in &branch.members {
+                validate_parent_child("BRAN", &m.noun)?;
+            }
+        }
         let resolved_parent = self.resolve_target(parent)?;
         let parent_refno = resolved_parent.refno;
         let primary_db = resolved_parent.db;
@@ -725,26 +799,19 @@ impl ProjectContext {
         if let Some(new_pipe) = pipe {
             validate_parent_child(&parent_noun, "PIPE")?;
             if !new_pipe.name.starts_with('/') || new_pipe.name.trim_matches('/').is_empty() {
-                return Err(ProjectWriteError::InvalidPipe("expected a named /PIPE".into()));
-            }
-            if spec.pspe.is_some() {
-                return Err(ProjectWriteError::InvalidPipe("specify PSPE on the pipe only".into()));
-            }
-            if matches!(spec.head, BranchEndSpec::Unset) || matches!(spec.tail, BranchEndSpec::Unset) {
-                return Err(ProjectWriteError::InvalidPipe("both branch ends are required".into()));
+                return Err(ProjectWriteError::InvalidPipe(
+                    "expected a named /PIPE".into(),
+                ));
             }
         } else {
             validate_parent_child(&parent_noun, "BRAN")?;
         }
-        for m in &spec.members {
-            validate_parent_child("BRAN", &m.noun)?;
-        }
-
         let primary_selector = config
             .base_sesno
             .map(SessionSelector::Exact)
             .unwrap_or(SessionSelector::Latest);
-        let needs_parent_frame = pipe.is_some() || matches!(spec.head, BranchEndSpec::ConnectTo { .. })
+        let needs_parent_frame = pipe.is_some()
+            || matches!(spec.head, BranchEndSpec::ConnectTo { .. })
             || matches!(spec.tail, BranchEndSpec::ConnectTo { .. });
         let parent_frame = if needs_parent_frame {
             let primary_state = self.open_read_state(&primary_path, primary_selector)?;
@@ -785,7 +852,7 @@ impl ProjectContext {
 
         // E3D seeds a new BRAN from its owner PIPE: it copies these attributes when the PIPE
         // holds them (docs/evidence/2026-12-08-n1-prototype-a-bran-under-pipe.md). PSPE is above.
-        let mut inherited: Vec<(&str, DescriptorValue)> = Vec::new();
+        let mut inherited: Vec<(&'static str, DescriptorValue)> = Vec::new();
         for name in INHERITED_FROM_PIPE.into_iter().filter(|_| pipe.is_none()) {
             match parent_el.attribute(name)? {
                 Some(DescriptorValue::RefNo(r)) if !r.is_valid() => {}
@@ -794,11 +861,209 @@ impl ProjectContext {
             }
         }
 
+        let desvir = self.schema.template("DESI")?;
+        let mut primary_templates = TemplateProvider::open(&desvir, None)?;
+        let mut primary_tx = self.open_transaction(
+            &primary_path,
+            primary_selector,
+            &mut primary_templates,
+            config,
+        )?;
+
+        if primary_tx.layout_of(parent_refno)? == StorageLayout::Compact {
+            return Err(ProjectWriteError::CompactRecordUnsupported {
+                refno: parent_refno,
+                role: if pipe.is_some() {
+                    "parent ZONE"
+                } else {
+                    "parent PIPE"
+                },
+            });
+        }
+
+        let zone = parent_refno;
+        let parent_refno = if let Some(new_pipe) = pipe {
+            let id = primary_tx.insert(zone, db1_hash("PIPE"), None, |_, _| Ok(()))?;
+            primary_tx.reorder(id, MemberPosition::First)?;
+            primary_tx.set_value(
+                id,
+                "PSPE",
+                &DescriptorValue::RefNo(pspe.expect("resolved pipe spec")),
+            )?;
+            primary_tx.set(id, "NAME", &new_pipe.name)?;
+            id
+        } else {
+            parent_refno
+        };
+
+        let parent = BranchParent {
+            pipe: parent_refno,
+            pspe,
+            inherited: &inherited,
+            frame: parent_frame,
+            new_pipe: pipe.is_some(),
+            policy: config.peer_policy,
+        };
+        let mut connections = Connections::default();
+        let mut branches = Vec::with_capacity(1 + additional.len());
+        for input in std::iter::once(spec).chain(additional) {
+            branches.push(self.append_branch(&mut primary_tx, &parent, input, &mut connections)?);
+        }
+        let Connections {
+            owners,
+            local: local_crefs,
+            peers: cross_db_peers_by_db,
+            notices: mut one_way_notices,
+            pending_tees,
+        } = connections;
+        let base_sesno = primary_tx.base_sesno();
+        let (primary_staged, reminted) = primary_tx
+            .stage_with_vacant_references(request, &local_crefs)
+            .map_err(|err| {
+                ProjectWriteError::transaction_failed(primary_db.declared.dbno, &primary_path, err)
+            })?;
+        let parent_refno = if pipe.is_some() {
+            remap_refno(parent_refno, &reminted)
+        } else {
+            parent_refno
+        };
+        for row in &mut branches {
+            row.branch = remap_refno(row.branch, &reminted);
+            for (member, _) in &mut row.members {
+                *member = remap_refno(*member, &reminted);
+            }
+            for point in [&mut row.head_connection, &mut row.tail_connection]
+                .into_iter()
+                .flatten()
+            {
+                if pending_tees.values().any(|id| *id == point.target) {
+                    point.target = remap_refno(point.target, &reminted);
+                }
+            }
+        }
+        let first = &branches[0];
+        let mut staged = StagedBranch::new(primary_db.declared.dbno, first.branch, primary_staged);
+        if pipe.is_some() {
+            staged.new_pipe = Some((zone, branches.clone()));
+        }
+        for (peer_dbno, (peer_path, targets)) in cross_db_peers_by_db {
+            let peer_res = (|| -> Result<StagedSession, ProjectWriteError> {
+                let mut peer_templates = TemplateProvider::open(&desvir, None)?;
+                let mut peer_tx = self.open_transaction_with_spatial(
+                    &peer_path,
+                    SessionSelector::Latest,
+                    &mut peer_templates,
+                    config,
+                    SpatialPolicy::Off,
+                )?;
+                for &t in &targets {
+                    if peer_tx.layout_of(t)? == StorageLayout::Compact {
+                        return Err(ProjectWriteError::CompactRecordUnsupported {
+                            refno: t,
+                            role: "peer target",
+                        });
+                    }
+                    let owner = remap_refno(owners[&t], &reminted);
+                    peer_tx.set_value(t, "CREF", &DescriptorValue::RefNo(owner))?;
+                }
+                let crefs: Vec<_> = targets.iter().map(|&target| (target, "CREF")).collect();
+                peer_tx
+                    .stage_with_vacant_references(request, &crefs)
+                    .map(|(staged, _)| staged)
+                    .map_err(|err| {
+                        ProjectWriteError::transaction_failed(peer_dbno, &peer_path, err)
+                    })
+            })();
+
+            match peer_res {
+                Ok(staged_peer) => {
+                    staged.add_peer(peer_dbno, targets, staged_peer);
+                }
+                Err(err) => {
+                    if config.peer_policy == PeerWritePolicy::RequireBoth
+                        || matches!(
+                            err,
+                            ProjectWriteError::Rollback { .. }
+                                | ProjectWriteError::Transaction(
+                                    TransactionError::ReferenceOccupied { .. }
+                                )
+                        )
+                    {
+                        return staged.rollback(Err(err));
+                    }
+                    for target in targets {
+                        one_way_notices.push(OneWayPeerNotice {
+                            target,
+                            dbno: peer_dbno,
+                            reason: err.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        let spatial = staged.primary.spatial().clone();
+        let (primary_commit, staged_spatial, peer_commits) = if dry_run {
+            staged.rollback(Ok(()))?;
+            (None, Some(spatial), Vec::new())
+        } else {
+            let (report, peers) = staged.commit(
+                parent_refno,
+                first.head_connection.as_ref(),
+                first.tail_connection.as_ref(),
+                &one_way_notices,
+            )?;
+            let previous = report.previous.sesno;
+            let commit = TransactionCommit {
+                report,
+                base_sesno,
+                merged_onto: (previous != base_sesno).then_some(previous),
+                reminted,
+                retried_after_move: false,
+                spatial,
+            };
+            (Some(commit), None, peers)
+        };
+
+        let report = ProjectBranchReport {
+            primary_dbno: primary_db.declared.dbno,
+            primary_path,
+            parent_pipe: parent_refno,
+            branch: first.branch,
+            members: first.members.clone(),
+            pspe,
+            selected_hstu: first.selected_hstu.clone(),
+            selected_members: first.selected_members.clone(),
+            head_connection: first.head_connection.clone(),
+            tail_connection: first.tail_connection.clone(),
+            catalogues_mounted: self.catalogue_paths.clone(),
+            primary_commit,
+            staged_spatial,
+            peer_commits,
+            one_way_notices,
+            dry_run,
+        };
+        Ok((zone, report, branches))
+    }
+
+    fn append_branch(
+        &self,
+        primary_tx: &mut Transaction<'_>,
+        parent: &BranchParent<'_>,
+        spec: &BranchCreateSpec,
+        connections: &mut Connections,
+    ) -> Result<PipeBranchReport, ProjectWriteError> {
+        let BranchParent {
+            pipe: parent_refno,
+            pspe,
+            inherited,
+            ..
+        } = *parent;
         let mut peer_requests: Vec<(RefNo, u32, PathBuf)> = Vec::new();
-        let mut one_way_notices: Vec<OneWayPeerNotice> = Vec::new();
+        let one_way_notices = &mut connections.notices;
 
         let head_outcome =
-            self.resolve_end_values(&spec.head, &parent_frame, config.peer_policy)?;
+            self.resolve_pipe_end(primary_tx, &spec.head, parent, &connections.pending_tees)?;
         let head_conn = head_outcome.connection;
         if let Some(req_peer) = head_outcome.peer_request {
             peer_requests.push(req_peer);
@@ -809,7 +1074,7 @@ impl ProjectContext {
         let head_values = head_outcome.attrs;
 
         let tail_outcome =
-            self.resolve_end_values(&spec.tail, &parent_frame, config.peer_policy)?;
+            self.resolve_pipe_end(primary_tx, &spec.tail, parent, &connections.pending_tees)?;
         let tail_conn = tail_outcome.connection;
         if let Some(req_peer) = tail_outcome.peer_request {
             peer_requests.push(req_peer);
@@ -834,13 +1099,20 @@ impl ProjectContext {
         let mut resolved_members = Vec::with_capacity(spec.members.len());
         let mut selected_members = Vec::new();
         for (idx, member) in spec.members.iter().enumerate() {
-            if pipe.is_some() {
+            if parent.new_pipe {
                 if member.spre.is_some() == member.spec_query.is_some() {
-                    return Err(ProjectWriteError::InvalidPipe(format!("members[{idx}]: specify exactly one of spre or spec_query")));
+                    return Err(ProjectWriteError::InvalidPipe(format!(
+                        "members[{idx}]: specify exactly one of spre or spec_query"
+                    )));
                 }
-                if member.spec_query.as_ref().is_some_and(|q| !q.component_type.eq_ignore_ascii_case(&member.noun)
-                    || q.bores_mm.is_empty() || q.bores_mm.iter().any(|v| !v.is_finite() || *v <= 0.0)) {
-                    return Err(ProjectWriteError::InvalidPipe(format!("members[{idx}]: incompatible spec_query")));
+                if member.spec_query.as_ref().is_some_and(|q| {
+                    !q.component_type.eq_ignore_ascii_case(&member.noun)
+                        || q.bores_mm.is_empty()
+                        || q.bores_mm.iter().any(|v| !v.is_finite() || *v <= 0.0)
+                }) {
+                    return Err(ProjectWriteError::InvalidPipe(format!(
+                        "members[{idx}]: incompatible spec_query"
+                    )));
                 }
             }
             let (spre, selected) = if let Some(explicit) = member.spre {
@@ -857,7 +1129,7 @@ impl ProjectContext {
             if let Some(sel) = selected {
                 selected_members.push((idx, sel));
             }
-            let lstu = if pipe.is_some() {
+            let lstu = if parent.new_pipe {
                 None // the actual leave P point and its successor decide this
             } else if let Some(explicit) = member.lstu {
                 Some(explicit)
@@ -880,36 +1152,8 @@ impl ProjectContext {
             resolved_members.push((member, spre, lstu));
         }
 
-        let desvir = self.schema.template("DESI")?;
-        let mut primary_templates = TemplateProvider::open(&desvir, None)?;
-        let mut primary_tx = self.open_transaction(
-            &primary_path,
-            primary_selector,
-            &mut primary_templates,
-            config,
-        )?;
-
-        if primary_tx.layout_of(parent_refno)? == StorageLayout::Compact {
-            return Err(ProjectWriteError::CompactRecordUnsupported {
-                refno: parent_refno,
-                role: if pipe.is_some() { "parent ZONE" } else { "parent PIPE" },
-            });
-        }
-
-        let zone = parent_refno;
-        let parent_refno = if let Some(new_pipe) = pipe {
-            let id = primary_tx.insert(zone, db1_hash("PIPE"), None, |_, _| Ok(()))?;
-            primary_tx.reorder(id, MemberPosition::First)?;
-            primary_tx.set_value(id, "PSPE", &DescriptorValue::RefNo(pspe.expect("resolved pipe spec")))?;
-            primary_tx.set(id, "NAME", &new_pipe.name)?;
-            id
-        } else {
-            parent_refno
-        };
-
         let bran_noun = db1_hash("BRAN");
-        let bran_refno =
-            primary_tx.insert(parent_refno, bran_noun, None, |_, _| Ok(()))?;
+        let bran_refno = primary_tx.insert(parent_refno, bran_noun, None, |_, _| Ok(()))?;
         // E3D's NEW BRAN at a PIPE puts the branch first in the member list.
         primary_tx.reorder(bran_refno, MemberPosition::First)?;
 
@@ -917,7 +1161,7 @@ impl ProjectContext {
             primary_tx.set_value(bran_refno, "PSPE", &DescriptorValue::RefNo(spec_ref))?;
         }
         // E3D names the branch after it has copied the PIPE's attributes.
-        for (name, value) in &inherited {
+        for (name, value) in inherited {
             primary_tx.set_value(bran_refno, name, value)?;
         }
         if let Some(name) = spec.name.as_deref() {
@@ -927,10 +1171,10 @@ impl ProjectContext {
             primary_tx.set_value(bran_refno, "HSTU", &DescriptorValue::RefNo(hstu_ref))?;
         }
         if let Some(head) = &head_values {
-            Self::write_branch_end(&mut primary_tx, bran_refno, true, head)?;
+            Self::write_branch_end(primary_tx, bran_refno, true, head)?;
         }
         if let Some(tail) = &tail_values {
-            Self::write_branch_end(&mut primary_tx, bran_refno, false, tail)?;
+            Self::write_branch_end(primary_tx, bran_refno, false, tail)?;
         }
         for (k, v) in &spec.extra_attrs {
             primary_tx.set(bran_refno, k, v)?;
@@ -991,12 +1235,17 @@ impl ProjectContext {
             created_members.push((m_ref, member.noun.clone()));
         }
 
-        if let Some(new_pipe) = pipe {
-            let spans = primary_tx.inspect_pending(|state| pipe::route(
-                state, &self.catalogue, &parent_frame,
-                (head_values.as_ref().unwrap(), tail_values.as_ref().unwrap()),
-                &new_pipe.branch, &created_members,
-            ))?;
+        if parent.new_pipe {
+            let spans = primary_tx.inspect_pending(|state| {
+                pipe::route(
+                    state,
+                    &self.catalogue,
+                    &parent.frame,
+                    (head_values.as_ref().unwrap(), tail_values.as_ref().unwrap()),
+                    spec,
+                    &created_members,
+                )
+            })?;
             let spec_id = pspe.expect("resolved pipe spec");
             for (i, ((id, _), member)) in created_members.iter().zip(&spec.members).enumerate() {
                 let selected = match spans[i + 1] {
@@ -1004,17 +1253,24 @@ impl ProjectContext {
                     None => RefNo::new(0, 0),
                 };
                 if member.lstu.is_some_and(|value| value != selected) {
-                    return Err(ProjectWriteError::InvalidPipe(format!("members[{i}]: LSTU conflicts with outlet")));
+                    return Err(ProjectWriteError::InvalidPipe(format!(
+                        "members[{i}]: LSTU conflicts with outlet"
+                    )));
                 }
                 primary_tx.set_value(*id, "LSTU", &DescriptorValue::RefNo(selected))?;
             }
         }
-        let mut local_crefs = Vec::new();
-        let mut cross_db_peers_by_db: BTreeMap<u32, (PathBuf, Vec<RefNo>)> = BTreeMap::new();
         for (target, dbno, path) in peer_requests {
-            if dbno == primary_db.declared.dbno {
+            if connections.owners.insert(target, bran_refno).is_some() {
+                return Err(ProjectWriteError::InvalidPipe(format!(
+                    "multiple BRANs request CREF on {target}"
+                )));
+            }
+            if connections.pending_tees.values().any(|id| *id == target) {
+                primary_tx.set_value(target, "CREF", &DescriptorValue::RefNo(bran_refno))?;
+            } else if dbno == primary_tx.dbno() {
                 if primary_tx.layout_of(target)? == StorageLayout::Compact {
-                    match config.peer_policy {
+                    match parent.policy {
                         PeerWritePolicy::RequireBoth => {
                             return Err(ProjectWriteError::CompactRecordUnsupported {
                                 refno: target,
@@ -1025,7 +1281,9 @@ impl ProjectContext {
                             one_way_notices.push(OneWayPeerNotice {
                                 target,
                                 dbno,
-                                reason: format!("元素 {target}（peer target）为 compact 存储布局，禁止改写"),
+                                reason: format!(
+                                    "元素 {target}（peer target）为 compact 存储布局，禁止改写"
+                                ),
                             });
                             continue;
                         }
@@ -1033,7 +1291,7 @@ impl ProjectContext {
                 }
                 let can_write_cref = self.db_set.element(target).has_attribute("CREF")?;
                 if !can_write_cref {
-                    match config.peer_policy {
+                    match parent.policy {
                         PeerWritePolicy::RequireBoth => {
                             return Err(ProjectWriteError::PeerNotWritable {
                                 target,
@@ -1052,10 +1310,11 @@ impl ProjectContext {
                     }
                 }
                 primary_tx.set_value(target, "CREF", &DescriptorValue::RefNo(bran_refno))?;
-                local_crefs.push((target, "CREF"));
+                connections.local.push((target, "CREF"));
                 primary_tx.preserve_existing_spamap(target);
             } else {
-                cross_db_peers_by_db
+                connections
+                    .peers
                     .entry(dbno)
                     .or_insert_with(|| (path, Vec::new()))
                     .1
@@ -1063,117 +1322,87 @@ impl ProjectContext {
             }
         }
 
-        let base_sesno = primary_tx.base_sesno();
-        let (primary_staged, reminted) = primary_tx
-            .stage_with_vacant_references(request, &local_crefs)
-            .map_err(|err| {
-                ProjectWriteError::transaction_failed(primary_db.declared.dbno, &primary_path, err)
-            })?;
-        let final_bran = remap_refno(bran_refno, &reminted);
-        let parent_refno = if pipe.is_some() { remap_refno(parent_refno, &reminted) } else { parent_refno };
-        let final_members: Vec<(RefNo, String)> = created_members
-            .into_iter()
-            .map(|(r, n)| (remap_refno(r, &reminted), n))
-            .collect();
-
-        let mut staged = StagedBranch::new(primary_db.declared.dbno, final_bran, primary_staged);
-        if pipe.is_some() {
-            staged.new_pipe = Some((zone, final_members.clone()));
-        }
-        for (peer_dbno, (peer_path, targets)) in cross_db_peers_by_db {
-            let peer_res = (|| -> Result<StagedSession, ProjectWriteError> {
-                let mut peer_templates = TemplateProvider::open(&desvir, None)?;
-                let mut peer_tx = self.open_transaction_with_spatial(
-                    &peer_path,
-                    SessionSelector::Latest,
-                    &mut peer_templates,
-                    config,
-                    SpatialPolicy::Off,
-                )?;
-                for &t in &targets {
-                    if peer_tx.layout_of(t)? == StorageLayout::Compact {
-                        return Err(ProjectWriteError::CompactRecordUnsupported {
-                            refno: t,
-                            role: "peer target",
-                        });
-                    }
-                    peer_tx.set_value(t, "CREF", &DescriptorValue::RefNo(final_bran))?;
-                }
-                let crefs: Vec<_> = targets.iter().map(|&target| (target, "CREF")).collect();
-                peer_tx
-                    .stage_with_vacant_references(request, &crefs)
-                    .map(|(staged, _)| staged)
-                    .map_err(|err| ProjectWriteError::transaction_failed(peer_dbno, &peer_path, err))
-            })();
-
-            match peer_res {
-                Ok(staged_peer) => {
-                    staged.add_peer(peer_dbno, targets, staged_peer);
-                }
-                Err(err) => {
-                    if config.peer_policy == PeerWritePolicy::RequireBoth
-                        || matches!(
-                            err,
-                            ProjectWriteError::Rollback { .. }
-                                | ProjectWriteError::Transaction(
-                                    TransactionError::ReferenceOccupied { .. }
-                                )
-                        )
-                    {
-                        return staged.rollback(Err(err));
-                    }
-                    for target in targets {
-                        one_way_notices.push(OneWayPeerNotice {
-                            target,
-                            dbno: peer_dbno,
-                            reason: err.to_string(),
-                        });
-                    }
+        for (m, (id, _)) in spec.members.iter().zip(&created_members) {
+            if m.noun.eq_ignore_ascii_case("TEE") {
+                if let Some(name) = &m.name {
+                    connections.pending_tees.insert(name.clone(), *id);
                 }
             }
         }
-
-        let spatial = staged.primary.spatial().clone();
-        let (primary_commit, staged_spatial, peer_commits) = if dry_run {
-            staged.rollback(Ok(()))?;
-            (None, Some(spatial), Vec::new())
-        } else {
-            let (report, peers) = staged.commit(
-                parent_refno,
-                head_conn.as_ref(),
-                tail_conn.as_ref(),
-                &one_way_notices,
-            )?;
-            let previous = report.previous.sesno;
-            let commit = TransactionCommit {
-                report,
-                base_sesno,
-                merged_onto: (previous != base_sesno).then_some(previous),
-                reminted,
-                retried_after_move: false,
-                spatial,
-            };
-            (Some(commit), None, peers)
-        };
-
-        Ok(ProjectBranchReport {
-            primary_dbno: primary_db.declared.dbno,
-            primary_path,
-            parent_pipe: parent_refno,
-            branch: final_bran,
-            members: final_members,
-            pspe,
+        let write_cref = [&spec.head, &spec.tail].map(|e| {
+            matches!(
+                e,
+                BranchEndSpec::ConnectTo {
+                    write_peer_cref: true,
+                    ..
+                }
+            )
+        });
+        Ok(PipeBranchReport {
+            branch: bran_refno,
+            members: created_members,
             selected_hstu,
             selected_members,
             head_connection: head_conn,
             tail_connection: tail_conn,
-            catalogues_mounted: self.catalogue_paths.clone(),
-            primary_commit,
-            staged_spatial,
-            peer_commits,
-            one_way_notices,
-            dry_run,
+            write_cref,
         })
+    }
+
+    fn resolve_pipe_end(
+        &self,
+        tx: &mut Transaction<'_>,
+        end: &BranchEndSpec,
+        parent: &BranchParent<'_>,
+        tees: &HashMap<String, RefNo>,
+    ) -> Result<ResolvedEndOutcome, ProjectWriteError> {
+        if let BranchEndSpec::ConnectTo {
+            target: DesignTarget::Name(name),
+            ppoint,
+            write_peer_cref,
+        } = end
+        {
+            if let Some(&target) = tees.get(name) {
+                if *ppoint != Some(3) || !write_peer_cref {
+                    return Err(ProjectWriteError::InvalidPipe(
+                        "pending TEE requires P3 and reciprocal CREF".into(),
+                    ));
+                }
+                let composer = ChainComposer::new(RuleSet::confirmed());
+                let geometry =
+                    BranchGeometry::new(RuleSet::confirmed(), &self.catalogue, &composer);
+                let ep = tx.inspect_pending(|state| {
+                    geometry
+                        .element_p_point(state, target, 3)
+                        .map_err(|e| ProjectWriteError::InvalidPipe(format!("{name} P3: {e}")))
+                })?;
+                let point = ep.point;
+                let attrs = ResolvedEndAttrs {
+                    pos_mm: parent.frame.inverse_point(point.position_mm),
+                    dir: parent.frame.inverse_dir(point.direction),
+                    bore_mm: point.bore_mm,
+                    connection: ep.connection.clone(),
+                    href_or_tref: Some(target),
+                };
+                let cp = ResolvedConnectionPoint {
+                    target,
+                    dbno: tx.dbno(),
+                    noun: "TEE".into(),
+                    ppoint_number: 3,
+                    world_pos_mm: point.position_mm,
+                    world_dir: point.direction,
+                    bore_mm: point.bore_mm,
+                    connection: ep.connection,
+                };
+                return Ok(ResolvedEndOutcome {
+                    attrs: Some(attrs),
+                    connection: Some(cp),
+                    peer_request: Some((target, tx.dbno(), PathBuf::new())),
+                    one_way_notice: None,
+                });
+            }
+        }
+        self.resolve_end_values(end, &parent.frame, parent.policy)
     }
 
     /// Execute a declarative [`BatchSpec`] against a single writable `DESI` DB
@@ -1251,17 +1480,28 @@ impl ProjectContext {
         let mut templates = TemplateProvider::open(&desvir, None)?;
         let mut tx = self.open_transaction(&db_path, selector, &mut templates, config)?;
         let mut applied = AppliedBatch::default();
-        apply_batch_checked(&mut tx, &batch.ops, &mut applied, Self::validate_batch_target)?;
+        apply_batch_checked(
+            &mut tx,
+            &batch.ops,
+            &mut applied,
+            Self::validate_batch_target,
+        )?;
 
         let failed = |err| ProjectWriteError::transaction_failed(dbno, &db_path, err);
         if dry_run {
             let (staged, reminted) = tx.stage_reporting(request).map_err(failed)?;
             applied.apply_reminting(&reminted);
             let spatial = staged.spatial().clone();
-            staged.rollback().map_err(|error| ProjectWriteError::Rollback {
-                cause: None,
-                failures: vec![RollbackFailure { dbno, path: db_path.clone(), error }],
-            })?;
+            staged
+                .rollback()
+                .map_err(|error| ProjectWriteError::Rollback {
+                    cause: None,
+                    failures: vec![RollbackFailure {
+                        dbno,
+                        path: db_path.clone(),
+                        error,
+                    }],
+                })?;
             return Ok(ProjectBatchReport {
                 dbno,
                 path: db_path,
@@ -1393,13 +1633,13 @@ impl ProjectContext {
                 let mut peer_request = None;
                 let mut one_way_notice = None;
                 if *write_peer_cref {
-                    let peer_bound = self
-                        .binding
-                        .bound_db(cp.dbno)
-                        .ok_or(TargetResolveError::DbNotInMdb {
-                            refno: cp.target,
-                            dbno: cp.dbno,
-                        })?;
+                    let peer_bound =
+                        self.binding
+                            .bound_db(cp.dbno)
+                            .ok_or(TargetResolveError::DbNotInMdb {
+                                refno: cp.target,
+                                dbno: cp.dbno,
+                            })?;
                     match self.validate_writable_single_extent(peer_bound) {
                         Ok(peer_path) => {
                             peer_request = Some((cp.target, cp.dbno, peer_path));
@@ -1499,8 +1739,16 @@ impl ProjectContext {
         } else {
             ("TPOS", "TDIR", "TBOR", "TCON", "LTAI", "TREF")
         };
-        tx.set_value(bran, pos_attr, &DescriptorValue::RealArray(end.pos_mm.to_vec()))?;
-        tx.set_value(bran, dir_attr, &DescriptorValue::RealArray(end.dir.to_vec()))?;
+        tx.set_value(
+            bran,
+            pos_attr,
+            &DescriptorValue::RealArray(end.pos_mm.to_vec()),
+        )?;
+        tx.set_value(
+            bran,
+            dir_attr,
+            &DescriptorValue::RealArray(end.dir.to_vec()),
+        )?;
         tx.set_value(bran, bor_attr, &DescriptorValue::Real(end.bore_mm))?;
         tx.set_value(bran, flag_attr, &DescriptorValue::Bool(true))?;
         if let Some(code) = &end.connection {

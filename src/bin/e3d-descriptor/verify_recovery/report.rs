@@ -16,6 +16,12 @@ pub struct Peer<'a> {
 
 pub struct PipeEvidence<'a> {
     pub zone: RefNo,
+    pub branches: Vec<PipeBranch<'a>>,
+}
+
+pub struct PipeBranch<'a> {
+    pub id: RefNo,
+    pub ends: [Option<RefNo>; 2],
     pub members: Vec<(RefNo, &'a str)>,
 }
 
@@ -27,6 +33,7 @@ pub struct Branch<'a> {
     pub parent: Option<RefNo>,
     pub session_page: Option<u32>,
     pub commit: Option<&'a Value>,
+    pub target_branches: std::collections::BTreeMap<RefNo, RefNo>,
     pub target_nouns: std::collections::BTreeMap<RefNo, &'a str>,
     pub ends: Option<[Option<RefNo>; 2]>,
     pub peers: Vec<Peer<'a>>,
@@ -254,9 +261,55 @@ pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
         one_way.push((target, Some(string(item, "reason")?)));
     }
     let mut target_nouns = std::collections::BTreeMap::new();
-    if let Some(ends) = ends {
-        let mut requests = std::collections::BTreeMap::new();
-        for (key, target) in ["head_connection", "tail_connection"].into_iter().zip(ends) {
+    let created_pipe = data["operation"] == "create_pipe" || data["kind"] == "create_pipe";
+    let mut target_branches = std::collections::BTreeMap::new();
+    let rows = if data.get("branches").is_some() {
+        let rows = list(data, "branches")?;
+        if !created_pipe
+            || rows.is_empty()
+            || ["branch", "members", "head_connection", "tail_connection"]
+                .iter()
+                .any(|&key| rows[0][key] != data[key])
+        {
+            return Err("inconsistent first pipe branch".into());
+        }
+        rows
+    } else {
+        std::slice::from_ref(data)
+    };
+    let mut pipe_branches = Vec::new();
+    let mut requests = std::collections::BTreeMap::new();
+    for data in rows {
+        let id = reference(&data["branch"], dbno)?;
+        let pair = if created_pipe {
+            let pair = [
+                connection(data, "head_connection")?,
+                connection(data, "tail_connection")?,
+            ];
+            let mut members = Vec::new();
+            for m in list(data, "members")? {
+                members.push((reference(&m["refno"], dbno)?, string(m, "noun")?));
+            }
+            pipe_branches.push(PipeBranch {
+                id,
+                ends: pair,
+                members,
+            });
+            pair
+        } else if let Some(pair) = ends {
+            pair
+        } else {
+            continue;
+        };
+        for (key, target) in ["head_connection", "tail_connection"].into_iter().zip(pair) {
+            if let Some(target) = target {
+                if target_branches
+                    .insert(target, id)
+                    .is_some_and(|prior| prior != id)
+                {
+                    return Err(format!("ambiguous CREF owner for {target}"));
+                }
+            }
             let Some(target) = target else { continue };
             if data[key].get("noun").is_some() {
                 let noun = string(&data[key], "noun")?;
@@ -274,10 +327,12 @@ pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
             };
             *requests.entry(target).or_insert(false) |= requested;
         }
+    }
+    if let Some(ends) = ends {
         // Earlier writers listed a shared head/tail twice. It is still a single
         // target, but duplicates for a single endpoint cannot come from that writer.
         for peer in &mut peers {
-            if peer.targets.len() > 2 {
+            if peer.targets.len() > 2 * rows.len() {
                 return Err("more CREF targets than branch ends".into());
             }
             if let [a, b] = peer.targets.as_slice() {
@@ -306,7 +361,6 @@ pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
     {
         return Err("expected distinct peer databases in commit order".into());
     }
-    let created_pipe = data["operation"] == "create_pipe" || data["kind"] == "create_pipe";
     if !created_pipe && (data.get("pipe").is_some() || data.get("zone").is_some()) {
         return Err("missing create_pipe operation".into());
     }
@@ -316,16 +370,19 @@ pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
         if parent != Some(id) || id == zone || id == branch || zone == branch {
             return Err("inconsistent PIPE/ZONE identity".into());
         }
-        let mut members = Vec::new();
-        for m in list(data, "members")? {
-            members.push((reference(&m["refno"], dbno)?, string(m, "noun")?));
-        }
-        Some(PipeEvidence { zone, members })
+        Some(PipeEvidence {
+            zone,
+            branches: pipe_branches,
+        })
     } else {
         None
     };
     Ok(Branch {
-        kind: if created_pipe && kind == "create_branch" { "create_pipe" } else { kind },
+        kind: if created_pipe && kind == "create_branch" {
+            "create_pipe"
+        } else {
+            kind
+        },
         pipe,
         primary: Database {
             dbno,
@@ -338,6 +395,7 @@ pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
         session_page,
         commit: data.get("commit"),
         target_nouns,
+        target_branches,
         parent,
         ends,
         peers,

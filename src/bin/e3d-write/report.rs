@@ -110,6 +110,7 @@ pub(super) fn failure(mut stderr: impl Write, path: &Path, error: io::Error, mut
                     | "kind"
                     | "zone"
                     | "pipe"
+                    | "branches"
                     | "members"
                     | "head_connection"
                     | "tail_connection"

@@ -1540,6 +1540,7 @@ enum ProjectPayload {
     CreatePipe {
         zone: DesignTarget,
         spec: Box<PipeCreateSpec>,
+        additional: Vec<BranchCreateSpec>,
         user: Option<String>,
         comment: Option<String>,
     },
@@ -1594,10 +1595,22 @@ fn read_project_payload(args: &ProjectArgs) -> Result<ProjectPayload, Failure> {
         },
     };
     if kind == Some("create_pipe") {
-        let branch = obj.get("branch").and_then(Value::as_object)
-            .ok_or_else(|| Failure::Setup("create_pipe requires one branch object".into()))?;
+        let branches = match (obj.get("branch"), obj.get("branches")) {
+            (Some(one), None) => std::slice::from_ref(one),
+            (None, Some(Value::Array(rows))) if !rows.is_empty() => rows.as_slice(),
+            _ => return Err(Failure::Setup("create_pipe requires either branch or a nonempty branches array".into())),
+        };
+        let mut branches = branches.iter().enumerate().map(|(i, input)| {
+            let row = input.as_object().ok_or_else(|| Failure::Setup(format!("branches[{i}] must be an object")))?;
+            for key in row.keys() {
+                if !matches!(key.as_str(), "name" | "head" | "tail" | "members" | "extra_attrs" | "hstu") {
+                    return Err(Failure::Setup(format!("unexpected branches[{i}] field {key}")));
+                }
+            }
+            parse_branch_spec(row)
+        });
         for key in obj.keys() {
-            if !matches!(key.as_str(), "kind" | "name" | "pspe" | "parent" | "branch" | "user" | "comment") {
+            if !matches!(key.as_str(), "kind" | "name" | "pspe" | "parent" | "branch" | "branches" | "user" | "comment") {
                 return Err(Failure::Setup(format!("unexpected create_pipe field {key}")));
             }
         }
@@ -1606,11 +1619,12 @@ fn read_project_payload(args: &ProjectArgs) -> Result<ProjectPayload, Failure> {
         let spec = PipeCreateSpec {
             name: name.into(),
             pspe: DesignTarget::parse(pspe).map_err(Failure::Setup)?,
-            branch: parse_branch_spec(branch)?,
+            branch: branches.next().expect("nonempty branches")?,
         };
         return Ok(ProjectPayload::CreatePipe {
             zone: parent,
             spec: Box::new(spec),
+            additional: branches.collect::<Result<_, _>>()?,
             user: optional_str(obj, "user", "ops")?.map(str::to_string),
             comment: optional_str(obj, "comment", "ops")?.map(str::to_string),
         });
@@ -1660,8 +1674,23 @@ fn conn_point_json(
     cp: &e3d_io::write::ResolvedConnectionPoint,
     end: &BranchEndSpec,
 ) -> Value {
+    port_json(cp, matches!(end, BranchEndSpec::ConnectTo { write_peer_cref: true, .. }))
+}
+
+fn pipe_branches_json(branches: &[e3d_io::write::PipeBranchReport]) -> Value {
+    Value::Array(branches.iter().map(|b| json!({
+        "branch": b.branch.to_string(),
+        "members": b.members.iter().map(|(id,n)| json!({"refno":id.to_string(), "noun":n})).collect::<Vec<_>>(),
+        "head_connection": b.head_connection.as_ref().map(|p| port_json(p, b.write_cref[0])),
+        "tail_connection": b.tail_connection.as_ref().map(|p| port_json(p, b.write_cref[1])),
+        "selected_hstu": b.selected_hstu.as_ref().map(spco_json),
+        "selected_members": b.selected_members.iter().map(|(i,s)| json!({"index": i, "selected": spco_json(s)})).collect::<Vec<_>>(),
+    })).collect())
+}
+
+fn port_json(cp: &e3d_io::write::ResolvedConnectionPoint, write_cref: bool) -> Value {
     json!({
-        "write_peer_cref": matches!(end, BranchEndSpec::ConnectTo { write_peer_cref: true, .. }),
+        "write_peer_cref": write_cref,
         "target": cp.target.to_string(),
         "dbno": cp.dbno,
         "noun": cp.noun,
@@ -1757,11 +1786,12 @@ fn recovery_json(error: &ProjectWriteError, spec: Option<&BranchCreateSpec>) -> 
         "rollback_failures": recovery.rollback_failures.iter().map(rollback_failure_json).collect::<Vec<_>>(),
         "one_way_notices": recovery.one_way_notices.iter().map(one_way_json).collect::<Vec<_>>(),
     });
-    if let Some((zone, members)) = &recovery.new_pipe {
+    if let Some((zone, branches)) = &recovery.new_pipe {
         data["operation"] = json!("create_pipe");
         data["zone"] = json!(zone.to_string());
         data["pipe"] = json!(recovery.parent_pipe.to_string());
-        data["members"] = json!(members.iter().map(|(r,n)| json!({"refno":r.to_string(),"noun":n})).collect::<Vec<_>>());
+        data["branches"] = pipe_branches_json(branches);
+        data["members"] = data["branches"][0]["members"].clone();
     }
     Some(data)
 }
@@ -1955,13 +1985,14 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
     };
 
     match payload {
-        ProjectPayload::CreatePipe { zone, spec, .. } => {
-            let report = ctx.create_pipe(&zone, &spec, &config, &req, args.dry_run)
+        ProjectPayload::CreatePipe { zone, spec, additional, .. } => {
+            let report = ctx.create_pipe_with_branches(&zone, &spec, &additional, &config, &req, args.dry_run)
                 .map_err(|e| project_failure(&mut out.report, e, Some(&spec.branch)))?;
             populate_branch_report(&mut out.report, &report.branch, &spec.branch);
             out.report.insert("kind".into(), json!("create_pipe"));
             out.report.insert("zone".into(), json!(report.zone.to_string()));
             out.report.insert("pipe".into(), json!(report.pipe.to_string()));
+            out.report.insert("branches".into(), pipe_branches_json(&report.branches));
             out.say(format!("e3d-write project-apply: {} PIPE {} BRAN {} under ZONE {}",
                 if args.dry_run { "dry-run" } else { "created" },
                 report.pipe, report.branch.branch, report.zone));

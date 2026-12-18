@@ -114,12 +114,18 @@ impl InspectedDatabase {
     fn inserted(&mut self, id: RefNo) -> Result<bool, String> {
         let prior = self.previous.as_ref().ok_or("missing previous index")?;
         let existed = IndexCursor::at_root(self.engine.pages_mut(), prior.index_root)
-            .seek(id).map_err(|e| e.to_string())?.found.is_some();
+            .seek(id)
+            .map_err(|e| e.to_string())?
+            .found
+            .is_some();
         Ok(!existed && self.written_in_session(id)? == Some(true))
     }
 
     fn element(&mut self, id: RefNo) -> Result<ParsedElement, String> {
-        let view = self.engine.find_element(id).map_err(|e| e.to_string())?
+        let view = self
+            .engine
+            .find_element(id)
+            .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("missing {id}"))?;
         ParsedElement::parse_as(&view.raw_bytes, self.engine.text_format())
     }
@@ -262,22 +268,48 @@ impl Reader {
         }
         if let Some(new_pipe) = &expected.pipe {
             let zone = db.element(new_pipe.zone)?;
-            let bran = db.element(expected.branch)?;
-            let ids: Vec<_> = new_pipe.members.iter().map(|(id, _)| *id).collect();
+            // Input order is stable in the report. Each NEW BRAN prepends on disk.
+            let branches: Vec<_> = new_pipe.branches.iter().rev().map(|r| r.id).collect();
             row["zone"] = json!(new_pipe.zone.to_string());
-            row["members_checked"] = json!(ids.len());
-            if zone.noun_hash != db1_hash("ZONE") || !zone.members.contains(&parent)
-                || pipe.owner != new_pipe.zone || pipe.members != [expected.branch]
-                || !db.inserted(parent)? || bran.members != ids
+            row["branches_checked"] = json!(branches.len());
+            row["members_checked"] = json!(new_pipe
+                .branches
+                .iter()
+                .map(|r| r.members.len())
+                .sum::<usize>());
+            if zone.noun_hash != db1_hash("ZONE")
+                || !zone.members.contains(&parent)
+                || pipe.owner != new_pipe.zone
+                || pipe.members != branches
+                || !db.inserted(parent)?
             {
-                return Err("new PIPE hierarchy or member order differs from report".into());
+                return Err("new PIPE hierarchy or branch order differs from report".into());
             }
-            for &(id, noun) in &new_pipe.members {
-                let member = db.element(id)?;
-                if member.owner != expected.branch || member.noun_hash != db1_hash(noun)
-                    || !db.inserted(id)?
+            for input in &new_pipe.branches {
+                let bran = db.element(input.id)?;
+                let ids: Vec<_> = input.members.iter().map(|(id, _)| *id).collect();
+                if bran.owner != parent
+                    || bran.noun_hash != db1_hash("BRAN")
+                    || bran.members != ids
+                    || !db.inserted(input.id)?
                 {
-                    return Err(format!("invalid new member {id}"));
+                    return Err(format!("invalid BRAN {} or its member order", input.id));
+                }
+                let actual = db
+                    .engine
+                    .extract_element_with_descriptors(input.id, &self.attlib, &mut self.templates)
+                    .map_err(|e| e.to_string())?;
+                if [reference(&actual, "HREF")?, reference(&actual, "TREF")?] != input.ends {
+                    return Err(format!("incorrect endpoints for {}", input.id));
+                }
+                for &(id, noun) in &input.members {
+                    let member = db.element(id)?;
+                    if member.owner != input.id
+                        || member.noun_hash != db1_hash(noun)
+                        || !db.inserted(id)?
+                    {
+                        return Err(format!("invalid new member {id}"));
+                    }
                 }
             }
         }
@@ -306,7 +338,10 @@ impl Reader {
             row["reason"] = json!("HREF or TREF differs from the report");
             return Ok(());
         }
-        if targets.iter().any(|t| !actual.contains(&Some(*t))) {
+        if targets
+            .iter()
+            .any(|t| !expected.target_branches.contains_key(t))
+        {
             row["status"] = json!(if actual.contains(&None) {
                 "missing"
             } else {
@@ -317,9 +352,12 @@ impl Reader {
         }
         let mut local = Vec::new();
         let mut unreported = Vec::new();
-        let mut connections = actual.into_iter().flatten().collect::<Vec<_>>();
-        connections.dedup();
-        for target in connections.into_iter().filter(|id| !targets.contains(id)) {
+        for target in expected
+            .target_branches
+            .keys()
+            .copied()
+            .filter(|id| !targets.contains(id))
+        {
             if target.dbno() == expected.primary.dbno {
                 local.push(self.target(&mut db, target, expected));
             } else {
@@ -372,7 +410,11 @@ impl Reader {
         target: RefNo,
         expected: &Branch<'_>,
     ) -> Value {
-        let branch = expected.branch;
+        let branch = expected
+            .target_branches
+            .get(&target)
+            .copied()
+            .unwrap_or(expected.branch);
         let mut row = json!({"target":target.to_string(),"expected_cref":branch.to_string()});
         let result = match db.engine.extract_element_with_descriptors(
             target,

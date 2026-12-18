@@ -258,6 +258,19 @@ fn reducer_selects_the_actual_outlet_and_tee_connects_in_one_session() {
     assert_eq!(before, state(root));
     let report = run(root, &tee, &[], true);
     assert_eq!(report["branches"], preview["branches"]);
+    let mut engine = ReadOnlyEngine::open(db(root, 8000)).unwrap();
+    let mut lookup = |name| engine.find_by_name(name).unwrap().unwrap();
+    let pipe = lookup("/IO-TEE-65");
+    let first = lookup("/IO-TEE-65/B1");
+    let second = lookup("/IO-TEE-65/B2");
+    let d = RecordDraft::from_record_bytes(&engine.find_element(pipe).unwrap().unwrap().raw_bytes)
+        .unwrap();
+    assert_eq!(
+        d.members(),
+        &[second, first],
+        "E3D NEW BRAN inserts at the front"
+    );
+    drop(engine);
     assert_eq!(report["branches"].as_array().unwrap().len(), 2);
     assert_eq!(
         report["branches"][1]["head_connection"]["target"],

@@ -43,7 +43,7 @@ pub struct BranchRecovery {
     pub branch: RefNo,
     pub parent_pipe: RefNo,
     /// ZONE and ordered BRAN members when the PIPE was also created in this commit.
-    pub new_pipe: Option<(RefNo, Vec<(RefNo, String)>)>,
+    pub new_pipe: Option<(RefNo, Vec<super::PipeBranchReport>)>,
     pub head_connection: Option<ResolvedConnectionPoint>,
     pub tail_connection: Option<ResolvedConnectionPoint>,
     pub primary_path: PathBuf,
@@ -114,7 +114,7 @@ pub(super) struct StagedBranch {
     primary_dbno: u32,
     branch: RefNo,
     pub(super) primary: StagedSession,
-    pub(super) new_pipe: Option<(RefNo, Vec<(RefNo, String)>)>,
+    pub(super) new_pipe: Option<(RefNo, Vec<super::PipeBranchReport>)>,
     peers: Vec<(PendingPeer, StagedSession)>,
 }
 
