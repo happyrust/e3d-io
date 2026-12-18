@@ -44,6 +44,36 @@ python -B tools/e3d/test_equipment.py $newRoot
 
 在离线包根目录运行时，把后两条命令中的 $newRoot 换成 equipment。
 
+## 既有跨设备管道改接
+
+使用独立的原生侧和写入侧跨设备工程。先运行前一节的 verify_equipment.ps1，在新的路径执行下面的改接脚本。它复制两份工程并交换两侧来源，E3D 修改写入器创建的管线，写入器修改原生管线。输入须为主库 1215 和设备库 524。改接示例仅适用于这个 AMS 路线和这两个库。程序包中包含示例源码和 bin/examples/reconnect_equipment.exe，源码工作树可用 cargo build --locked --release --example reconnect_equipment 构建。
+
+~~~powershell
+$reconnectRoot = Join-Path $run 'reconnect'
+pwsh -NoProfile -File tools/e3d/verify_reconnect.ps1 -Equipment $newRoot -Root $reconnectRoot -Bin $bin -Runner $runner -InstallDir $install
+if ($LASTEXITCODE) { throw '核对实际会话、双向引用和报告，勿重放' }
+python -B tools/e3d/compare_reconnect.py $reconnectRoot
+python -B tools/e3d/test_reconnect.py $reconnectRoot
+~~~
+
+示例默认预演，正式操作需要 --commit。先检查分支、末弯头、三只管嘴的占用状态和 P1，确认同为 DN65、FBD、同向且高差 −1280 mm。主库更新 TREF、TPOS 和 E4 的 POS，设备库清空旧管嘴的 CREF，令新管嘴指向原 BRAN。双库都暂存后依次发布主库与设备库。对已前进的会话拒绝再次提交。跨库发布可能部分成功，失败后先核对实际会话、分支及三只管嘴。示例输出使用独立格式，不作为 create_pipe 的恢复报告。
+
+## 删除后同名重建
+
+在 Demos 指向的目录下准备已完成单次整管创建的 Elbow/native 和 Elbow/writer。使用新目录复验两个方向的删除与重建。NTFS 上可选加 -CompressCatalogues，脚本在每份新副本复制完毕后压缩目录库文件，逐份核对原始内容摘要。
+
+~~~powershell
+$deleteRoot = Join-Path $run 'delete'
+pwsh -NoProfile -File tools/e3d/verify_pipe_delete.ps1 -Demos $demos -Root $deleteRoot -Bin $bin -Runner $runner -InstallDir $install
+if ($LASTEXITCODE) { throw '先检查删除和重建会话及各阶段日志' }
+python -B tools/e3d/compare_pipe_delete.py $deleteRoot
+python -B tools/e3d/test_pipe_delete.py $deleteRoot
+~~~
+
+此例为两端开放的 /IO-L-065。写入器在一笔 batch 中依次删除 ELBO、BRAN、PIPE。原生侧执行 DELETE PIPE。两侧再起独立 TTY 查询父 ZONE，随后使用相同名称重建并重开。检查旧编号在两个会话均无空间条目、新编号及其恢复报告正确、重建模型与原生一致。此流程没有对外部连接的管线执行自动解连接。
+
+离线复验包中，改接的两条 Python 命令用 reconnect 作为输入，删除与重建用 deletion。实机脚本依赖独立 AMS 工程和已配置的 E3D 3.1，离线复算只需 Python 3.10 以上。
+
 ## 九种模型的实机和离线复验
 
 `verify_demo_pipe.ps1` 分别运行 Straight、Elbow、Valve、Nozzle。各场景在新目录使用独立原生和写入器副本。另用 `verify_extended.ps1` 在新的一对副本连续创建异径、三通双分支、DN50 北向直管、DN80 立管和 DN80 弯头。两个脚本接收 `-Root -Project -Bin -Runner -InstallDir -WaitForIdleSeconds`，设计会话串行运行。
