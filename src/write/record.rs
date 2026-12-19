@@ -629,19 +629,49 @@ impl RecordDraft {
         }
     }
 
-    /// Replaces any pair matching `old` across the given `(offset, storage_words)`
-    /// implicit slots with `new`.
-    pub(crate) fn rewrite_refno(&mut self, slots: &[(usize, usize)], old: RefNo, new: RefNo) {
-        for &(offset, words) in slots {
-            for at in offset..offset + words.saturating_sub(1) {
-                if self.implicit.get(at) == Some(&old.word0)
-                    && self.implicit.get(at + 1) == Some(&old.word1)
-                {
-                    self.implicit[at] = new.word0;
-                    self.implicit[at + 1] = new.word1;
+    /// Remint on field boundaries, preserving counts, padding and stream order.
+    /// An error names the attribute whose layout cannot be interpreted safely.
+    pub(super) fn rewrite_references(
+        &mut self,
+        template: Option<&crate::record::template::NounTemplate>,
+        old: RefNo,
+        new: RefNo,
+    ) -> Result<(), u32> {
+        use crate::record::descriptor::{descriptor_is_array, StorageShape};
+        let attrs = template.map_or(&[][..], |t| t.attrs.as_slice());
+        let rewrite = |hash: u32, words: &mut [u32], array: bool| -> Result<bool, u32> {
+            let range = super::attr::reference_range(words, array).ok_or(hash)?;
+            let mut changed = false;
+            for pair in words[range].as_chunks_mut::<2>().0 {
+                if *pair == [old.word0, old.word1] {
+                    *pair = [new.word0, new.word1];
+                    changed = true;
                 }
             }
+            Ok(changed)
+        };
+        for (hash, code, mut words) in self.parse_explicit_fields() {
+            let ty = u32::from(code >> 10);
+            if StorageShape::of(ty) != Some(StorageShape::Reference) {
+                continue;
+            }
+            let attr = attrs.iter().find(|a| a.hash == hash && a.storage_type_code == ty);
+            let array = ty == super::reverse::REFERENCE_ARRAY_STORAGE_TYPE
+                || attr.is_some_and(descriptor_is_array);
+            if rewrite(hash, &mut words, array)? {
+                self.set_explicit_words(hash, code, words);
+            }
         }
+        for attr in attrs {
+            let offset = attr.wide.location.word_offset() as usize;
+            if offset == 0 || StorageShape::of(attr.storage_type_code) != Some(StorageShape::Reference) {
+                continue;
+            }
+            let end = offset + attr.wide.storage_words as usize;
+            let words = self.implicit.get_mut(offset..end).ok_or(attr.hash)?;
+            rewrite(attr.hash, words, descriptor_is_array(attr))?;
+        }
+        Ok(())
     }
 
     /// Set a string-list attribute (storage type 19) inline: the
@@ -1936,7 +1966,12 @@ mod tests {
         assert!(draft.is_attribute_set(&explicit_attr));
         assert_eq!(draft.read_word_array(&explicit_attr), vec![77, 88]);
 
-        draft.rewrite_refno(&[(HEADER_WORDS + 3, 2)], old, new);
+        let template = crate::record::template::NounTemplate {
+            noun_hash: 1,
+            attrs: vec![ref_attr],
+            ..Default::default()
+        };
+        draft.rewrite_references(Some(&template), old, new).unwrap();
         assert_eq!(
             draft.implicit_words_at(HEADER_WORDS + 3, 2),
             Some(vec![new.word0, new.word1])

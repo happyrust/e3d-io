@@ -89,6 +89,69 @@ fn roots(view: &DbView) -> BTreeMap<u32, u32> {
     view.tables().iter().map(|t| (t.name_hash, t.root.page)).collect()
 }
 
+#[test]
+fn reminted_references_follow_the_insert_in_counted_arrays_and_reverse_tables() {
+    use e3d_io::record::descriptor::DescriptorValue;
+    use e3d_io::spatial::SpatialPolicy;
+    use e3d_io::write::Transaction;
+
+    let source = common::write_fixture::copy_source(AMS251142);
+    if common::missing(&[source.to_str().unwrap(), DESVIR]) {
+        return;
+    }
+    let request = |user| SessionRequest { user, comment: "counted reference remint", clock: Some(clock()) };
+    for concurrent in [false, true] {
+        let copy = DbCopy::of(AMS251142);
+        let path = &copy.path;
+        let (head, tail) = (db1_hash("HCREF"), db1_hash("TCREF"));
+        let mut view = DbView::open(path).unwrap();
+        let before = keyed_tables(&mut view);
+        let [w0, w1, r0, r1] = *before[&head].first().unwrap();
+        let original = RefNo::new(w0, w1);
+        let referrer = RefNo::new(r0, r1);
+        let mut engine = ReadOnlyEngine::open(path).unwrap();
+        let target = draft_of(&mut engine, original);
+        let r = draft_of(&mut engine, referrer);
+        let t = template(&mut templates(), r.noun_hash);
+        let mut tb = templates();
+        let mut b = Transaction::open(path, &mut tb).unwrap().with_spatial(SpatialPolicy::Off);
+        let given = b.insert(target.owner, target.noun_hash, None, |_, _| Ok(())).unwrap();
+        b.set_value(referrer, "HCREF", &DescriptorValue::RefNoArray(vec![given])).unwrap();
+        b.set_value(referrer, "TCREF", &DescriptorValue::RefNoArray(vec![original, given])).unwrap();
+        if concurrent {
+            let mut ta = templates();
+            let mut a = Transaction::open(path, &mut ta).unwrap().with_spatial(SpatialPolicy::Off);
+            assert_eq!(a.insert(target.owner, target.noun_hash, None, |_, _| Ok(())).unwrap(), given);
+            a.commit(&request("A")).unwrap();
+        }
+        let commit = b.commit_reporting(&request("B")).unwrap();
+        assert_eq!(commit.reminted.len(), usize::from(concurrent));
+        let written = if concurrent {
+            assert_eq!(commit.reminted[0].0, given);
+            assert_ne!(commit.reminted[0].1, given);
+            commit.reminted[0].1
+        } else {
+            given
+        };
+        let mut latest = ReadOnlyEngine::open(path).unwrap();
+        assert_eq!(draft_of(&mut latest, given).noun_hash, target.noun_hash);
+        assert_eq!(draft_of(&mut latest, written).noun_hash, target.noun_hash);
+        let updated = draft_of(&mut latest, referrer);
+        let tables = keyed_tables(&mut DbView::open(path).unwrap());
+        for (hash, expected) in [(head, vec![written]), (tail, vec![original, written])] {
+            let (code, words) = updated.explicit_words(hash).unwrap();
+            assert_eq!(code, REFERENCE_ARRAY_TYPE_CODE);
+            assert_eq!(words[0] as usize, expected.len());
+            assert!(words[1 + 2 * expected.len()..].iter().all(|&word| word == 0));
+            assert_eq!(reference_array(&updated, &t, hash).unwrap(), expected);
+            let edges: BTreeSet<_> = tables[&hash].iter()
+                .filter(|k| k[2..] == [r0, r1]).copied().collect();
+            assert_eq!(edges, expected.iter().map(|v| [v.word0, v.word1, r0, r1]).collect());
+        }
+        assert_eq!(keyed_tables(&mut view), before);
+    }
+}
+
 fn draft_of(engine: &mut ReadOnlyEngine, refno: RefNo) -> RecordDraft {
     let view = engine.find_element(refno).expect("lookup").unwrap_or_else(|| panic!("{refno} is indexed"));
     RecordDraft::from_record_bytes(&view.raw_bytes).expect("draft")

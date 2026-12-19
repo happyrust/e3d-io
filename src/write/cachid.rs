@@ -5,8 +5,9 @@
 //! A carrier is an element of one of [`CARRIER_NOUNS`], the nouns 3.1 was seen
 //! to keep the value on. `STRU` lists `CACHID` in its template, but 3.1 leaves
 //! it alone (scenario p), so it is not one. In one session a carrier is raised
-//! at most once, by one, and an absent value becomes 1 (scenario k; the corpus
-//! never sets anything else). A carrier is raised when, below it with no nearer
+//! at most once by this writer. A missing value becomes 1. Native empty BRAN
+//! values can differ (issue #35); do not infer a reset from a TPOS edit.
+//! A carrier is raised when, below it with no nearer
 //! carrier in between, an element that is not itself a carrier
 //!
 //! - is inserted or deleted;
@@ -274,20 +275,23 @@ fn nearest_carrier(
     found
 }
 
-/// Initialize once, even if another trigger already raised the branch.
-pub(crate) fn initialize_empty_branch(draft: &mut RecordDraft) {
-    if draft.noun_hash == db1_hash("BRAN")
-        && draft.members().is_empty()
-        && draft.explicit_words(CACHID).is_none()
-    {
-        raise(draft);
-    }
+/// The transaction deduplicates carrier changes on the rebased graph. The
+/// other two observations may coincide and must never increment a prior value.
+#[derive(Clone, Copy)]
+pub(crate) enum Trigger {
+    CarrierChange,
+    CancelledMember,
+    FirstHeadTube,
 }
 
-/// Raise `draft`'s `CACHID` by one, replacing the field where it stands, or
-/// give it 1 as a new field.
-pub(crate) fn raise(draft: &mut RecordDraft) {
-    let (type_code, next) = match draft.explicit_words(CACHID) {
+pub(crate) fn apply(draft: &mut RecordDraft, trigger: Trigger) {
+    let current = draft.explicit_words(CACHID);
+    if matches!(trigger, Trigger::CancelledMember | Trigger::FirstHeadTube)
+        && (draft.noun_hash != db1_hash("BRAN") || !draft.members().is_empty() || current.is_some())
+    {
+        return;
+    }
+    let (type_code, next) = match current {
         Some((type_code, words)) => (type_code, words.first().map_or(1, |n| n.wrapping_add(1))),
         None => (CACHID_TYPE_CODE, 1),
     };
@@ -483,9 +487,27 @@ mod tests {
     }
 
     #[test]
+    fn empty_branch_triggers_only_fill_a_missing_cache() {
+        for initial in [None, Some(1), Some(3), Some(22_862_713)] {
+            let mut branch = draft(r(1), &[("NAME", &[1])]);
+            branch.noun_hash = db1_hash("BRAN");
+            if let Some(n) = initial {
+                branch.set_explicit_words(CACHID, CACHID_TYPE_CODE, vec![n]);
+            }
+            apply(&mut branch, Trigger::CancelledMember);
+            apply(&mut branch, Trigger::FirstHeadTube);
+            let value = initial.unwrap_or(1);
+            assert_eq!(branch.explicit_words(CACHID), Some((CACHID_TYPE_CODE, vec![value])));
+            apply(&mut branch, Trigger::CarrierChange);
+            apply(&mut branch, Trigger::FirstHeadTube);
+            assert_eq!(branch.explicit_words(CACHID), Some((CACHID_TYPE_CODE, vec![value + 1])));
+        }
+    }
+
+    #[test]
     fn an_absent_value_becomes_one_at_the_end() {
         let mut carrier = draft(r(1), &[("NAME", &[1])]);
-        raise(&mut carrier);
+        apply(&mut carrier, Trigger::CarrierChange);
         let fields = carrier.parse_explicit_fields();
         assert_eq!(fields.last(), Some(&(CACHID, 0x0C00, vec![1])));
         assert_eq!(fields.len(), 2);
@@ -494,7 +516,7 @@ mod tests {
     #[test]
     fn a_value_is_raised_where_it_stands() {
         let mut carrier = draft(r(1), &[("CACHID", &[174]), ("NAME", &[1])]);
-        raise(&mut carrier);
+        apply(&mut carrier, Trigger::CarrierChange);
         let fields: Vec<(u32, Vec<u32>)> =
             carrier.parse_explicit_fields().into_iter().map(|(hash, _, data)| (hash, data)).collect();
         assert_eq!(fields, [(CACHID, vec![175]), (db1_hash("NAME"), vec![1])]);

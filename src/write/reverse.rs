@@ -183,10 +183,8 @@ pub fn reference_array(draft: &RecordDraft, template: &NounTemplate, hash: u32) 
         let (_, data) = draft.explicit_words(hash)?;
         data
     };
-    let count = words.first().copied().unwrap_or(0) as usize;
-    let pairs = words.get(1..).unwrap_or(&[]);
-    let pairs = &pairs[..pairs.len().min(2 * count)];
-    let (pairs, _odd) = pairs.as_chunks::<2>();
+    let range = super::attr::reference_range(&words, true)?;
+    let (pairs, _) = words[range].as_chunks::<2>();
     let targets = pairs
         .iter()
         .filter(|&&[word0, word1]| !UNSET_SENTINELS.contains(&word0) && !(word0 == 0 && word1 == 0))

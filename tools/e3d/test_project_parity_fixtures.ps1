@@ -174,7 +174,7 @@ Write-Output "PASS three session controls and $(2 * $badHistories.Count + 1) ref
 Assert ($LASTEXITCODE -eq 0) 'failed to isolate project parity runs'
 Write-Output 'Project parity fixture contracts and seven-scope verdict checks passed (no E3D run).'
 
-$cacheField = [pscustomobject]@{name='CACHID'; value=16572025; status=[pscustomobject]@{kind='decoded_explicit'}}
+$cacheField = [pscustomobject]@{name='CACHID'; hash=62869719; storage_type_code=3; storage=@{storage_words=1}; value=16572025; status=[pscustomobject]@{kind='decoded_explicit'}}
 $v2 = [pscustomobject]@{noun_name='BRAN'; refno=[pscustomobject]@{display='1/2'}; attributes=@($cacheField)}
 Assert ((Get-V2BranchCache $v2 '1/2').value -eq 16572025) 'Native observation was changed'
 foreach ($fault in 'wrongBranch','missing','duplicate','string','negative','overflow','unreadable') {

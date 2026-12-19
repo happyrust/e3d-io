@@ -624,7 +624,8 @@ pub(crate) fn apply_record_item_patches(
         if let super::super::ElementWrite::Insert(draft) | super::super::ElementWrite::Update(draft) =
             &mut elements[positions[refno]]
         {
-            super::super::cachid::initialize_empty_branch(draft);
+            use super::super::cachid;
+            cachid::apply(draft, cachid::Trigger::FirstHeadTube);
         }
     }
     for patch in &patches.slots {

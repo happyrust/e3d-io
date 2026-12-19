@@ -1743,7 +1743,7 @@ impl<'a> Transaction<'a> {
         // branch. A surviving member already triggers the normal carrier pass.
         for owner in self.cancelled_member_owners {
             if let Some(ElementWrite::Insert(draft)) = self.writes.get_mut(&owner) {
-                cachid::initialize_empty_branch(draft);
+                cachid::apply(draft, cachid::Trigger::CancelledMember);
             }
         }
         let Transaction {
@@ -1822,18 +1822,7 @@ impl<'a> Transaction<'a> {
         };
         let committed = snapshot.as_mut().unwrap_or(&mut prepared.base_engine);
         for &(refno, name) in vacant {
-            if let Some(existing) = Self::committed_reference(
-                committed,
-                prepared.templates,
-                refno,
-                e3d_attlib::db1_hash(name),
-            )? {
-                return Err(TransactionError::ReferenceOccupied {
-                    refno,
-                    name,
-                    existing,
-                });
-            }
+            Self::require_vacant_reference(committed, prepared.templates, refno, name)?;
         }
         Self::remint_taken_refnos(prepared, snapshot.as_mut(), page1.as_deref(), reminted)?;
         let mut rebased = if latest != prepared.base_sesno {
@@ -2015,12 +2004,14 @@ impl<'a> Transaction<'a> {
                 ElementWrite::Delete(refno) => *refno == carrier,
             });
             match written {
-                Some(ElementWrite::Insert(draft) | ElementWrite::Update(draft)) => cachid::raise(draft),
+                Some(ElementWrite::Insert(draft) | ElementWrite::Update(draft)) => {
+                    cachid::apply(draft, cachid::Trigger::CarrierChange);
+                }
                 Some(ElementWrite::Delete(_)) => {}
                 None => {
                     let Some(view) = pinned.find_element(carrier)? else { continue };
                     let mut draft = RecordDraft::from_record_bytes(&view.raw_bytes)?;
-                    cachid::raise(&mut draft);
+                    cachid::apply(&mut draft, cachid::Trigger::CarrierChange);
                     batch.push(ElementWrite::Update(draft));
                 }
             }
@@ -2091,7 +2082,6 @@ impl<'a> Transaction<'a> {
         old: RefNo,
         new: RefNo,
     ) -> Result<(), TransactionError> {
-        let is_reference_type = |storage_type: u32| matches!(storage_type, 4 | 8 | 16 | 17);
         for element in elements.iter_mut() {
             let draft = match element {
                 ElementWrite::Insert(draft) | ElementWrite::Update(draft) => draft,
@@ -2104,46 +2094,11 @@ impl<'a> Transaction<'a> {
                 draft.owner = new;
             }
             draft.replace_member(old, new);
-            // Explicit reference fields: the stream's type code says which.
-            for (hash, type_code, words) in draft.parse_explicit_fields() {
-                if !is_reference_type(u32::from(type_code >> 10)) {
-                    continue;
-                }
-                let mut changed = false;
-                let mut words = words;
-                for pair in words.as_chunks_mut::<2>().0 {
-                    if *pair == [old.word0, old.word1] {
-                        *pair = [new.word0, new.word1];
-                        changed = true;
-                    }
-                }
-                if changed {
-                    draft.set_explicit_words(hash, type_code, words);
-                }
-            }
-            // Implicit reference slots: the template says where they are.
-            let Some(template) = templates.template_for(draft.noun_hash)? else {
-                continue;
-            };
-            let slots: Vec<(usize, usize)> = template
-                .attrs
-                .iter()
-                .filter(|attr| {
-                    is_reference_type(attr.storage_type_code)
-                        && attr.wide.location.word_offset() != 0
-                })
-                .map(|attr| {
-                    (
-                        attr.wide.location.word_offset() as usize,
-                        attr.wide.storage_words as usize,
-                    )
-                })
-                .collect();
-            // A scalar slot is the pair itself, an array slot `[n][pairs…]`:
-            // every adjacent pair in the slot is looked at, whatever the
-            // alignment (a stray match of an extent number and a refno word
-            // in one attribute's data is not a thing).
-            draft.rewrite_refno(&slots, old, new);
+            let template = templates.template_for(draft.noun_hash)?;
+            draft.rewrite_references(template, old, new).map_err(|hash| TransactionError::Parse {
+                refno: draft.refno,
+                detail: format!("invalid reference layout for attribute {hash:#x} while reminting {old}"),
+            })?;
         }
         for edit in names.iter_mut() {
             if edit.refno == old {
@@ -2588,6 +2543,28 @@ impl<'a> Transaction<'a> {
             Some(ElementWrite::Delete(_)) => Ok(None),
             None => Self::committed_reference(&mut self.engine, self.templates, refno, hash),
         }
+    }
+
+    /// Absence of a target or a readable scalar descriptor is not evidence
+    /// that a connection is free. Use the same check for the locked snapshot
+    /// and for the last readable snapshot before a one-way fallback.
+    pub(super) fn require_vacant_reference(
+        engine: &mut ReadOnlyEngine,
+        templates: &mut TemplateProvider,
+        refno: RefNo,
+        name: &'static str,
+    ) -> Result<(), TransactionError> {
+        let view = engine.find_element(refno)?.ok_or(TransactionError::NotFound { refno })?;
+        let parsed = crate::record::element::ParsedElement::parse_as(&view.raw_bytes, engine.text_format())
+            .map_err(|detail| TransactionError::Parse { refno, detail })?;
+        let template = templates.template_for(parsed.noun_hash)?
+            .ok_or(TransactionError::NoTemplate { noun: parsed.noun_hash })?;
+        let existing = super::attr::checked_reference(&parsed, template, e3d_attlib::db1_hash(name))
+            .map_err(|reason| TransactionError::Parse { refno, detail: format!("{name}: {reason}") })?;
+        if let Some(existing) = existing {
+            return Err(TransactionError::ReferenceOccupied { refno, name, existing });
+        }
+        Ok(())
     }
 
     fn committed_reference(

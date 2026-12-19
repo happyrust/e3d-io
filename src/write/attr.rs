@@ -61,6 +61,20 @@ use super::reverse::REFERENCE_ARRAY_STORAGE_TYPE;
 /// `sub_5AB4CF0` fills what it did not read with this one.
 pub const UNSET_WORD: u32 = 0x8000_0001;
 
+/// Word range containing complete references only. Never interpret the count
+/// word or unused capacity as part of a RefNo.
+pub(super) fn reference_range(words: &[u32], array: bool) -> Option<std::ops::Range<usize>> {
+    if !array {
+        return (words.len() == 2).then_some(0..2);
+    }
+    let count = *words.first()?;
+    if UNSET_SENTINELS.contains(&count) {
+        return Some(1..1);
+    }
+    let end = (count as usize).checked_mul(2)?.checked_add(1)?;
+    (end <= words.len()).then_some(1..end)
+}
+
 /// Why an attribute could not be set. Nothing is changed on the draft when
 /// one of these comes back.
 #[derive(Debug, thiserror::Error)]
@@ -192,6 +206,55 @@ pub(crate) fn read_reference_from_parsed(
             ExplicitValue::RawWords(words) => refno_from_explicit_words(words),
             _ => None,
         })
+}
+
+/// For an occupancy decision, distinguish an unset reference from a slot
+/// that cannot be interpreted. The peer may be compact even on a wide writer.
+pub(super) fn checked_reference(
+    parsed: &ParsedElement,
+    template: &NounTemplate,
+    hash: u32,
+) -> Result<Option<RefNo>, &'static str> {
+    let attr = template.attrs.iter().find(|a| a.hash == hash)
+        .ok_or("missing reference descriptor")?;
+    if !attr.authoritative || StorageShape::of(attr.storage_type_code) != Some(StorageShape::Reference)
+        || descriptor_is_array(attr)
+    {
+        return Err("expected a physical scalar reference");
+    }
+    let word = |i: usize| -> Result<u32, &'static str> {
+        let bytes = parsed.implicit_data.get(i * 4..i * 4 + 4).ok_or("truncated implicit slot")?;
+        Ok(u32::from_be_bytes(bytes.try_into().unwrap()))
+    };
+    let slot = attr.storage(NounTemplate::layout_from_format_word(word(10)?));
+    let offset = slot.location.word_offset() as usize;
+    let mut explicit = parsed.explicit_attributes.iter().filter(|a| a.hash == hash);
+    let field = explicit.next();
+    if explicit.next().is_some() {
+        return Err("duplicate explicit reference");
+    }
+    let mut value = None;
+    if offset != 0 {
+        if slot.storage_words != 2 {
+            return Err("invalid implicit reference width");
+        }
+        value = valid_refno_words(word(offset)?, word(offset + 1)?);
+    }
+    if let Some(field) = field {
+        if field.data_words != 2 || !matches!(field.type_code >> 10, 4 | 8 | 16) {
+            return Err("invalid explicit reference layout");
+        }
+        let stored = match &field.value {
+            ExplicitValue::RefNo(r) => valid_refno_words(r.word0, r.word1),
+            ExplicitValue::RawWords(words) if words.len() == 2 => refno_from_explicit_words(words),
+            _ => return Err("invalid explicit reference value"),
+        };
+        if value.is_some() && value != stored {
+            return Err("conflicting reference slots");
+        }
+        value = stored;
+    }
+    Ok(value)
 }
 
 /// Set attribute `hash` of `draft` to `value` where `template`'s descriptor
@@ -917,6 +980,54 @@ mod tests {
         assert_eq!(draft.explicit_words(db1_hash("TYPEX")), Some((14 << 10, vec![1, NOUN])));
         draft.set_attribute(&tpl, db1_hash("TYPEX"), &DescriptorValue::RawWords(vec![0]), TextFormat::Utf8).unwrap();
         assert_eq!(draft.explicit_words(db1_hash("TYPEX")), Some((14 << 10, vec![0])));
+    }
+
+    #[test]
+    fn occupancy_requires_an_unambiguous_scalar_in_the_actual_layout() {
+        let mut t = template();
+        let h = db1_hash("CREF");
+        let target = RefNo::new(24383, 101743);
+        let mut d = draft();
+        d.set_implicit_refno(h, target, 28).unwrap();
+        let mut parsed = ParsedElement::parse_as(&d.encode(1, 0, 0).bytes, TextFormat::Utf8).unwrap();
+        assert_eq!(checked_reference(&parsed, &t, h), Ok(Some(target)));
+        assert!(checked_reference(&parsed, &t, db1_hash("HREF")).is_err());
+        assert!(checked_reference(&parsed, &t, db1_hash("MISSING")).is_err());
+        let field = t.attrs.iter_mut().find(|a| a.hash == h).unwrap();
+        field.compact.location.raw = 26;
+        field.compact.storage_words = 2;
+        parsed.implicit_data[40..44].fill(0);
+        assert_eq!(checked_reference(&parsed, &t, h), Ok(None));
+        parsed.implicit_data[26 * 4..27 * 4].copy_from_slice(&target.word0.to_be_bytes());
+        parsed.implicit_data[27 * 4..28 * 4].copy_from_slice(&target.word1.to_be_bytes());
+        assert_eq!(checked_reference(&parsed, &t, h), Ok(Some(target)));
+        parsed.implicit_data.truncate(27 * 4);
+        assert!(checked_reference(&parsed, &t, h).is_err());
+    }
+
+    #[test]
+    fn remint_only_visits_live_aligned_references() {
+        let old = RefNo::new(100, 3);
+        let new = RefNo::new(100, 4);
+        let mut d = draft();
+        let t = template();
+        let h = db1_hash("HCREF");
+        let other = db1_hash("UDASTB");
+        let refs = vec![2, 11, 100, 3, 22, 100, 3];
+        d.set_explicit_words(h, 17 << 10, refs.clone());
+        d.set_explicit_words(other, 18 << 10, vec![1, 3, 100, 3]);
+        d.set_implicit_words(db1_hash("HREF"), refs[..5].to_vec(), 30).unwrap();
+        d.set_implicit_refno(db1_hash("CREF"), old, 28).unwrap();
+        d.rewrite_references(Some(&t), old, new).unwrap();
+        assert_eq!(d.explicit_words(h).unwrap().1, refs);
+        assert_eq!(d.explicit_words(other).unwrap().1, [1, 3, 100, 3]);
+        assert_eq!(d.implicit()[30..35], refs[..5]);
+        assert_eq!(d.implicit()[28..30], [100, 4]);
+        d.set_implicit_words(db1_hash("HREF"), vec![1, 100, 3, 100, 3], 30).unwrap();
+        d.rewrite_references(Some(&t), old, new).unwrap();
+        assert_eq!(d.implicit()[30..35], [1, 100, 4, 100, 3]);
+        d.set_explicit_words(h, 17 << 10, vec![2, 100, 3]);
+        assert_eq!(d.rewrite_references(Some(&t), old, new), Err(h));
     }
 
     #[test]
