@@ -16,6 +16,7 @@ from compare_extended import PIPES as EXT
 from compare_pipe_delete import files as deletion_files
 from compare_reconnect import files as reconnect_files
 from compare_rotate import files as rotate_files, verify_rotation
+from compare_turn import files as turn_files
 from verify_pipe_evidence import value, verify
 
 TOOLS = Path(__file__).resolve().parent
@@ -44,6 +45,7 @@ BASE = [
     "rotate_create.mac",
     "rotate_export.mac",
     "verify_rotate.ps1",
+    "verify_turn.ps1",
     "verify_pipe_delete.ps1",
     "equipment_export.mac",
     "pipe_equipment.json",
@@ -64,6 +66,8 @@ CHECKS = [
     "compare_reconnect.py",
     "test_reconnect.py",
     "compare_rotate.py",
+    "compare_turn.py",
+    "test_turn.py",
     "test_rotate.py",
     "compare_pipe_delete.py",
     "test_pipe_delete.py",
@@ -157,7 +161,13 @@ def cases(
     offset_head,
     offset_tail,
     rotate=None,
+    turn_head=None,
+    turn_tail=None,
 ):
+    for direction, case in (("head",turn_head), ("tail",turn_tail)):
+        if case:
+            for relative in turn_files():
+                yield f"turn-{direction}/"+relative, case/relative
     if rotate:
         for relative in rotate_files():
             yield "rotate/" + relative, rotate / relative
@@ -425,6 +435,8 @@ def main():
     )
     for name in ("bin", "output", *GROUPS, "rotate"):
         parser.add_argument("--" + name.replace("_", "-"), required=name in ("bin", "output"), type=Path)
+    parser.add_argument("--turn-head", type=Path)
+    parser.add_argument("--turn-tail", type=Path)
     args = parser.parse_args()
     history = None
     historical = set()
@@ -454,6 +466,8 @@ def main():
             args.offset_head,
             args.offset_tail,
             args.rotate,
+            args.turn_head,
+            args.turn_tail,
         ),
         revision,
         history,
@@ -493,6 +507,12 @@ def main():
         print(run(f"test_{script}.py", evidence, *options).decode().strip())
         if case not in historical:
             verify_reconnect_program(exe, root, folder, evidence, case)
+    for direction, case in (("head", args.turn_head), ("tail", args.turn_tail)):
+        if case:
+            evidence = docs / ("turn-"+direction)
+            result["turn_"+direction] = json.loads(run("compare_turn.py", evidence, "--end", direction))
+            print(run("test_turn.py", evidence, "--end", direction).decode().strip())
+            verify_reconnect_program(exe, root, case, evidence / "return", "turn-"+direction)
     if args.combined:
         print(run("test_combined.py", docs / "combined", docs, docs / "extended").decode().strip())
         result["combined"] = json.loads(

@@ -128,6 +128,21 @@ python -B tools/e3d/test_rotate.py $rotationRoot
 
 离线证据包内将后两条命令的 $rotationRoot 换为 rotate。项目打包脚本支持 --rotate 指向本次实测目录。需要复用已有工况时，--prior-evidence 指向已解压的完整历史证据包。打包会核对清单与原始摘要，重新执行离线检查，manifest.json 的 historical_evidence.offline_only 列出仅复算的工况。
 
+### 首尾换向后改回
+
+在干净的 AMS 工程上分别运行如下命令，$sample 指向 AvevaMarineSample，$run 是已核对的非系统盘输出目录。
+
+~~~powershell
+foreach ($direction in 'head','tail') {
+    $folder = Join-Path $run ("turn-" + $direction)
+    pwsh -NoProfile -File tools/e3d/verify_turn.ps1 -Project $sample -Root $folder -Bin $bin -Runner $runner -InstallDir $install -End $direction
+    if ($LASTEXITCODE) { throw '保留现场，检查已提交的会话' }
+    python -B tools/e3d/test_turn.py $folder --end $direction
+}
+~~~
+
+每组新建四弯头管道，将 24381/57801 改接至 24381/57717，再反向改回。首端工况反转原管件顺序及进出口。原生侧独立指定位置和朝向，改回时先设置基准方向再给定方位角，避免 E3D 自身连续转换产生角度末位偏差。写入器只在上一会话已有相同管嘴、分支成员及匹配的解时复用历史位姿，并重新检查整条路线。结果目录含 create、turn、return 三个会话及两侧重新打开后的导出。离线复验在证据包中运行 python -B tools/e3d/compare_turn.py turn-head --end head 或相应的 tail 命令。
+
 ## 删除后同名重建
 
 在 Demos 指向的目录下准备已完成单次整管创建的 Elbow/native 和 Elbow/writer。使用新目录复验两个方向的删除与重建。NTFS 上可选加 -CompressCatalogues，脚本在每份新副本复制完毕后压缩目录库文件，逐份核对原始内容摘要。
