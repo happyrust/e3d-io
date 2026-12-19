@@ -1,4 +1,5 @@
 use super::*;
+mod previous;
 mod rotation;
 use crate::spatial::aabb::{cross, dot, normalize, rotate_vec, vec_add_scaled, vec_len, vec_sub};
 pub use rotation::ElbowRotation;
@@ -403,13 +404,26 @@ impl ProjectContext {
                     .element(id)
                     .get_orientation("ORI")?
                     .ok_or_else(|| invalid("missing elbow orientation"))?;
-                let rotation = ElbowRotation::new(old_direction, new_direction, inner, ori)?;
+                let mut rotation = ElbowRotation::new(old_direction, new_direction, inner, ori)?;
                 let adjacent = match axes.get(2) {
                     Some(&w) => Some((position(1)?, w)),
                     None => None,
                 };
-                let positions =
+                let mut positions =
                     rotation::centres(new_pos, new_direction, inner, position(0)?, adjacent)?;
+                if let Some(previous) = base.checked_sub(1).and_then(|n| {
+                    self.open_read_state(&primary_path, SessionSelector::Exact(n))
+                        .ok()
+                }) {
+                    previous::restore_precision(
+                        &previous,
+                        branch,
+                        &ids,
+                        &change,
+                        &mut rotation,
+                        &mut positions,
+                    );
+                }
                 tx.set_value(
                     id,
                     "ORI",

@@ -881,6 +881,8 @@ fn reconnect_offset_moves_two_elbows_and_preserves_the_other_end() {
 
 fn assert_reversed_turn(forward: &Value, undo: &Value, expected: [[f64; 3]; 2]) {
     assert_eq!(undo["new_nozzle"], forward["old_nozzle"]);
+    assert_eq!(undo["member_position_mm"], json!(expected[0]));
+    assert_eq!(undo["adjacent_move"]["position_mm"], json!(expected[1]));
     assert_eq!(undo["new_position_mm"], forward["old_position_mm"]);
     assert_eq!(undo["other_end"], forward["other_end"]);
     assert_eq!(
