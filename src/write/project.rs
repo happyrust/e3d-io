@@ -66,7 +66,8 @@ pub enum PeerWritePolicy {
     RequireBoth,
     /// If the peer DB cannot be written (read-only, `LREFO`, locked, etc.),
     /// still write `HREF`/`TREF` on the branch side and emit a notice.
-    /// A failed rollback or an occupied CREF is always an error under this policy.
+    /// A failed rollback, an occupied CREF or an unreadable target is fatal.
+    /// Without the peer lock, vacancy is only known at the last read.
     AllowOneWay,
 }
 
@@ -1027,6 +1028,9 @@ impl ProjectContext {
                     {
                         return staged.rollback(Err(err));
                     }
+                    if let Err(check) = self.check_peer_vacancy(&peer_path, &targets) {
+                        return staged.rollback(Err(check));
+                    }
                     for target in targets {
                         one_way_notices.push(OneWayPeerNotice {
                             target,
@@ -1588,6 +1592,15 @@ impl ProjectContext {
         })
     }
 
+    fn check_peer_vacancy(&self, path: &Path, targets: &[RefNo]) -> Result<(), ProjectWriteError> {
+        let mut engine = ReadOnlyEngine::open(path)?;
+        let mut templates = TemplateProvider::open(self.schema.template("DESI")?, None)?;
+        for &target in targets {
+            Transaction::require_vacant_reference(&mut engine, &mut templates, target, "CREF")?;
+        }
+        Ok(())
+    }
+
     fn validate_writable_single_extent(&self, db: &BoundDb) -> Result<PathBuf, ProjectWriteError> {
         if !db.declared.access.writable() {
             return Err(ProjectWriteError::ReadOnlyDb {
@@ -1695,13 +1708,18 @@ impl ProjectContext {
                 let mut peer_request = None;
                 let mut one_way_notice = None;
                 if *write_peer_cref {
-                    let peer_bound =
-                        self.binding
-                            .bound_db(cp.dbno)
-                            .ok_or(TargetResolveError::DbNotInMdb {
-                                refno: cp.target,
-                                dbno: cp.dbno,
-                            })?;
+                    let peer_bound = self
+                        .binding
+                        .bound_db(cp.dbno)
+                        .ok_or(TargetResolveError::DbNotInMdb {
+                            refno: cp.target,
+                            dbno: cp.dbno,
+                        })?;
+                    let path = peer_bound.path.as_deref().ok_or_else(|| ProjectWriteError::DbUnbound {
+                        dbno: cp.dbno,
+                        name: peer_bound.declared.name.clone(),
+                    })?;
+                    self.check_peer_vacancy(path, &[cp.target])?;
                     match self.validate_writable_single_extent(peer_bound) {
                         Ok(peer_path) => {
                             peer_request = Some((cp.target, cp.dbno, peer_path));

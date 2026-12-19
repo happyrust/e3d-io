@@ -9,6 +9,17 @@
 
 ## Unreleased
 
+### Historical readback
+
+- Honor `--session N` for `e3d-descriptor extract` and `extract-complete`. X5 V2 now checks both extracts against the compared business session. Older archives remain readable and report their count of pinned rounds separately.
+
+### Fixed
+
+- When an insert receives a new RefNo, rewrite only live reference pairs in counted arrays. Preserve the count, unused capacity and adjacent entries. Read back HCREF, TCREF and their reverse keys after a merge.
+- Refuse a requested CREF write to an occupied or unverifiable target even when the peer lock prevents staging. An explicit one-way connection remains available. See the [recovery guide](docs/evidence/2026-12-15-partial-commit-not-atomic.md).
+- Recount record exemptions and validate the X5 V2 operation before accepting live or archived comparisons. Inconsistent evidence is unjudged (exit 2).
+- Centralize BRAN cache decisions for cancelled members, first computed head tubes and carrier changes. Preserve the strict comparison of native CACHID differences. See the [write verification results](docs/evidence/2026-12-18-write-hardening.md).
+
 ### Added
 
 - The live AMS gate checks the new SAVEWORK session, persisted BRAN name, description and explicit `CACHID`. Use `-IncludeGui -StudioExe <path>` to exercise a specific Studio build in headless mode. Both live scripts accept `-WaitForIdleSeconds` and refuse immediately by default when another design session is active. See the [live results](docs/evidence/2026-12-17-write-validation.md).

@@ -1891,8 +1891,8 @@ mod tests {
         source.mount(&cat5052).unwrap();
         source.mount(&cat5053).unwrap();
         let rules = RuleSet::confirmed();
-        let composer = ChainComposer::new(&rules);
-        let reader = BranchGeometry::new(&rules, &source, &composer);
+        let composer = ChainComposer::new(rules);
+        let reader = BranchGeometry::new(rules, &source, &composer);
         let ep = reader
             .element_p_point(&state, RefNo::new(24381, 57710), 1)
             .unwrap();

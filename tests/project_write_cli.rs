@@ -1324,6 +1324,22 @@ mod phase3_refusals {
             );
             assert_eq!(hashes(), before);
         }
+        // A busy peer does not cancel the fact that this nozzle is occupied.
+        let mut lock = e3d_io::write::PageFile::open(fixture.db(PEER)).unwrap();
+        lock.lock_for_write().unwrap();
+        for options in [
+            &["--peer-policy", "allow-one-way", "--dry-run"][..],
+            &["--peer-policy", "allow-one-way"],
+            &["--peer-policy", "allow-one-way", "--base", &base, "--on-clash", "writer-wins"],
+            &[],
+        ] {
+            let run = fixture.apply(&ops, options);
+            assert_eq!(run.code, 1, "accepted occupied, locked peer {options:?}: {}", run.stdout);
+            assert!(run.stderr.contains("CREF") && run.stderr.contains("24381/57710")
+                    && run.stderr.contains(branch), "{}", run.stderr);
+            assert_eq!(hashes(), before);
+        }
+        drop(lock);
         // The caller can explicitly opt out of the reciprocal update.
         ops["head"]["write_peer_cref"] = json!(false);
         let skip = fixture.apply(&ops, &[]);

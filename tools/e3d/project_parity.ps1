@@ -217,6 +217,7 @@ if (Test-Path -LiteralPath $setup) {
 $fixture = Resolve-ProjectParityFixture $caseDir $fill
 $opsPath = Join-Path $out 'project.ops.json'
 [IO.File]::WriteAllText($opsPath, $fixture.Ops, $utf8)
+if ($name -ceq 'x5-v2') { Assert-V2Operations $opsPath }
 $dryReport = Join-Path $out 'project.dry-run.json'
 $beforeDry = @{}
 foreach ($db in $dbs) { $beforeDry[$db] = (Get-FileHash -LiteralPath (Join-Path $copies.io $db)).Hash }
@@ -252,14 +253,7 @@ foreach ($db in $dbs) {
 # E3D's half.
 $log = (Join-Path $out 'e3d.log') -replace '\\', '/'
 $runToken = [Guid]::NewGuid().ToString('N')
-$macro = @('ONERROR CONTINUE', "ALPHA LOG `"$log`" OVER", ('$P PARITY-BEGIN ' + $runToken))
-$number = 0
-foreach ($line in $fixture.Pml) {
-    $number++
-    if (-not $line.Trim() -or $line.TrimStart().StartsWith('--')) { continue }
-    $macro += @($line, 'handle any', "  `$P PML-ERR line $number `$!!error.text", 'endhandle')
-}
-$macro += @('SAVEWORK', 'handle any', '  $P PML-ERR savework $!!error.text', 'endhandle', ('$P PARITY-END ' + $runToken), 'ALPHA LOG END', 'FINISH')
+$macro = New-ProjectParityMacro $fixture.Pml $log $runToken
 $macroPath = Join-Path $out 'e3d.mac'
 Set-Content -Path $macroPath -Value $macro -Encoding ASCII
 $env:L3_E3D_INSTALL_DIR = $InstallDir
@@ -317,6 +311,10 @@ if (-not $unjudged) {
         $scopes = @(Get-ProjectParityScopes $diff $diffExit)
         # Save both records even on an exact match. The working databases are reused.
         if ($name -ceq 'x5-v2' -and $db -ceq $dbs[0]) {
+            Assert-V2Operations $opsPath
+            if (!(Test-ProjectCount $diff.content.record.compared) -or $diff.content.record.compared -ne 2) {
+                throw 'Incomplete V2 record comparison'
+            }
             $report = Get-Content -Raw -LiteralPath (Join-Path $out 'project.report.json') | ConvertFrom-Json -NoEnumerate
             if ($report -isnot [pscustomobject] -or $report.dry_run -isnot [bool] -or $report.dry_run -or
                 $report.error -or $report.ops -isnot [array] -or $report.ops.Count -ne 1 -or
@@ -326,10 +324,13 @@ if (-not $unjudged) {
             if ($branch -isnot [string] -or $branch -cnotmatch '\A[0-9]+/[0-9]+\z') { throw 'Missing V2 branch reference' }
             foreach ($side in 'e3d','io') {
                 $recordPath = Join-Path $out "$side-v2-branch.json"
-                & $descriptor extract --db (Join-Path $copies[$side] $db) --schema $schema --refno $branch > $recordPath
+                $selected = if ($side -eq 'e3d') { $diff.session_a } else { $diff.session_b }
+                & $descriptor extract --db (Join-Path $copies[$side] $db) --schema $schema --refno $branch --session $selected > $recordPath
                 if ($LASTEXITCODE) { throw "Cannot extract $side V2 BRAN $branch" }
                 $record = Get-Content -Raw -LiteralPath $recordPath | ConvertFrom-Json -NoEnumerate
+                Assert-V2ExtractSession $record $selected
                 $cache = Get-V2BranchCache $record $branch
+                Assert-V2BranchGeometry $record
                 Write-Output "$side V2 BRAN $branch CACHID $($cache.value) ($($cache.status.kind))"
             }
         }

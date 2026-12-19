@@ -36,12 +36,14 @@ Assert-NoReparse $Project
 Assert-ProjectParityLiveEvars $Project (Split-Path $Project -Parent) AMS
 if ((Get-ProjectLatestSession "$Bin\e3d-descriptor.exe" "$Project\ams000\ams7999_0001") -ne 242) { throw 'Expected AMS 7999 session 242' }
 $files = @("$Project\ams000\ams7999_0001","$Project\ams000\amssys","$Project\ams000\amscom",
+    "$InstallDir\des.exe","$InstallDir\core.dll","$InstallDir\Core3D.dll",$Runner,
     "$Bin\e3d-write.exe","$Bin\e3d-descriptor.exe","$case\project.json","$case\e3d.pml","$case\dbs.txt","$PSScriptRoot\parity_exempt.tsv")
 function Get-InputHashes { (Get-FileHash -LiteralPath $files).Hash -join ' ' }
 $hashes=Get-InputHashes
 $null=New-Item -ItemType Directory -Path $Scratch
 [ordered]@{repeat=$Repeat; install=$InstallDir; version=(Get-Item -LiteralPath "$InstallDir\des.exe").VersionInfo.FileVersion
-    files=$files; sha256=$hashes.Split(' '); base=242} | ConvertTo-Json -Depth 4 | Set-Content "$Scratch\inputs.json" -Encoding utf8NoBOM
+    files=$files; sha256=$hashes.Split(' '); base=242; extraction_session=243; evidence_version=2} | ConvertTo-Json -Depth 4 | Set-Content "$Scratch\inputs.json" -Encoding utf8NoBOM
+$manifestHash=(Get-FileHash -LiteralPath "$Scratch/inputs.json").Hash
 $live=Join-Path $Scratch 'live'
 $kept=@{}
 for ($i=1; $i -le $Repeat; $i++) {
@@ -52,7 +54,7 @@ for ($i=1; $i -le $Repeat; $i++) {
     $outputs=@(Get-Content -LiteralPath $log | Where-Object { $_ -clike 'outputs: *' })
     if ($code -notin 0,1 -or $outputs.Count -ne 1) { throw "Stop at round $i (exit $code). Preserve $live and check $log" }
     $relative=[IO.Path]::GetRelativePath($live, $outputs[0].Substring(9))
-    [ordered]@{round=$i;exit=$code;directory=$relative} | ConvertTo-Json | Set-Content "$Scratch\round-$i.json" -Encoding utf8NoBOM
+    [ordered]@{round=$i;exit=$code;directory=$relative;inputs_sha256=$manifestHash} | ConvertTo-Json | Set-Content "$Scratch\round-$i.json" -Encoding utf8NoBOM
     $row=Read-V2Result $Scratch $i
     if ((Get-InputHashes) -cne $hashes) { throw 'Inputs changed during a run' }
     if (!$kept.ContainsKey($code)) {
