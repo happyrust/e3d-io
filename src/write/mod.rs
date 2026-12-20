@@ -58,6 +58,7 @@ pub(crate) mod keyed_cow;
 pub mod load;
 pub mod merge;
 pub(crate) mod named_cow;
+pub mod equipment;
 pub mod pages;
 pub mod project;
 pub mod record;
@@ -126,7 +127,7 @@ pub use batch::{
 pub use group::GpsetMember;
 pub use hierarchy::{validate_parent_child, HierarchyError};
 pub use project::{
-    BranchCreateSpec, BranchEndSpec, BranchMemberSpec, BranchRecovery, OneWayPeerNotice,
+    BranchCreateSpec, BranchEndSpec, BranchMemberSpec, BranchRecovery, EquipmentMovePlan, OneWayPeerNotice,
     PeerCommitRecord, PeerWritePolicy, PendingPeer, ProjectBatchReport, ProjectBranchReport,
     PipeBranchReport, PipeCreateSpec, ProjectContext, ProjectOpenConfig, ProjectPipeReport, ProjectWriteError,
     NozzleEnd, ProjectReconnectReport, ReconnectChange, ReconnectSpec,
@@ -475,7 +476,11 @@ impl StagedSession {
     /// may be skipped. If page 0 fails to write or sync, read back the
     /// file before retrying
     /// ([`WriteError::CommitUncertain`]).
-    pub fn commit(mut self) -> Result<CommitReport, WriteError> {
+    pub fn commit(self) -> Result<CommitReport, WriteError> {
+        self.commit_locked().map(|(report, _)| report)
+    }
+
+    fn commit_locked(mut self) -> Result<(CommitReport, PageFile), WriteError> {
         self.check_base()?;
         debug_assert_eq!(
             PageType::from_raw(pages::be_word(&self.page0, page0::PAGE_TYPE)),
@@ -493,13 +498,13 @@ impl StagedSession {
                 sesno: self.written.sesno,
                 source: Box::new(source),
             })?;
-        Ok(CommitReport {
+        Ok((CommitReport {
             path: self.file.path().to_path_buf(),
             previous: self.previous,
             written: self.written,
             appended_pages: self.appended_pages,
             appended_sha256: self.appended_sha256,
-        })
+        }, self.file))
     }
 
     /// Restore the original bytes past LASTSP and the exact file length
@@ -1133,7 +1138,7 @@ pub(crate) fn stage_session_with_base(
     file.lock_for_write()?;
     stage_session_locked(StageContext {
         request,
-        elements,
+        elements: std::borrow::Cow::Borrowed(elements),
         name_edits,
         base_sesno,
         templates,
@@ -1145,12 +1150,13 @@ pub(crate) fn stage_session_with_base(
         page1: None,
         next_bucket: None,
         reordered: &[],
+        equipment_translation: false,
     })
 }
 
 pub(crate) struct StageContext<'a> {
     pub request: &'a SessionRequest<'a>,
-    pub elements: &'a [ElementWrite],
+    pub elements: std::borrow::Cow<'a, [ElementWrite]>,
     pub name_edits: &'a [NamedEdit],
     pub base_sesno: Option<u32>,
     pub templates: Option<&'a mut TemplateProvider>,
@@ -1166,6 +1172,7 @@ pub(crate) struct StageContext<'a> {
     /// Elements whose position in their owner's member list changed via
     /// `REORDER`; E3D 3.1 refreshes the claim of their nearest primary.
     pub reordered: &'a [RefNo],
+    pub equipment_translation: bool,
 }
 
 struct CowStage<'a> {
@@ -1221,24 +1228,34 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
         page1,
         next_bucket,
         reordered,
+        equipment_translation,
     } = ctx;
     let path = file.path().to_path_buf();
     let (mut page0, descriptor, previous_bytes, previous) = read_base(&mut file)?;
     if let Some(expected) = expected {
         if previous.page.page != expected { return Err(WriteError::Moved { path, expected, found: previous.page.page }); }
     }
+    // A translated equipment claims only the original edits. Its spatial
+    // patch list may include other records, so keep that input separately.
+    let original = equipment_translation.then(|| elements.as_ref().to_vec());
+    let mut writes = elements;
+    let plan_timer = equipment::metrics::time("spatial");
     let prepared = match (spatial, templates.as_deref_mut()) {
         (Some(stage), Some(provider)) => Some(stage.prepare(
             &path,
             previous.sesno,
-            elements,
+            &mut writes,
             provider,
             latest_engine.as_deref_mut(),
             base_engine,
         )?),
         _ => None,
     };
-    let elements = prepared.as_ref().map_or(elements, |(_, writes)| writes.as_slice());
+    drop(plan_timer);
+    // A 3.1 EQUI translation only claims the actual edits. SPAMAP's extra
+    // slot patches are derived data, with no keyed references of their own.
+    // Keep the complete write list for INDEX, records and spatial publication.
+    let elements = writes.as_ref();
     // The keyed-table and claim plan reads the newest session's records.
     // Compute it only after the sentinel lock and base session are fixed, so
     // no concurrent writer can invalidate the plan before the first append.
@@ -1246,7 +1263,7 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
         Some(templates) => Some(plan_side_tables(
             &path,
             previous.sesno,
-            elements,
+            original.as_deref().unwrap_or(elements),
             templates,
             latest_engine,
             reordered,
@@ -1395,9 +1412,10 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
         };
 
         // --- SPAMAP: after all ordinary side tables, before the session page ---
-        if let Some((plan, _)) = prepared {
+        if let Some(plan) = prepared {
             spatial_report = plan.report;
             if !plan.edits.inserts.is_empty() || !plan.edits.deletes.is_empty() {
+                let _spatial = equipment::metrics::time("spatial");
                 let root = previous.table_root(crate::index::SPAMAP_NAME_HASH);
                 let edits: Vec<crate::write::keyed_cow::TableEdit<7>> = plan
                     .edits

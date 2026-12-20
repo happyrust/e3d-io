@@ -359,7 +359,7 @@ pub fn stage_merge_session_with(
     )?;
     super::stage_session_locked(super::StageContext {
         request,
-        elements: &rebased,
+        elements: std::borrow::Cow::Owned(rebased),
         name_edits,
         base_sesno: Some(base_sesno),
         templates: options.templates,
@@ -371,6 +371,7 @@ pub fn stage_merge_session_with(
         page1: None,
         next_bucket: None,
         reordered: &[],
+        equipment_translation: false,
     })
 }
 

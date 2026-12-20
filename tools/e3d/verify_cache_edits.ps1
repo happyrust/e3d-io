@@ -6,20 +6,38 @@ param(
     [Parameter(Mandatory)][string]$Bin,
     [Parameter(Mandatory)][string]$Runner,
     [Parameter(Mandatory)][string]$InstallDir,
+    [switch]$CompressedCopies,
+    [ValidateSet('first-0','first-1','both')][string]$Sample='both',
     [ValidateRange(0,3600)][int]$WaitForIdleSeconds=120
 )
 $ErrorActionPreference='Stop'
+trap { [Console]::Error.WriteLine("UNJUDGED: $($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber)"); exit 2 }
 . "$PSScriptRoot/v2_evidence.ps1"
 . "$PSScriptRoot/project_runtime.ps1"
 . "$PSScriptRoot/demo_runtime.ps1"
+. "$PSScriptRoot/x5_runtime.ps1"
+Assert-X5Outputs
 $rel=(Resolve-Path -LiteralPath $Bin).Path
 $schema=(Resolve-Path "$PSScriptRoot/../../schema/e3d31").Path
 $Source=(Resolve-Path -LiteralPath $Source).Path
 $Runner=(Resolve-Path -LiteralPath $Runner).Path
 $InstallDir=(Resolve-Path -LiteralPath $InstallDir).Path
 $pairRoot=[IO.Path]::GetFullPath($Root)
-Assert-NoReparse $Source
-Assert-NoReparse $pairRoot
+$samples=if ($Sample -eq 'both') { 'first-1','first-0' } else { $Sample }
+foreach ($path in $Source,$pairRoot,$InstallDir,$Runner,$rel) {Assert-X5Environment $path}
+$bytes=0L
+foreach ($label in $samples) {
+    $inputProject="$Source\$label\e3d\AvevaMarineSample"
+    Assert-X5Environment $inputProject
+    if (Get-ChildItem -LiteralPath $inputProject -Recurse -Force -Attributes ReparsePoint | Select-Object -First 1) {
+        throw 'Linked project entry'
+    }
+    $bytes+=2L*(Get-ChildItem -LiteralPath $inputProject -Recurse -Force -File | Measure-Object Length -Sum).Sum
+}
+$needed=if ($CompressedCopies) { 1GB + [long]($bytes / 2) } else { $bytes+1GB }
+if ([IO.DriveInfo]::new($pairRoot.Substring(0,3)).AvailableFreeSpace -lt $needed) {
+    throw 'Insufficient disk space for independent native and writer copies'
+}
 if((Test-Path -LiteralPath $pairRoot) -or (Test-PathOverlap $Source $pairRoot) -or
     (Test-PathOverlap "$PSScriptRoot/../.." $pairRoot) -or $pairRoot -notmatch '^[A-Za-z]:\\[a-zA-Z0-9 _\\.-]+$') {throw 'Use a fresh independent scratch root'}
 Assert-ProjectWriteRuntime $InstallDir
@@ -34,9 +52,10 @@ $relDb='ams000\ams7999_0001'
 $elbow='24383/101744'
 function Read-EditedBranch([string]$out,[int]$expected) {
     if((Get-ProjectLatestSession $descriptor $db) -ne $expected){throw "incorrect session $expected at $db"}
-    & $descriptor extract --db $db --schema $schema --refno $branch > "$out\BRAN.json"
+    & $descriptor extract --db $db --schema $schema --refno $branch --session $expected > "$out\BRAN.json"
     if($LASTEXITCODE){throw 'extract failed'}
     $r=Read-V2Json "$out\BRAN.json"
+    Assert-V2ExtractSession $r $expected
     $v=Get-V2BranchCache $r $branch
     if(($r.attributes|Where-Object name -eq NAME).value -ne $branchName){throw 'wrong object'}
     & $descriptor spamap --db $db --refno $branch > "$out\map.json"
@@ -55,7 +74,12 @@ function Read-EditedBranch([string]$out,[int]$expected) {
 }
 if(Test-Path $pairRoot){throw 'fresh only'}
 $null=New-Item -ItemType Directory -Path $pairRoot
-foreach ($case in 'first-1','first-0'){
+$pins=@("$InstallDir\des.exe","$InstallDir\core.dll","$InstallDir\Core3D.dll",$Runner,$writer,$descriptor,"$PSScriptRoot\parity_exempt.tsv")
+foreach ($file in $pins) {Assert-NoReparse $file}
+$hashes=Get-FileHash -LiteralPath $pins
+$hashes | Select-Object Path,Hash | ConvertTo-Json | Set-Content "$pairRoot\inputs.json" -Encoding utf8NoBOM
+$strict=@()
+foreach ($case in $samples){
     $baseProject="$Source\$case\e3d\$leaf"
     Assert-NoReparse $baseProject
     Assert-ProjectParityLiveEvars $baseProject (Split-Path $baseProject -Parent) AMS
@@ -66,9 +90,15 @@ foreach ($case in 'first-1','first-0'){
         $copy="$sandbox\$leaf"
         $db="$copy\$relDb"
         Assert-NoReparse $copy
-        $null=New-Item -ItemType Directory -Path $copy
-        robocopy $baseProject $copy /E /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP |Out-Null
-        if($LASTEXITCODE -ge 8 -or (Get-FileHash $db).Hash -cne $digest){throw 'copy mismatch'}
+        if ($CompressedCopies) {
+            & python -B "$PSScriptRoot/copy_project_compressed.py" $baseProject $copy
+            if ($LASTEXITCODE) {throw 'Compressed copy failed'}
+        } else {
+            $null=New-Item -ItemType Directory -Path $copy
+            robocopy $baseProject $copy /E /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP |Out-Null
+            if($LASTEXITCODE -ge 8){throw 'copy failed'}
+        }
+        if((Get-FileHash $db).Hash -cne $digest){throw 'copy mismatch'}
         $null=New-Item -ItemType Directory -Path "$sandbox\243"
         Read-EditedBranch "$sandbox\243" 243
         $cache=(Read-V2Json "$sandbox\243\record.json").cache
@@ -77,13 +107,14 @@ foreach ($case in 'first-1','first-0'){
     $edits=@(
        @{mac="DESC 'V2-EQUAL-INPUT'";op=@{op='set';refno=$branch;attrs=@{DESC='V2-EQUAL-INPUT'}}},
        @{mac="TPOS E 13000 N 9341.29 D 4004.8";op=@{op='set';refno=$branch;attrs=@{TPOS='13000 9341.29 -4004.8'}}},
-       @{mac="NEW ELBO /V2-VERIFY-ELBO__NL__SPRE =13245/838941__NL__LSTU =13245/838807__NL__ARRI 1__NL__LEAV 2__NL__POS E 10800 N 9341.29 D 4004.8__NL__ORI Y IS N AND Z IS U";op=@{op='insert';owner=$branch;id='el';noun='ELBO';attrs=[ordered]@{DELDSG='FALSE';NAME='/V2-VERIFY-ELBO';POSI='true';ORIL='true';SPRE='=13245/838941';LSTU='=13245/838807';ARRI='1';LEAV='2';POS='10800 9341.29 -4004.8';ORI='0 0 0'}}},
+       @{mac="NEW ELBO /V2-VERIFY-ELBO__NL__SPRE =13245/838941__NL__LSTU =13245/838807__NL__ARRI 1__NL__LEAV 2__NL__POS E 10800 N 9341.29 D 4004.8__NL__ORI Y IS N AND Z IS U";op=@{op='insert';owner=$branch;id='el';noun='ELBO';attrs=[ordered]@{DELDSG='FALS';NAME='/V2-VERIFY-ELBO';POSI='true';ORIL='true';SPRE='=13245/838941';LSTU='=13245/838807';ARRI='1';LEAV='2';POS='10800 9341.29 -4004.8';ORI='0 0 0'}}},
        @{mac="/V2-VERIFY-ELBO__NL__DELETE ELBO";op=@{op='delete';refno=$elbow}},
        @{mac="DESC 'V2-REOPENED'"}
     )
     for($i=0;$i -lt $edits.Count;$i++) {
         $expect=244+$i
         foreach($side in 'native','writer'){
+            if (((Get-FileHash -LiteralPath $pins).Hash -join ',') -cne ($hashes.Hash -join ',')) {throw 'Input changed'}
             $sandbox="$parent\$side"
             $copy="$sandbox\$leaf"
             $db="$copy\$relDb"
@@ -97,6 +128,14 @@ foreach ($case in 'first-1','first-0'){
                 $null=New-Item -ItemType Directory -Path $out
                 @{ops=@($edits[$i].op)}|ConvertTo-Json -Depth 9|Set-Content "$out\ops.json" -Encoding utf8NoBOM
                 $cmdArgs=@('project-apply','--root',$sandbox,'--project','AMS','--mdb','/ALL','--schema',$schema,'--target',$branch,'--ops',"$out\ops.json")
+                $nativeDb="$parent\native\$leaf\$relDb"
+                $history=& $descriptor sessions --db $nativeDb | ConvertFrom-Json -NoEnumerate
+                if ($LASTEXITCODE) { throw 'Native history unavailable' }
+                $session=Get-ProjectParitySession $history $nativeDb ($expect-1) -E3d
+                if ($session.sesno -ne $expect -or $session.user -isnot [string] -or $session.comment -isnot [string]) {
+                    throw 'Missing native business session'
+                }
+                $cmdArgs+=@('--user',$session.user,'--comment',$session.comment)
                 $before=(Get-FileHash $db).Hash
                 & $writer @cmdArgs --dry-run --report "$out\preview.json" *> "$out\preview.txt"
                 if($LASTEXITCODE -or (Get-FileHash $db).Hash -ne $before){throw "preview failed $out"}
@@ -109,7 +148,12 @@ foreach ($case in 'first-1','first-0'){
         $native="$parent\native\$leaf\$relDb"
         $io="$parent\writer\$leaf\$relDb"
         & $descriptor session-diff --input-a $native --session-a $expect --input-b $io --session-b $expect --page0 --content --exempt-file "$PSScriptRoot/parity_exempt.tsv" > "$parent\diff-$expect.json"
-        if ($LASTEXITCODE -notin 0,1){throw 'diff failed'}
+        $exitCode=$LASTEXITCODE
+        $diff=Read-V2Json "$parent\diff-$expect.json"
+        Assert-ProjectParityInputs $diff $native $io $expect
+        $null=Get-ProjectParityScopes $diff $exitCode
+        $strict+=[ordered]@{sample=$case;session=$expect;exit=$exitCode;pass=$diff.summary.pass;scopes=$diff.summary.scopes}
+        ConvertTo-Json -InputObject $strict -Depth 8|Set-Content "$pairRoot\strict.json" -Encoding utf8NoBOM
     }
     if((Get-FileHash "$baseProject\$relDb").Hash -ne $digest){throw 'source changed'}
     foreach($side in 'native','writer'){
@@ -122,7 +166,10 @@ foreach ($case in 'first-1','first-0'){
 
 
 
-$result=& python -B "$PSScriptRoot/compare_edits.py" $pairRoot
+if (((Get-FileHash -LiteralPath $pins).Hash -join ',') -cne ($hashes.Hash -join ',')) {throw 'Input changed'}
+$result=& python -B "$PSScriptRoot/compare_edits.py" $pairRoot --sample $Sample --pinned
 if($LASTEXITCODE){throw 'Incomplete or inconsistent edit evidence'}
 $result|Set-Content "$pairRoot/comparison.json" -Encoding utf8NoBOM
 $result
+if ($strict | Where-Object { !$_.pass }) { exit 1 }
+exit 0

@@ -223,6 +223,14 @@ try {
         Assert-InvalidFixture "scope detail $problem"
         Write-FixtureRound 1 1
     }
+    foreach ($scope in 'record','table','elements','page1') {
+        $badDiff = Read-V2Json $diffFile
+        $badDiff.summary.scopes.$scope.diffs = 101
+        $badDiff.content.$scope.diff_count = 101
+        $badDiff.content.$scope.diffs = @(1..100)
+        try { Assert-V2ScopeDetails $badDiff; throw "Accepted truncated $scope" }
+        catch { if ($_.Exception.Message -notmatch 'truncated at 100') { throw } }
+    }
     foreach ($exempt in $false, 'false', $null) {
         $diff = Read-V2Json $diffFile
         $diff.content.record.diffs = @(@{key='explicit:DESC';noun='BRAN';refno=$branch;exempt=$exempt;a=@(10240,1,65);b=@(10240,1,66)})

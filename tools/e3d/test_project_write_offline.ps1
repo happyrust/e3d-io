@@ -55,6 +55,15 @@ function Test-BranchCommit($Run, $ReportPath, $Report, $Ops, $Paths, $Before, $A
         $Report.peer_commits.Count -ne ($Paths.Count - 1)) {
         throw "Unexpected branch or peer list in $ReportPath"
     }
+    if (!$Report.journal -or !$Report.journal.StartsWith("$ReportPath.", [StringComparison]::Ordinal) -or
+        !$Report.journal.EndsWith('.journal.jsonl', [StringComparison]::Ordinal)) { throw 'Missing journal path' }
+    $journalPath = Join-Path $Run.Directory 'journal-verified.json'
+    & $Run.Descriptor verify-recovery --root $copy --schema $schema --journal $Report.journal > $journalPath
+    if ($LASTEXITCODE) { throw "Journal did not verify: $journalPath" }
+    $j = Get-Content -Raw -LiteralPath $journalPath | ConvertFrom-Json
+    if ($j.status -cne 'verified' -or $j.replay_allowed -ne $false -or $j.databases.Count -ne $Paths.Count) {
+        throw 'Wrong database set or verdict in journal'
+    }
     $digests = foreach ($i in 1..2) {
         $file = Join-Path $Run.Directory "verified-$i.json"
         & $Run.Descriptor verify-recovery --root $copy --schema $schema --report $ReportPath > $file

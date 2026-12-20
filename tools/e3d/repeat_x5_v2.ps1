@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory,ParameterSetName='Run')][string]$Project,
     [Parameter(Mandatory,ParameterSetName='Run')][string]$InstallDir,
     [Parameter(Mandatory,ParameterSetName='Run')][string]$Runner,
+    [Parameter(ParameterSetName='Run')][string]$Preflight,
     [Parameter(ParameterSetName='Run')][ValidateRange(1,1000)][int]$Repeat=20,
     [Parameter(ParameterSetName='Run')][ValidateRange(0,3600)][int]$WaitForIdleSeconds=120
 )
@@ -22,6 +23,7 @@ if ($Summarize) {
     exit $summary.exit
 }
 
+. "$PSScriptRoot/x5_runtime.ps1"
 $Project=(Resolve-Path -LiteralPath $Project).ProviderPath
 $Bin=(Resolve-Path -LiteralPath $Bin).ProviderPath
 $InstallDir=(Resolve-Path -LiteralPath $InstallDir).ProviderPath
@@ -30,6 +32,18 @@ $case = Join-Path $PSScriptRoot 'parity_cases\project\x5-v2'
 if ((Test-Path -LiteralPath $Scratch) -or (Test-PathOverlap $Project $Scratch) -or
     (Test-PathOverlap "$PSScriptRoot\..\.." $Scratch) -or $Scratch -notmatch '^[A-Za-z]:\\[a-zA-Z0-9 _\\.-]+$') {
     throw 'Use a fresh local scratch outside the source and checkout'
+}
+foreach ($p in $Scratch,$Project,$Bin,$InstallDir,$Runner,$env:TEMP,$env:TMP,$env:TMPDIR) { Assert-X5Environment $p }
+if ([IO.Path]::GetTempPath().TrimEnd('\') -ine $env:TEMP.TrimEnd('\') -or $env:TEMP -ine $env:TMP -or
+    $env:TMP -ine $env:TMPDIR) { throw 'Unexpected temporary directory' }
+Assert-X5Outputs
+if ($Preflight) { Assert-X5Preflight $Preflight $InstallDir $Runner $Project $Bin }
+if (Get-ChildItem -LiteralPath $Project -Force -Recurse -Attributes ReparsePoint | Select-Object -First 1) {
+    throw 'Unexpected link inside X5 project'
+}
+$bytes=(Get-ChildItem -LiteralPath $Project -Force -File -Recurse | Measure-Object Length -Sum).Sum
+if ([IO.DriveInfo]::new($Scratch.Substring(0,3)).AvailableFreeSpace -lt 6*$bytes + 1GB) {
+    throw 'Insufficient disk space for a live pair and both first-result pairs'
 }
 Assert-ProjectWriteRuntime $InstallDir
 Assert-NoReparse $Project

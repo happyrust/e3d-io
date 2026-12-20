@@ -10,6 +10,11 @@ function Read-V2Json([string]$File) {
 # emits counted differences for content, and word lists for the two headers.
 function Assert-V2ScopeDetails($Diff) {
     $scopes = $Diff.summary.scopes
+    # The descriptor lists only the first CONTENT_LISTED differences. A
+    # truncated list cannot independently establish all exemptions or keys.
+    foreach ($scope in 'record','elements','table','page1') {
+        if ($scopes.$scope.diffs -gt 100) { throw "V2 $scope evidence truncated at 100 differences" }
+    }
     if (!(Test-ProjectCount $Diff.content.base_session) -or $Diff.content.base_session -ne 242) {
         throw 'Wrong V2 comparison base'
     }
@@ -37,11 +42,19 @@ function Assert-V2ScopeDetails($Diff) {
     if ($tables.compared -isnot [array] -or @($tables.compared | Where-Object table -CEQ 'SPAMAP').Count -ne 1) {
         throw 'Missing V2 SPAMAP comparison'
     }
+    $seen = @{}
     $diffs = $unexempted = 0
     foreach ($row in $tables.compared) {
         if ($row -isnot [pscustomobject] -or $row.table -isnot [string] -or
             !(Test-ProjectCount $row.diffs) -or !(Test-ProjectCount $row.unexempted) -or
             $row.unexempted -gt $row.diffs) { throw 'Invalid V2 table comparison' }
+        if ($seen.ContainsKey($row.table)) { throw 'Repeated V2 table' }
+        $seen[$row.table] = $true
+        $items = @($tables.diffs | Where-Object table -CEQ $row.table)
+        if ($items.Count -ne $row.diffs -or @($items | Where-Object { $_.exempt -isnot [bool] }).Count -or
+            @($items | Where-Object { !$_.exempt }).Count -ne $row.unexempted) {
+            throw 'Invalid V2 table difference details'
+        }
         $diffs += $row.diffs
         $unexempted += $row.unexempted
     }

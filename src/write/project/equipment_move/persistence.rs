@@ -1,0 +1,443 @@
+use super::*;
+use snapshot::schema_hashes;
+use std::{collections::BTreeSet, io};
+
+pub(super) fn decode_order(plan: &Value) -> Result<Vec<u32>> {
+    let rows = plan["databases"]
+        .as_array()
+        .ok_or_else(|| bad("missing planned databases"))?;
+    let numbers = rows
+        .iter()
+        .map(|row| number(row, "dbno"))
+        .collect::<Result<Vec<_>>>()?;
+    ensure(
+        numbers.first() == Some(&refno(plan, "equipment")?.dbno())
+            && numbers.iter().copied().collect::<BTreeSet<_>>().len() == numbers.len()
+            && numbers
+                .iter()
+                .skip(1)
+                .zip(numbers.iter().skip(2))
+                .all(|(a, b)| a < b)
+            && plan["in_place"] == (numbers.len() == 1),
+        "invalid database set or publication order",
+    )?;
+    Ok(numbers)
+}
+
+pub(super) fn compare_rows(actual: &Value, expected: &Value) -> bool {
+    match (actual, expected) {
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(l, r)| compare_rows(l, r))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(k, v)| b.get(k).is_some_and(|r| compare_rows(v, r)))
+        }
+        (Value::Number(a), Value::Number(b)) if a.is_f64() && b.is_f64() => a
+            .as_f64()
+            .zip(b.as_f64())
+            .is_some_and(|(x, y)| (x - y).abs() < 1e-8),
+        _ => actual == expected,
+    }
+}
+
+fn release(stages: Vec<StagedSession>, cause: ProjectWriteError) -> ProjectWriteError {
+    let failures: Vec<_> = stages
+        .into_iter()
+        .filter_map(|s| s.rollback().err().map(|e| e.to_string()))
+        .collect();
+    if failures.is_empty() {
+        cause
+    } else {
+        ProjectWriteError::Journal(format!("{cause}; rollback errors: {failures:?}"))
+    }
+}
+
+fn guarded_publish(
+    cfg: &ProjectOpenConfig,
+    snap: &mut Snapshot,
+    plan: &Value,
+    dir: &Path,
+    destination: Option<&Path>,
+    plan_digest: &str,
+) -> Result<(Value, storage::Journal)> {
+    let copy = destination.is_some();
+    let ctx = ProjectContext::open(cfg)?;
+    let id = refno(plan, "equipment")?;
+    let impact = discover(&ctx, &DesignTarget::RefNo(id))?;
+    let order = decode_order(plan)?;
+    ensure(impact.order() == order, "connection set changed")?;
+    let delta = vector(plan, "delta_mm")?;
+    validate_shift(delta)?;
+    let op = string(plan, "operation_id")?;
+    let journal = dir.join("journal.jsonl");
+    let mut originals = Vec::new();
+    let mut needed = 0u64;
+    let mut markers = Vec::new();
+    for (i, &dbno) in order.iter().enumerate() {
+        let input = snap.design(dbno)?;
+        let original = storage::fingerprint(&input.path, input.handle()).map_err(bad)?;
+        ensure(
+            original == input.fingerprint()?,
+            "database changed before backup",
+        )?;
+        let size = original["bytes"]
+            .as_u64()
+            .ok_or_else(|| bad("missing original size"))?;
+        let pages = plan["databases"][i]["append_pages"]
+            .as_u64()
+            .ok_or_else(|| bad("missing append size"))?;
+        let grow = pages
+            .checked_mul(
+                original["page_size"]
+                    .as_u64()
+                    .ok_or_else(|| bad("missing page size"))?,
+            )
+            .ok_or_else(|| bad("size overflow"))?;
+        needed = needed.saturating_add(size).saturating_add(grow);
+        storage::space(&input.path, grow.saturating_add(1024 * 1024)).map_err(bad)?;
+        let marker = storage::pending(&input.path).map_err(bad)?;
+        ensure(!marker.try_exists()?, "unresolved pending operation")?;
+        markers.push(marker);
+        originals.push(json!({"dbno":dbno,"relative":snap.relative(dbno)?,"source":original}));
+    }
+    storage::space(dir, needed.saturating_add(1024 * 1024)).map_err(bad)?;
+    snap.check_tree(&cfg.roots[0])?;
+    let mut log = storage::Journal::create(&journal).map_err(bad)?;
+    let uncertain = |e: crate::write::equipment::Error| ProjectWriteError::MoveUncertain {
+        journal: journal.clone(),
+        reason: e.to_string(),
+    };
+    log.record(
+        "move_prepared",
+        json!({"format":"move-equipment/1","operation_id":op,"copy":copy,
+        "equipment":id.to_string(),"project":plan["project"],"mdb":plan["mdb"],"delta_mm":delta,
+        "destination":destination,"root":cfg.roots[0],"session":plan["session"],"plan_sha256":plan_digest,
+        "dependencies_sha256":storage::hex(&serde_json::to_vec(&plan["dependencies"]).map_err(bad)?),
+        "schema":plan["dependencies"]["schema"],"databases":originals,"changes":plan["databases"]}),
+    )
+    .map_err(uncertain)?;
+    let mut backups = Vec::new();
+    for (i, &n) in order.iter().enumerate() {
+        let input = snap.design(n)?;
+        let dest = dir.join(format!("backup-{n}.db"));
+        storage::publish_copy(
+            &input.path,
+            input.handle(),
+            &dest,
+            &originals[i]["source"],
+            false,
+        )
+        .map_err(uncertain)?;
+        backups.push(storage::reader(&dest).map_err(uncertain)?);
+    }
+    log.record("move_backed_up", json!({"count":order.len()}))
+        .map_err(uncertain)?;
+    let body = serde_json::to_vec(&json!({"operation_id":op,"journal":journal})).map_err(bad)?;
+    let work = (|| -> Result<Value> {
+        for m in &markers {
+            storage::write_new(m, &body).map_err(bad)?;
+        }
+        let mut stages = Vec::new();
+        let mut expected = Vec::new();
+        let ready = (|| -> Result<()> {
+            for (i, &n) in order.iter().enumerate() {
+                let file = snap.writer(n)?;
+                let (pending, row) = stage(&ctx, cfg, &impact, delta, file, &plan["session"])?;
+                stages.push(pending);
+                ensure(
+                    compare_rows(&row, &plan["databases"][i]),
+                    format!("staged changes differ from preview in {n}"),
+                )?;
+                let result = storage::projected(&stages[i]).map_err(bad)?;
+                ensure(result["session"] == row["written"], "unexpected session")?;
+                expected.push(result);
+            }
+            ensure(
+                schema_hashes(&ctx)? == plan["dependencies"]["schema"],
+                "schema changed while staging",
+            )?;
+            for (i, n) in order.iter().enumerate() {
+                ensure(
+                    hash(&dir.join(format!("backup-{n}.db")))? == originals[i]["source"]["sha256"],
+                    "backup changed",
+                )?;
+            }
+            log.record("move_staged", json!({"expected":expected}))
+                .map_err(bad)?;
+            Ok(())
+        })();
+        if let Err(e) = ready {
+            return Err(release(stages, e));
+        }
+        let mut guards = Vec::new();
+        let mut sessions = Vec::new();
+        let mut pending = stages.into_iter();
+        for (i, &dbno) in order.iter().enumerate() {
+            if let Err(e) = log.record("publishing", json!({"dbno":dbno})) {
+                return Err(release(pending.collect(), bad(e)));
+            }
+            let current = pending.next().ok_or_else(|| bad("missing stage"))?;
+            let published = (|| -> Result<()> {
+                let (result, guard) = current.commit_locked()?;
+                guards.push(guard);
+                let actual = storage::fingerprint(&result.path, guards[i].handle()).map_err(bad)?;
+                storage::matches_published(&originals[i]["source"], &expected[i], &actual)
+                    .map_err(bad)?;
+                sessions.push(json!({"dbno":dbno,"session":result.written.sesno,"sha256":actual["sha256"],"appended_sha256":result.appended_sha256}));
+                log.record("published", json!({"dbno":dbno})).map_err(bad)?;
+                Ok(())
+            })();
+            if let Err(e) = published {
+                return Err(release(pending.collect(), e));
+            }
+        }
+        let readback = ProjectContext::open(cfg)?;
+        geometry::validate_published(&readback, plan)?;
+        log.record("move_verified", json!({"count":order.len()}))
+            .map_err(bad)?;
+        for marker in &markers {
+            ensure(fs::read(marker)? == body, "unexpected marker")?;
+            fs::remove_file(marker)?;
+        }
+        Ok(
+            json!({"status":"verified","operation_id":op,"journal":journal,"copy":copy,
+            "equipment":id.to_string(),"databases":sessions,"replay_allowed":false}),
+        )
+    })();
+    drop(backups);
+    work.map(|report| (report, log))
+        .map_err(|err| ProjectWriteError::MoveUncertain {
+            journal,
+            reason: err.to_string(),
+        })
+}
+
+fn publish_directory(src: &Path, dst: &Path) -> Result<()> {
+    ensure(!dst.try_exists()?, "output exists")?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+        }
+        let a: Vec<_> = src.as_os_str().encode_wide().chain(Some(0)).collect();
+        let b: Vec<_> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: both names are terminated. No REPLACE_EXISTING or cross-volume move.
+        if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 8) } == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (src, dst);
+        Err(bad("no-replace directory publication requires Windows"))
+    }
+    #[cfg(windows)]
+    Ok(())
+}
+
+pub(super) fn execute(root: &Path, plan_path: &Path, output: Option<&Path>) -> Result<Value> {
+    let path = checked(plan_path)?;
+    let _plan_lock = storage::reader(&path).map_err(bad)?;
+    let plan = load_plan(&path)?;
+    let plan_digest = hash(&path)?;
+    validate_shift(vector(&plan, "delta_mm")?)?;
+    let dir = path.parent().ok_or_else(|| bad("invalid plan parent"))?;
+    let cfg = new_config(root, &plan)?;
+    let src = &cfg.roots[0];
+    ensure(
+        plan["root"] == json!(src) && !dir.starts_with(src) && !dir.starts_with(&cfg.schema),
+        "plan belongs to another project root",
+    )?;
+    let order = decode_order(&plan)?;
+    recovery::verify_intent(&plan, &plan, &order)?;
+    ensure(
+        output.is_some() || order.len() == 1,
+        "cross-database moves require project-move-copy",
+    )?;
+    let journal = dir.join("journal.jsonl");
+    if journal.try_exists()? {
+        return Err(ProjectWriteError::MoveUncertain {
+            journal,
+            reason: "operation already attempted".into(),
+        });
+    }
+    let writes = order.iter().copied().collect();
+    let mut snapshot = Snapshot::open(
+        &cfg,
+        if output.is_none() {
+            Some(&writes)
+        } else {
+            None
+        },
+    )?;
+    ensure(
+        snapshot.manifest == plan["dependencies"],
+        "project, schema or session changed since preview",
+    )?;
+    ensure(
+        snapshot.identities()? == plan["identities"],
+        "database identity changed since preview",
+    )?;
+    let backup = order.iter().try_fold(0u64, |sum, n| -> Result<u64> {
+        sum.checked_add(snapshot.design(*n)?.handle().metadata()?.len())
+            .ok_or_else(|| bad("backup length overflow"))
+    })?;
+    ensure(
+        plan["backup_bytes"] == backup && plan["copy_bytes"] == snapshot.bytes,
+        "plan size changed",
+    )?;
+    let Some(out) = output else {
+        return guarded_publish(&cfg, &mut snapshot, &plan, dir, None, &plan_digest)
+            .map(|(r, _)| r);
+    };
+    ensure(cfg!(windows), "project copy publication requires Windows")?;
+    let dest = storage::destination(out).map_err(bad)?;
+    ensure(
+        !dest.starts_with(src) && !dest.starts_with(dir) && !dest.starts_with(&cfg.schema),
+        "invalid output location",
+    )?;
+    let temp = dest.with_file_name(format!(".{}.partial", storage::operation_id()));
+    if let Err(err) = snapshot.copy_to(&temp) {
+        return Err(bad(format!(
+            "copy preparation failed: {err}; staging path {}",
+            temp.display()
+        )));
+    }
+    let mut clone = cfg.clone();
+    clone.roots = vec![checked(&temp)?];
+    let result = (|| -> Result<_> {
+        let mut work = Snapshot::open(&clone, Some(&writes))?;
+        ensure(
+            work.manifest == snapshot.manifest,
+            "copy differs from source project",
+        )?;
+        guarded_publish(&clone, &mut work, &plan, dir, Some(&dest), &plan_digest)
+    })();
+    let (mut result, mut log) = result.map_err(|e| {
+        if dir.join("journal.jsonl").exists() {
+            ProjectWriteError::MoveUncertain {
+                journal: dir.join("journal.jsonl"),
+                reason: format!("{e}; isolated copy {}", temp.display()),
+            }
+        } else {
+            bad(format!("{e}; incomplete copy {}", temp.display()))
+        }
+    })?;
+    snapshot
+        .recheck(src)
+        .and_then(|_| publish_directory(&temp, &dest))
+        .map_err(|e| ProjectWriteError::MoveUncertain {
+            journal: dir.join("journal.jsonl"),
+            reason: format!("{e}; isolated copy {}", temp.display()),
+        })?;
+    // The source locks stay held while the public name and every output
+    // file are checked. A failed final check leaves the attempted copy visible
+    // as indeterminate, never as a reusable plan.
+    clone.roots = vec![dest.clone()];
+    let final_copy = Snapshot::open(&clone, None)
+        .and_then(|copy| {
+            let mut expected = snapshot.manifest.clone();
+            for (i, &n) in order.iter().enumerate() {
+                let rel = snapshot
+                    .relative(n)?
+                    .to_str()
+                    .ok_or_else(|| bad("invalid path"))?;
+                let fp = copy.design(n)?.fingerprint()?;
+                ensure(
+                    fp["sha256"] == result["databases"][i]["sha256"],
+                    "published copy changed",
+                )?;
+                expected["files"][rel] = json!({"bytes":fp["bytes"],"sha256":fp["sha256"]});
+            }
+            ensure(copy.manifest == expected, "output dependencies changed")?;
+            Ok(copy)
+        })
+        .map_err(|e| ProjectWriteError::MoveUncertain {
+            journal: dir.join("journal.jsonl"),
+            reason: format!("output {} could not be verified: {e}", dest.display()),
+        })?;
+    log.record("copy_published", json!({"output":dest}))
+        .map_err(|e| ProjectWriteError::MoveUncertain {
+            journal: dir.join("journal.jsonl"),
+            reason: format!(
+                "copy placed at {}, final journal sync failed: {e}",
+                dest.display()
+            ),
+        })?;
+    drop(final_copy);
+    result["output"] = json!(dest);
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::write::stage_empty_session;
+
+    #[test]
+    fn an_empty_or_repeated_participant_cannot_be_a_move() {
+        let mut data = json!({"equipment":"24381/57737","databases":[],"in_place":false});
+        for ns in [
+            vec![],
+            vec![8000, 7997],
+            vec![7997, 7997],
+            vec![7997, 8000, 7998],
+        ] {
+            data["databases"] = json!(ns.iter().map(|n| json!({"dbno":n})).collect::<Vec<_>>());
+            assert!(decode_order(&data).is_err());
+        }
+        data["databases"] = json!([{"dbno":7997},{"dbno":7900},{"dbno":8000}]);
+        assert_eq!(decode_order(&data).unwrap(), [7997, 7900, 8000]);
+        data["in_place"] = json!(true);
+        assert!(decode_order(&data).is_err());
+    }
+
+    #[test]
+    fn guarded_publication_never_replaces_existing_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("partial");
+        let out = temp.path().join("final");
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(&out).unwrap();
+        fs::write(src.join("data"), b"preserve").unwrap();
+        assert!(publish_directory(&src, &out).is_err());
+        assert!(out.read_dir().unwrap().next().is_none());
+        assert_eq!(fs::read(src.join("data")).unwrap(), b"preserve");
+    }
+
+    #[test]
+    fn bucket_sync_failure_does_not_publish_but_page_zero_sync_is_uncertain() {
+        for bucket in [true, false] {
+            let temp = tempfile::tempdir().unwrap();
+            let db = temp.path().join("aps0101_0001");
+            fs::copy("tests/fixtures/create/aps0101_0001", &db).unwrap();
+            let start = ReadOnlyEngine::open(&db).unwrap().session().sesno;
+            let mut stage = stage_empty_session(
+                &db,
+                &SessionRequest {
+                    user: "test",
+                    comment: "move sync boundary",
+                    clock: None,
+                },
+            )
+            .unwrap();
+            if bucket {
+                stage.page1 = Some(stage.file.read_page(1).unwrap());
+            }
+            stage.file.fail_next_sync = true;
+            let failure = stage.commit_locked().err().unwrap();
+            assert_eq!(
+                matches!(failure, WriteError::CommitUncertain { .. }),
+                !bucket
+            );
+            assert_eq!(
+                ReadOnlyEngine::open(&db).unwrap().session().sesno,
+                start + u32::from(!bucket)
+            );
+        }
+    }
+}

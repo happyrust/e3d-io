@@ -185,6 +185,10 @@ Every descriptor produces a row, so nothing is dropped silently. On
 
 ## Write path
 
+For a world-space EQUI translation with connected BRAN ends, see [equipment move, independent project copy and recovery](docs/equipment-move.md).
+
+For guarded edits in an existing DESI database, see [equipment preview, commit, independent snapshots and recovery](docs/equipment-edit.md). Project branch, pipe and reconnection writes also support a durable `--journal` and read-only verification under an explicit project root.
+
 `e3d_io::write` writes an E3D 3.1 database the way `core.dll`'s `SAVEWORK`
 does (`docs/evidence/2026-09-20-core-dll-dabacon-write-path-algorithms.md`;
 plan and record of every step in `docs/plans/2026-09-20-dabacon-write-plan.md`

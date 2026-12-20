@@ -9,6 +9,10 @@
 
 ## Unreleased
 
+- Add guarded equipment translation with connected branches, single-DESI commits, independent cross-database project exports and read-only recovery. See [equipment move](docs/equipment-move.md).
+
+- Add `equipment-preview`, `equipment-commit`, `equipment-snapshot` and `equipment-restore-copy` for existing DESI databases. Support read-only `verify-recovery --journal` for equipment and multi-file project operations. See [usage and limits](docs/equipment-edit.md).
+
 ### Historical readback
 
 - Honor `--session N` for `e3d-descriptor extract` and `extract-complete`. X5 V2 now checks both extracts against the compared business session. Older archives remain readable and report their count of pinned rounds separately.

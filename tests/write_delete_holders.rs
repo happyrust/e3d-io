@@ -106,6 +106,35 @@ fn a_gpitem_moved_off_the_target_in_the_same_batch_stays() {
 }
 
 #[test]
+fn references_changed_after_the_first_delete_follow_the_latest_target() {
+    let copy = DbCopy::of(AMS8000);
+    let mut prov = provider();
+    let held = holders(&copy.path, &mut prov);
+    let mut tx = Transaction::open(&copy.path, &mut prov).unwrap()
+        .with_spatial(e3d_io::spatial::SpatialPolicy::Off);
+    let insert = |tx: &mut Transaction<'_>| {
+        tx.insert(EQUI, db1_hash("BOX"), None, |_, _| Ok(())).unwrap()
+    };
+    let first = insert(&mut tx);
+    let target = insert(&mut tx);
+    let last = insert(&mut tx);
+    tx.delete(first).unwrap();
+    let group = tx.insert(held.gpwl, db1_hash("GROU"), None, |_, _| Ok(())).unwrap();
+    tx.add_reference_member(group, target, MemberPosition::Last).unwrap();
+    tx.add_reference_member(group, last, MemberPosition::Last).unwrap();
+    tx.set(held.item, "GPREF", &target.to_string()).unwrap();
+    tx.delete(BOX).unwrap();
+    tx.remove_reference_member(group, target).unwrap();
+    tx.add_reference_member(group, target, MemberPosition::First).unwrap();
+    tx.delete(target).unwrap();
+    tx.commit(&request()).unwrap();
+    assert!(!exists(&copy.path, held.item));
+    assert_eq!(members(&copy.path, group), vec![last]);
+    assert_eq!(members(&copy.path, held.grou), vec![EQUI]);
+    assert!(members(&copy.path, held.gpset).is_empty());
+}
+
+#[test]
 fn a_gpitem_inserted_in_the_same_batch_is_not_inserted() {
     if common::missing(&[AMS8000, DESVIR, ATTLIB]) {
         return;

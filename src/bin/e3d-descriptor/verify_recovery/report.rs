@@ -62,7 +62,7 @@ pub fn list<'a>(item: &'a Value, key: &str) -> Result<&'a [Value], String> {
         .ok_or_else(|| format!("missing or invalid {key}"))
 }
 
-fn reference(value: &Value, dbno: u32) -> Result<RefNo, String> {
+pub(super) fn reference(value: &Value, dbno: u32) -> Result<RefNo, String> {
     let id = parse_refno(value.as_str().ok_or("expected a RefNo string")?)?;
     if !id.is_valid() || id.dbno() != dbno {
         return Err(format!("invalid RefNo {id} for database {dbno}"));
@@ -166,6 +166,12 @@ pub fn check_history(
         }
     }
     Ok(())
+}
+
+pub(super) fn pipe_members(data: &Value, dbno: u32) -> Result<Vec<(RefNo, &str)>, String> {
+    list(data, "members")?.iter().map(|m| {
+        Ok((reference(&m["refno"], dbno)?, string(m, "noun")?))
+    }).collect()
 }
 
 pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
@@ -286,10 +292,7 @@ pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
                 connection(data, "head_connection")?,
                 connection(data, "tail_connection")?,
             ];
-            let mut members = Vec::new();
-            for m in list(data, "members")? {
-                members.push((reference(&m["refno"], dbno)?, string(m, "noun")?));
-            }
+            let members = pipe_members(data, dbno)?;
             pipe_branches.push(PipeBranch {
                 id,
                 ends: pair,

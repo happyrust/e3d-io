@@ -50,7 +50,7 @@ fn invalid(message: impl Into<String>) -> ProjectWriteError {
     ProjectWriteError::InvalidPipe(message.into())
 }
 
-fn close(a: [f64; 3], b: [f64; 3], tolerance: f64) -> bool {
+pub(super) fn close(a: [f64; 3], b: [f64; 3], tolerance: f64) -> bool {
     vec_len(vec_sub(a, b)) < tolerance
 }
 
@@ -58,7 +58,7 @@ fn close(a: [f64; 3], b: [f64; 3], tolerance: f64) -> bool {
 // at the changed nozzle. Orientations and fitting take-outs stay fixed.
 // If d = a*u + b*v + c*w, the first elbow shifts by b*v + c*w,
 // the second by c*w. The rest of the branch does not move.
-fn elbow_offsets(
+pub(super) fn elbow_offsets(
     delta: [f64; 3],
     axes: &[[f64; 3]],
 ) -> Result<([f64; 3], Option<[f64; 3]>), ProjectWriteError> {
@@ -101,7 +101,7 @@ fn elbow_offsets(
     Ok((first, Some(second)))
 }
 
-fn require_wide(
+pub(super) fn require_wide(
     tx: &mut Transaction<'_>,
     id: RefNo,
     role: &'static str,
@@ -158,7 +158,7 @@ impl ProjectContext {
         })
     }
 
-    fn existing_end(
+    pub(super) fn existing_end(
         &self,
         branch: RefNo,
         head: bool,
@@ -493,10 +493,19 @@ impl ProjectContext {
         if let Some((_, ids)) = peers.remove(&dbno) {
             update(&mut tx, &ids)?;
         }
+        let journal = super::ProjectJournal::begin(
+            self.journal_path.as_deref(),
+            dry_run,
+            "reconnect_nozzle",
+            config.peer_policy,
+            &primary_path,
+            &peers,
+        )?;
         let first = tx
             .stage(request)
             .map_err(|e| ProjectWriteError::transaction_failed(dbno, &primary_path, e))?;
         let mut staged = StagedBranch::new(dbno, branch, first);
+        staged.journal = journal;
         staged.reconnect = Some(change.clone());
         if staged.primary.previous().sesno != base {
             return staged.rollback(Err(invalid("branch changed during staging")));

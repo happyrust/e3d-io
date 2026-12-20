@@ -137,8 +137,10 @@ def position(point):
     )
 
 
-def attributes(raw, *, reconnected=None):
+def attributes(raw, *, reconnected=None, expected_ports=None):
     targets, ports, _ = route_data(reconnected)
+    if expected_ports is not None:
+        ports = expected_ports
     nozzles = nozzle_names(reconnected)
     lines = raw.decode("utf-8-sig").splitlines()
     require(

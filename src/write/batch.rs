@@ -879,6 +879,29 @@ pub(super) enum BatchTarget<'a> {
     Group(RefNo),
 }
 
+/// Geometry edits of a linked nozzle or its equipment require a project
+/// operation. Resolve the pending tree, including aliases and earlier moves.
+fn protect_connected(tx: &mut Transaction<'_>, target: RefNo) -> Result<(), String> {
+    use e3d_attlib::db1_hash;
+    let mut stack = vec![target];
+    let mut visited = std::collections::BTreeSet::new();
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id) {
+            return Err("duplicate equipment member".into());
+        }
+        let noun = tx.noun_of(id).map_err(|e| e.to_string())?;
+        if noun == db1_hash("NOZZ") {
+            let peer = tx.read_reference_attr(id, db1_hash("CREF")).map_err(|e| e.to_string())?;
+            if peer.is_some() {
+                return Err(format!("connected nozzle {id} requires a project-move-preview"));
+            }
+        } else if noun == db1_hash("EQUI") || noun == db1_hash("SUBE") {
+            stack.extend(tx.members_after_batch(id).map_err(|e| e.to_string())?);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn apply_batch_checked<E: From<BatchApplyError>>(
     tx: &mut Transaction<'_>,
     ops: &[BatchOp],
@@ -961,6 +984,12 @@ pub(super) fn apply_batch_checked<E: From<BatchApplyError>>(
                 let what = format!("set {refno}");
                 let target = resolve_element(tx, &ids, refno, "set")
                     .map_err(|r| refused(what.clone(), r))?;
+                if aabb.is_some() || attrs.iter().any(|a| !matches!(
+                    a.name.to_ascii_uppercase().as_str(),
+                    "DESC" | "PURP" | "FUNC" | "NAME" | "NUMB" | "BUIL"
+                )) {
+                    protect_connected(tx, target).map_err(|e| refused(what.clone(), e))?;
+                }
                 check(tx, BatchTarget::Set(target))?;
                 for attr in attrs {
                     set_attr(tx, target, attr)
@@ -992,6 +1021,7 @@ pub(super) fn apply_batch_checked<E: From<BatchApplyError>>(
                 let what = format!("delete {refno}");
                 let target = resolve_element(tx, &ids, refno, "deleted")
                     .map_err(|r| refused(what.clone(), r))?;
+                protect_connected(tx, target).map_err(|e| refused(what.clone(), e))?;
                 check(tx, BatchTarget::Delete(target))?;
                 tx.delete(target)
                     .map_err(|e| refused(what, e.to_string()))?;
@@ -1010,6 +1040,7 @@ pub(super) fn apply_batch_checked<E: From<BatchApplyError>>(
                     .map_err(|r| refused(what.clone(), r))?;
                 let position =
                     resolve_position(tx, &ids, at).map_err(|r| refused(what.clone(), r))?;
+                protect_connected(tx, target).map_err(|e| refused(what.clone(), e))?;
                 check(
                     tx,
                     BatchTarget::Move {

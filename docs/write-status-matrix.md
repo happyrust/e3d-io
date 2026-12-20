@@ -104,6 +104,10 @@
 | DB-02 | 整库写出（从读出的元素与 `SPAMAP` 重写一份库） | 支持 | 支持 | 支持 | 无样本 | `tests/write_stage12_load.rs::a_random_tree_loads_and_dumps_back_as_the_stream_said`、`tests/write_stage12_load.rs::a_real_database_dumps_loads_and_dumps_the_same_stream`、`tests/rewrite_roundtrip_real.rs::real_roundtrip_ams8000`、`tests/rewrite_spamap_real.rs::real_spamap_roundtrip_ams8000_with_catalogues`；读回 `tools/e3d/load_gate.ps1`、`tools/e3d/rewrite_gate.ps1`；`docs/evidence/2026-12-07-rewrite-roundtrip.md`、`docs/evidence/2026-12-07-rewrite-spamap.md`、`docs/evidence/2026-12-07-stage-ab-integration.md` |
 <!-- matrix:end -->
 
+## 写入与恢复专项
+
+[写出与恢复说明](equipment-edit.md)及[复验记录](evidence/2026-12-20-equipment-hardening.md)单独记录整管层级、旧日志兼容、设备备份、事务引用和性能对照。工程日志的 verified 受日志版本可证明的范围限制。专项通过不修改由 parity_matrix 生成的对拍列。
+
 ## 维护
 
 - 加了场景族或重跑之后：把每族的 `results.json` 放进 `docs/evidence/<日期>-<名字>/`（或用 `-Results` 指定），跑 `pwsh -NoProfile -File tools/mission/status-matrix.ps1 -Update`，再不带参数跑一遍，退出码 0。

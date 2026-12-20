@@ -134,6 +134,14 @@ if((Get-ProjectLatestSession $desc "$io\$($databases.design)") -ne 1217 -or
    (Get-ProjectLatestSession $desc "$io\$($databases.peer)") -ne 526){throw 'Inspect committed sessions'}
 & $desc verify-recovery --root $io --schema $schema --report "$Root\commit.json" > "$Root\recovery.json"
 if($LASTEXITCODE){throw 'Reconnect read-back failed'}
+$publication=Get-Content -LiteralPath "$Root\commit.json" -Raw | ConvertFrom-Json
+if (!$publication.journal) { throw 'Missing rotation journal' }
+& $desc verify-recovery --root $io --schema $schema --journal $publication.journal > "$Root\journal-before-open.json"
+if ($LASTEXITCODE) { throw 'Rotation journal failed verification' }
+$proof=Get-Content -LiteralPath "$Root\journal-before-open.json" -Raw | ConvertFrom-Json
+if ($proof.status -cne 'verified' -or $proof.journal_format -cne 'project/3' -or $proof.replay_allowed -ne $false) {
+    throw 'Unexpected rotation journal verdict'
+}
 & $exe @params --report "$Root\refused.json" *> "$Root\repeat.log"
 $rc=$LASTEXITCODE
 $repeat=@(Get-ReconnectHashes $io)

@@ -389,3 +389,148 @@ fn second_peer_failure_retains_the_first_peer_commit() {
     assert!(recovery.unattempted_peers.is_empty());
     assert!(recovery.rollback_failures.is_empty());
 }
+
+#[test]
+fn journal_precedes_each_publication_and_tracks_peer_failure() {
+    use crate::write::project::{read_journal, ProjectJournal, ResolvedConnectionPoint};
+    for failed in [0, 20, 30] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        staged(dir).rollback(Ok(())).unwrap();
+        let path = dir.join("recovery.jsonl");
+        let targets = std::collections::BTreeMap::from([
+            (20, (dir.join("20"), vec![RefNo::new(8212, 42)])),
+            (30, (dir.join("30"), vec![RefNo::new(8222, 42)])),
+        ]);
+        let journal = ProjectJournal::begin(
+            Some(&path),
+            false,
+            "create_branch",
+            crate::write::PeerWritePolicy::RequireBoth,
+            &dir.join("10"),
+            &targets,
+        )
+        .unwrap();
+        let restage = |n: u32| {
+            stage_empty_session(
+                dir.join(n.to_string()),
+                &SessionRequest {
+                    user: "test",
+                    comment: "staged",
+                    clock: None,
+                },
+            )
+            .unwrap()
+        };
+        let mut batch = StagedBranch::new(10, BRANCH, restage(10));
+        for n in [20, 30] {
+            batch.add_peer(n, targets[&n].1.clone(), restage(n));
+        }
+        batch.journal = journal;
+        batch.write_cref = [true, true];
+        assert_eq!(read_journal(&path).unwrap().len(), 1);
+        let point = |dbno: u32| ResolvedConnectionPoint {
+            target: RefNo::new(8192 + dbno, 42),
+            dbno,
+            noun: "NOZZ".into(),
+            ppoint_number: 1,
+            world_pos_mm: [0.; 3],
+            world_dir: [1., 0., 0.],
+            bore_mm: 65.,
+            connection: None,
+        };
+        if failed != 0 {
+            batch
+                .peers
+                .iter_mut()
+                .find(|(p, _)| p.dbno == failed)
+                .unwrap()
+                .1
+                .file
+                .fail_next_sync = true;
+        }
+        let res = batch.commit(PIPE, Some(&point(20)), Some(&point(30)), &[]);
+        let rows = read_journal(&path).unwrap();
+        assert_eq!(rows[1]["phase"], "project_staged");
+        let expected = &rows[1]["data"]["databases"];
+        assert_eq!(expected.as_array().unwrap().len(), 3);
+        assert_eq!(rows[1]["data"]["references"].as_array().unwrap().len(), 4);
+        assert_eq!(session(dir, 10), 3);
+        if failed == 0 {
+            assert!(res.is_ok());
+            assert_eq!(rows.len(), 8);
+            assert_eq!(rows[7]["phase"], "published");
+        } else {
+            assert!(
+                matches!(res,Err(ProjectWriteError::PartialCommit{failed_peer_dbno,..}) if failed_peer_dbno==failed)
+            );
+            assert_eq!(rows.last().unwrap()["phase"], "publishing");
+            assert_eq!(rows.last().unwrap()["data"]["dbno"], failed);
+            if failed == 20 {
+                assert_eq!(session(dir, 30), 2)
+            }
+            if failed == 30 {
+                assert_eq!(session(dir, 20), 3)
+            }
+        }
+        let original = fs::read(&path).unwrap();
+        assert!(ProjectJournal::begin(
+            Some(&path),
+            false,
+            "create_branch",
+            crate::write::PeerWritePolicy::RequireBoth,
+            &dir.join("10"),
+            &targets
+        )
+        .is_err());
+        assert_eq!(original, fs::read(&path).unwrap());
+    }
+}
+
+#[test]
+fn journal_rechecks_the_original_physical_tail_under_the_staging_lock() {
+    use crate::write::project::{read_journal, ProjectJournal};
+    use std::io::Write;
+    for drift in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("10");
+        stage(dir.path(), 10).rollback().unwrap();
+        let mut tail = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        tail.write_all(&[0x71; 513]).unwrap();
+        let log = dir.path().join("journal.jsonl");
+        let journal = ProjectJournal::begin(
+            Some(&log),
+            false,
+            "create_branch",
+            crate::write::PeerWritePolicy::RequireBoth,
+            &path,
+            &Default::default(),
+        )
+        .unwrap();
+        if drift {
+            tail.write_all(&[0x73]).unwrap();
+        }
+        drop(tail);
+        let before = fs::read(&path).unwrap();
+        let primary = stage_empty_session(
+            &path,
+            &SessionRequest {
+                user: "test",
+                comment: "commit",
+                clock: None,
+            },
+        )
+        .unwrap();
+        let mut batch = StagedBranch::new(10, BRANCH, primary);
+        batch.journal = journal;
+        let result = batch.commit(PIPE, None, None, &[]);
+        if drift {
+            assert!(matches!(result, Err(ProjectWriteError::Journal(_))));
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert_eq!(read_journal(&log).unwrap().len(), 1);
+        } else {
+            result.unwrap();
+            assert_eq!(read_journal(&log).unwrap().len(), 4);
+        }
+    }
+}

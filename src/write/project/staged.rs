@@ -119,12 +119,14 @@ impl ProjectWriteError {
 }
 
 pub(super) struct StagedBranch {
-    primary_dbno: u32,
-    branch: RefNo,
+    pub(super) primary_dbno: u32,
+    pub(super) branch: RefNo,
+    pub(super) journal: Option<super::ProjectJournal>,
+    pub(super) write_cref: [bool; 2],
     pub(super) primary: StagedSession,
     pub(super) new_pipe: Option<(RefNo, Vec<super::PipeBranchReport>)>,
     pub(super) reconnect: Option<super::ReconnectChange>,
-    peers: Vec<(PendingPeer, StagedSession)>,
+    pub(super) peers: Vec<(PendingPeer, StagedSession)>,
 }
 
 impl StagedBranch {
@@ -134,6 +136,8 @@ impl StagedBranch {
             branch,
             primary,
             peers: Vec::new(),
+            journal: None,
+            write_cref: [false; 2],
             new_pipe: None,
             reconnect: None,
         }
@@ -163,13 +167,26 @@ impl StagedBranch {
     }
 
     pub(super) fn commit(
-        self,
+        mut self,
         parent_pipe: RefNo,
         head: Option<&ResolvedConnectionPoint>,
         tail: Option<&ResolvedConnectionPoint>,
         notices: &[OneWayPeerNotice],
     ) -> Result<(CommitReport, Vec<PeerCommitRecord>), ProjectWriteError> {
+        let mut journal = self.journal.take();
+        if let Some(log) = journal.as_mut() {
+            if let Err(err) = log
+                .stage(&self, parent_pipe, head, tail, notices)
+                .and_then(|_| {
+                    log.record("publishing", serde_json::json!({"dbno": self.primary_dbno}))
+                })
+            {
+                return self.rollback(Err(err));
+            }
+        }
         let Self {
+            journal: _,
+            write_cref: _,
             primary_dbno,
             branch,
             primary,
@@ -224,7 +241,32 @@ impl StagedBranch {
         };
 
         let mut committed = Vec::with_capacity(peers.len());
+        let mut published = primary_dbno;
         while let Some((peer, session)) = peers.next() {
+            if let Some(log) = journal.as_mut() {
+                if let Err(e) = log
+                    .record("published", serde_json::json!({"dbno":published}))
+                    .and_then(|_| log.record("publishing", serde_json::json!({"dbno":peer.dbno})))
+                {
+                    let dbno = peer.dbno;
+                    let pending = std::iter::once((peer, session))
+                        .chain(peers)
+                        .collect::<Vec<_>>()
+                        .into_iter();
+                    return Err(ProjectWriteError::PartialCommit {
+                        primary_dbno,
+                        primary_sesno,
+                        committed_peers: committed
+                            .iter()
+                            .map(|p: &PeerCommitRecord| p.dbno)
+                            .collect(),
+                        failed_peer_dbno: dbno,
+                        detail: e.to_string(),
+                        recovery: recover(committed, None, pending),
+                    });
+                }
+            }
+            published = peer.dbno;
             match session.commit() {
                 Ok(commit) => committed.push(PeerCommitRecord {
                     dbno: peer.dbno,
@@ -243,6 +285,14 @@ impl StagedBranch {
                     });
                 }
             }
+        }
+        if let Some(log) = journal.as_mut() {
+            log.record("published", serde_json::json!({"dbno":published}))
+                .map_err(|e| {
+                    ProjectWriteError::Journal(format!(
+                        "all database commits returned success, final log sync failed: {e}"
+                    ))
+                })?;
         }
         Ok((primary_report, committed))
     }

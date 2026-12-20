@@ -46,20 +46,16 @@ impl SpatialStage {
         &self,
         path: &std::path::Path,
         latest: u32,
-        elements: &[super::ElementWrite],
+        elements: &mut std::borrow::Cow<'_, [super::ElementWrite]>,
         templates: &mut crate::record::template::TemplateProvider,
         latest_engine: Option<&mut crate::ReadOnlyEngine>,
         base_engine: Option<&mut crate::ReadOnlyEngine>,
-    ) -> Result<(SpamapPlan, Vec<super::ElementWrite>), super::WriteError> {
+    ) -> Result<SpamapPlan, super::WriteError> {
         if self.policy == SpatialPolicy::Off {
-            let elements = elements.to_vec();
-            return Ok((
-                SpamapPlan {
-                    report: self.report(),
-                    ..SpamapPlan::default()
-                },
-                elements,
-            ));
+            return Ok(SpamapPlan {
+                report: self.report(),
+                ..SpamapPlan::default()
+            });
         }
         let shared = std::rc::Rc::new(std::cell::RefCell::new(templates));
         let previous = match latest_engine {
@@ -81,7 +77,7 @@ impl SpatialStage {
         // The end state copies every draft; it is dropped before the batch is
         // copied for the patches, so the two copies are never alive together.
         let (plan, patches) = {
-            let end = EndState::new(&previous, base.as_ref(), elements);
+            let end = EndState::new(&previous, base.as_ref(), elements.as_ref());
             plan::plan_with_patches(self, &end, || {
                 let mut view = previous.view_mut();
                 match crate::index::read_spamap(&mut view)
@@ -92,9 +88,8 @@ impl SpatialStage {
                 }
             })?
         };
-        let mut elements = elements.to_vec();
-        plan::apply_record_item_patches(path, &previous, &mut elements, &shared, &patches)?;
-        Ok((plan, elements))
+        plan::apply_record_item_patches(path, &previous, elements.to_mut(), &shared, &patches)?;
+        Ok(plan)
     }
 
     pub(crate) fn report(&self) -> SpatialReport {

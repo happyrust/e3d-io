@@ -3,9 +3,18 @@
 //! multi-DB commits after staging).
 
 mod pipe;
+mod equipment_move;
+pub use equipment_move::{EquipmentMovePlan, verify_equipment_move};
 mod reconnect;
 pub use reconnect::{ElbowRotation, NozzleEnd, ProjectReconnectReport, ReconnectChange, ReconnectSpec};
 mod staged;
+mod journal;
+use journal::ProjectJournal;
+
+/// Load a checksummed, ordered project journal without opening any recorded path.
+pub fn read_journal(path: &std::path::Path) -> Result<Vec<serde_json::Value>, ProjectWriteError> {
+    super::equipment::storage::read_log(path).map_err(|e| ProjectWriteError::Journal(e.to_string()))
+}
 use staged::StagedBranch;
 pub use staged::{BranchRecovery, PendingPeer, RollbackFailure};
 
@@ -403,6 +412,12 @@ pub struct ProjectBatchReport {
 /// Errors raised by project-level MDB routing and write coordination.
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectWriteError {
+    #[error("equipment move stopped: {reason}; inspect journal {journal}, do not replay")]
+    MoveUncertain { journal: PathBuf, reason: String },
+    #[error("equipment move: {0}")]
+    InvalidMove(String),
+    #[error("project journal: {0}")]
+    Journal(String),
     #[error("invalid pipe specification: {0}")]
     InvalidPipe(String),
     #[error("定位项目失败：{0}")]
@@ -537,6 +552,7 @@ pub fn check_extra_attr_keys(
 
 /// Bound E3D project + MDB context ready for project-level read routing and writes.
 pub struct ProjectContext {
+    journal_path: Option<PathBuf>,
     pub schema: SchemaPack,
     pub location_code: String,
     pub mdb_name: String,
@@ -548,6 +564,13 @@ pub struct ProjectContext {
 }
 
 impl ProjectContext {
+    /// Reserve a fresh log on the first real branch, pipe or reconnection write.
+    /// Dry runs do not create recovery records.
+    pub fn with_journal(mut self, path: impl Into<PathBuf>) -> Self {
+        self.journal_path = Some(path.into());
+        self
+    }
+
     /// Scan roots, locate the project, bind the requested MDB, open its `DbSet`,
     /// eagerly mount all MDB-declared `CATA` DBs, and load the schema dictionary.
     pub fn open(config: &ProjectOpenConfig) -> Result<Self, ProjectWriteError> {
@@ -608,6 +631,7 @@ impl ProjectContext {
 
         Ok(Self {
             schema,
+            journal_path: None,
             location_code: location.code,
             mdb_name: config.mdb.clone(),
             binding,
@@ -954,6 +978,14 @@ impl ProjectContext {
             pending_tees,
         } = connections;
         let base_sesno = primary_tx.base_sesno();
+        let journal = ProjectJournal::begin(
+            self.journal_path.as_deref(),
+            dry_run,
+            if pipe.is_some() { "create_pipe" } else { "create_branch" },
+            config.peer_policy,
+            &primary_path,
+            &cross_db_peers_by_db,
+        )?;
         let (primary_staged, reminted) = primary_tx
             .stage_with_vacant_references(request, &local_crefs)
             .map_err(|err| {
@@ -980,6 +1012,8 @@ impl ProjectContext {
         }
         let first = &branches[0];
         let mut staged = StagedBranch::new(primary_db.declared.dbno, first.branch, primary_staged);
+        staged.journal = journal;
+        staged.write_cref = first.write_cref;
         if pipe.is_some() {
             staged.new_pipe = Some((zone, branches.clone()));
         }

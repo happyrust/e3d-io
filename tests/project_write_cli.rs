@@ -21,6 +21,24 @@ fn setup_sandbox() -> Option<(tempfile::TempDir, PathBuf)> {
     Some((dir, schema))
 }
 
+fn verified_journal(root: &Path, report: &Value) -> Value {
+    let log = Path::new(report["journal"].as_str().unwrap());
+    let before = sha256(log);
+    let out = Command::new(env!("CARGO_BIN_EXE_e3d-descriptor"))
+        .args(["verify-recovery", "--root"])
+        .arg(root)
+        .arg("--journal")
+        .arg(log)
+        .output()
+        .unwrap();
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(out.status.success(), "{result}");
+    assert_eq!(result["status"], "verified");
+    assert_eq!(result["replay_allowed"], false);
+    assert_eq!(sha256(log), before);
+    result
+}
+
 struct CliRun {
     code: i32,
     stdout: String,
@@ -279,6 +297,9 @@ fn cli_refuses_active_lock_and_respects_peer_policy() {
     assert_eq!(one_way.code, 0, "{}", one_way.stderr);
     let rep = one_way.report.unwrap();
     assert_eq!(rep["one_way_notices"].as_array().unwrap().len(), 1);
+    let verified = verified_journal(dir.path(), &rep);
+    assert_eq!(verified["one_way"][0]["status"], "allowed_one_way");
+    assert_eq!(verified["databases"].as_array().unwrap().len(), 1);
     assert_eq!(sha256(&db7997), before_7997);
 }
 
@@ -1199,6 +1220,8 @@ mod phase3_refusals {
         assert_eq!(run.code, 0, "{}", run.stderr);
         let report = run.report.unwrap();
         assert_eq!(report["peer_commits"][0]["targets"], json!(["24381/57710"]));
+        let journal = super::verified_journal(fixture.dir.path(), &report);
+        assert_eq!(journal["connections"].as_array().unwrap().len(), 3);
         let ctx = ProjectContext::open(&fixture.config).unwrap();
         let id = ctx
             .resolve_target(&DesignTarget::Name("/CLI-PEER-LOCK-TEST".into()))
@@ -1371,6 +1394,8 @@ mod phase3_refusals {
         let verified: Value = serde_json::from_slice(&result.stdout).unwrap();
         assert!(result.status.success(), "{verified}");
         assert_eq!(verified["one_way_notices"][0]["status"], "not_requested");
+        let journal = super::verified_journal(fixture.dir.path(), &report);
+        assert_eq!(journal["one_way"][0]["status"], "not_requested");
         assert_eq!(super::sha256(&peer), before);
     }
 

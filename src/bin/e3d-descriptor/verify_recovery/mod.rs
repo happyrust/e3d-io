@@ -1,4 +1,5 @@
 mod files;
+mod journal;
 mod reconnect;
 mod report;
 
@@ -16,7 +17,7 @@ use report::{Branch, Database, Peer};
 pub(super) fn command(options: &HashMap<String, String>) -> Result<(), String> {
     let result = inspect(options).unwrap_or_else(|reason| {
         json!({
-            "status":"indeterminate", "reason":reason
+            "status":"indeterminate", "reason":reason, "replay_allowed":false
         })
     });
     println!("{result:#}");
@@ -28,6 +29,19 @@ pub(super) fn command(options: &HashMap<String, String>) -> Result<(), String> {
 }
 
 fn inspect(options: &HashMap<String, String>) -> Result<Value, String> {
+    if let Some(journal) = options.get("journal") {
+        if options.contains_key("root") {
+            return journal::inspect(options, Path::new(journal));
+        }
+        if options.len() != 2 || !options.contains_key("db") {
+            return Err("expected --db and --journal only".into());
+        }
+        return e3d_io::write::equipment::verify(
+            Path::new(required(options, "db")?),
+            Path::new(journal),
+        )
+        .map_err(|e| e.to_string());
+    }
     let root = Path::new(required(options, "root")?);
     let path = required(options, "report")?;
     let text = fs::read_to_string(path).map_err(|e| format!("read report: {e}"))?;
@@ -105,6 +119,69 @@ fn inspect(options: &HashMap<String, String>) -> Result<Value, String> {
         "kind":branch.kind, "status":if verified {"verified"} else {"unverified"},
         "primary":primary, "peers":peers, "one_way_notices":one_way, "rollback_failures":failures,
     }))
+}
+
+/// Verify the same reminted hierarchy for committed reports and project/3 journals.
+fn check_pipe_hierarchy(
+    db: &mut InspectedDatabase,
+    parent: RefNo,
+    pipe: &ParsedElement,
+    new_pipe: &report::PipeEvidence<'_>,
+    attlib: &AttlibData,
+    templates: &mut TemplateProvider,
+    row: &mut Value,
+) -> Result<(), String> {
+    let zone = db.element(new_pipe.zone)?;
+    let mut unique = std::collections::HashSet::from([new_pipe.zone, parent]);
+    if new_pipe.zone == parent || new_pipe.branches.is_empty() ||
+        !new_pipe.branches.iter().all(|b| unique.insert(b.id) && b.members.iter().all(|m| unique.insert(m.0))) {
+        return Err("duplicate or empty new PIPE hierarchy".into());
+    }
+    // Each NEW BRAN prepends on disk, reversing request order.
+    row["zone"] = json!(new_pipe.zone.to_string());
+    row["branches_checked"] = json!(new_pipe.branches.len());
+    row["members_checked"] = json!(new_pipe
+        .branches
+        .iter()
+        .map(|r| r.members.len())
+        .sum::<usize>());
+    if pipe.noun_hash != db1_hash("PIPE")
+        || zone.noun_hash != db1_hash("ZONE")
+        || zone.members.iter().filter(|&&id| id == parent).count() != 1
+        || pipe.owner != new_pipe.zone
+        || !pipe.members.iter().rev().copied().eq(new_pipe.branches.iter().map(|r| r.id))
+        || !db.inserted(parent)?
+    {
+        return Err("new PIPE hierarchy or branch order differs from evidence".into());
+    }
+    for input in &new_pipe.branches {
+        let bran = db.element(input.id)?;
+
+        if bran.owner != parent
+            || bran.noun_hash != db1_hash("BRAN")
+            || !bran.members.iter().copied().eq(input.members.iter().map(|m| m.0))
+            || !db.inserted(input.id)?
+        {
+            return Err(format!("invalid BRAN {} or its member order", input.id));
+        }
+        let actual = db
+            .engine
+            .extract_element_with_descriptors(input.id, attlib, templates)
+            .map_err(|e| e.to_string())?;
+        if [reference(&actual, "HREF")?, reference(&actual, "TREF")?] != input.ends {
+            return Err(format!("incorrect endpoints for {}", input.id));
+        }
+        for &(id, noun) in &input.members {
+            let member = db.element(id)?;
+            if member.owner != input.id
+                || member.noun_hash != db1_hash(noun)
+                || !db.inserted(id)?
+            {
+                return Err(format!("invalid new member {id}"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The previous index and append boundary belong to the same open file as the digest.
@@ -271,51 +348,7 @@ impl Reader {
             }
         }
         if let Some(new_pipe) = &expected.pipe {
-            let zone = db.element(new_pipe.zone)?;
-            // Input order is stable in the report. Each NEW BRAN prepends on disk.
-            let branches: Vec<_> = new_pipe.branches.iter().rev().map(|r| r.id).collect();
-            row["zone"] = json!(new_pipe.zone.to_string());
-            row["branches_checked"] = json!(branches.len());
-            row["members_checked"] = json!(new_pipe
-                .branches
-                .iter()
-                .map(|r| r.members.len())
-                .sum::<usize>());
-            if zone.noun_hash != db1_hash("ZONE")
-                || !zone.members.contains(&parent)
-                || pipe.owner != new_pipe.zone
-                || pipe.members != branches
-                || !db.inserted(parent)?
-            {
-                return Err("new PIPE hierarchy or branch order differs from report".into());
-            }
-            for input in &new_pipe.branches {
-                let bran = db.element(input.id)?;
-                let ids: Vec<_> = input.members.iter().map(|(id, _)| *id).collect();
-                if bran.owner != parent
-                    || bran.noun_hash != db1_hash("BRAN")
-                    || bran.members != ids
-                    || !db.inserted(input.id)?
-                {
-                    return Err(format!("invalid BRAN {} or its member order", input.id));
-                }
-                let actual = db
-                    .engine
-                    .extract_element_with_descriptors(input.id, &self.attlib, &mut self.templates)
-                    .map_err(|e| e.to_string())?;
-                if [reference(&actual, "HREF")?, reference(&actual, "TREF")?] != input.ends {
-                    return Err(format!("incorrect endpoints for {}", input.id));
-                }
-                for &(id, noun) in &input.members {
-                    let member = db.element(id)?;
-                    if member.owner != input.id
-                        || member.noun_hash != db1_hash(noun)
-                        || !db.inserted(id)?
-                    {
-                        return Err(format!("invalid new member {id}"));
-                    }
-                }
-            }
+            check_pipe_hierarchy(&mut db, parent, &pipe, new_pipe, &self.attlib, &mut self.templates, row)?;
         }
         let actual = [href, tref];
         let targets: Vec<_> = expected

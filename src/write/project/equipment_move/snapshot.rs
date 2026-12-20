@@ -1,0 +1,429 @@
+use super::*;
+use std::collections::BTreeSet;
+use std::io::{self, Write};
+
+pub(super) enum FileGuard {
+    Read(File),
+    Write(PageFile),
+}
+
+pub(super) struct Input {
+    pub path: PathBuf,
+    guard: Option<FileGuard>,
+    fingerprint: Option<Value>,
+}
+impl Input {
+    pub fn handle(&self) -> &File {
+        match self.guard.as_ref().expect("guard before staging") {
+            FileGuard::Read(file) => file,
+            FileGuard::Write(file) => file.handle(),
+        }
+    }
+    pub fn fingerprint(&self) -> Result<Value> {
+        self.fingerprint
+            .clone()
+            .ok_or_else(|| bad("missing design fingerprint"))
+    }
+    fn take(&mut self) -> Result<PageFile> {
+        match self.guard.take() {
+            Some(FileGuard::Write(file)) => Ok(file),
+            _ => Err(bad("missing writer guard")),
+        }
+    }
+}
+
+pub(super) struct Snapshot {
+    files: BTreeMap<PathBuf, Input>,
+    designs: BTreeMap<u32, PathBuf>,
+    pub manifest: Value,
+    pub bytes: u64,
+    _schema_files: Vec<File>,
+}
+
+fn project_dirs(ctx: &ProjectContext, root: &Path) -> Result<BTreeSet<PathBuf>> {
+    let mut allowed = BTreeSet::new();
+    for project in &ctx.binding.projects {
+        for db in &project.db_dirs {
+            let db = checked(db)?;
+            let dir = db.parent().ok_or_else(|| bad("invalid project folder"))?;
+            ensure(
+                dir.parent() == Some(root),
+                "expected a parent containing project folders only",
+            )?;
+            allowed.insert(dir.to_owned());
+        }
+    }
+    for db in &ctx.binding.databases {
+        if db.declared.styp == Some(DESI_STYP) && db.path.is_none() {
+            return Err(bad(format!("missing DESI {}", db.declared.dbno)));
+        }
+        if let Some(p) = &db.path {
+            ensure(
+                checked(p)?.starts_with(root),
+                "external database path refused",
+            )?;
+        }
+    }
+    ensure(!allowed.is_empty(), "no project directories")?;
+    Ok(allowed)
+}
+
+fn list_tree(root: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let mut dirs = vec![PathBuf::new()];
+    let mut files = Vec::new();
+    let mut i = 0;
+    while i < dirs.len() {
+        let current = root.join(&dirs[i]);
+        i += 1;
+        for e in fs::read_dir(&current)? {
+            let e = e?;
+            let path = e.path();
+            let rel = path.strip_prefix(root).map_err(bad)?.to_owned();
+            ensure(
+                !rel.as_os_str().is_empty() && rel.to_str().is_some(),
+                "invalid project file name",
+            )?;
+            ensure(
+                checked(&path)? == path,
+                format!("unexpected path {}", path.display()),
+            )?;
+            let t = e.file_type()?;
+            ensure(
+                !e.file_name().to_string_lossy().eq_ignore_ascii_case(".git")
+                    && !e
+                        .file_name()
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(".codegraph")
+                    && !e
+                        .file_name()
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .ends_with(".e3dio-pending"),
+                "unresolved pending operation or unrelated repository",
+            )?;
+            if t.is_dir() {
+                dirs.push(rel)
+            } else {
+                ensure(
+                    t.is_file(),
+                    "unsupported file or unresolved pending operation",
+                )?;
+                files.push(rel);
+            }
+        }
+    }
+    dirs.sort();
+    files.sort();
+    Ok((dirs, files))
+}
+
+pub(super) fn schema_hashes(ctx: &ProjectContext) -> Result<Value> {
+    Ok(guard_schema(ctx)?.0)
+}
+fn guard_schema(ctx: &ProjectContext) -> Result<(Value, Vec<File>)> {
+    let mut handles = Vec::new();
+    let base = checked(ctx.schema.root())?;
+    ensure(
+        ctx.schema.version().id == "e3d31",
+        "only the E3D 3.1 schema is qualified",
+    )?;
+    let mut result = BTreeMap::new();
+    for (key, path) in [
+        ("manifest", ctx.schema.root().join("manifest.json")),
+        (
+            "dictionary",
+            ctx.schema
+                .catalog_file("noun_attr_fields")
+                .ok_or_else(|| bad("missing dictionary path"))?,
+        ),
+        ("attlib", ctx.schema.attlib()?),
+        ("DESI", ctx.schema.template("DESI")?),
+        ("SYST", ctx.schema.template("SYST")?),
+        ("CATA", ctx.schema.template("CATA")?),
+    ] {
+        let source = checked(&path)?;
+        ensure(
+            source.starts_with(&base),
+            "schema file outside schema directory",
+        )?;
+        handles.push(storage::reader(&source).map_err(bad)?);
+        result.insert(key, hash(&source)?);
+    }
+    Ok((json!(result), handles))
+}
+
+// Before any journal exists the staging directory contains only files
+// we just created. Never recursively delete a directory supplied by a caller.
+struct PartialCopy<'a> {
+    root: &'a Path,
+    dirs: Vec<PathBuf>,
+    created: Vec<(PathBuf, String)>,
+    keep: bool,
+}
+impl<'a> PartialCopy<'a> {
+    fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            dirs: Vec::new(),
+            created: Vec::new(),
+            keep: false,
+        }
+    }
+}
+impl Drop for PartialCopy<'_> {
+    fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
+        for (path, id) in &self.created {
+            if !path.starts_with(self.root) || checked(path).ok().as_ref() != Some(path) {
+                continue;
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                let result = fs::OpenOptions::new()
+                    .access_mode(0x10000 | 0x80)
+                    .share_mode(1)
+                    .open(path);
+                if let Ok(owned) = result {
+                    if storage::file_id(&owned).as_ref().ok() == Some(id) {
+                        let _ = storage::discard_owned(&owned);
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            if File::open(path)
+                .ok()
+                .and_then(|f| storage::file_id(&f).ok())
+                .as_ref()
+                == Some(id)
+            {
+                let _ = fs::remove_file(path);
+            }
+        }
+        for path in self
+            .dirs
+            .iter()
+            .rev()
+            .map(PathBuf::as_path)
+            .chain(std::iter::once(self.root))
+        {
+            if path.starts_with(self.root) && checked(path).ok().as_deref() == Some(path) {
+                let _ = fs::remove_dir(path);
+            }
+        }
+    }
+}
+
+impl Snapshot {
+    pub fn design(&self, db: u32) -> Result<&Input> {
+        self.designs
+            .get(&db)
+            .and_then(|p| self.files.get(p))
+            .ok_or_else(|| bad(format!("unbound DESI {db}")))
+    }
+    pub(super) fn writer(&mut self, db: u32) -> Result<PageFile> {
+        let rel = self.designs.get(&db).ok_or_else(|| bad("missing design"))?;
+        self.files
+            .get_mut(rel)
+            .ok_or_else(|| bad("missing guard"))?
+            .take()
+    }
+    pub(super) fn relative(&self, db: u32) -> Result<&Path> {
+        self.designs
+            .get(&db)
+            .map(PathBuf::as_path)
+            .ok_or_else(|| bad("unknown database"))
+    }
+    pub fn open(cfg: &ProjectOpenConfig, writers: Option<&BTreeSet<u32>>) -> Result<Self> {
+        let root = &cfg.roots[0];
+        ensure(root.is_dir(), "project root is not a directory")?;
+        ensure(
+            !cfg.schema.starts_with(root) && !root.starts_with(&cfg.schema),
+            "project and schema must be separate",
+        )?;
+        let ctx = ProjectContext::open(cfg)?;
+        let allowed = project_dirs(&ctx, root)?;
+        for item in fs::read_dir(root)? {
+            ensure(
+                allowed.contains(&item?.path()),
+                "root contains unrelated entries; use a dedicated project parent",
+            )?;
+        }
+        let (schema, schema_files) = guard_schema(&ctx)?;
+        let (dirs, paths) = list_tree(root)?;
+        let mut designs = BTreeMap::new();
+        for (number, file) in ctx.binding.design_databases() {
+            let path = checked(file)?;
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|_| bad("external database outside isolated root"))?
+                .to_owned();
+            ensure(
+                designs.insert(number, rel).is_none(),
+                format!("duplicate DBNO {number}"),
+            )?;
+        }
+        let mut files = BTreeMap::new();
+        let mut manifest = BTreeMap::new();
+        let mut bytes = 0u64;
+        for rel in paths {
+            let path = root.join(&rel);
+            let db = designs.iter().find(|(_, p)| *p == &rel).map(|(&n, _)| n);
+            let guard = if db.is_some_and(|n| writers.is_some_and(|w| w.contains(&n))) {
+                FileGuard::Write(PageFile::guarded(&path)?)
+            } else {
+                FileGuard::Read(storage::reader(&path).map_err(bad)?)
+            };
+            let mut input = Input {
+                path,
+                guard: Some(guard),
+                fingerprint: None,
+            };
+            let size = input.handle().metadata()?.len();
+            bytes = bytes
+                .checked_add(size)
+                .ok_or_else(|| bad("project size overflow"))?;
+            let digest = if let Some(number) = db {
+                let fp = storage::fingerprint(&input.path, input.handle()).map_err(bad)?;
+                ensure(fp["dbno"] == number, "incorrect design binding")?;
+                let digest = string(&fp, "sha256")?.to_owned();
+                input.fingerprint = Some(fp);
+                digest
+            } else {
+                storage::file_id(input.handle()).map_err(bad)?;
+                hash(&input.path)?
+            };
+            manifest.insert(rel.clone(), json!({"sha256":digest,"bytes":size}));
+            files.insert(rel, input);
+        }
+        let snap = Self {
+            files,
+            designs,
+            manifest: json!({"files":manifest,"dirs":dirs,"schema":schema}),
+            _schema_files: schema_files,
+            bytes,
+        };
+        snap.check_tree(root)?;
+        let pinned = ProjectContext::open(cfg)?;
+        ensure(
+            project_dirs(&pinned, root)? == allowed
+                && pinned.binding.databases == ctx.binding.databases
+                && schema_hashes(&pinned)? == snap.manifest["schema"],
+            "project binding changed while opening",
+        )?;
+        Ok(snap)
+    }
+
+    pub(super) fn copy_to(&self, dst: &Path) -> Result<()> {
+        storage::space(dst, self.bytes.saturating_add(64 * 1024 * 1024)).map_err(bad)?;
+        fs::create_dir(dst)?;
+        let mut partial = PartialCopy::new(dst);
+        self.populate(dst, &mut partial)?;
+        partial.keep = true;
+        Ok(())
+    }
+
+    fn populate(&self, dst: &Path, partial: &mut PartialCopy<'_>) -> Result<()> {
+        for rel in self.manifest["dirs"]
+            .as_array()
+            .ok_or_else(|| bad("missing directory list"))?
+            .iter()
+            .skip(1)
+        {
+            let path = dst.join(rel.as_str().ok_or_else(|| bad("invalid directory"))?);
+            let parent = path.parent().ok_or_else(|| bad("invalid directory"))?;
+            ensure(checked(parent)? == parent, "redirected copy parent")?;
+            fs::create_dir(&path)?;
+            partial.dirs.push(path);
+        }
+        for (rel, src) in &self.files {
+            let path = dst.join(rel);
+            let parent = path.parent().ok_or_else(|| bad("invalid file parent"))?;
+            ensure(checked(parent)? == parent, "redirected copy parent")?;
+            let mut file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&path)?;
+            partial
+                .created
+                .push((path.clone(), storage::file_id(&file).map_err(bad)?));
+            io::copy(&mut File::open(&src.path)?, &mut file)?;
+            file.flush()?;
+            file.sync_all()?;
+            let expected =
+                &self.manifest["files"][rel.to_str().ok_or_else(|| bad("invalid file name"))?];
+            ensure(
+                hash(&path)? == expected["sha256"],
+                "short or changed project copy",
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl Snapshot {
+    pub(super) fn identities(&self) -> Result<Value> {
+        let mut ids = BTreeMap::new();
+        for &n in self.designs.keys() {
+            ids.insert(n, self.design(n)?.fingerprint()?["file_id"].clone());
+        }
+        Ok(json!(ids))
+    }
+    pub(super) fn check_tree(&self, root: &Path) -> Result<()> {
+        let (dirs, paths) = list_tree(root)?;
+        ensure(
+            self.manifest["dirs"] == json!(dirs) && self.files.keys().eq(&paths),
+            "project tree changed",
+        )
+    }
+    pub(super) fn recheck(&self, root: &Path) -> Result<()> {
+        let (dirs, paths) = list_tree(root)?;
+        ensure(
+            self.manifest["dirs"] == json!(dirs) && paths.len() == self.files.len(),
+            "source tree changed",
+        )?;
+        for rel in paths {
+            ensure(
+                hash(&root.join(&rel))?
+                    == self.manifest["files"]
+                        [rel.to_str().ok_or_else(|| bad("invalid file name"))?]["sha256"],
+                "source bytes changed",
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_copy_only_discards_files_it_created() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("partial");
+        fs::create_dir(&root).unwrap();
+        let owned = root.join("owned");
+        let changed = root.join("swapped");
+        let user = root.join("unrelated");
+        fs::write(&owned, b"ours").unwrap();
+        fs::write(&changed, b"original").unwrap();
+        fs::write(&user, b"other").unwrap();
+        {
+            let mut partial = PartialCopy::new(&root);
+            for path in [&owned, &changed] {
+                partial.created.push((
+                    path.clone(),
+                    storage::file_id(&File::open(path).unwrap()).unwrap(),
+                ));
+            }
+            fs::rename(&changed, root.join("old")).unwrap();
+            fs::write(&changed, b"replacement").unwrap();
+        }
+        assert!(!owned.exists());
+        assert_eq!(fs::read(&changed).unwrap(), b"replacement");
+        assert_eq!(fs::read(&user).unwrap(), b"other");
+    }
+}

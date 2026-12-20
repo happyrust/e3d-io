@@ -24,7 +24,7 @@
 //!                         [--schema <dir>] [--base <sesno>]
 //!                         [--on-clash refuse|writer-wins]
 //!                         [--spatial require|skip|off]
-//!                         [--peer-policy require-both|allow-one-way]
+//!                         [--journal <new-journal.jsonl>] [--peer-policy require-both|allow-one-way]
 //!                         [--dry-run] [--no-dictionary]
 //!                         [--user <name>] [--comment <text>]
 //!                         [--report <new-report.json>]
@@ -56,6 +56,10 @@ use e3d_io::{ReadOnlyEngine, RefNo};
 
 #[path = "e3d-write/report.rs"]
 mod report;
+#[path = "e3d-write/equipment_move.rs"]
+mod equipment_move;
+#[path = "e3d-write/equipment.rs"]
+mod equipment;
 
 const DEFAULT_SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31");
 const DEFAULT_USER: &str = "e3dio";
@@ -63,8 +67,8 @@ const APPLY_USAGE: &str = "usage: e3d-write apply --db <file> --ops <ops.json> [
 [--on-clash refuse|writer-wins] [--spatial require|skip|off] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <new-report.json>]";
 const PROJECT_USAGE: &str = "usage: e3d-write project-apply --root <dir>... --project <code|dir> --mdb <name> --ops <ops.json> \
 [--target <refno|/NAME>] [--schema <dir>] [--base <sesno>] [--on-clash refuse|writer-wins] [--spatial require|skip|off] \
-[--peer-policy require-both|allow-one-way] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <new-report.json>]";
-const USAGE: &str = "usage: e3d-write <apply|load|create|project-apply> ...";
+[--journal <new-journal.jsonl>] [--peer-policy require-both|allow-one-way] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <new-report.json>]";
+const USAGE: &str = "usage: e3d-write <apply|load|create|project-apply|equipment-preview|equipment-commit|equipment-snapshot|equipment-restore-copy|project-move-preview|project-move-commit|project-move-copy> ...";
 
 #[derive(Debug)]
 enum Failure {
@@ -203,6 +207,7 @@ struct Args {
 }
 
 struct ProjectArgs {
+    journal: Option<PathBuf>,
     roots: Vec<PathBuf>,
     project: String,
     mdb: String,
@@ -284,6 +289,7 @@ fn parse_apply_args(args: &mut impl Iterator<Item = String>) -> Result<Args, Fai
 }
 
 fn parse_project_args(args: &mut impl Iterator<Item = String>) -> Result<ProjectArgs, Failure> {
+    let mut journal=None;
     let mut roots = Vec::new();
     let mut project = None;
     let mut mdb = None;
@@ -299,6 +305,7 @@ fn parse_project_args(args: &mut impl Iterator<Item = String>) -> Result<Project
                 .ok_or_else(|| Failure::Usage(format!("{flag} wants {what}\n{PROJECT_USAGE}")))
         };
         match flag.as_str() {
+            "--journal" if journal.is_none()=>journal=Some(PathBuf::from(value("a new journal file")?)),
             "--root" => roots.push(PathBuf::from(value("a search root directory")?)),
             "--project" => project = Some(value("a project code or directory name")?),
             "--mdb" => mdb = Some(value("an MDB name")?),
@@ -334,6 +341,7 @@ fn parse_project_args(args: &mut impl Iterator<Item = String>) -> Result<Project
         )));
     }
     Ok(ProjectArgs {
+        journal,
         roots,
         project: project
             .ok_or_else(|| Failure::Usage(format!("--project is required\n{PROJECT_USAGE}")))?,
@@ -2074,8 +2082,23 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
     config.peer_policy = args.peer_policy;
     config.load_dictionary = args.dictionary;
 
-    let ctx =
+    let mut ctx =
         ProjectContext::open(&config).map_err(|e| Failure::Setup(format!("open project: {e}")))?;
+    if matches!(&payload,ProjectPayload::Batch {..}){
+        if args.journal.is_some(){return Err(Failure::Usage("project journals require a branch, pipe or reconnect operation".into()))}
+    }else if !args.dry_run{
+        let path = args.journal.clone().unwrap_or_else(|| {
+            // The report can be moved after collection. Never reuse the
+            // previous log when a caller recycles its report name.
+            let mut path = args.report.as_ref().unwrap_or(&args.ops).as_os_str().to_os_string();
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default().as_nanos();
+            path.push(format!(".{}-{stamp:x}.journal.jsonl", std::process::id()));
+            PathBuf::from(path)
+        });
+        out.report.insert("journal".into(), json!(path));
+        ctx = ctx.with_journal(path);
+    }
     let req = SessionRequest {
         user: &user,
         comment: &comment,
@@ -2180,6 +2203,13 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
 
 fn main() -> ExitCode {
     let mut argv = std::env::args().skip(1).peekable();
+    if argv.peek().is_some_and(|s| s.starts_with("project-move-")) {
+        return equipment_move::command(&argv.next().unwrap(), argv);
+    }
+    if argv.peek().is_some_and(|s| s.starts_with("equipment-")) {
+        let cmd = argv.next().unwrap();
+        return equipment::command(&cmd, argv);
+    }
     if argv.peek().map(String::as_str) == Some("load") {
         return load_main(argv.skip(1));
     }

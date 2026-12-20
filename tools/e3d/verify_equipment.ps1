@@ -58,6 +58,17 @@ if($LASTEXITCODE){throw 'Inspect the commit and both sessions before any further
 & $desc verify-recovery --root $io --report "$io\commit.json" --schema $schema > "$io\recovery.json"
 if($LASTEXITCODE){throw 'Recovery verification failed'}
 $c=Get-Content "$io\commit.json" -Raw|ConvertFrom-Json
+# Check the physical publication before native open can advance EXPNG.
+if (!$c.journal) { throw 'Missing PIPE journal' }
+& $desc verify-recovery --root $io --schema $schema --journal $c.journal > "$io\journal-before-open.json"
+if ($LASTEXITCODE) { throw 'Unverified PIPE journal' }
+$proof=Get-Content -LiteralPath "$io\journal-before-open.json" -Raw|ConvertFrom-Json
+if ($proof.status -cne 'verified' -or $proof.journal_format -cne 'project/3' -or
+    $proof.hierarchy.status -cne 'matched' -or $proof.hierarchy.zone -cne $c.zone -or
+    $proof.hierarchy.branches_checked -ne $c.branches.Count -or
+    $proof.hierarchy.members_checked -ne ($c.branches | ForEach-Object { $_.members.Count } | Measure-Object -Sum).Sum) {
+    throw 'Incomplete PIPE journal hierarchy'
+}
 Invoke-DemoPipeMacro $native create CREATE-DONE (Get-Content "$PSScriptRoot\equipment_create.mac" -Raw)
 foreach($side in $native,$io){
     $db="$side\$($databases.design)"

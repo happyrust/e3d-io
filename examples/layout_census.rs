@@ -25,6 +25,8 @@ use serde_json::{json, Value};
 
 const SHOWN: usize = 8;
 
+type LayoutCounts = BTreeMap<String, BTreeMap<&'static str, (usize, Vec<Value>)>>;
+
 fn collect(inputs: &[PathBuf], out: &mut Vec<PathBuf>) {
     for input in inputs {
         if input.is_dir() {
@@ -48,12 +50,12 @@ fn layout_name(layout: StorageLayout) -> &'static str {
 }
 
 /// `noun -> layout -> (count, first elements)` of one database's newest session.
-fn census(path: &PathBuf, nouns: &[u32]) -> Result<(u32, BTreeMap<String, BTreeMap<&'static str, (usize, Vec<Value>)>>), String> {
+fn census(path: &PathBuf, nouns: &[u32]) -> Result<(u32, LayoutCounts), String> {
     let mut view = DbView::open_at(path, SessionSelector::Latest).map_err(|e| e.to_string())?;
     let records = IndexCursor::new(&mut view).walk().collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
     let ext = view.index_root().ext;
     let session = view.selected_session();
-    let mut found: BTreeMap<String, BTreeMap<&'static str, (usize, Vec<Value>)>> = BTreeMap::new();
+    let mut found: LayoutCounts = BTreeMap::new();
     let pages = view.pages_mut();
     for record in &records {
         let Ok(read) = read_element_record(pages, ext, &record.entry()) else { continue };

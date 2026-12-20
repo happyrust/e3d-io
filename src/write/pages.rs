@@ -46,16 +46,61 @@ pub(super) struct AppendUndo {
     overwritten: BTreeMap<u32, Vec<u8>>,
 }
 
+impl AppendUndo {
+    /// Stream the pre-stage bytes while the staging handle is still locked.
+    /// Some databases have a physical tail after the last logical page.
+    pub(super) fn copy_original(&self, file: &PageFile, output: &mut impl Write) -> std::io::Result<()> {
+        let mut input = file.handle().try_clone()?;
+        let mut position = 0;
+        for (page, bytes) in &self.overwritten {
+            let start = u64::from(*page) * file.size.bytes() as u64;
+            copy_range(&mut input, output, position, start)?;
+            output.write_all(bytes)?;
+            position = start + bytes.len() as u64;
+        }
+        copy_range(&mut input, output, position, self.original_len)
+    }
+}
+
+fn copy_range(input: &mut File, output: &mut impl Write, start: u64, end: u64) -> std::io::Result<()> {
+    let len = end.checked_sub(start).ok_or(std::io::ErrorKind::InvalidData)?;
+    input.seek(SeekFrom::Start(start))?;
+    if std::io::copy(&mut input.take(len), output)? != len {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
+}
+
 impl PageFile {
     /// Open for reading and writing. The page size comes from page 0's
     /// `PGSIZE` word (+0x34), read here so that every later call agrees with
     /// the file about where a page starts.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, WriteError> {
-        let path = path.as_ref().to_path_buf();
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
+        Self::open_with(path.as_ref(), OpenOptions::new().read(true).write(true))
+    }
+
+    // Hold the writer guard from the source fingerprint through read-back.
+    // A second read handle is allowed, but a replacement or second writer is not.
+    pub(super) fn guarded(path: &Path) -> Result<Self, WriteError> {
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(1); // FILE_SHARE_READ
+        }
+        let mut file = Self::open_with(path, &options)?;
+        file.lock_for_write()?;
+        Ok(file)
+    }
+
+    pub(super) fn handle(&self) -> &File {
+        &self.file
+    }
+
+    fn open_with(path: &Path, options: &OpenOptions) -> Result<Self, WriteError> {
+        let path = path.to_owned();
+        let mut file = options.open(&path)
             .map_err(|source| WriteError::io(&path, source))?;
         let mut head = [0u8; 0x38];
         file.seek(SeekFrom::Start(0))
@@ -159,6 +204,7 @@ impl PageFile {
     /// Flush staged pages, any bucket-table update, and finally page 0
     /// separately to preserve publication order.
     pub fn sync(&mut self) -> Result<(), WriteError> {
+        let _timer = super::equipment::metrics::time("sync");
         #[cfg(test)]
         if std::mem::take(&mut self.fail_next_sync) {
             return Err(WriteError::io(&self.path, std::io::Error::other("injected sync failure")));
@@ -195,7 +241,13 @@ impl PageFile {
         };
         let size = self.size.bytes() as u64;
         let write = (|| {
-            for (page_no, page) in pages {
+            // Keep overwrites on the per-page path so the first preimage
+            // (including any short tail) is captured before it can change.
+            const MAX_WRITE_BYTES: usize = 256 * 1024;
+            let limit = MAX_WRITE_BYTES / self.size.bytes();
+            let mut block = Vec::new();
+            let mut pending = pages;
+            while let Some((page_no, page)) = pending.first() {
                 let offset = u64::from(*page_no) * size;
                 if offset < undo.original_len {
                     // Only the first write to this page sees its original bytes.
@@ -203,8 +255,28 @@ impl PageFile {
                         let len = (undo.original_len - offset).min(size) as usize;
                         slot.insert(self.read_page_prefix(*page_no, len)?);
                     }
+                } else {
+                    // Only coalesce consecutive, full new pages in caller order.
+                    // Gaps, repeated pages and length errors end the run.
+                    let count = pending.iter().take(limit).enumerate()
+                        .take_while(|(i, (n, bytes))| {
+                            page_no.checked_add(*i as u32) == Some(*n)
+                                && bytes.len() == self.size.bytes()
+                        })
+                        .count();
+                    if count > 1 {
+                        block.clear();
+                        block.reserve(count * self.size.bytes());
+                        for (_, bytes) in &pending[..count] {
+                            block.extend_from_slice(bytes);
+                        }
+                        self.write_page_prefix(*page_no, &block)?;
+                        pending = &pending[count..];
+                        continue;
+                    }
                 }
                 self.write_page(*page_no, page)?;
+                pending = &pending[1..];
             }
             self.sync()
         })();
@@ -390,6 +462,41 @@ mod tests {
             matches!(second.lock_for_write(), Err(WriteError::Locked { .. })),
             "the truncating handle still holds the lock"
         );
+    }
+
+    #[test]
+    fn contiguous_runs_preserve_gaps_repeated_pages_and_partial_tail_on_rollback() {
+        let (_dir, path) = one_page_file();
+        let mut original = std::fs::read(&path).unwrap();
+        original.extend([0x7a; 17]);
+        std::fs::write(&path, &original).unwrap();
+        let mut file = PageFile::open(&path).unwrap();
+        file.lock_for_write().unwrap();
+        let mut pages: Vec<_> = (1..=300).map(|n| (n, vec![n as u8; 2048])).collect();
+        pages.extend([(302, vec![4; 2048]), (303, vec![5; 2048]), (299, vec![8; 2048])]);
+        let undo = file.stage_pages(&pages).unwrap();
+        let mut expected = original.clone();
+        expected.resize(304 * 2048, 0);
+        for (n, page) in &pages {
+            let start = *n as usize * 2048;
+            expected[start..start + 2048].copy_from_slice(page);
+        }
+        assert!(std::fs::read(&path).unwrap() == expected);
+        let mut reconstructed = Vec::new();
+        undo.copy_original(&file, &mut reconstructed).unwrap();
+        assert_eq!(reconstructed, original);
+        file.restore_pages(undo).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+
+        file.fail_next_sync = true;
+        assert!(matches!(file.stage_pages(&pages), Err(WriteError::Io { .. })));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        pages.push((300, vec![0; 17]));
+        assert!(matches!(
+            file.stage_pages(&pages),
+            Err(WriteError::PageLength { page_no: 300, .. })
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
     }
 
     #[test]

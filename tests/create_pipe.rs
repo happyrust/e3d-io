@@ -49,14 +49,18 @@ fn request(shape: &str) -> Value {
     json!({"kind":"create_pipe","name":pipe,"pspe":"/UAC1","branch":b})
 }
 fn run(root: &Path, spec: &Value, args: &[&str], ok: bool) -> Value {
+    let out = tempfile::tempdir().unwrap();
+    run_in(root, spec, args, ok, out.path())
+}
+
+fn run_in(root: &Path, spec: &Value, args: &[&str], ok: bool, out: &Path) -> Value {
     let default_target: &[&str] = if args.contains(&"--target") {
         &[]
     } else {
         &["--target", "24384/47"]
     };
-    let out = tempfile::tempdir().unwrap();
-    let ops = out.path().join("ops.json");
-    let report = out.path().join("result.json");
+    let ops = out.join("ops.json");
+    let report = out.join("result.json");
     fs::write(&ops, spec.to_string()).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_e3d-write"))
         .arg("project-apply")
@@ -85,7 +89,28 @@ fn run(root: &Path, spec: &Value, args: &[&str], ok: bool) -> Value {
         String::from_utf8_lossy(&result.stderr),
         String::from_utf8_lossy(&result.stdout)
     );
-    serde_json::from_slice(&fs::read(report).unwrap()).unwrap()
+    let data: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    let journaled = matches!(
+        spec["kind"].as_str(),
+        Some("create_branch" | "create_pipe" | "reconnect_nozzle")
+    );
+    if ok && (!journaled || args.contains(&"--dry-run")) {
+        assert!(data.get("journal").is_none(), "{data}");
+    }
+    if ok && journaled && !args.contains(&"--dry-run") {
+        let verified = Command::new(env!("CARGO_BIN_EXE_e3d-descriptor"))
+            .args(["verify-recovery", "--root"])
+            .arg(root)
+            .args(["--schema", "schema/e3d31", "--journal"])
+            .arg(data["journal"].as_str().unwrap())
+            .output()
+            .unwrap();
+        let evidence: Value = serde_json::from_slice(&verified.stdout).unwrap();
+        assert!(verified.status.success(), "{evidence:#}");
+        assert_eq!(evidence["replay_allowed"], false);
+        assert_eq!(evidence["status"], "verified");
+    }
+    data
 }
 fn verify(root: &Path, r: &Value, ok: bool) -> Value {
     let report = tempfile::NamedTempFile::new().unwrap();
@@ -188,6 +213,129 @@ fn check(shape: &str, peers: bool) {
     run(root, &req, &[], false);
     assert_eq!(after, state(root));
 }
+fn check_journal_rows(root: &Path, rows: Vec<Value>, ok: bool) -> Value {
+    use sha2::{Digest, Sha256};
+    let mut bytes = Vec::new();
+    let mut previous = String::new();
+    for mut item in rows {
+        item["previous"] = json!(previous);
+        previous = format!("{:x}", Sha256::digest(serde_json::to_vec(&item).unwrap()));
+        serde_json::to_writer(&mut bytes, &json!({"digest":previous,"item":item})).unwrap();
+        bytes.push(b'\n');
+    }
+    let changed = root.join("reordered.jsonl");
+    fs::write(&changed, bytes).unwrap();
+    e3d_io::write::project::read_journal(&changed).expect("valid journal chain");
+    let out = Command::new(env!("CARGO_BIN_EXE_e3d-descriptor"))
+        .args(["verify-recovery", "--root"])
+        .arg(root)
+        .args(["--schema", "schema/e3d31", "--journal"])
+        .arg(&changed)
+        .output()
+        .unwrap();
+    let evidence: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(if ok { 0 } else { 2 }), "{evidence}");
+    assert_eq!(evidence["status"], if ok { "verified" } else { "indeterminate" });
+    assert_eq!(evidence["replay_allowed"], false);
+    evidence
+}
+
+#[test]
+fn journal_binds_the_zone_branch_and_every_new_member() {
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let dir = tempfile::tempdir().unwrap();
+    let report = run_in(root, &request("nozzle"), &[], true, dir.path());
+    let before = state(root);
+    let rows = e3d_io::write::project::read_journal(Path::new(report["journal"].as_str().unwrap())).unwrap();
+    assert_eq!(rows[0]["data"]["format"], "project/3");
+    assert_eq!(rows[0]["data"]["kind"], "create_pipe");
+    let pipe = &rows[1]["data"]["pipe"];
+    assert_eq!(pipe["zone"], report["zone"]);
+    assert_eq!(pipe["refno"], report["pipe"]);
+    assert_eq!(pipe["branches"][0]["branch"], report["branch"]);
+    let members = pipe["branches"][0]["members"].as_array().unwrap();
+    assert!(members.len() >= 2);
+    for (actual, expected) in members.iter().zip(report["members"].as_array().unwrap()) {
+        for key in ["refno", "noun"] {
+            assert_eq!(actual[key], expected[key]);
+        }
+    }
+    let got = check_journal_rows(root, rows.clone(), true);
+    assert_eq!(got["hierarchy"]["status"], "matched");
+    assert_eq!(got["hierarchy"]["members_checked"], members.len());
+    assert_eq!(got["hierarchy"]["branches_checked"], 1);
+    for fault in ["kind", "missing", "zone", "pipe", "branch", "absent", "duplicate", "wrong-noun", "order", "foreign"] {
+        let mut bad = rows.clone();
+        let data = &mut bad[1]["data"];
+        let p = &mut data["pipe"];
+        let list = p["branches"][0]["members"].as_array_mut().unwrap();
+        match fault {
+            "kind" => bad[0]["data"]["kind"] = json!("create_branch"),
+            "missing" => { data.as_object_mut().unwrap().remove("pipe"); }
+            "zone" => p["zone"] = json!("24384/46"),
+            "pipe" => p["refno"] = report["branch"].clone(),
+            "branch" => p["branches"][0]["branch"] = report["pipe"].clone(),
+            "absent" => { list.pop(); }
+            "duplicate" => list[1] = list[0].clone(),
+            "wrong-noun" => list[0]["noun"] = json!("EQUI"),
+            "order" => list.swap(0, 1),
+            "foreign" => list[0]["refno"] = json!("24383/46"),
+            _ => unreachable!(),
+        }
+        check_journal_rows(root, bad, false);
+    }
+    for version in ["project/1", "project/2"] {
+        let mut old = rows.clone();
+        let header = old[0]["data"].as_object_mut().unwrap();
+        header.insert("format".into(), json!(version));
+        header.remove("kind");
+        if version == "project/1" {
+            header.remove("peer_policy");
+            for db in header["databases"].as_array_mut().unwrap() {
+                db.as_object_mut().unwrap().remove("before_sha256");
+            }
+        }
+        old[1]["data"].as_object_mut().unwrap().remove("pipe");
+        let got = check_journal_rows(root, old, true);
+        assert_eq!(got["hierarchy"]["status"], "legacy_limited");
+        assert!(got["hierarchy"].get("members_checked").is_none());
+    }
+    assert_eq!(state(root), before);
+}
+
+#[test]
+fn journal_checks_every_branch_position_in_a_new_pipe() {
+
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let mut spec = request("straight");
+    let straight = spec.as_object_mut().unwrap().remove("branch").unwrap();
+    let mut branches = Vec::new();
+    for i in 0..3 {
+        let mut branch = straight.clone();
+        branch["name"] = json!(format!("/CUSTOM/B{}", i + 1));
+        for end in ["head", "tail"] {
+            branch[end]["pos"][1] = json!(2000 + 500 * i);
+        }
+        branches.push(branch);
+    }
+    spec["branches"] = json!(branches);
+    // run also verifies the original journal against the published databases.
+    let out = tempfile::tempdir().unwrap();
+    let result = run_in(root, &spec, &[], true, out.path());
+    let before = state(root);
+    let journal = Path::new(result["journal"].as_str().unwrap());
+    let mut rows = e3d_io::write::project::read_journal(journal).unwrap();
+    let refs = rows[1]["data"]["references"].as_array_mut().unwrap();
+    assert_eq!(refs.len(), 6);
+    // Preserve the first BRAN and all endpoint pairs. Only their order differs.
+    refs[2..].rotate_left(2);
+    let evidence = check_journal_rows(root, rows, false);
+    assert!(evidence["reason"].as_str().unwrap().contains("branch order"));
+    assert_eq!(state(root), before);
+}
+
 #[test]
 fn zone_to_straight_in_one_savework() {
     check("straight", false);

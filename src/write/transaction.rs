@@ -282,6 +282,43 @@ enum MemberOp {
     },
 }
 
+/// Preserve global application order, but inspect only one owner's pending
+/// operations when walking a subtree. Cancelled owners leave no live slots.
+#[derive(Default)]
+struct MemberOps {
+    ordered: Vec<Option<MemberOp>>,
+    by_owner: HashMap<RefNo, Vec<usize>>,
+}
+
+impl MemberOps {
+    fn push(&mut self, op: MemberOp) {
+        let (MemberOp::Add { owner, .. } | MemberOp::Remove { owner, .. }) = op;
+        self.by_owner.entry(owner).or_default().push(self.ordered.len());
+        self.ordered.push(Some(op));
+    }
+
+    fn for_owner(&self, owner: RefNo) -> impl DoubleEndedIterator<Item = &MemberOp> {
+        self.by_owner.get(&owner).into_iter().flatten().filter_map(|&i| self.ordered[i].as_ref())
+    }
+
+    fn discard_owner(&mut self, owner: RefNo) {
+        if let Some(indices) = self.by_owner.remove(&owner) {
+            for i in indices {
+                self.ordered[i] = None;
+            }
+        }
+    }
+}
+
+/// Only drafts touched since the previous lookup need classification. GPREF
+/// values and group members are always re-read from the current transaction.
+#[derive(Default)]
+struct PendingReferences {
+    dirty: Vec<RefNo>,
+    items: HashSet<RefNo>,
+    lists: HashSet<RefNo>,
+}
+
 /// A batch of element writes against the newest session of one database.
 ///
 /// Held open with the schema's [`TemplateProvider`], which it needs to build a
@@ -302,7 +339,9 @@ pub struct Transaction<'a> {
     /// lands after the child inserts that name it — the order the primitive path
     /// writes in, which keeps a new element's tail blocks (and hunks) where a
     /// hand-written batch would put them.
-    member_ops: Vec<MemberOp>,
+    member_ops: MemberOps,
+    pending_refs: PendingReferences,
+    cancelled_inserts: HashSet<RefNo>,
     /// Elements [`Transaction::reorder`] moved within their owner's list.
     reordered: Vec<RefNo>,
     /// New branches whose pending non-carrier child was cancelled before staging.
@@ -396,7 +435,9 @@ impl<'a> Transaction<'a> {
             order: Vec::new(),
             writes: HashMap::new(),
             names: Vec::new(),
-            member_ops: Vec::new(),
+            member_ops: MemberOps::default(),
+            pending_refs: PendingReferences::default(),
+            cancelled_inserts: HashSet::new(),
             reordered: Vec::new(),
             cancelled_member_owners: HashSet::new(),
             allocator,
@@ -1341,6 +1382,8 @@ impl<'a> Transaction<'a> {
             .template_for(noun)?
             .ok_or(TransactionError::NoTemplate { noun })?
             .clone();
+        // The public edit closure can replace a draft, including its noun.
+        self.pending_refs.dirty.push(refno);
         let draft = self.draft_mut(refno, "updated")?;
         edit(draft, &template)
     }
@@ -1442,8 +1485,8 @@ impl<'a> Transaction<'a> {
     /// deleted, and a deleted element leaves every `GROU` list that holds it.
     /// Holders in other databases are E3D's to change in their own files.
     pub fn delete(&mut self, refno: RefNo) -> Result<(), TransactionError> {
-        let descendants = self.descendants_of(refno)?;
-        let gone: HashSet<RefNo> = std::iter::once(refno).chain(descendants.iter().copied()).collect();
+        let mut gone = HashSet::from([refno]);
+        let descendants = self.descendants_of(refno, &mut gone)?;
         let (items, listed) = self.held_by_reference(&gone)?;
         for (group, member) in listed {
             self.remove_reference_member(group, member)?;
@@ -1456,6 +1499,17 @@ impl<'a> Transaction<'a> {
             if !matches!(self.writes.get(&item), Some(ElementWrite::Delete(_))) {
                 self.delete(item)?;
             }
+        }
+        Ok(())
+    }
+
+    pub(super) fn require_no_group_dependents(
+        &mut self,
+        gone: &std::collections::BTreeSet<RefNo>,
+    ) -> Result<(), TransactionError> {
+        let (items, groups) = self.held_by_reference(&gone.iter().copied().collect())?;
+        if let Some(&id) = items.first().or_else(|| groups.first().map(|pair| &pair.0)) {
+            return Err(TransactionError::Parse { refno: id, detail: "equipment delete would modify a dependent group".into() });
         }
         Ok(())
     }
@@ -1476,14 +1530,30 @@ impl<'a> Transaction<'a> {
             .flat_map(|target| index.gpref.get(target).into_iter().flatten().copied())
             .collect();
         let mut lists = index.lists.clone();
-        for write in self.writes.values() {
-            if let ElementWrite::Insert(draft) | ElementWrite::Update(draft) = write {
-                if draft.noun_hash == gpitem {
-                    holders.push(draft.refno);
-                }
-                lists.push(draft.refno);
+        let pending = &mut self.pending_refs;
+        while let Some(&id) = pending.dirty.last() {
+            let (item, list) = match self.writes.get(&id) {
+                Some(ElementWrite::Insert(d) | ElementWrite::Update(d)) => (
+                    d.noun_hash == gpitem,
+                    self.templates.template_for(d.noun_hash)?
+                        .is_some_and(|t| t.member_list_kind == MemberListKind::Referenced),
+                ),
+                _ => (false, false),
+            };
+            if item {
+                pending.items.insert(id);
+            } else if !pending.items.is_empty() {
+                pending.items.remove(&id);
             }
+            if list {
+                pending.lists.insert(id);
+            } else if !pending.lists.is_empty() {
+                pending.lists.remove(&id);
+            }
+            pending.dirty.pop();
         }
+        holders.extend(pending.items.iter().copied());
+        lists.extend(pending.lists.iter().copied());
         holders.sort_unstable();
         holders.dedup();
         lists.sort_unstable();
@@ -1553,7 +1623,11 @@ impl<'a> Transaction<'a> {
     /// Everything beneath `refno`, parents before their members, not
     /// descending into a reference list. Sees pending additions and removals
     /// queued in `self.member_ops`, and skips nodes already marked deleted.
-    fn descendants_of(&mut self, refno: RefNo) -> Result<Vec<RefNo>, TransactionError> {
+    fn descendants_of(
+        &mut self,
+        refno: RefNo,
+        gone: &mut HashSet<RefNo>,
+    ) -> Result<Vec<RefNo>, TransactionError> {
         let mut found = Vec::new();
         let mut stack = vec![refno];
         while let Some(at) = stack.pop() {
@@ -1563,9 +1637,8 @@ impl<'a> Transaction<'a> {
             }
             let members = self.members_after_batch(at)?;
             for member in members.iter().rev() {
-                if *member != refno
-                    && !matches!(self.writes.get(member), Some(ElementWrite::Delete(_)))
-                    && !found.contains(member)
+                if !matches!(self.writes.get(member), Some(ElementWrite::Delete(_)))
+                    && gone.insert(*member)
                 {
                     found.push(*member);
                     stack.push(*member);
@@ -1609,11 +1682,7 @@ impl<'a> Transaction<'a> {
         }
         self.reordered.retain(|r| *r != refno);
         self.names.retain(|edit| edit.refno != refno);
-        self.member_ops.retain(|op| {
-            !matches!(op,
-                MemberOp::Add { owner, .. } | MemberOp::Remove { owner, .. } if *owner == refno
-            )
-        });
+        self.member_ops.discard_owner(refno);
         self.register(ElementWrite::Delete(refno));
         if let Some(old) = stored {
             Self::file_name_edits(
@@ -1624,7 +1693,7 @@ impl<'a> Transaction<'a> {
                 None,
             )?;
         } else {
-            self.order.retain(|r| *r != refno);
+            self.cancelled_inserts.insert(refno);
             self.spatial_given.remove(&refno);
             self.spatial_fallback.remove(&refno);
             self.spatial_preserved.remove(&refno);
@@ -1822,6 +1891,38 @@ impl<'a> Transaction<'a> {
     ) -> Result<StagedSession, TransactionError> {
         let mut file = super::PageFile::open(&prepared.path)?;
         file.lock_for_write()?;
+        Self::prepare_locked(prepared, request, reminted, vacant, file, None)
+    }
+
+    /// A guarded edit must neither reacquire its own lock nor merge a stale preview.
+    pub(super) fn stage_guarded(
+        self,
+        request: &SessionRequest<'_>,
+        mut file: super::PageFile,
+        translated_subes: Option<&[RefNo]>,
+    ) -> Result<(StagedSession, Vec<(RefNo, RefNo)>), TransactionError> {
+        let mut prepared = self.into_prepared_batch()?;
+        let (_, _, _, current) = super::read_base(&mut file)?;
+        if current.sesno != prepared.base_sesno || file.path() != prepared.path {
+            return Err(WriteError::Moved {
+                path: prepared.path.clone(),
+                expected: prepared.base_engine.session().page.page,
+                found: current.page.page,
+            }.into());
+        }
+        let mut reminted = Vec::new();
+        let staged = Self::prepare_locked(&mut prepared, request, &mut reminted, &[], file, translated_subes)?;
+        Ok((staged, reminted))
+    }
+
+    fn prepare_locked(
+        prepared: &mut PreparedBatch<'a>,
+        request: &SessionRequest<'_>,
+        reminted: &mut Vec<(RefNo, RefNo)>,
+        vacant: &[(RefNo, &'static str)],
+        mut file: super::PageFile,
+        translated_subes: Option<&[RefNo]>,
+    ) -> Result<StagedSession, TransactionError> {
         let (_, _, _, pinned) = super::read_base(&mut file)?;
         let latest = pinned.sesno;
         // Under the sentinel lock no other writer moves page 1 before this
@@ -1876,13 +1977,20 @@ impl<'a> Transaction<'a> {
             Some(latest_engine) => latest_engine,
             None => &mut prepared.base_engine,
         };
-        let raised = Self::cachid_carriers(
+        let mut raised = Self::cachid_carriers(
             pinned_engine,
             prepared.templates,
             prepared.dictionary,
             &rebased,
             &prepared.reordered,
         )?;
+        // A translated EQUI changes every SUBE's world geometry while leaving
+        // their local transforms intact. Combine with other causes exactly once.
+        if let Some(subes) = translated_subes {
+            raised.extend_from_slice(subes);
+            raised.sort_unstable();
+            raised.dedup();
+        }
         Self::raise_cachid(pinned_engine, &mut rebased, &raised)?;
         // A bucket the session opened, and the extents of given refnos page 1
         // does not list, get their entries; NXTBKT moves past the highest
@@ -1920,7 +2028,7 @@ impl<'a> Transaction<'a> {
         };
         Ok(super::stage_session_locked(super::StageContext {
             request,
-            elements: &rebased,
+            elements: std::borrow::Cow::Owned(rebased),
             name_edits: &prepared.names,
             base_sesno: (latest != prepared.base_sesno).then_some(prepared.base_sesno),
             templates: Some(prepared.templates),
@@ -1932,6 +2040,7 @@ impl<'a> Transaction<'a> {
             page1,
             next_bucket,
             reordered: &prepared.reordered,
+            equipment_translation: translated_subes.is_some(),
         })?)
     }
 
@@ -2130,11 +2239,15 @@ impl<'a> Transaction<'a> {
     /// pending batch or the base) and updated in place; an owner touched only
     /// for membership becomes an update appended after the explicit writes.
     fn resolve_members(&mut self) -> Result<(), TransactionError> {
-        let ops = std::mem::take(&mut self.member_ops);
+        if !self.cancelled_inserts.is_empty() {
+            self.order.retain(|r| !self.cancelled_inserts.contains(r));
+            self.cancelled_inserts.clear();
+        }
+        let ops = std::mem::take(&mut self.member_ops).ordered;
         let explicit = self.order.len();
         let mut removals = HashSet::new();
         let mut membership: HashMap<RefNo, HashSet<RefNo>> = HashMap::new();
-        for op in ops {
+        for op in ops.into_iter().flatten() {
             match op {
                 MemberOp::Add { owner, member, at: MemberPosition::Last, reference } => {
                     if !owner.is_valid() { continue; }
@@ -2193,6 +2306,7 @@ impl<'a> Transaction<'a> {
                     })?;
             if draft.members() == base.members {
                 self.writes.remove(owner);
+                self.pending_refs.dirty.push(*owner);
             }
         }
         if !removals.is_empty() {
@@ -2282,6 +2396,7 @@ impl<'a> Transaction<'a> {
         if !self.writes.contains_key(&refno) {
             self.order.push(refno);
         }
+        self.pending_refs.dirty.push(refno);
         self.writes.insert(refno, write);
     }
 
@@ -2411,7 +2526,7 @@ impl<'a> Transaction<'a> {
     }
 
     fn has_member(&mut self, owner: RefNo, member: RefNo) -> Result<bool, TransactionError> {
-        for op in self.member_ops.iter().rev() {
+        for op in self.member_ops.for_owner(owner).rev() {
             match *op {
                 MemberOp::Add {
                     owner: o,
@@ -2437,17 +2552,38 @@ impl<'a> Transaction<'a> {
         owner: RefNo,
     ) -> Result<Vec<RefNo>, TransactionError> {
         let mut members = self.members_of(owner)?;
-        for op in &self.member_ops {
-            match op {
-                MemberOp::Add { owner: at, member, .. } if *at == owner => {
-                    if !members.contains(member) {
-                        members.push(*member);
+        let Some(indices) = self.member_ops.by_owner.get(&owner) else {
+            return Ok(members);
+        };
+        // This view is for reachability, not final placement. Preserve first
+        // occurrence and append re-added children after surviving members.
+        if indices.len() > 16 {
+            let mut live: HashMap<_, _> = members.iter().map(|&id| (id, None)).collect();
+            let mut additions = Vec::new();
+            for op in self.member_ops.for_owner(owner) {
+                match *op {
+                    MemberOp::Add { member, .. } => {
+                        live.entry(member).or_insert_with(|| {
+                            additions.push(member);
+                            Some(additions.len() - 1)
+                        });
+                    }
+                    MemberOp::Remove { member, .. } => {
+                        live.remove(&member);
                     }
                 }
-                MemberOp::Remove { owner: at, member, .. } if *at == owner => {
-                    members.retain(|m| m != member);
+            }
+            members.retain(|id| live.get(id) == Some(&None));
+            members.extend(additions.into_iter().enumerate().filter_map(|(i, id)| {
+                (live.get(&id) == Some(&Some(i))).then_some(id)
+            }));
+        } else {
+            for op in self.member_ops.for_owner(owner) {
+                match *op {
+                    MemberOp::Add { member, .. } if !members.contains(&member) => members.push(member),
+                    MemberOp::Remove { member, .. } => members.retain(|m| *m != member),
+                    _ => {}
                 }
-                _ => {}
             }
         }
         Ok(members)
