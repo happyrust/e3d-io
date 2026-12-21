@@ -2,6 +2,43 @@
 
 每项以本次提交的测试和原厂证据为准。没有勾选的项目未验收。历史通过不自动沿用。
 
+<a id="next-g1"></a>
+## 下一轮任务 · 从 7b79211 到 G1
+
+按[开发计划](plan.md)的运行约束执行。每项任务均列出依赖、优先检查的文件及验收条件。路径从仓库根目录算起。原厂条件未满足时保留 BLOCKED，不能用软件回归替代。
+
+### 第一组 · 复现基线
+
+- [ ] **N01 固定候选版本和证据清单**（P00、P04，无依赖）。在 `tools/e3d/write_evidence.py`、`tools/e3d/test_write_evidence.py` 和 `tools/e3d/core_write_inventory.py` 关联提交、写入器、读取器、实际加载的两个原厂模块、schema、输入与豁免摘要。运行 `python -B tools/e3d/test_write_evidence.py` 和 `tools/mission/status-matrix.ps1`。要求 24 个既有检查及新增反例通过，68 行能力矩阵有效，93 个历史场景仍为 90 通过、3 个预期拒绝。
+- [ ] **N02 恢复原厂预检**（P06，依赖 N01）。通过 `tools/e3d/project_runtime.ps1`、`tools/e3d/x5_runtime.ps1` 和 `tools/e3d/recheck_equipment_move.py` 分别核对主环境、第二环境的启动器、授权、输出路径及模块。运行 `tools/e3d/test_x5_preflight.ps1`，再在每套空闲环境完成只读 TTY 预检。AMS 7999 应处于会话 242，查询对象为 PIPE 24383/66458。混用基线、错版组件及旧写入器双库必须在发布前被拒绝。
+- [ ] **N03 补齐七项外部诊断输入**（P15c，依赖 N01）。从历史原件核实 429 库清单，单独获得符合预期的空闲 2.1 COMM 和原始 gwdump 大图清单。按 `tools/mission/sample-freeze.json`、`tests/common/sample_roots.rs`、`src/schema.rs`、`tests/picture_big.rs` 核对来源。按原断言重跑 `index_cursor_real`、`index_diff_real`、`index_page_decode`、`record_l3_contract`、`scan_elements_contract` 的忽略项，再核查 COMM 和大图逐行比较，确认没有提前返回。不用 2.1 同名集补足 3.1 样本数。
+
+**检查点 A**　N01 的清单能在新目录复算。N02、N03 分别登记可用输入、未通过项、责任环境及复验命令。原厂预检失败时不启动原厂写入。
+
+### 第二组 · 受管写入和恢复
+
+- [ ] **N04 并发后的引用有效性**（P01、P02，依赖 N01）。在 `src/write/integrity.rs`、`src/write/transaction.rs`、`tests/write_integrity.rs` 和 `tests/write_stage6_merge.rs` 增加两笔真实并发事务。覆盖同号新建后重发号、对端删除和单向入边。运行 `cargo test --locked --offline --release --test write_integrity --test write_stage6_merge`。合法 MDSYSF 最终指向正确 SYSGRP，反向表一致，拒写时无新增会话。其他引用类型逐项取得原厂正反例后再开放。
+- [ ] **N05 扩展中断和存储故障覆盖**（P03、P05，依赖 N01）。围绕 `src/write/equipment/storage.rs`、`src/write/pages.rs`、`src/write/project/equipment_move/persistence.rs` 和 `src/write/project/equipment_move/interruption.rs` 增加备份未完成、日志尾部短写、逐库同步及标记清理中断。设置完整工程副本路径 `E3DIO_EQUIPMENT_MOVE_ROOT` 后运行 `cargo test --locked --offline --release --lib interrupted_project_publication -- --ignored --nocapture`。既有 20 个退出位置全部保留，新增位置逐项证明实际字节、可见会话和拒绝重放原因。
+- [ ] **N06 分库恢复演练**（P03、P05，依赖 N05）。在 `src/write/project/equipment_move/recovery.rs`、`src/write/project/equipment_move/change.rs`、`src/bin/e3d-descriptor/verify_recovery/journal.rs` 和 `tests/project_change.rs` 核对原像、暂存、部分发布和不确定状态。对每个现场运行 `e3d-descriptor verify-recovery`，再用已核实备份恢复至全新目录。要求恢复库与原像摘要及旧会话一致，源库、日志和标记保持不变，损坏备份或混用操作号时拒绝。真实掉电及磁盘异常另在可销毁的隔离环境验证。
+
+**检查点 B**　拒绝路径不得改变业务会话。备份与恢复结果逐库可追溯，部分提交不认作整体回滚。进程退出、注入失败和实际存储故障分列记录。
+
+### 第三组 · 严格差异
+
+- [ ] **N07 重新采集首存与续写原件**（P04、P06，依赖 N01、N02）。使用 `tools/e3d/verify_equipment_move.ps1`、`tools/e3d/recheck_equipment_move.py` 和 `tools/e3d/test_recheck_equipment_move.py`。在任何续写前冻结设备库 7997 的会话 525 和管道库 8000 的会话 1216 对应的原厂双库文件与摘要。预演依赖逐文件匹配，重放只读核验通过，错侧、混批、缺轮及已续写的原件均被拒绝。
+- [ ] **N08 定位并修复 X5 的 CACHID 差异**（P06，依赖 N02）。以 `src/write/cachid.rs`、`tests/write_cachid.rs`、`tools/e3d/repeat_x5_v2.ps1` 和 `tools/e3d/trace_x5_sessions.ps1` 为入口。逐轮记录初始值、触发操作、读取状态、落盘值及后续会话，检查 246 的 E710 告警。每套环境连续 20 次新建、两组各 5 次续写均严格通过。若固定输入下原厂仍不确定，保留全部失败与复现条件，禁止模拟随机大值。
+- [ ] **N09 追踪平移后 PREVSP 首次分歧**（P06，依赖 N07）。在 `src/write/claim_cow.rs`、`src/write/session_page.rs`、`tools/e3d/verify_equipment_move_evidence.py` 和 `tools/e3d/test_equipment_move_evidence.py` 比较首存前后的 CLAIM 追加顺序、会话页及末页。复算累计位移 50、100、25、0 mm 的双库四轮，要求 8/8。前驱必须指向本侧真实上一会话，禁止硬编码页差或伪造在线占用。
+
+**检查点 C**　主环境和第二环境独立出报告。首存、续写、工程告警和严格比较分别列数。跨批不得凑齐轮次。任一未豁免差异保留 FAIL。
+
+### 第四组 · 工程验收与结项
+
+- [ ] **N10 首尾管嘴改接**（P06，依赖 N02、N07）。使用 `tools/e3d/verify_reconnect.ps1`、`tools/e3d/verify_rotate.ps1`、`tools/e3d/verify_turn.ps1` 和 `tools/e3d/compare_turn.py`。首尾偏移各两库、换向及改回六个快照逐库无未豁免差异。换向及改回的六个快照各核对 495 行属性，所有场景检查 CHECK CE、端点、管长、空间记录和归一化 RVM。短管拒写不得改变库。
+- [ ] **N11 显式断连、删除和平移的原厂接手**（P05，依赖 N02、N04、N06）。对 `src/write/project/equipment_move/change.rs`、`tests/project_change.rs`、`tools/e3d/verify_pipe_delete.ps1` 和 `tools/e3d/test_equipment_move.py` 覆盖首尾断连、删支管、删父管和跨库平移。先验副本，再在隔离工程原地提交。逐库核对 HREF、TREF、CREF、成员、名称、空间索引和旧会话。原厂重开、修改、保存再重开后与独立原厂操作严格一致。
+- [ ] **N12 汇总 G1 决策**（P04、P15，汇总 N03–N11 的结果与阻断项）。用 `tools/e3d/write_evidence.py`、`tools/mission/status-matrix.ps1` 生成本轮报告并更新 `docs/write-integrity.md`。运行全仓发布模式测试、默认忽略项、全目标严格 Clippy、严格库文档和 SDK、FFI 兼容检查。汇总注明各条证据的版本、输入、来源、原厂轮次、失败原因及复算入口，执行一次异目录复算。
+
+**检查点 D**　所有 G1 适用项通过后才能勾选 G1。缺环境、缺样本、提前返回或存在已知差异时保留未通过状态。P07–P14 的后续交付和 G2、G3 继续独立跟踪。
+
 ## M1
 - [ ] P00 冻结样本和二进制，按功能登记例程和 Rust 路径，复现三组反例并保留对照。
 - [ ] P01 覆盖清空端点、删除 BRAN 和父级、属主和几何变更。重发号、合并后锁内重查，普通描述和无连接管线继续可编辑。
