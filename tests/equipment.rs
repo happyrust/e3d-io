@@ -88,6 +88,44 @@ fn guarded_edit_snapshot_recovery_and_restore() {
     );
 }
 #[test]
+fn recovery_checks_pending_ownership_and_never_removes_the_marker() {
+    let (dir, db) = setup();
+    let receipt = equipment::commit(&db, &plan(&db, sample()).unwrap()).unwrap();
+    let journal = Path::new(receipt["journal"].as_str().unwrap());
+    let before = fs::read(&db).unwrap();
+    let log = fs::read(journal).unwrap();
+    let marker = dir.path().join(".aps0101_0001.e3dio-pending");
+    for (op, path) in [
+        (json!("unrelated"), json!(journal)),
+        (receipt["operation_id"].clone(), json!(dir.path().join("foreign.jsonl"))),
+    ] {
+        let body = serde_json::to_vec(&json!({"operation_id":op, "journal":path})).unwrap();
+        fs::write(&marker, &body).unwrap();
+        assert!(equipment::verify(&db, journal).is_err(), "foreign marker accepted");
+        let result = Command::new(env!("CARGO_BIN_EXE_e3d-descriptor"))
+            .args(["verify-recovery", "--db"]).arg(&db)
+            .arg("--journal").arg(journal).output().unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["status"], "indeterminate");
+        assert_eq!(report["replay_allowed"], false);
+        assert_eq!(fs::read(&marker).unwrap(), body);
+    }
+    let own = serde_json::to_vec(&json!({
+        "operation_id":receipt["operation_id"], "journal":journal
+    })).unwrap();
+    fs::write(&marker, &own).unwrap();
+    let verified = equipment::verify(&db, journal).unwrap();
+    assert_eq!(verified["status"], "verified");
+    assert_eq!(verified["pending"], true);
+    assert_eq!(verified["replay_allowed"], false);
+    assert_eq!(fs::read(&db).unwrap(), before);
+    assert_eq!(fs::read(journal).unwrap(), log);
+    assert_eq!(fs::read(&marker).unwrap(), own);
+    assert!(equipment::open_snapshot(&db, &dir.path().join("blocked.db")).is_err());
+}
+
+#[test]
 fn metrics_count_full_database_passes_and_do_not_change_the_plan() {
     let (dir, db) = setup();
     let ops = dir.path().join("ops.json");

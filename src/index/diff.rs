@@ -23,8 +23,8 @@
 //!   940 694 entries of the corpus — carries no deletion either.
 //!
 //! The differ merges two enumerations in key order. It has **no descent of its
-//! own**: pages become nodes through [`read_node`], leaf values become
-//! addresses through [`located`], and keys order through
+//! own**: pages become nodes through `read_node`, leaf values become
+//! addresses through `located`, and keys order through
 //! [`crate::index::cmp_refno`] — the same three that lookup and enumeration
 //! use. Routing by key stays in [`crate::index`], where a point lookup needs
 //! it and a merge does not, so there is nothing here for a second tree order

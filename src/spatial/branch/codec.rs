@@ -85,7 +85,7 @@ pub enum KDisposition {
 pub enum MemberBoxSource {
     /// The caller supplied it (requirement 7.3).
     Given,
-    /// A [`super::member_box::MemberCase`] computed it; the name is the case's.
+    /// A `super::member_box::MemberCase` computed it; the name is the case's.
     BuiltIn(&'static str),
     /// `MBXPOI`: the member's world origin, with no extension (requirement 3.1).
     PointBox,

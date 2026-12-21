@@ -117,6 +117,7 @@ pub(super) fn failure(mut stderr: impl Write, path: &Path, error: io::Error, mut
                     | "head_connection"
                     | "tail_connection"
                     | "peer_policy"
+                    | "peer_policy_applied"
                     | "peer_commits"
                     | "one_way_notices"
                     | "commit"

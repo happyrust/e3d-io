@@ -36,6 +36,8 @@ pub struct PageFile {
     locked: bool,
     #[cfg(test)]
     pub(super) fail_next_sync: bool,
+    #[cfg(test)]
+    short_write_at: Option<u32>,
 }
 
 /// Before-images for the part of a staged write that was already on disk.
@@ -67,6 +69,64 @@ fn copy_range(input: &mut File, output: &mut impl Write, start: u64, end: u64) -
     input.seek(SeekFrom::Start(start))?;
     if std::io::copy(&mut input.take(len), output)? != len {
         return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
+}
+
+/// A gap ends the reader's automatic extent discovery. For writes also
+/// reject a later sibling left behind after an intermediate volume was lost.
+pub(super) fn ensure_single_extent(path: &Path) -> Result<(), WriteError> {
+    let Some(primary) = crate::page::io::extent_path(path, 1) else {
+        return Ok(());
+    };
+    let Some((stem, number)) = path.file_name().and_then(|s| s.to_str())
+        .and_then(|s| s.rsplit_once('_')) else { return Ok(()) };
+    let unsupported = |ext| WriteError::MultiExtent { path: path.to_owned(), ext };
+    if primary != path {
+        return Err(unsupported(number.parse().unwrap_or(u32::MAX)));
+    }
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let io = |e| WriteError::io(path, e);
+    for entry in std::fs::read_dir(parent).map_err(io)? {
+        let name = entry.map_err(io)?.file_name();
+        let Some((other, suffix)) = name.to_str().and_then(|s| s.rsplit_once('_')) else {
+            continue;
+        };
+        let same = if cfg!(windows) { stem.eq_ignore_ascii_case(other) } else { stem == other };
+        if !same || suffix.len() < number.len() || !suffix.bytes().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(ext) = suffix.parse::<u16>() {
+            if ext > 1 && suffix == format!("{ext:0width$}", width = number.len()) {
+                return Err(unsupported(u32::from(ext)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Do not follow a marker symlink, even if it is dangling. A recovered
+/// file must be explicitly released by the responsible recovery procedure.
+pub(super) fn ensure_no_pending(path: &Path) -> std::io::Result<()> {
+    let canonical = std::fs::canonicalize(path)?;
+    // A sibling marker cannot guard a second hard-link name.
+    #[cfg(any(windows, unix))]
+    {
+        let handle = std::fs::File::open(&canonical)?;
+        super::equipment::storage::file_id(&handle)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+    }
+    for db in [path, canonical.as_path()] {
+        let marker = super::equipment::storage::pending(db)
+            .map_err(std::io::Error::other)?;
+        match std::fs::symlink_metadata(&marker) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+            Ok(_) => return Err(std::io::Error::other(format!(
+                "unresolved equipment operation at {}; verify recovery before writing",
+                marker.display()
+            ))),
+        }
     }
     Ok(())
 }
@@ -120,6 +180,8 @@ impl PageFile {
             locked: false,
             #[cfg(test)]
             fail_next_sync: false,
+            #[cfg(test)]
+            short_write_at: None,
         })
     }
 
@@ -128,6 +190,23 @@ impl PageFile {
     /// whole-file lock. It is released when the owning file handle is dropped.
     /// Contention returns WriteError::Locked before any pages are changed.
     pub fn lock_for_write(&mut self) -> Result<(), WriteError> {
+        self.acquire_write_lock()?;
+        // The device/move flows create their own marker *after* acquiring
+        // this handle. Staging through the same handle must not reacquire it.
+        if let Err(source) = ensure_no_pending(&self.path) {
+            #[cfg(windows)]
+            {
+                sentinel::unlock(&self.file);
+                self.locked = false;
+            }
+            #[cfg(not(windows))]
+            self.file.unlock().map_err(|e| WriteError::io(&self.path, e))?;
+            return Err(WriteError::io(&self.path, source));
+        }
+        Ok(())
+    }
+
+    fn acquire_write_lock(&mut self) -> Result<(), WriteError> {
         #[cfg(windows)]
         {
             if sentinel::try_lock_exclusive(&self.file) {
@@ -195,6 +274,14 @@ impl PageFile {
 
     fn write_page_prefix(&mut self, page_no: u32, page: &[u8]) -> Result<(), WriteError> {
         let offset = u64::from(page_no) * self.size.bytes() as u64;
+        #[cfg(test)]
+        if self.short_write_at == Some(page_no) {
+            self.short_write_at = None;
+            self.file.seek(SeekFrom::Start(offset))
+                .and_then(|_| self.file.write_all(&page[..page.len() / 2]))
+                .map_err(|e| WriteError::io_page(&self.path, page_no, e))?;
+            return Err(WriteError::io_page(&self.path, page_no, std::io::ErrorKind::WriteZero.into()));
+        }
         self.file
             .seek(SeekFrom::Start(offset))
             .and_then(|_| self.file.write_all(page))
@@ -235,8 +322,29 @@ impl PageFile {
         &mut self,
         pages: &[(u32, Vec<u8>)],
     ) -> Result<AppendUndo, WriteError> {
+        self.stage_pages_with_space(pages, |path, needed| {
+            let canonical = std::fs::canonicalize(path)?;
+            super::equipment::storage::space(&canonical, needed)
+                .map_err(|e| std::io::Error::other(e.to_string()))
+        })
+    }
+
+    fn stage_pages_with_space(
+        &mut self,
+        pages: &[(u32, Vec<u8>)],
+        check: impl FnOnce(&Path, u64) -> std::io::Result<()>,
+    ) -> Result<AppendUndo, WriteError> {
+        let original_len = self.len_bytes()?;
+        // A preallocated tail needs no additional file length. Count gaps
+        // once and use the furthest page even for unsorted writes.
+        if let Some(last) = pages.iter().map(|(n, _)| *n).max() {
+            let end = (u64::from(last) + 1) * self.size.bytes() as u64;
+            if end > original_len {
+                check(&self.path, end - original_len).map_err(|e| WriteError::io(&self.path, e))?;
+            }
+        }
         let mut undo = AppendUndo {
-            original_len: self.len_bytes()?,
+            original_len,
             overwritten: BTreeMap::new(),
         };
         let size = self.size.bytes() as u64;
@@ -497,6 +605,56 @@ mod tests {
             Err(WriteError::PageLength { page_no: 300, .. })
         ));
         assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn admission_checks_all_numbered_volumes_including_a_gap() {
+        let (dir, path) = one_page_file();
+        let db = dir.path().join("plant_0001");
+        std::fs::rename(path, &db).unwrap();
+        let original = std::fs::read(&db).unwrap();
+        std::fs::write(dir.path().join("unrelated_0002"), b"other").unwrap();
+        ensure_single_extent(&db).unwrap();
+        let third = dir.path().join("plant_0003");
+        std::fs::write(&third, b"orphan").unwrap();
+        assert!(matches!(ensure_single_extent(&db), Err(WriteError::MultiExtent { ext: 3, .. })));
+        assert!(matches!(ensure_single_extent(&third), Err(WriteError::MultiExtent { ext: 3, .. })));
+        assert_eq!(std::fs::read(&db).unwrap(), original);
+        assert_eq!(std::fs::read(third).unwrap(), b"orphan");
+    }
+
+    #[test]
+    fn no_space_refuses_the_entire_batch_before_the_first_overwrite() {
+        let (_dir, path) = one_page_file();
+        let mut file = PageFile::open(&path).unwrap();
+        file.lock_for_write().unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let pages = [(0, vec![8; 2048]), (3, vec![9; 2048]), (1, vec![6; 2048])];
+        let error = file.stage_pages_with_space(&pages, |_, needed| {
+            assert_eq!(needed, 3 * 2048);
+            Err(std::io::ErrorKind::StorageFull.into())
+        }).unwrap_err();
+        assert!(matches!(error, WriteError::Io { source, .. }
+            if source.kind() == std::io::ErrorKind::StorageFull));
+        assert_eq!(std::fs::read(path).unwrap(), original);
+    }
+
+    #[test]
+    fn short_write_restores_partial_tail_and_discards_incomplete_new_pages() {
+        for failed_page in [1, 2] {
+            let (_dir, path) = one_page_file();
+            let mut original = std::fs::read(&path).unwrap();
+            original.extend_from_slice(&[17; 173]);
+            std::fs::write(&path, &original).unwrap();
+            let mut file = PageFile::open(&path).unwrap();
+            file.lock_for_write().unwrap();
+            file.short_write_at = Some(failed_page);
+            let pages = [(1, vec![11; 2048]), (2, vec![12; 2048]), (3, vec![13; 2048])];
+            let err = file.append_pages(&pages).unwrap_err();
+            assert!(matches!(err, WriteError::IoPage { page_no, source, .. }
+                if page_no == failed_page && source.kind() == std::io::ErrorKind::WriteZero));
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+        }
     }
 
     #[test]

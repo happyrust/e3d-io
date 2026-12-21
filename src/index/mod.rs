@@ -358,7 +358,7 @@ pub struct IndexPageView {
     pub page_type: u32,
     pub noun: u32,
     pub level: u32,
-    /// Declared key width. Zero means [`DEFAULT_KEY_DWORDS`]; the field here
+    /// Declared key width. Zero means `DEFAULT_KEY_DWORDS`; the field here
     /// carries the width actually used.
     pub key_dwords: u32,
     /// Declared value width, defaulted the same way as `key_dwords`.

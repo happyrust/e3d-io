@@ -58,17 +58,19 @@ use e3d_io::{ReadOnlyEngine, RefNo};
 mod report;
 #[path = "e3d-write/equipment_move.rs"]
 mod equipment_move;
+#[path = "e3d-write/project_change.rs"]
+mod project_change;
 #[path = "e3d-write/equipment.rs"]
 mod equipment;
 
 const DEFAULT_SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31");
 const DEFAULT_USER: &str = "e3dio";
-const APPLY_USAGE: &str = "usage: e3d-write apply --db <file> --ops <ops.json> [--catalogue <file>...] [--schema <dir>] [--base <sesno>] \
+const APPLY_USAGE: &str = "usage: e3d-write apply --db <file> --ops <ops.json> [--widen-compact] [--catalogue <file>...] [--schema <dir>] [--base <sesno>] \
 [--on-clash refuse|writer-wins] [--spatial require|skip|off] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <new-report.json>]";
 const PROJECT_USAGE: &str = "usage: e3d-write project-apply --root <dir>... --project <code|dir> --mdb <name> --ops <ops.json> \
 [--target <refno|/NAME>] [--schema <dir>] [--base <sesno>] [--on-clash refuse|writer-wins] [--spatial require|skip|off] \
 [--journal <new-journal.jsonl>] [--peer-policy require-both|allow-one-way] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <new-report.json>]";
-const USAGE: &str = "usage: e3d-write <apply|load|create|project-apply|equipment-preview|equipment-commit|equipment-snapshot|equipment-restore-copy|project-move-preview|project-move-commit|project-move-copy> ...";
+const USAGE: &str = "usage: e3d-write <apply|load|create|project-apply|equipment-preview|equipment-commit|equipment-snapshot|equipment-restore-copy|project-move-preview|project-move-commit|project-move-commit-multi|project-move-copy|project-change-preview|project-change-commit|project-change-copy> ...";
 
 #[derive(Debug)]
 enum Failure {
@@ -192,6 +194,7 @@ impl Command {
 }
 
 struct Args {
+    widen_compact: bool,
     db: PathBuf,
     ops: PathBuf,
     catalogues: Vec<PathBuf>,
@@ -248,10 +251,18 @@ fn parse_args_from(input: impl IntoIterator<Item = String>) -> Result<Args, Fail
 }
 
 fn parse_apply_args(args: &mut impl Iterator<Item = String>) -> Result<Args, Failure> {
+    let mut widen_compact = false;
     let mut db = None;
     let mut catalogues = Vec::new();
     let mut common = CommonArgs::default();
     while let Some(flag) = args.next() {
+        if flag == "--widen-compact" {
+            if widen_compact {
+                return Err(Failure::Usage("duplicate --widen-compact".into()));
+            }
+            widen_compact = true;
+            continue;
+        }
         if common.try_parse(&flag, args, APPLY_USAGE)? {
             continue;
         }
@@ -271,6 +282,7 @@ fn parse_apply_args(args: &mut impl Iterator<Item = String>) -> Result<Args, Fai
         }
     }
     Ok(Args {
+        widen_compact,
         db: db.ok_or_else(|| Failure::Usage(format!("--db is required\n{APPLY_USAGE}")))?,
         ops: common
             .ops
@@ -766,6 +778,25 @@ fn run(args: &Args, out: &mut Run) -> Result<(), Failure> {
         .map_err(|e| setup(format!("{db}: opening a transaction at {opened_at}: {e}")))?
         .with_on_clash(args.on_clash)
         .with_spatial(args.spatial);
+    if args.widen_compact {
+        if dictionary.is_none() || args.spatial != SpatialPolicy::Require {
+            return Err(Failure::Usage(
+                "--widen-compact requires a dictionary and --spatial require".into(),
+            ));
+        }
+        let pack = e3d_io::schema::SchemaPack::open(&args.schema)
+            .map_err(|e| setup(format!("schema: {e}")))?;
+        if pack.version().id != "e3d31" {
+            return Err(Failure::Usage("--widen-compact requires E3D 3.1".into()));
+        }
+        let source = ReadOnlyEngine::open(&args.db)
+            .map_err(|e| setup(format!("database: {e}")))?;
+        if source.extent_paths().len() != 1 || source.descriptor().db_type_name().as_deref() != Some("DESI") {
+            return Err(Failure::Usage("--widen-compact requires one local DESI extent".into()));
+        }
+        tx = tx.with_compact_widening();
+        out.report.insert("widen_compact".into(), json!(true));
+    }
     if let Some(dictionary) = &dictionary {
         tx = tx.with_dictionary(dictionary);
     }
@@ -2184,6 +2215,9 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
                 .apply_batch(args.target.as_ref(), &batch, &config, &req, args.dry_run)
                 .map_err(|e| project_failure(&mut out.report, e, None))?;
             populate_batch_report(&mut out.report, &report, &mut out.applied);
+            // The requested peer policy is process configuration. Ordinary
+            // batches never issue a second database commit.
+            out.report.insert("peer_policy_applied".into(), json!(false));
             out.say(format!(
                 "e3d-write project-apply: batch {} instruction(s) on db {}",
                 out.applied.ops.len(),
@@ -2203,6 +2237,9 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
 
 fn main() -> ExitCode {
     let mut argv = std::env::args().skip(1).peekable();
+    if argv.peek().is_some_and(|s| s.starts_with("project-change-")) {
+        return project_change::command(&argv.next().unwrap(), argv);
+    }
     if argv.peek().is_some_and(|s| s.starts_with("project-move-")) {
         return equipment_move::command(&argv.next().unwrap(), argv);
     }

@@ -52,6 +52,41 @@ fn a_write_is_refused_while_the_file_is_in_write_mode_and_succeeds_once_it_is_fr
     assert_ne!(copy.current_bytes(), copy.original, "and the file moved on");
 }
 
+#[test]
+fn a_missing_second_extent_blocks_staging_and_late_publication() {
+    let copy = DbCopy::of(AMS8000);
+    let third = copy.path.with_file_name("ams8000_0003");
+    let req = SessionRequest { user: "test", comment: "orphan volume", clock: Some(clock()) };
+    let base = DbView::open(&copy.path).unwrap().session().clone();
+    let staged = e3d_io::write::stage_empty_session(&copy.path, &req).unwrap();
+    let before = copy.current_bytes();
+    std::fs::write(&third, b"orphan").unwrap();
+    let result = staged.commit();
+    assert!(matches!(result, Err(WriteError::MultiExtent { ext: 3, .. })), "{result:?}");
+    let next = write_empty_session(&copy.path, &req);
+    assert!(matches!(next, Err(WriteError::MultiExtent { ext: 3, .. })), "{next:?}");
+    assert_eq!(DbView::open(&copy.path).unwrap().session(), &base);
+    assert_eq!(std::fs::read(&third).unwrap(), b"orphan");
+    assert_eq!(copy.current_bytes(), before);
+}
+
+#[test]
+fn a_late_recovery_marker_blocks_publication_even_after_a_successful_stage() {
+    let copy = DbCopy::of(AMS8000);
+    let req = SessionRequest { user: "test", comment: "late marker", clock: Some(clock()) };
+    let base = DbView::open(&copy.path).unwrap().session().clone();
+    let staged = e3d_io::write::stage_empty_session(&copy.path, &req).unwrap();
+    let before = copy.current_bytes();
+    let marker = copy.path.with_file_name(".ams8000_0001.e3dio-pending");
+    std::fs::write(&marker, b"foreign operation").unwrap();
+    let result = staged.commit();
+    assert!(matches!(&result, Err(WriteError::Io { source, .. })
+        if source.to_string().contains("unresolved")), "{result:?}");
+    assert_eq!(DbView::open(&copy.path).unwrap().session(), &base);
+    assert_eq!(std::fs::read(&marker).unwrap(), b"foreign operation");
+    assert_eq!(copy.current_bytes(), before);
+}
+
 /// Two staged sessions cannot be open on one file at once: the second is
 /// refused while the first holds the lock, and goes through after it commits.
 #[test]

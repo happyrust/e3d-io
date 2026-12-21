@@ -3,7 +3,7 @@ use persistence::decode_order;
 use snapshot::schema_hashes;
 use std::{collections::BTreeSet, io};
 
-fn entry_path(root: &Path, entry: &Value) -> Result<PathBuf> {
+pub(super) fn entry_path(root: &Path, entry: &Value) -> Result<PathBuf> {
     use std::path::Component;
     let rel = Path::new(string(entry, "relative")?);
     ensure(
@@ -24,7 +24,7 @@ fn check_digest(data: &Value, name: &str) -> Result<()> {
     )
 }
 
-fn valid_staged(original: &Value, expected: &Value) -> Result<()> {
+pub(super) fn valid_staged(original: &Value, expected: &Value) -> Result<()> {
     let previous = number(original, "session")?;
     let next = number(expected, "session")?;
     ensure(
@@ -50,14 +50,28 @@ fn valid_staged(original: &Value, expected: &Value) -> Result<()> {
     )
 }
 
-fn check_append(path: &Path, prior: &Value, expected: &Value) -> Result<()> {
+pub(super) fn check_append(path: &Path, prior: &Value, expected: &Value) -> Result<()> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Seek, SeekFrom};
-    let last = ReadOnlyEngine::open_at(path, SessionSelector::Exact(number(prior, "session")?))?;
+    let mut last =
+        ReadOnlyEngine::open_at(path, SessionSelector::Exact(number(prior, "session")?))?;
     ensure(
         last.session().page.page == number(prior, "page")?
             && last.session().end.page == number(prior, "end")?,
         "previous session mismatch",
+    )?;
+    // Staging leaves page zero on the old session. Decode the physical
+    // session page as well, so an internally inconsistent append is never
+    // accepted just because its bytes agree with the journal digest.
+    let page = crate::page::PageId::primary(number(expected, "page")?);
+    let format = last.text_format();
+    let next = crate::session::SessionPage::parse_as(page, last.read_page(page.page)?, format)
+        .map_err(bad)?;
+    ensure(
+        next.previous == Some(last.session().page)
+            && next.end == page
+            && next.sesno == number(expected, "session")?,
+        "appended session does not extend the original session",
     )?;
     let size = last.descriptor().page_size as u64;
     let start = (last.session().end.page as u64 + 1) * size;
@@ -72,6 +86,78 @@ fn check_append(path: &Path, prior: &Value, expected: &Value) -> Result<()> {
         length == read && expected["appended_sha256"] == format!("{:x}", digest.finalize()),
         "wrong appended bytes",
     )
+}
+
+pub(super) fn pending_marker(path: &Path, journal: &Path, op: &str) -> Result<Option<File>> {
+    storage::pending_marker(path, journal, op).map_err(bad)
+}
+
+/// A process can exit after appending to every participant and before
+/// publishing any of them. The uncommitted bytes may replace a preallocated
+/// tail. Check everything outside the append against the verified backup,
+/// and the entire append against the journal, while both handles are held.
+pub(super) fn verify_staged(
+    path: &Path,
+    journal: &Path,
+    op: &str,
+    original: &Value,
+    projected: &Value,
+    actual: &Value,
+) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    valid_staged(original, projected)?;
+    ensure(
+        [
+            "page0",
+            "page1",
+            "dbno",
+            "extent",
+            "page_size",
+            "session",
+            "page",
+            "end",
+            "file_id",
+        ]
+        .iter()
+        .all(|&k| original[k] == actual[k])
+            && actual["bytes"] == projected["bytes"],
+        "staged file has a changed header, identity, session or length",
+    )?;
+    let _marker = pending_marker(path, journal, op)?
+        .ok_or_else(|| bad("staged file has no pending operation"))?;
+    let dbno = number(original, "dbno")?;
+    let backup = journal.with_file_name(format!("backup-{dbno}.db"));
+    let mut before = File::open(&backup)?;
+    let mut now = File::open(path)?;
+    let size = u64::from(number(original, "page_size")?);
+    let start = (u64::from(number(original, "end")?) + 1) * size;
+    let end = (u64::from(number(projected, "end")?) + 1) * size;
+    let len = before.metadata()?.len();
+    ensure(
+        start <= len && start < end && len.max(end) == now.metadata()?.len(),
+        "invalid staged file bounds",
+    )?;
+    let mut a = vec![0; 128 * 1024];
+    let mut b = vec![0; a.len()];
+    for (offset, count) in [(0, start), (end, len.saturating_sub(end))] {
+        if count == 0 {
+            continue;
+        }
+        before.seek(SeekFrom::Start(offset))?;
+        now.seek(SeekFrom::Start(offset))?;
+        let mut remaining = count;
+        while remaining > 0 {
+            let step = remaining.min(a.len() as u64) as usize;
+            before.read_exact(&mut a[..step])?;
+            now.read_exact(&mut b[..step])?;
+            ensure(
+                a[..step] == b[..step],
+                "bytes outside the staged append differ from backup",
+            )?;
+            remaining -= step as u64;
+        }
+    }
+    check_append(path, original, projected)
 }
 
 pub(super) fn verify(root: &Path, journal: &Path, schema: Option<&Path>) -> Result<Value> {
@@ -116,8 +202,14 @@ pub(super) fn verify(root: &Path, journal: &Path, schema: Option<&Path>) -> Resu
     let copy = begin["copy"]
         .as_bool()
         .ok_or_else(|| bad("missing copy policy"))?;
+    let explicit_multi = begin.get("cross_database_in_place");
     ensure(
-        order.len() == entries.len() && (copy || entries.len() == 1),
+        order.len() == entries.len()
+            && if !copy && entries.len() > 1 {
+                explicit_multi == Some(&Value::Bool(true))
+            } else {
+                explicit_multi.is_none()
+            },
         "wrong participant count",
     )?;
     let total = 3 + 2 * order.len();
@@ -255,9 +347,15 @@ pub(super) fn verify(root: &Path, journal: &Path, schema: Option<&Path>) -> Resu
             let expected = &records[2]["data"]["expected"][i];
             valid_staged(prior, expected)?;
             ensure(
-                expected["session"] == change["written"],
-                "wrong publication session",
+                expected["session"] == change["written"]
+                    && number(prior, "end")?.checked_add(number(change, "append_pages")?)
+                        == Some(number(expected, "end")?),
+                "wrong publication session or size",
             )?;
+            if !confirmed && state == "indeterminate" && actual["page0"] == prior["page0"] {
+                verify_staged(&f, &journal, op, prior, expected, &actual)?;
+                state = "staged";
+            }
             if attempted
                 && published == i
                 && [
@@ -276,6 +374,9 @@ pub(super) fn verify(root: &Path, journal: &Path, schema: Option<&Path>) -> Resu
                 published += 1;
                 state = "published";
             }
+        }
+        if state != "staged" {
+            guards.extend(pending_marker(&f, &journal, op)?);
         }
         unknown |= state == "indeterminate";
         statuses.push(json!({"dbno":dbno,"state":state,"session":actual["session"],"sha256":actual["sha256"]}));

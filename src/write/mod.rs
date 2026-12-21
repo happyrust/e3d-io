@@ -66,6 +66,11 @@ pub mod reverse;
 pub mod session_page;
 pub(crate) mod spamap;
 pub mod spec_select;
+mod integrity;
+mod compact;
+pub use compact::WidenError;
+mod working;
+pub use working::{WorkError, WorkMark, WorkingSession};
 pub mod transaction;
 pub mod value;
 
@@ -144,6 +149,8 @@ pub use value::{parse_value, ValueParseError};
 /// If writing or syncing page 0 fails, check the file before retrying.
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
+    #[error(transparent)]
+    Widen(#[from] WidenError),
     #[error("session {sesno}: page 0 write or sync failed, verify the session before retrying: {source}")]
     CommitUncertain {
         sesno: u32,
@@ -341,6 +348,9 @@ pub struct SessionRequest<'a> {
 /// touched either: a raised bucket table waits for the commit.
 #[derive(Debug)]
 pub struct StagedSession {
+    /// Other DESI files whose validated MDSYSF targets must not move
+    /// between checking the final RefNos and publication.
+    reference_guards: Vec<std::fs::File>,
     file: PageFile,
     previous: SessionSummary,
     written: SessionSummary,
@@ -379,6 +389,7 @@ pub struct CommitReport {
 fn read_base(
     file: &mut PageFile,
 ) -> Result<(Vec<u8>, DbDescriptor, Vec<u8>, SessionPage), WriteError> {
+    pages::ensure_single_extent(file.path())?;
     let page0 = file.read_page(0)?;
     let descriptor = DbDescriptor::parse(&page0)?;
     if descriptor.ext_no != u32::from(PageId::PRIMARY) {
@@ -448,6 +459,7 @@ impl StagedSession {
     }
 
     fn check_base(&mut self) -> Result<(), WriteError> {
+        pages::ensure_single_extent(self.file.path())?;
         let current = self.file.read_page(0)?;
         let ext = pages::be_word(&current, page0::EXT_NO);
         if ext != u32::from(PageId::PRIMARY) {
@@ -480,8 +492,25 @@ impl StagedSession {
         self.commit_locked().map(|(report, _)| report)
     }
 
-    fn commit_locked(mut self) -> Result<(CommitReport, PageFile), WriteError> {
+    fn commit_locked(self) -> Result<(CommitReport, PageFile), WriteError> {
+        self.publish_locked(None)
+    }
+
+    fn publish_locked(
+        mut self,
+        marker: Option<&equipment::storage::PendingMarker>,
+    ) -> Result<(CommitReport, PageFile), WriteError> {
         self.check_base()?;
+        // A marker may have appeared since staging. Only the operation
+        // holding the marker it created may publish through it.
+        let confirm = |file: &PageFile| {
+            let path = file.path();
+            match marker {
+                Some(owned) => owned.confirm(path).map_err(std::io::Error::other),
+                None => pages::ensure_no_pending(path),
+            }.map_err(|e| WriteError::io(path, e))
+        };
+        confirm(&self.file)?;
         debug_assert_eq!(
             PageType::from_raw(pages::be_word(&self.page0, page0::PAGE_TYPE)),
             PageType::Descriptor
@@ -490,6 +519,7 @@ impl StagedSession {
         if let Some(page1) = &self.page1 {
             self.file.write_page(1, page1)?;
             self.file.sync()?;
+            confirm(&self.file)?;
         }
         self.file
             .write_page(0, &self.page0)
@@ -658,7 +688,16 @@ fn plan_side_tables(
             ElementWrite::Insert(_) => continue,
         };
         if let Some(view) = engine.find_element(refno)? {
-            old.insert(refno, RecordDraft::from_record_bytes(&view.raw_bytes)?);
+            let mut previous = RecordDraft::from_record_bytes(&view.raw_bytes)?;
+            if previous.implicit()[10] & crate::record::template::WIDE_LAYOUT_FLAG == 0 {
+                let template = templates.template_for(previous.noun_hash)?
+                    .ok_or(WidenError {
+                        hash: previous.noun_hash,
+                        reason: "no physical descriptor for old side-table keys",
+                    })?;
+                previous.widen_compact(template)?;
+            }
+            old.insert(refno, previous);
         }
     }
 
@@ -1532,6 +1571,7 @@ pub(crate) fn stage_session_locked(ctx: StageContext<'_>) -> Result<StagedSessio
         digest.update(bytes);
     }
     Ok(StagedSession {
+        reference_guards: Vec::new(),
         file,
         previous: SessionSummary {
             sesno: previous.sesno,

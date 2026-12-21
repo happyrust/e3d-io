@@ -110,6 +110,8 @@ use crate::spatial::{
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum TransactionError {
+    #[error("{detail}")]
+    Integrity { detail: String },
     #[error(transparent)]
     Spatial(#[from] SpatialError),
     #[error(transparent)]
@@ -326,6 +328,9 @@ struct PendingReferences {
 /// keyed tables. Reads the base session lazily for the records an update, a
 /// rename, a delete or an owner-membership change touches.
 pub struct Transaction<'a> {
+    widen_compact_on_edit: bool,
+    pinned_identity: Option<String>,
+    pub(super) batch_checks: super::integrity::BatchChecks,
     path: PathBuf,
     engine: ReadOnlyEngine,
     templates: &'a mut TemplateProvider,
@@ -376,6 +381,9 @@ struct SecondaryIndex {
 }
 
 struct PreparedBatch<'a> {
+    widen_compact_on_edit: bool,
+    pinned_identity: Option<String>,
+    batch_checks: super::integrity::BatchChecks,
     path: PathBuf,
     base_sesno: u32,
     on_clash: OnClash,
@@ -451,12 +459,45 @@ impl<'a> Transaction<'a> {
             spatial_preserved: HashSet::new(),
             catalogue: None,
             secondary: None,
+            batch_checks: Default::default(),
+            pinned_identity: None,
+            widen_compact_on_edit: false,
         })
     }
 
     /// The `WORL` element of the opened base session, if indexed.
     pub fn world(&mut self) -> Result<Option<RefNo>, TransactionError> {
         Ok(self.engine.world()?.map(|view| view.header().refno))
+    }
+
+    /// Opt into descriptor-based widening on the first modification.
+    /// This is for controlled, single-extent compatibility work. A concurrent
+    /// commit requires a fresh transaction rather than a mixed-layout merge.
+    pub fn with_compact_widening(mut self) -> Self {
+        self.widen_compact_on_edit = true;
+        self
+    }
+
+    fn normalize_old_draft(
+        draft: &mut RecordDraft,
+        templates: &mut TemplateProvider,
+    ) -> Result<(), TransactionError> {
+        if draft.implicit()[10] & crate::record::template::WIDE_LAYOUT_FLAG == 0 {
+            let t = templates
+                .template_for(draft.noun_hash)?
+                .ok_or(TransactionError::NoTemplate { noun: draft.noun_hash })?;
+            draft.widen_compact(t).map_err(|e| TransactionError::Integrity {
+                detail: e.to_string(),
+            })?;
+        }
+        Ok(())
+    }
+
+    fn widen_if_needed(&mut self, mut draft: RecordDraft) -> Result<RecordDraft, TransactionError> {
+        if self.widen_compact_on_edit {
+            Self::normalize_old_draft(&mut draft, self.templates)?;
+        }
+        Ok(draft)
     }
 
     /// Whether `refno` exists in this transaction's live state (pending insert/update
@@ -1468,7 +1509,7 @@ impl<'a> Transaction<'a> {
                 RecordDraft::from_record_bytes(&view.raw_bytes)?
             }
         };
-        Ok(draft.is_attribute_set(attr))
+        Ok(self.widen_if_needed(draft)?.is_attribute_set(attr))
     }
 
     /// Delete an element and everything beneath it, as E3D's `DELETE` does
@@ -1819,6 +1860,10 @@ impl<'a> Transaction<'a> {
         }
     }
 
+    pub(super) fn pin_file_identity(&mut self, identity: String) {
+        self.pinned_identity = Some(identity);
+    }
+
     fn into_prepared_batch(mut self) -> Result<PreparedBatch<'a>, TransactionError> {
         self.resolve_members()?;
         // X5 V3b: even an elbow cancelled before SAVEWORK raises its new
@@ -1829,6 +1874,9 @@ impl<'a> Transaction<'a> {
             }
         }
         let Transaction {
+            widen_compact_on_edit,
+            pinned_identity,
+            batch_checks,
             path,
             engine,
             templates,
@@ -1861,6 +1909,9 @@ impl<'a> Transaction<'a> {
         let reserved = allocator.into_reserved();
         let cancelled = writes.into_keys().filter(|r| !reserved.contains(r)).collect();
         Ok(PreparedBatch {
+            widen_compact_on_edit,
+            pinned_identity,
+            batch_checks,
             path,
             cancelled,
             reserved,
@@ -1889,8 +1940,13 @@ impl<'a> Transaction<'a> {
         reminted: &mut Vec<(RefNo, RefNo)>,
         vacant: &[(RefNo, &'static str)],
     ) -> Result<StagedSession, TransactionError> {
-        let mut file = super::PageFile::open(&prepared.path)?;
-        file.lock_for_write()?;
+        let file = if prepared.batch_checks.managed {
+            super::PageFile::guarded(&prepared.path)?
+        } else {
+            let mut file = super::PageFile::open(&prepared.path)?;
+            file.lock_for_write()?;
+            file
+        };
         Self::prepare_locked(prepared, request, reminted, vacant, file, None)
     }
 
@@ -1923,8 +1979,38 @@ impl<'a> Transaction<'a> {
         mut file: super::PageFile,
         translated_subes: Option<&[RefNo]>,
     ) -> Result<StagedSession, TransactionError> {
-        let (_, _, _, pinned) = super::read_base(&mut file)?;
+        // Compare the handle that supplied the drafts, rather than opening
+        // the path again and comparing the replacement to itself.
+        let identity = |handle: &std::fs::File| {
+            super::equipment::storage::file_id(handle)
+                .map_err(|e| TransactionError::Integrity { detail: e.to_string() })
+        };
+        let actual = identity(file.handle())?;
+        let opened = identity(prepared.base_engine.pages_mut().reader().primary_file())?;
+        if opened != actual || prepared.pinned_identity.as_ref().is_some_and(|id| id != &actual) {
+            return Err(TransactionError::Integrity {
+                detail: "database identity changed since the transaction opened".into(),
+            });
+        }
+        let (_, descriptor, _, pinned) = super::read_base(&mut file)?;
         let latest = pinned.sesno;
+        let base = prepared.base_engine.session();
+        if descriptor.db_mark != prepared.base_engine.descriptor().db_mark
+            || descriptor.db_type_hash != prepared.base_engine.descriptor().db_type_hash
+            || descriptor.page_size != prepared.base_engine.descriptor().page_size
+            || descriptor.header_format != prepared.base_engine.descriptor().header_format
+            || latest < prepared.base_sesno
+            || (latest == prepared.base_sesno && &pinned != base)
+        {
+            return Err(TransactionError::Integrity {
+                detail: "database header or base session changed without a valid successor".into(),
+            });
+        }
+        if prepared.widen_compact_on_edit && latest != prepared.base_sesno {
+            return Err(TransactionError::Integrity {
+                detail: "fresh base required for compact record editing".into()
+            });
+        }
         // Under the sentinel lock no other writer moves page 1 before this
         // staging commits or rolls back.
         let physical = file.physical_page_count()?;
@@ -1934,6 +2020,31 @@ impl<'a> Transaction<'a> {
         } else {
             None
         };
+        if let Some(current) = snapshot.as_mut() {
+            // A higher number alone does not establish ancestry. A maintenance
+            // rewrite can remove a session without changing the file ID.
+            if identity(current.pages_mut().reader().primary_file())? != actual
+                || current.session() != &pinned
+            {
+                return Err(TransactionError::Integrity {
+                    detail: "database changed while opening the merge snapshot".into(),
+                });
+            }
+            let (retained, _) = crate::session::resolve(
+                current.pages_mut(),
+                &descriptor,
+                SessionSelector::Exact(prepared.base_sesno),
+                &prepared.path,
+            ).map_err(|error| TransactionError::Integrity {
+                detail: format!("cannot verify transaction base in the current session chain: {error}"),
+            })?;
+            if &retained != base {
+                return Err(TransactionError::Integrity {
+                    detail: "transaction base changed in the current session chain".into(),
+                });
+            }
+            prepared.batch_checks.confirm_standing(&mut prepared.base_engine, current)?;
+        }
         let committed = snapshot.as_mut().unwrap_or(&mut prepared.base_engine);
         for &(refno, name) in vacant {
             Self::require_vacant_reference(committed, prepared.templates, refno, name)?;
@@ -1977,6 +2088,9 @@ impl<'a> Transaction<'a> {
             Some(latest_engine) => latest_engine,
             None => &mut prepared.base_engine,
         };
+        let reference_guards = prepared.batch_checks.check_arrays(
+            pinned_engine, prepared.templates, &rebased, reminted,
+        )?;
         let mut raised = Self::cachid_carriers(
             pinned_engine,
             prepared.templates,
@@ -1991,7 +2105,10 @@ impl<'a> Transaction<'a> {
             raised.sort_unstable();
             raised.dedup();
         }
-        Self::raise_cachid(pinned_engine, &mut rebased, &raised)?;
+        Self::raise_cachid(
+            pinned_engine, prepared.templates, &mut rebased, &raised,
+            prepared.widen_compact_on_edit,
+        )?;
         // A bucket the session opened, and the extents of given refnos page 1
         // does not list, get their entries; NXTBKT moves past the highest
         // (AF-60, docs/evidence/2026-12-07-b3-new-extent.md).
@@ -2013,6 +2130,17 @@ impl<'a> Transaction<'a> {
             }
             None => (None, None),
         };
+        // Raw record placement writes a wide format word. Never allow
+        // compact data to acquire that flag without physical conversion.
+        for edit in &rebased {
+            if let ElementWrite::Update(draft) = edit {
+                if draft.implicit()[10] & crate::record::template::WIDE_LAYOUT_FLAG == 0 {
+                    return Err(TransactionError::Integrity {
+                        detail: format!("unconverted compact record {} would be published as wide", draft.refno),
+                    });
+                }
+            }
+        }
         let spatial_stage = super::spamap::SpatialStage {
             policy: prepared.spatial_policy,
             given: prepared.spatial_given.clone(),
@@ -2026,7 +2154,7 @@ impl<'a> Transaction<'a> {
             Some(latest_engine) => (Some(latest_engine), Some(&mut prepared.base_engine)),
             None => (Some(&mut prepared.base_engine), None),
         };
-        Ok(super::stage_session_locked(super::StageContext {
+        let mut staged = super::stage_session_locked(super::StageContext {
             request,
             elements: std::borrow::Cow::Owned(rebased),
             name_edits: &prepared.names,
@@ -2041,7 +2169,9 @@ impl<'a> Transaction<'a> {
             next_bucket,
             reordered: &prepared.reordered,
             equipment_translation: translated_subes.is_some(),
-        })?)
+        })?;
+        staged.reference_guards = reference_guards;
+        Ok(staged)
     }
 
     /// The carriers whose `CACHID` this batch raises ([`cachid`]), judged
@@ -2065,7 +2195,10 @@ impl<'a> Transaction<'a> {
                 }
                 ElementWrite::Update(draft) => {
                     let Some(view) = base.find_element(draft.refno)? else { continue };
-                    let stored = RecordDraft::from_record_bytes(&view.raw_bytes)?;
+                    let mut stored = RecordDraft::from_record_bytes(&view.raw_bytes)?;
+                    if draft.implicit()[10] & crate::record::template::WIDE_LAYOUT_FLAG != 0 {
+                        Self::normalize_old_draft(&mut stored, templates)?;
+                    }
                     let template = templates.template_for(draft.noun_hash)?;
                     (draft.refno, draft.noun_hash, draft.owner, cachid::updated(template, changes_geometry, &stored, draft))
                 }
@@ -2117,8 +2250,10 @@ impl<'a> Transaction<'a> {
     /// batch writes it, else as a new update of the record `pinned` holds.
     fn raise_cachid(
         pinned: &mut ReadOnlyEngine,
+        templates: &mut TemplateProvider,
         batch: &mut Vec<ElementWrite>,
         carriers: &[RefNo],
+        widen: bool,
     ) -> Result<(), TransactionError> {
         for &carrier in carriers {
             let written = batch.iter_mut().find(|element| match element {
@@ -2133,6 +2268,9 @@ impl<'a> Transaction<'a> {
                 None => {
                     let Some(view) = pinned.find_element(carrier)? else { continue };
                     let mut draft = RecordDraft::from_record_bytes(&view.raw_bytes)?;
+                    if widen {
+                        Self::normalize_old_draft(&mut draft, templates)?;
+                    }
                     cachid::apply(&mut draft, cachid::Trigger::CarrierChange);
                     batch.push(ElementWrite::Update(draft));
                 }
@@ -2379,6 +2517,7 @@ impl<'a> Transaction<'a> {
                 .find_element(refno)?
                 .ok_or(TransactionError::NotFound { refno })?;
             let draft = RecordDraft::from_record_bytes(&view.raw_bytes)?;
+            let draft = self.widen_if_needed(draft)?;
             self.register(ElementWrite::Update(draft));
         }
         match self.writes.get_mut(&refno) {

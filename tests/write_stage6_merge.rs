@@ -124,6 +124,40 @@ fn seed_box(copy: &DbCopy, zone: RefNo, name: &str, xlen: &str) -> RefNo {
     the_box
 }
 
+#[test]
+fn merge_refuses_a_newer_head_that_no_longer_contains_the_read_base() {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let copy = DbCopy::of(AMS8000);
+    let zones = zones(&copy.path, 2);
+    let mut templates = provider();
+    let mut stale = Transaction::open(&copy.path, &mut templates).unwrap()
+        .with_spatial(e3d_io::spatial::SpatialPolicy::Off);
+    stale.set(zones[0], "DESC", "must not publish").unwrap();
+
+    let base = DbView::open(&copy.path).unwrap().session().clone();
+    let prior = base.previous.unwrap();
+    let mut other = provider();
+    let mut writer = Transaction::open(&copy.path, &mut other).unwrap()
+        .with_spatial(e3d_io::spatial::SpatialPolicy::Off);
+    writer.set(zones[1], "DESC", "different writer").unwrap();
+    let head = writer.commit(&request("A", "concurrent edit")).unwrap().written;
+    let size = ReadOnlyEngine::open(&copy.path).unwrap().descriptor().page_size as u64;
+
+    // Keep the file ID and the newer session number, but unlink the exact
+    // version that supplied the stale drafts from the retained chain.
+    let mut file = std::fs::OpenOptions::new().write(true).open(&copy.path).unwrap();
+    file.seek(SeekFrom::Start(size * u64::from(head.page.page) + 4)).unwrap();
+    file.write_all(&prior.page.to_be_bytes()).unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    assert!(ReadOnlyEngine::open_at(&copy.path, base.sesno).is_err());
+    let before = copy.current_bytes();
+    let result = stale.commit(&request("B", "detached base"));
+    assert!(matches!(result, Err(TransactionError::Integrity { .. })), "{result:?}");
+    assert_eq!(before, copy.current_bytes());
+}
+
 /// B is opened at S and A commits S+1 before B does: B's commit is a merge onto
 /// S+1 — S+2 is A ∪ B with `BASESN` = S, the diff S+1..S+2 is B alone, and B's
 /// inserted refno, which A had taken meanwhile, is re-minted past A's and the

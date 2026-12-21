@@ -7,7 +7,7 @@
 //! |---|---|
 //! | the +0x34 page size field counts words, was read as bytes | [`PageSize`] stores words; `bytes()` is the only conversion |
 //! | an unusable page size fell back to `DEFAULT_PAGE_SIZE` | [`PageSize::from_header_words`] returns `Err`, with no fallback |
-//! | `PageId.ext` was carried but never used to pick a file | [`ExtentSet::file`] resolves it, and an absent extent is [`PageIoError::MissingExtent`] |
+//! | `PageId.ext` was carried but never used to pick a file | `ExtentSet` resolves it, and an absent extent is [`PageIoError::MissingExtent`] |
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -145,7 +145,7 @@ impl ExtentSet {
 
     /// Register a further extent file.
     ///
-    /// [`Self::open_primary`] calls this for every sibling the naming
+    /// `Self::open_primary` calls this for every sibling the naming
     /// convention finds; it stays public for extents living under names the
     /// convention cannot predict. The extent must agree with the primary on
     /// page size, since a page address means nothing otherwise.
@@ -269,6 +269,11 @@ impl PageReader {
         Arc::get_mut(&mut self.extents)
             .expect("cannot attach_extent while PageReader is shared across parallel readers")
             .attach(ext, path)
+    }
+
+    /// The exact open file behind this view, even after a path replacement.
+    pub(crate) fn primary_file(&self) -> &File {
+        &self.extents.primary_extent().file
     }
 
     /// Path of the primary extent.

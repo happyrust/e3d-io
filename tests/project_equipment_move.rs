@@ -185,3 +185,69 @@ fn fixture_exercises_head_tail_axial_two_elbows_and_length_boundary() {
         assert!(err.to_string().contains("requires > 100 mm"), "{err}");
     }
 }
+
+#[test]
+#[ignore = "full isolated AMS/ACP/SCB and fault fixture required"]
+#[cfg(windows)]
+fn move_preview_still_detects_a_broken_connection_independently_of_batch_checks() {
+    use e3d_io::record::template::TemplateProvider;
+    use e3d_io::spatial::SpatialPolicy;
+    use e3d_io::write::{SessionRequest, Transaction};
+    use std::{fs, path::Path};
+    let root = PathBuf::from(std::env::var_os("E3DIO_EQUIPMENT_MOVE_ROOT").unwrap());
+    let tmp = tempfile::tempdir().unwrap();
+    let scratch = tmp.path().join("disposable");
+    fn copy_tree(source: &Path, dest: &Path) {
+        use std::os::windows::fs::MetadataExt;
+        assert_eq!(
+            source.symlink_metadata().unwrap().file_attributes() & 0x400,
+            0
+        );
+        fs::create_dir(dest).unwrap();
+        for item in fs::read_dir(source).unwrap() {
+            let item = item.unwrap();
+            let dst = dest.join(item.file_name());
+            assert_eq!(
+                item.path().symlink_metadata().unwrap().file_attributes() & 0x400,
+                0
+            );
+            if item.file_type().unwrap().is_dir() {
+                copy_tree(&item.path(), &dst)
+            } else {
+                assert!(item.file_type().unwrap().is_file());
+                fs::copy(item.path(), dst).unwrap();
+            }
+        }
+    }
+    copy_tree(&root, &scratch);
+    let cfg = project(&scratch);
+    let db = scratch.join("AvevaMarineSample/ams000/ams8000_0001");
+    let mut template = TemplateProvider::open("schema/e3d31/binaries/desvir.dat", None).unwrap();
+    let original = fs::read(&db).unwrap();
+    for (target_id, key, value, expected) in [
+        (26732, "HREF", "=24381/57802", "one-way"),
+        (26732, "TREF", "UNSET", "unresolved CREF"),
+        (26732, "TDIR", "0 0 1", "incompatible endpoint"),
+        (26732, "TBOR", "80", "incompatible endpoint"),
+        (26732, "TCON", "BWD", "incompatible endpoint"),
+        (26736, "LSTU", "=13245/838941", "no qualified length"),
+        (26732, "TPOS", "0 0 0", "incompatible endpoint"),
+    ] {
+        fs::write(&db, &original).unwrap();
+        let mut tx = Transaction::open(&db, &mut template)
+            .unwrap()
+            .with_spatial(SpatialPolicy::Off);
+        tx.set(RefNo::new(24384, target_id), key, value).unwrap();
+        tx.commit(&SessionRequest {
+            user: "test",
+            comment: "deliberate invalid geometry",
+            clock: None,
+        })
+        .unwrap();
+        let damage = fs::read(&db).unwrap();
+        let e = ProjectContext::preview_equipment_move(&cfg, &target(), [0., 0., 1.], tmp.path())
+            .unwrap_err();
+        assert!(e.to_string().contains(expected), "{key}: {e}");
+        assert_eq!(fs::read(&db).unwrap(), damage);
+    }
+}

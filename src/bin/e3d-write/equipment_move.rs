@@ -1,5 +1,4 @@
-//! Project-level equipment translation. Only a validated single-file plan
-//! can reach the in-place entry point.
+//! Project-level equipment translation. Cross-file publication requires explicit opt-in.
 use e3d_io::mdb::DesignTarget;
 use e3d_io::write::project::ProjectWriteError;
 use e3d_io::write::{ProjectContext, ProjectOpenConfig};
@@ -53,7 +52,7 @@ fn run(name: &str, mut args: impl Iterator<Item = String>) -> Result<Value, Proj
             "--user",
             "--comment",
         ],
-        "project-move-commit" => &["--root", "--plan"],
+        "project-move-commit" | "project-move-commit-multi" => &["--root", "--plan"],
         "project-move-copy" => &["--root", "--plan", "--output"],
         _ => return Err(invalid(format!("unknown project move command {name}"))),
     };
@@ -102,6 +101,9 @@ fn run(name: &str, mut args: impl Iterator<Item = String>) -> Result<Value, Proj
                     .map_or("equipment translation", String::as_str),
             )?;
             Ok(plan.into_json())
+        }
+        "project-move-commit-multi" => {
+            ProjectContext::commit_equipment_move_across_databases(root, Path::new(get("--plan")?))
         }
         "project-move-commit" => {
             ProjectContext::commit_equipment_move(root, Path::new(get("--plan")?))

@@ -574,7 +574,7 @@ impl ElementExtraction {
 
     /// 按名字找属性，大小写不敏感，取**第一条**同名的。
     ///
-    /// 有模板共享索引（[`TemplateAttrIndex`]）时先 O(1) 查表，若尾部追加了 UDA 或遇
+    /// 有模板共享索引（`TemplateAttrIndex`）时先 O(1) 查表，若尾部追加了 UDA 或遇
     /// 未建索引的手工抽取件则仅扫对应切片，保持零碰撞与语义一致。
     pub fn find_attribute(&self, name: &str) -> Option<&ExtractedAttribute> {
         if let Some(index) = &self.attr_index.0 {
@@ -727,7 +727,7 @@ fn stored_expression(parsed: &ParsedElement, hash: u32) -> Option<String> {
 /// itself: re-parsing `( ATTRIB PARA[5 ] + ATTRIB PARA[4 ] )` back out of the
 /// display text would be a second, weaker reader of a format already read here.
 ///
-/// Unlike [`stored_expression`] this does not require the body to decode — the
+/// Unlike `stored_expression` this does not require the body to decode — the
 /// caller can tell an entry it cannot read from an entry that is not there.
 pub fn stored_expression_words(parsed: &ParsedElement, hash: u32) -> Option<&[i32]> {
     let key = hash.wrapping_neg();

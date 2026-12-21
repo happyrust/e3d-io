@@ -143,7 +143,7 @@ pub struct ReadStats {
     ///
     /// 2026-09-04 实测 ams8000 一次生成 104 万次，当时是顺序扫、平均比 9 个名字，
     /// 于是有了
-    /// [`TemplateAttrIndex`](crate::record::descriptor::TemplateAttrIndex)。留着这个计数
+    /// `TemplateAttrIndex`。留着这个计数
     /// 是为了下次有人怀疑那张索引时，先看这个数还在不在同一个量级。
     pub attr_lookups: u64,
     /// 成功打开并冻结到一个会话的 [`ReadOnlyEngine`](crate::ReadOnlyEngine) 数。

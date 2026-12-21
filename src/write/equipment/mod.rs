@@ -100,10 +100,7 @@ fn stage(db: &Path, schema: &Path, text: &str, file: PageFile) -> Result<(Staged
 pub fn open_snapshot(db: &Path, output: &Path) -> Result<Value> {
     let db = checked(db)?;
     let lock = storage::reader(&db)?;
-    require(
-        !storage::pending(&db)?.try_exists()?,
-        "unresolved equipment operation, verify before continuing",
-    )?;
+    super::pages::ensure_no_pending(&db)?;
     let output = storage::destination(output)?;
     let (source, _) = storage::verified_copy(&db, &lock, &output, true, |_| Ok(()))?;
     Ok(json!({"status":"snapshot","path":output,"source":source}))
@@ -119,10 +116,7 @@ pub fn preview(db: &Path, ops: &Path, schema: &Path, state_dir: &Path) -> Result
     let text = fs::read_to_string(checked(ops)?)?;
     let state = storage::state_dir(state_dir)?;
     let lock = storage::reader(&db)?;
-    require(
-        !storage::pending(&db)?.try_exists()?,
-        "unresolved equipment operation, verify before continuing",
-    )?;
+    super::pages::ensure_no_pending(&db)?;
     let size = lock.metadata()?.len();
     storage::space(&state, size.saturating_add(1024 * 1024))?;
     let id = storage::operation_id();
@@ -241,8 +235,8 @@ pub fn commit(db: &Path, plan_file: &Path) -> Result<Value> {
     let mut log = prepared.ok_or_else(|| refused("missing backup journal"))?;
     drop(copying);
     log.record("backed_up", json!({"sha256":source["sha256"]}))?;
-    storage::write_new(
-        &marker,
+    let marker = storage::PendingMarker::create(
+        &db,
         &serde_json::to_vec(&json!({"operation_id":plan["operation_id"],"journal":journal}))?,
     )?;
     let result = (|| -> Result<Value> {
@@ -284,7 +278,7 @@ pub fn commit(db: &Path, plan_file: &Path) -> Result<Value> {
             }
         };
         let publish = metrics::time("publish");
-        let (report, guard) = staged.commit_locked()?;
+        let (report, guard) = staged.publish_locked(Some(&marker))?;
         drop(publish);
         log.record("published", json!({"session":report.written.sesno}))?;
         let verify = metrics::time("readback");
@@ -292,7 +286,7 @@ pub fn commit(db: &Path, plan_file: &Path) -> Result<Value> {
         storage::matches_published(&source, &expected, &current)?;
         drop(verify);
         log.record("verified", json!({"sha256":current["sha256"]}))?;
-        fs::remove_file(&marker)?;
+        marker.finish()?;
         drop(guard);
         drop(locked);
         Ok(
@@ -354,10 +348,13 @@ fn equipment_log(journal: &Path) -> Result<Vec<Value>> {
 pub fn verify(db: &Path, journal: &Path) -> Result<Value> {
     let db = checked(db)?;
     let journal = checked(journal)?;
+    let _log_guard = storage::reader(&journal)?;
     let rows = equipment_log(&journal)?;
     let begin = &rows[0]["data"];
     let source = &begin["source"];
     let reader = storage::reader(&db)?;
+    let op = begin["operation_id"].as_str().ok_or_else(|| refused("missing operation"))?;
+    let marker = storage::pending_marker(&db, &journal, op)?;
     let current = fingerprint(&db, &reader)?;
     let backup = journal.with_file_name("backup.db");
     let same = current == *source;
@@ -392,7 +389,7 @@ pub fn verify(db: &Path, journal: &Path) -> Result<Value> {
     };
     Ok(
         json!({"status":status,"operation_id":begin["operation_id"],"phase":rows.last().unwrap()["phase"],
-         "backup_valid":backup_valid,"previous_session_visible":prior_visible,
+         "backup_valid":backup_valid,"pending":marker.is_some(),"previous_session_visible":prior_visible,
         "page1_changed":source["page1"]!=current["page1"],"current":current,"expected":begin["changes"],"replay_allowed":false}),
     )
 }
@@ -400,6 +397,7 @@ pub fn verify(db: &Path, journal: &Path) -> Result<Value> {
 /// A recovery drill always targets a new file. It never overwrites the source.
 pub fn restore_copy(journal: &Path, output: &Path) -> Result<Value> {
     let journal = checked(journal)?;
+    let _log_guard = storage::reader(&journal)?;
     let rows = equipment_log(&journal)?;
     require(rows.len() >= 2, "no confirmed backup")?;
     let backup = checked(&journal.with_file_name("backup.db"))?;

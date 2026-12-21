@@ -151,7 +151,7 @@ impl NounCatalog {
         })
     }
 
-    /// 按 attlib 给共用存储号的那几格起对名字（[`SHARED_STORAGE_IDS`]）。
+    /// 按 attlib 给共用存储号的那几格起对名字（`SHARED_STORAGE_IDS`）。
     ///
     /// 活 E3D 导出的目录只按 hash 记名字：`.NET DbAttribute` 把 SPCO 上 565843 那一格
     /// 解成了 `DETA`，`noun_attr_fields.json` 里连 `DETR` 这条记录都没有，所以面板在
@@ -159,7 +159,7 @@ impl NounCatalog {
     /// 活 E3D：这三个 noun 上 `Q DETA` 报 `does not have attribute DETA`，`Q DETR`
     /// 答 `Detref …`；BRAN 上 `Q DETA` 答 `Detail false`、`Q DETR` 报错）。
     ///
-    /// 规则：对 [`SHARED_STORAGE_IDS`] 里的每一对 `(存成谁的号, 实际属性)`，一个 noun
+    /// 规则：对 `SHARED_STORAGE_IDS` 里的每一对 `(存成谁的号, 实际属性)`，一个 noun
     /// 的布局声明了那个存储号、**且** attlib 的目录值列在这个 noun 名下点了实际属性，
     /// 这一格就按实际属性起名；抬头取 attlib 元数据记录里的 `Detref`，取不到退回短名。
     /// 两个条件缺一不算：只看布局会把 BRAN 的 Detail 也改掉，只看 attlib 会给没有这一

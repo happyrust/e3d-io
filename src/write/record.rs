@@ -193,6 +193,15 @@ pub struct PlacedRecord {
 }
 
 impl RecordDraft {
+    pub(super) fn raw_explicit_stream(&self) -> &[u8] {
+        &self.explicit_stream
+    }
+
+    pub(super) fn replace_compact_storage(&mut self, implicit: Vec<u32>, explicit: Vec<u8>) {
+        self.implicit = implicit;
+        self.explicit_stream = explicit;
+    }
+
     /// A record from its parts. `implicit` is the whole implicit region
     /// (header included); `explicit_stream` is the raw attribute stream with no
     /// block header, and must be a whole number of words.
@@ -956,7 +965,8 @@ impl RecordDraft {
         dst[7] = explicit_addr.1;
         dst[8] = member_addr.0;
         dst[9] = member_addr.1;
-        dst[10] = wide_format_word(member_words, explicit_words);
+        let preserve_flags = self.implicit[10] & 0xd000_0000;
+        dst[10] = wide_format_word(member_words, explicit_words) | preserve_flags;
     }
 
     /// Lay the record out at `word_offset` on `page`, in extent `ext`.

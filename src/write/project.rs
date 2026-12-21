@@ -4,7 +4,7 @@
 
 mod pipe;
 mod equipment_move;
-pub use equipment_move::{EquipmentMovePlan, verify_equipment_move};
+pub use equipment_move::{EquipmentMovePlan, ProjectChange, verify_equipment_move, verify_project_change};
 mod reconnect;
 pub use reconnect::{ElbowRotation, NozzleEnd, ProjectReconnectReport, ReconnectChange, ReconnectSpec};
 mod staged;
@@ -1579,6 +1579,13 @@ impl ProjectContext {
         let desvir = self.schema.template("DESI")?;
         let mut templates = TemplateProvider::open(&desvir, None)?;
         let mut tx = self.open_transaction(&db_path, selector, &mut templates, config)?;
+        for db in &self.binding.databases {
+            if db.declared.styp == Some(DESI_STYP) {
+                if let Some(path) = &db.path {
+                    tx.batch_checks.mount(db.declared.dbno, path);
+                }
+            }
+        }
         let mut applied = AppliedBatch::default();
         apply_batch_checked(
             &mut tx,
@@ -1627,6 +1634,7 @@ impl ProjectContext {
     }
 
     fn check_peer_vacancy(&self, path: &Path, targets: &[RefNo]) -> Result<(), ProjectWriteError> {
+        super::pages::ensure_no_pending(path).map_err(ProjectWriteError::Io)?;
         let mut engine = ReadOnlyEngine::open(path)?;
         let mut templates = TemplateProvider::open(self.schema.template("DESI")?, None)?;
         for &target in targets {

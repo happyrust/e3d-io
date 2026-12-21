@@ -879,28 +879,7 @@ pub(super) enum BatchTarget<'a> {
     Group(RefNo),
 }
 
-/// Geometry edits of a linked nozzle or its equipment require a project
-/// operation. Resolve the pending tree, including aliases and earlier moves.
-fn protect_connected(tx: &mut Transaction<'_>, target: RefNo) -> Result<(), String> {
-    use e3d_attlib::db1_hash;
-    let mut stack = vec![target];
-    let mut visited = std::collections::BTreeSet::new();
-    while let Some(id) = stack.pop() {
-        if !visited.insert(id) {
-            return Err("duplicate equipment member".into());
-        }
-        let noun = tx.noun_of(id).map_err(|e| e.to_string())?;
-        if noun == db1_hash("NOZZ") {
-            let peer = tx.read_reference_attr(id, db1_hash("CREF")).map_err(|e| e.to_string())?;
-            if peer.is_some() {
-                return Err(format!("connected nozzle {id} requires a project-move-preview"));
-            }
-        } else if noun == db1_hash("EQUI") || noun == db1_hash("SUBE") {
-            stack.extend(tx.members_after_batch(id).map_err(|e| e.to_string())?);
-        }
-    }
-    Ok(())
-}
+use super::integrity::protect as protect_connected;
 
 pub(super) fn apply_batch_checked<E: From<BatchApplyError>>(
     tx: &mut Transaction<'_>,
@@ -908,6 +887,7 @@ pub(super) fn apply_batch_checked<E: From<BatchApplyError>>(
     applied: &mut AppliedBatch,
     mut check: impl FnMut(&mut Transaction<'_>, BatchTarget<'_>) -> Result<(), E>,
 ) -> Result<(), E> {
+    tx.batch_checks.managed = true;
     let mut ids: HashMap<String, RefNo> = HashMap::new();
     applied.ops.reserve(ops.len());
 
@@ -937,12 +917,18 @@ pub(super) fn apply_batch_checked<E: From<BatchApplyError>>(
                         noun,
                     },
                 )?;
+                if tx.noun_of(owner_refno).map_err(|e| refused(what.clone(), e.to_string()))?
+                    == e3d_attlib::db1_hash("BRAN")
+                {
+                    protect_connected(tx, owner_refno).map_err(|e| refused(what.clone(), e))?;
+                }
                 let noun_hash = e3d_attlib::db1_hash(noun);
                 let refno = tx
                     .insert(owner_refno, noun_hash, name.as_deref(), |_, _| Ok(()))
                     .map_err(|e| refused(what.clone(), e.to_string()))?;
                 for attr in attrs {
-                    set_attr(tx, refno, attr)
+                    super::integrity::qualify_attr(tx, refno, attr)
+                        .and_then(|()| set_attr(tx, refno, attr))
                         .map_err(|r| refused(format!("{what}: {}", attr.name), r))?;
                 }
                 if let Some(aabb) = aabb {
@@ -992,7 +978,8 @@ pub(super) fn apply_batch_checked<E: From<BatchApplyError>>(
                 }
                 check(tx, BatchTarget::Set(target))?;
                 for attr in attrs {
-                    set_attr(tx, target, attr)
+                    super::integrity::qualify_attr(tx, target, attr)
+                        .and_then(|()| set_attr(tx, target, attr))
                         .map_err(|r| refused(format!("set {target} {}", attr.name), r))?;
                 }
                 if let Some(aabb) = aabb {
@@ -1048,6 +1035,11 @@ pub(super) fn apply_batch_checked<E: From<BatchApplyError>>(
                         owner: owner_refno,
                     },
                 )?;
+                if tx.noun_of(owner_refno).map_err(|e| refused(what.clone(), e.to_string()))?
+                    == e3d_attlib::db1_hash("BRAN")
+                {
+                    protect_connected(tx, owner_refno).map_err(|e| refused(what.clone(), e))?;
+                }
                 tx.move_to(target, owner_refno, position)
                     .map_err(|e| refused(what, e.to_string()))?;
                 if let Some(aabb) = aabb {
@@ -1067,6 +1059,7 @@ pub(super) fn apply_batch_checked<E: From<BatchApplyError>>(
                     .map_err(|r| refused(what.clone(), r))?;
                 let position =
                     resolve_position(tx, &ids, at).map_err(|r| refused(what.clone(), r))?;
+                protect_connected(tx, target).map_err(|e| refused(what.clone(), e))?;
                 check(tx, BatchTarget::Reorder(target))?;
                 tx.reorder(target, position)
                     .map_err(|e| refused(what, e.to_string()))?;

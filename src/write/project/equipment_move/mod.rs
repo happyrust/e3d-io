@@ -5,7 +5,11 @@ use crate::write::{equipment::storage, PageFile};
 use serde_json::{json, Value};
 use std::fs::{self, File};
 
+mod change;
+#[cfg(all(test, windows))]
+mod interruption;
 mod geometry;
+pub use change::{verify_project_change, ProjectChange};
 mod persistence;
 mod recovery;
 mod snapshot;
@@ -315,6 +319,12 @@ impl ProjectContext {
     /// Publish exactly one protected DESI database, never a cross-database plan.
     pub fn commit_equipment_move(root: &Path, plan: &Path) -> Result<Value> {
         persistence::execute(root, plan, None)
+    }
+
+    /// Explicit opt-in. The ordinary commit command is still single-file.
+    /// Every participant is backed up. A failed publication may be partial.
+    pub fn commit_equipment_move_across_databases(root: &Path, plan: &Path) -> Result<Value> {
+        persistence::execute_multi_move(root, plan)
     }
 
     /// Produce a complete independent project without opening an original for write.

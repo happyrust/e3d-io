@@ -142,7 +142,7 @@ impl ElementRecordView {
     /// own RefNo, noun and owner, with no parsing of the attribute stream.
     ///
     /// `raw_bytes` always starts with the complete header — the reader refuses
-    /// records shorter than [`HEADER_WORDS`] — so this cannot run off the end.
+    /// records shorter than `HEADER_WORDS` — so this cannot run off the end.
     pub fn header(&self) -> RecordHeader {
         let be32 = |at: usize| {
             u32::from_be_bytes(
@@ -449,7 +449,7 @@ fn gather(
 ///
 /// One page read, no chain walking: the noun, owner and self-stated RefNo at
 /// the cost of the page they sit on. `read_record` and this decode the header
-/// through the same [`header_at`], so they cannot disagree about it.
+/// through the same `header_at`, so they cannot disagree about it.
 pub fn read_record_header(
     pages: &mut PageCache,
     start: PageId,

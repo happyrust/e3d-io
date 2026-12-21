@@ -73,7 +73,7 @@ pub struct StorageDescriptor {
 pub struct TemplateAttr {
     pub hash: u32,
     pub stride: u32,
-    /// Deprecated compatibility alias for [`storage_type_code`].
+    /// Deprecated compatibility alias for [`Self::storage_type_code`].
     pub aux: u32,
     pub storage_type_code: u32,
     pub logical_count: u32,

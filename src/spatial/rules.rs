@@ -153,7 +153,7 @@ pub fn entries_by_mpbox(refno: RefNo, state: &dyn SpatialState, aabb: [i64; 6]) 
 ///   boxes the element by its box type; for an `IMAP` 5 element `MPBOX2`
 ///   then runs `BOXELE` on each `IMAP` 3 member with the same logicals.
 /// - Unsaid where `BOXELE`'s box type passes the logicals on or sets one
-///   (the nouns outside [`FLAGS_BY_OBST_ALONE`]), for a UDET, and in branch
+///   (the nouns outside `FLAGS_BY_OBST_ALONE`), for a UDET, and in branch
 ///   and hanger trees, whose flags `MPBXBR` takes from catalogue geometry
 ///   and the tube spec.
 pub fn flags_by_mpbox(refno: RefNo, state: &dyn SpatialState, _k: u32) -> Result<Option<u32>, UndecodableAttr> {
@@ -436,7 +436,7 @@ pub(crate) fn mbxcmp_finds_no_catalogue(refno: RefNo, state: &dyn SpatialState) 
 }
 
 /// The box type 24 nouns the built-in AABB boxes, for an element
-/// [`mbxcmp_finds_no_catalogue`] answers for.
+/// `mbxcmp_finds_no_catalogue` answers for.
 pub const UNCATALOGUED_POINT_NOUNS: &[&str] = &["NOZZ"];
 
 // --- aabb.section, aabb.node ----------------------------------------------------------

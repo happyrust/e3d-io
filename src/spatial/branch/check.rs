@@ -55,7 +55,7 @@ pub struct BranchChecked {
     /// Elements whose catalogue reference does not resolve; counted in no
     /// item.
     pub catalogue_unreachable: u64,
-    /// The first [`LISTED_UNREACHABLE`] of them, by refno ascending, each with
+    /// The first `LISTED_UNREACHABLE` of them, by refno ascending, each with
     /// the reference attribute that broke.
     pub unreachable_listed: Vec<(RefNo, Vec<&'static str>)>,
 }
@@ -71,7 +71,7 @@ impl BranchChecked {
 /// belongs to.
 ///
 /// `branch` is `None` when no catalogue is mounted: every branch element is
-/// then `waiting`, with [`NO_CATALOGUE`] as its reason, and the elements
+/// then `waiting`, with `NO_CATALOGUE` as its reason, and the elements
 /// themselves still come from the member lists — structure needs no catalogue.
 pub fn check_branches(
     elements: &[RefNo],

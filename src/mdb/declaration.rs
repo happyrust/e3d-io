@@ -6,7 +6,7 @@
 //! 而且哪头错都不出声：字典库漏了的 UDA 读起来和没有值的 UDA 一模一样。
 //!
 //! `CURD` 的一项不一定是 `DB`，也可以是 `DBSET`：`openMDB` 先经 `DBL.DBF` / `DBSTL.DBSTF` 把它展开
-//! （core.dll `CURRFU`）。[`expand_curd_dbsets`] 照做，库集不会被当成一条没有 `DBNO` 的声明。
+//! （core.dll `CURRFU`）。`expand_curd_dbsets` 照做，库集不会被当成一条没有 `DBNO` 的声明。
 //!
 //! `PROJ` 是字符向量（`ACP`、`SCB`、`APS`），不是整数标志；空 = 声明它的项目自己的库。不要因为别的
 //! 项目里有同号文件就换过去。

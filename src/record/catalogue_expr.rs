@@ -410,7 +410,7 @@ pub fn render(words: &[u32]) -> Option<String> {
 /// Returns `None`, never a guess, when the environment cannot answer an operand,
 /// when the tuple spells a [`CatalogueExpression::Named`] name rather than a
 /// value, and when the function is one whose numeric meaning is not yet pinned
-/// against E3D (see [`apply_function`]).
+/// against E3D (see `apply_function`).
 pub fn evaluate(expression: &CatalogueExpression, env: &dyn ParamEnv) -> Option<f64> {
     match expression {
         CatalogueExpression::Scaled {

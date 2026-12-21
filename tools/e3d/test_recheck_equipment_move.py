@@ -5,11 +5,46 @@ import argparse
 import json
 import shutil
 import tempfile
-from recheck_equipment_move import verify
+from recheck_equipment_move import check_first_save_inputs, verify
+from unittest.mock import patch
 from verify_equipment_move_evidence import checked, read, require
 
 
+def check_preflight(result, reference):
+    events = read(result / "comparison.json")["events"]
+    files = read(reference / "preview.json")["dependencies"]["files"]
+    original = {k: v["sha256"] for k, v in files.items()}
+    tables = [{"newest": e["session"], "sessions": [e["native"]]} for e in events]
+
+    def probe(inputs, candidates):
+        with patch("recheck_equipment_move.run", side_effect=[(0, t) for t in candidates]):
+            return check_first_save_inputs(None, inputs, Path("archive"), reference)
+
+    require(probe(original, tables) == events[0]["native"], "first-save control failed")
+    bad_files = dict(original)
+    bad_files[next(iter(original))] = "0" * 64
+    wrong_pair = [dict(t, sessions=[e["current"]]) for t, e in zip(tables, events)]
+    rejected = 0
+    for inputs, candidates in [
+        (bad_files, tables),
+        (dict(original, unexpected="0" * 64), tables),
+        ({}, tables),
+        (original, wrong_pair),
+        (original, [dict(tables[0], newest=526), tables[1]]),
+        (original, [tables[0], dict(tables[1], sessions=[])]),
+        (original, [dict(tables[0], sessions=tables[0]["sessions"] * 2), tables[1]]),
+    ]:
+        try:
+            probe(inputs, candidates)
+        except ValueError:
+            rejected += 1
+        else:
+            raise ValueError("accepted mismatched archive or source before publication")
+    print(f"PASS {rejected} invalid capture inputs rejected, control unchanged")
+
+
 def test(result, reference):
+    check_preflight(result, reference)
     baseline = verify(result, reference)
     require(
         baseline["strict"] == 2 and baseline["fresh_native"] is False,

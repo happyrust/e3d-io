@@ -282,41 +282,34 @@ class Matrix:
         return copied
 
     def broken_connections(self):
-        # Mutate only the disposable published copy and restore each preimage
-        # in place. None of the invalid states may reach a write attempt.
+        # Public commands must refuse even on a disposable copy with
+        # --spatial off. The older test injected these faults using apply.
         root = self.path
         peer = db(root, 8000)
-        for label, rid, key, value, expected in [
-            ("one-way", "24384/26732", "HREF", "=24381/57802", "one-way"),
-            ("orphan", "24384/26732", "TREF", "UNSET", "unresolved CREF"),
-            ("direction", "24384/26732", "TDIR", "0 0 1", "incompatible endpoint"),
-            ("bore", "24384/26732", "TBOR", "80", "incompatible endpoint"),
-            ("connection", "24384/26732", "TCON", "BWD", "incompatible endpoint"),
-            ("spec", "24384/26736", "LSTU", "=13245/838941", "no qualified length"),
-            ("location", "24384/26732", "TPOS", "0 0 0", "incompatible endpoint"),
+        for label, rid, key, value in [
+            ("one-way", "24384/26732", "HREF", "=24381/57802"),
+            ("orphan", "24384/26732", "TREF", "UNSET"),
+            ("direction", "24384/26732", "TDIR", "0 0 1"),
+            ("bore", "24384/26732", "TBOR", "80"),
+            ("connection", "24384/26732", "TCON", "BWD"),
+            ("spec", "24384/26736", "LSTU", "=13245/838941"),
+            ("location", "24384/26732", "TPOS", "0 0 0"),
         ]:
             inp = self.out / (label + "-ops.json")
             save(inp, {"ops": [{"op": "set", "refno": rid, "attrs": {key: value}}]})
-            with self.preimage(peer, peer, replace=False):
-                self.run(
-                    [
-                        self.cli,
-                        "apply",
-                        "--db",
-                        peer,
-                        "--ops",
-                        inp,
-                        "--schema",
-                        SCHEMA,
-                        "--spatial",
-                        "off",
-                        "--report",
-                        self.out / (label + "-injected.json"),
-                    ]
-                )
-                before = sha(peer)
-                self.preview("invalid-" + label, root, (0, 0, 1), fail=expected)
-                require(sha(peer) == before, "invalid preview changed input")
+            report = self.out / (label + "-refused.json")
+            pins = [sha(peer), sha(db(root, 7997))]
+            require(not report.exists(), "refusal report already exists")
+            attempt = subprocess.run(
+                [self.cli, "apply", "--db", peer, "--ops", inp, "--schema", SCHEMA,
+                 "--spatial", "off", "--report", report],
+                capture_output=True, timeout=180,
+            )
+            detail = json.loads(report.read_text(encoding="utf-8-sig"))
+            reason = detail["error"]["message"]
+            self.record("invalid-" + label,
+                        attempt.returncode == 1 and "connected" in reason
+                        and pins == [sha(peer), sha(db(root, 7997))], reason)
         missing = root / "SCB/scb000/scb6003_0001"
         check_path(missing)
         parked = self.out / "parked-scb6003"

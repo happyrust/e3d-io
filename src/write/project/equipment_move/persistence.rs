@@ -54,6 +54,11 @@ fn release(stages: Vec<StagedSession>, cause: ProjectWriteError) -> ProjectWrite
     }
 }
 
+enum Publication {
+    Move(Box<Impact>, [f64; 3]),
+    Change(change::ChangeSet),
+}
+
 fn guarded_publish(
     cfg: &ProjectOpenConfig,
     snap: &mut Snapshot,
@@ -64,17 +69,25 @@ fn guarded_publish(
 ) -> Result<(Value, storage::Journal)> {
     let copy = destination.is_some();
     let ctx = ProjectContext::open(cfg)?;
-    let id = refno(plan, "equipment")?;
-    let impact = discover(&ctx, &DesignTarget::RefNo(id))?;
-    let order = decode_order(plan)?;
-    ensure(impact.order() == order, "connection set changed")?;
-    let delta = vector(plan, "delta_mm")?;
-    validate_shift(delta)?;
+    let is_change = plan["format"] == "project/4";
+    let id = refno(plan, if is_change { "target" } else { "equipment" })?;
+    let (operation, order) = if is_change {
+        let action = change::ChangeSet::inspect(&ctx, plan)?;
+        let order = change::order(plan)?;
+        (Publication::Change(action), order)
+    } else {
+        let impact = discover(&ctx, &DesignTarget::RefNo(id))?;
+        let order = decode_order(plan)?;
+        ensure(impact.order() == order, "connection set changed")?;
+        let delta = vector(plan, "delta_mm")?;
+        validate_shift(delta)?;
+        (Publication::Move(Box::new(impact), delta), order)
+    };
     let op = string(plan, "operation_id")?;
     let journal = dir.join("journal.jsonl");
     let mut originals = Vec::new();
     let mut needed = 0u64;
-    let mut markers = Vec::new();
+    let mut participants = Vec::new();
     for (i, &dbno) in order.iter().enumerate() {
         let input = snap.design(dbno)?;
         let original = storage::fingerprint(&input.path, input.handle()).map_err(bad)?;
@@ -99,7 +112,7 @@ fn guarded_publish(
         storage::space(&input.path, grow.saturating_add(1024 * 1024)).map_err(bad)?;
         let marker = storage::pending(&input.path).map_err(bad)?;
         ensure(!marker.try_exists()?, "unresolved pending operation")?;
-        markers.push(marker);
+        participants.push(input.path.clone());
         originals.push(json!({"dbno":dbno,"relative":snap.relative(dbno)?,"source":original}));
     }
     storage::space(dir, needed.saturating_add(1024 * 1024)).map_err(bad)?;
@@ -109,13 +122,28 @@ fn guarded_publish(
         journal: journal.clone(),
         reason: e.to_string(),
     };
-    log.record(
-        "move_prepared",
-        json!({"format":"move-equipment/1","operation_id":op,"copy":copy,
-        "equipment":id.to_string(),"project":plan["project"],"mdb":plan["mdb"],"delta_mm":delta,
-        "destination":destination,"root":cfg.roots[0],"session":plan["session"],"plan_sha256":plan_digest,
+    let mut begin = json!({"format":plan["format"],"operation_id":op,"copy":copy,
+        "project":plan["project"],"mdb":plan["mdb"],"destination":destination,"root":cfg.roots[0],
+        "session":plan["session"],"plan_sha256":plan_digest,
         "dependencies_sha256":storage::hex(&serde_json::to_vec(&plan["dependencies"]).map_err(bad)?),
-        "schema":plan["dependencies"]["schema"],"databases":originals,"changes":plan["databases"]}),
+        "schema":plan["dependencies"]["schema"],"databases":originals,"changes":plan["databases"]});
+    if is_change {
+        begin["target"] = plan["target"].clone();
+        begin["impact"] = plan["impact"].clone();
+    } else {
+        begin["equipment"] = plan["equipment"].clone();
+        begin["delta_mm"] = plan["delta_mm"].clone();
+        if !copy && order.len() > 1 {
+            begin["cross_database_in_place"] = json!(true);
+        }
+    }
+    log.record(
+        if is_change {
+            "project_prepared"
+        } else {
+            "move_prepared"
+        },
+        begin,
     )
     .map_err(uncertain)?;
     let mut backups = Vec::new();
@@ -132,19 +160,34 @@ fn guarded_publish(
         .map_err(uncertain)?;
         backups.push(storage::reader(&dest).map_err(uncertain)?);
     }
-    log.record("move_backed_up", json!({"count":order.len()}))
-        .map_err(uncertain)?;
+    log.record(
+        if is_change {
+            "project_backed_up"
+        } else {
+            "move_backed_up"
+        },
+        json!({"count":order.len()}),
+    )
+    .map_err(uncertain)?;
     let body = serde_json::to_vec(&json!({"operation_id":op,"journal":journal})).map_err(bad)?;
     let work = (|| -> Result<Value> {
-        for m in &markers {
-            storage::write_new(m, &body).map_err(bad)?;
-        }
+        let markers = participants
+            .iter()
+            .map(|db| storage::PendingMarker::create(db, &body).map_err(bad))
+            .collect::<Result<Vec<_>>>()?;
         let mut stages = Vec::new();
         let mut expected = Vec::new();
         let ready = (|| -> Result<()> {
             for (i, &n) in order.iter().enumerate() {
                 let file = snap.writer(n)?;
-                let (pending, row) = stage(&ctx, cfg, &impact, delta, file, &plan["session"])?;
+                let (pending, row) = match &operation {
+                    Publication::Move(impact, delta) => {
+                        stage(&ctx, cfg, impact, *delta, file, &plan["session"])?
+                    }
+                    Publication::Change(change) => {
+                        change::stage_change(&ctx, cfg, change, file, &plan["session"])?
+                    }
+                };
                 stages.push(pending);
                 ensure(
                     compare_rows(&row, &plan["databases"][i]),
@@ -164,8 +207,15 @@ fn guarded_publish(
                     "backup changed",
                 )?;
             }
-            log.record("move_staged", json!({"expected":expected}))
-                .map_err(bad)?;
+            log.record(
+                if is_change {
+                    "project_staged"
+                } else {
+                    "move_staged"
+                },
+                json!({"expected":expected}),
+            )
+            .map_err(bad)?;
             Ok(())
         })();
         if let Err(e) = ready {
@@ -180,7 +230,9 @@ fn guarded_publish(
             }
             let current = pending.next().ok_or_else(|| bad("missing stage"))?;
             let published = (|| -> Result<()> {
-                let (result, guard) = current.commit_locked()?;
+                let (result, guard) = current.publish_locked(Some(&markers[i]))?;
+                #[cfg(all(test, windows))]
+                storage::synced_for_test("committed", Some(dbno));
                 guards.push(guard);
                 let actual = storage::fingerprint(&result.path, guards[i].handle()).map_err(bad)?;
                 storage::matches_published(&originals[i]["source"], &expected[i], &actual)
@@ -194,17 +246,32 @@ fn guarded_publish(
             }
         }
         let readback = ProjectContext::open(cfg)?;
-        geometry::validate_published(&readback, plan)?;
-        log.record("move_verified", json!({"count":order.len()}))
-            .map_err(bad)?;
-        for marker in &markers {
-            ensure(fs::read(marker)? == body, "unexpected marker")?;
-            fs::remove_file(marker)?;
+        match &operation {
+            Publication::Move(_, _) => geometry::validate_published(&readback, plan)?,
+            Publication::Change(change) => change.validate(&readback)?,
         }
-        Ok(
-            json!({"status":"verified","operation_id":op,"journal":journal,"copy":copy,
-            "equipment":id.to_string(),"databases":sessions,"replay_allowed":false}),
+        log.record(
+            if is_change {
+                "project_verified"
+            } else {
+                "move_verified"
+            },
+            json!({"count":order.len()}),
         )
+        .map_err(bad)?;
+        for marker in markers {
+            marker.finish().map_err(bad)?;
+        }
+        let mut result = json!({"status":"verified","operation_id":op,"journal":journal,"copy":copy,
+            "databases":sessions,"replay_allowed":false});
+        if is_change {
+            result["impact"] = plan["impact"].clone();
+            result["target"] = json!(id.to_string());
+            result["journal_format"] = json!("project/4");
+        } else {
+            result["equipment"] = json!(id.to_string());
+        }
+        Ok(result)
     })();
     drop(backups);
     work.map(|report| (report, log))
@@ -240,11 +307,39 @@ fn publish_directory(src: &Path, dst: &Path) -> Result<()> {
 }
 
 pub(super) fn execute(root: &Path, plan_path: &Path, output: Option<&Path>) -> Result<Value> {
+    execute_plan(root, plan_path, output, false, false)
+}
+
+pub(super) fn execute_change(
+    root: &Path,
+    plan_path: &Path,
+    output: Option<&Path>,
+) -> Result<Value> {
+    execute_plan(root, plan_path, output, true, false)
+}
+
+pub(super) fn execute_multi_move(root: &Path, plan: &Path) -> Result<Value> {
+    execute_plan(root, plan, None, false, true)
+}
+
+fn execute_plan(
+    root: &Path,
+    plan_path: &Path,
+    output: Option<&Path>,
+    is_change: bool,
+    multi_move: bool,
+) -> Result<Value> {
     let path = checked(plan_path)?;
     let _plan_lock = storage::reader(&path).map_err(bad)?;
-    let plan = load_plan(&path)?;
+    let plan = if is_change {
+        change::load(&path)?
+    } else {
+        load_plan(&path)?
+    };
     let plan_digest = hash(&path)?;
-    validate_shift(vector(&plan, "delta_mm")?)?;
+    if !is_change {
+        validate_shift(vector(&plan, "delta_mm")?)?;
+    }
     let dir = path.parent().ok_or_else(|| bad("invalid plan parent"))?;
     let cfg = new_config(root, &plan)?;
     let src = &cfg.roots[0];
@@ -252,12 +347,23 @@ pub(super) fn execute(root: &Path, plan_path: &Path, output: Option<&Path>) -> R
         plan["root"] == json!(src) && !dir.starts_with(src) && !dir.starts_with(&cfg.schema),
         "plan belongs to another project root",
     )?;
-    let order = decode_order(&plan)?;
-    recovery::verify_intent(&plan, &plan, &order)?;
-    ensure(
-        output.is_some() || order.len() == 1,
-        "cross-database moves require project-move-copy",
-    )?;
+    let order = if is_change {
+        change::order(&plan)?
+    } else {
+        let order = decode_order(&plan)?;
+        recovery::verify_intent(&plan, &plan, &order)?;
+        ensure(
+            output.is_some() || order.len() == 1 || multi_move,
+            "cross-database moves require project-move-copy",
+        )?;
+        order
+    };
+    if multi_move {
+        ensure(
+            !is_change && output.is_none() && order.len() > 1,
+            "explicit multi-database move needs at least two participants",
+        )?;
+    }
     let journal = dir.join("journal.jsonl");
     if journal.try_exists()? {
         return Err(ProjectWriteError::MoveUncertain {

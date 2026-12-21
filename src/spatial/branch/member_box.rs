@@ -12,14 +12,14 @@
 //! catalogue box came out invalid: `MPBXBR` n = 131–135 calls `boxlib/MBXPOI`
 //! with the member's world transform and three zeros, which is a point box at
 //! the member's world origin with no extension. That is
-//! [`BUILT_IN_MEMBER_CASES`]'s only member, and D1 puts the whole list here so
+//! `BUILT_IN_MEMBER_CASES`'s only member, and D1 puts the whole list here so
 //! there is one place to change when the evidence moves.
 //!
 //! The order is fixed by requirement 3.1 and 7.3:
 //!
 //! 1. a usable caller-supplied box wins over anything e3d-io would work out;
 //! 2. the `MBXPOI` point box, once `spamap.branch.member_box` is confirmed;
-//! 3. [`BUILT_IN_MEMBER_CASES`];
+//! 3. `BUILT_IN_MEMBER_CASES`;
 //! 4. otherwise the caller has to supply the box.
 //!
 //! A rule this needs that is `Pending` is [`MemberBox::NeedsUnconfirmed`]: the
@@ -66,7 +66,7 @@ pub enum MemberBox {
     /// The caller supplied a usable box (requirement 7.3): it wins over
     /// anything e3d-io would compute.
     Given(WorldAabb),
-    /// A box from a [`MemberCase`].
+    /// A box from a `MemberCase`.
     BuiltIn(WorldAabb, &'static str),
     /// `MBXPOI`: the member's world origin, with no extension (requirement
     /// 3.1).

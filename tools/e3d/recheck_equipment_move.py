@@ -69,7 +69,45 @@ def find_session(descriptor, path, number):
     return rows[0]
 
 
-def run_case(binary, source, archive, results, work):
+NATIVE_FIELDS = ("sesno", "previous_page", "page", "end_page", "user", "comment")
+
+
+def check_native_session(actual, expected, dbno):
+    require(
+        all(type(actual[k]) is type(expected[k]) and actual[k] == expected[k]
+            for k in NATIVE_FIELDS),
+        f"DB {dbno} does not match the archived native first SAVEWORK",
+    )
+
+
+def check_first_save_inputs(descriptor, source_files, archive, reference):
+    """Reject a Rust output pair or a different project before copying a project."""
+    events = read(reference / "events.json")
+    first = {}
+    for n, role, number in PAIRS:
+        rows = [r["native"] for r in events if r["db"] == role and r["round"] == 0]
+        require(len(rows) == 1, f"missing or ambiguous native first save for DB {n}")
+        table = run([descriptor, "sessions", "--db", db(archive, n)])[1]
+        sessions = [s for s in table["sessions"] if s["sesno"] == number]
+        require(table["newest"] == number and len(sessions) == 1,
+                f"DB {n} must end at the original first SAVEWORK")
+        first[n] = sessions[0]
+        check_native_session(first[n], rows[0], n)
+
+    expected = read(reference / "preview.json")["dependencies"]["files"]
+    check_source_files(source_files, expected)
+    return first[7997]
+
+
+def check_source_files(source_files, expected):
+    changed = sorted(
+        k for k in set(source_files) | set(expected)
+        if k not in source_files or k not in expected or source_files[k] != expected[k]["sha256"]
+    )
+    require(not changed, f"wrong native input snapshot ({len(changed)} files): {changed[:3]}")
+
+
+def run_case(binary, source, archive, results, work, reference):
     safe_env()
     for folder in (binary, source, archive, results, work, SCHEMA):
         check_path(folder)
@@ -101,14 +139,8 @@ def run_case(binary, source, archive, results, work):
     descriptor = binary / "e3d-descriptor.exe"
     files = [writer, descriptor, RULES, *[db(archive, n) for n, _, _ in PAIRS]]
     original = [sha_file(p) for p in files]
-    for n, _, number in PAIRS:
-        head = run([descriptor, "sessions", "--db", db(archive, n)])[1]
-        require(
-            head["newest"] == number,
-            "archive contains later edits; capture immediately after first SAVEWORK",
-        )
+    first = check_first_save_inputs(descriptor, source_files, archive, reference)
     results.mkdir()
-    first = find_session(descriptor, db(archive, 7997), 525)
     _, plan = run(
         [
             writer,
@@ -139,6 +171,7 @@ def run_case(binary, source, archive, results, work):
         and [r["dbno"] for r in plan["databases"]] == [7997, 8000],
         "unexpected plan",
     )
+    check_plan(plan, read(reference / "preview.json"))
     save(results / "preview.json", plan)
     _, receipt = run(
         [
@@ -230,6 +263,15 @@ def run_case(binary, source, archive, results, work):
     return meta
 
 
+def check_plan(preview, old_plan):
+    require(
+        preview["status"] == "previewed"
+        and preview["dependencies"] == old_plan["dependencies"]
+        and same_plan(preview["databases"], old_plan["databases"]),
+        "not the same baseline or edit",
+    )
+
+
 def verify(result, reference):
     """Cross-check the immutable captures without opening any recorded path."""
     historical = audit(reference)
@@ -249,12 +291,7 @@ def verify(result, reference):
     old = read(reference / "events.json")
     old_plan = read(reference / "preview.json")
     preview = read(result / "preview.json")
-    require(
-        preview["status"] == "previewed"
-        and preview["dependencies"] == old_plan["dependencies"]
-        and same_plan(preview["databases"], old_plan["databases"]),
-        "not the same baseline or edit",
-    )
+    check_plan(preview, old_plan)
 
     first = {}
     journal(result, history=first)
@@ -268,21 +305,11 @@ def verify(result, reference):
         check_strict_details(report)
         source, staged = first[n]
         writer = event["current"]
+        check_native_session(event["native"], native, n)
         require(
             re.fullmatch(r"[0-9a-f]{64}", event["native_sha256"])
             and event["dbno"] == n
             and event["session"] == number
-            and all(
-                event["native"][k] == native[k]
-                for k in (
-                    "sesno",
-                    "previous_page",
-                    "page",
-                    "end_page",
-                    "user",
-                    "comment",
-                )
-            )
             and event["exit"] == int(not verdict["pass"])
             and event["published_sha256"] == receipt["databases"][index]["sha256"]
             and writer["sesno"] == native["sesno"] == number
@@ -342,7 +369,7 @@ def main():
                 all(check_args), "supply all four input/output arguments for capture"
             )
             audit(opts.reference)
-            run_case(opts.bin, opts.source, opts.archive, opts.results, opts.work)
+            run_case(opts.bin, opts.source, opts.archive, opts.results, opts.work, opts.reference)
         summary = verify(opts.results, opts.reference)
         print(json.dumps(summary, indent=2))
         return 0 if summary["strict"] == 2 else 1

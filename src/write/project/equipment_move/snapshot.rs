@@ -265,14 +265,25 @@ impl Snapshot {
                 format!("duplicate DBNO {number}"),
             )?;
         }
+        // Acquire the complete write set in numerical DBNO order before
+        // reading any preimage. Publication order is independently primary-first.
+        let mut locked = BTreeMap::new();
+        if let Some(writes) = writers {
+            for &n in writes {
+                let rel = designs
+                    .get(&n)
+                    .ok_or_else(|| bad(format!("missing participant {n}")))?;
+                locked.insert(n, PageFile::guarded(&root.join(rel))?);
+            }
+        }
         let mut files = BTreeMap::new();
         let mut manifest = BTreeMap::new();
         let mut bytes = 0u64;
         for rel in paths {
             let path = root.join(&rel);
             let db = designs.iter().find(|(_, p)| *p == &rel).map(|(&n, _)| n);
-            let guard = if db.is_some_and(|n| writers.is_some_and(|w| w.contains(&n))) {
-                FileGuard::Write(PageFile::guarded(&path)?)
+            let guard = if let Some(file) = db.and_then(|n| locked.remove(&n)) {
+                FileGuard::Write(file)
             } else {
                 FileGuard::Read(storage::reader(&path).map_err(bad)?)
             };

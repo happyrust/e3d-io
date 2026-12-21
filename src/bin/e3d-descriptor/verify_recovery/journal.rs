@@ -16,6 +16,14 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
     }
     let records = e3d_io::write::project::read_journal(journal).map_err(|e| e.to_string())?;
     let first = &records[0]["data"];
+    if first["format"] == "project/4" {
+        return e3d_io::write::project::verify_project_change(
+            Path::new(required(options, "root")?),
+            journal,
+            Path::new(required(options, "schema")?),
+        )
+        .map_err(|e| e.to_string());
+    }
     if first["format"] == "move-equipment/1" {
         return e3d_io::write::project::verify_equipment_move(
             Path::new(required(options, "root")?),

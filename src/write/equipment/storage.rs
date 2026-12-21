@@ -219,13 +219,7 @@ pub(in crate::write) fn fingerprint(path: &Path, handle: &File) -> Result<Value>
 
 fn fingerprint_into(path: &Path, handle: &File, copy: Option<&mut File>) -> Result<Value> {
     use std::io::Seek;
-    if let Some(next) = crate::page::io::extent_path(path, 2) {
-        require(
-            crate::page::io::extent_path(path, 1).as_deref() == Some(path)
-                && matches!(fs::symlink_metadata(next),Err(e) if e.kind()==io::ErrorKind::NotFound),
-            "multiple database extents refused",
-        )?;
-    }
+    crate::write::pages::ensure_single_extent(path).map_err(refused)?;
     let db = ReadOnlyEngine::open(path).map_err(refused)?;
     require(
         db.extent_paths().len() == 1,
@@ -489,6 +483,103 @@ pub(in crate::write) fn write_new(path: &Path, data: &[u8]) -> Result<()> {
     file.sync_all()?;
     sync_dir(path)
 }
+/// A clean or rolled-back file can lack a marker. Any surviving marker must
+/// belong to this operation, including on an already published participant.
+pub(in crate::write) fn pending_marker(
+    path: &Path,
+    journal: &Path,
+    op: &str,
+) -> Result<Option<File>> {
+    use std::io::Read;
+    let marker = pending(path)?;
+    match fs::symlink_metadata(&marker) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+        Ok(meta) => require(meta.is_file(), "invalid pending marker")?,
+    }
+    require(checked(&marker)? == marker, "unexpected marker path")?;
+    let mut guard = reader(&marker)?;
+    file_id(&guard)?;
+    let body = serde_json::to_vec(&json!({"operation_id":op,"journal":journal}))?;
+    let mut bytes = vec![0; body.len()];
+    guard.read_exact(&mut bytes)?;
+    require(
+        guard.metadata()?.len() == body.len() as u64 && bytes == body,
+        "pending marker belongs to another operation",
+    )?;
+    Ok(Some(guard))
+}
+
+/// Keep the exact marker we created alive until verified publication.
+/// On error or process exit it stays on disk for read-only recovery.
+pub(in crate::write) struct PendingMarker {
+    path: PathBuf,
+    handle: File,
+    body: Vec<u8>,
+}
+
+impl PendingMarker {
+    pub(in crate::write) fn create(db: &Path, body: &[u8]) -> Result<Self> {
+        let path = pending(db)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // GENERIC_READ | GENERIC_WRITE | DELETE. No writer, rename or
+            // replacement can intervene between readback and handle removal.
+            options.access_mode(0xc0010000).share_mode(1);
+        }
+        let mut handle = options.open(&path)?;
+        handle.write_all(body)?;
+        handle.sync_all()?;
+        sync_dir(&path)?;
+        let marker = Self {
+            path,
+            handle,
+            body: body.to_vec(),
+        };
+        marker.confirm(db)?;
+        Ok(marker)
+    }
+
+    pub(in crate::write) fn confirm(&self, db: &Path) -> Result<()> {
+        require(
+            self.path == pending(db)?,
+            "pending marker belongs to another database",
+        )?;
+        self.check_file()
+    }
+
+    fn check_file(&self) -> Result<()> {
+        require(
+            fs::symlink_metadata(&self.path)?.is_file(),
+            "invalid pending marker",
+        )?;
+        let mut reader = File::open(&self.path)?;
+        require(
+            file_id(&reader)? == file_id(&self.handle)?,
+            "pending marker was replaced",
+        )?;
+        let mut bytes = vec![0; self.body.len()];
+        reader.read_exact(&mut bytes)?;
+        require(
+            reader.metadata()?.len() == bytes.len() as u64 && bytes == self.body,
+            "pending marker contents changed",
+        )
+    }
+
+    pub(in crate::write) fn finish(self) -> Result<()> {
+        self.check_file()?;
+        #[cfg(windows)]
+        discard_owned(&self.handle)?;
+        #[cfg(not(windows))]
+        fs::remove_file(&self.path)?;
+        drop(self.handle);
+        sync_dir(&self.path)
+    }
+}
+
 pub(crate) fn projected(stage: &StagedSession) -> Result<Value> {
     let mut f = File::open(stage.file.path())?;
     let mut page = vec![0; stage.page0.len()];
@@ -526,6 +617,28 @@ pub(in crate::write) fn matches_published(
     )
 }
 
+#[cfg(all(test, windows))]
+type SyncObserver = Box<dyn Fn(&str, Option<u32>)>;
+
+#[cfg(all(test, windows))]
+std::thread_local! {
+    static SYNC_OBSERVER: std::cell::RefCell<Option<SyncObserver>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(all(test, windows))]
+pub(in crate::write) fn on_sync_for_test(observer: impl Fn(&str, Option<u32>) + 'static) {
+    SYNC_OBSERVER.with(|hook| hook.replace(Some(Box::new(observer))));
+}
+
+#[cfg(all(test, windows))]
+pub(in crate::write) fn synced_for_test(phase: &str, dbno: Option<u32>) {
+    SYNC_OBSERVER.with(|hook| {
+        if let Some(f) = hook.borrow().as_ref() {
+            f(phase, dbno);
+        }
+    });
+}
+
 pub(crate) struct Journal {
     file: File,
     previous: String,
@@ -549,6 +662,13 @@ impl Journal {
         line.push(b'\n');
         self.file.write_all(&line)?;
         self.file.sync_all()?;
+        #[cfg(all(test, windows))]
+        synced_for_test(
+            phase,
+            item["data"]["dbno"]
+                .as_u64()
+                .and_then(|n| n.try_into().ok()),
+        );
         self.previous = digest;
         self.seq += 1;
         Ok(())
@@ -582,6 +702,45 @@ pub(crate) fn read_log(path: &Path) -> Result<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_marker_is_bound_to_its_database_and_kept_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("design");
+        let path = pending(&db).unwrap();
+        let m = PendingMarker::create(&db, b"owned").unwrap();
+        assert!(m.confirm(&dir.path().join("other")).is_err());
+        assert!(PendingMarker::create(&db, b"other").is_err());
+        #[cfg(windows)]
+        {
+            assert!(fs::write(&path, b"other").is_err());
+            assert!(fs::rename(&path, dir.path().join("other")).is_err());
+            assert!(fs::remove_file(&path).is_err());
+        }
+        drop(m);
+        assert_eq!(fs::read(&path).unwrap(), b"owned");
+        let other = dir.path().join("verified");
+        PendingMarker::create(&other, b"done")
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert!(!pending(&other).unwrap().exists());
+        assert_eq!(fs::read(path).unwrap(), b"owned");
+    }
+
+    #[test]
+    fn a_modified_pending_marker_cannot_authorize_publication_or_cleanup() {
+        use std::io::{Seek, SeekFrom};
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("design");
+        let mut marker = PendingMarker::create(&db, b"owned").unwrap();
+        marker.handle.seek(SeekFrom::Start(0)).unwrap();
+        marker.handle.write_all(b"other").unwrap();
+        marker.handle.sync_all().unwrap();
+        assert!(marker.confirm(&db).is_err());
+        assert!(marker.finish().is_err());
+        assert_eq!(fs::read(pending(&db).unwrap()).unwrap(), b"other");
+    }
 
     #[test]
     fn failed_copies_leave_no_partial_files_or_replaced_destinations() {

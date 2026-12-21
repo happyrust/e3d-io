@@ -11,7 +11,7 @@
 //! Two properties are held here rather than hoped for:
 //!
 //! * **Lookup and enumeration agree on what exists.** They share
-//!   [`read_node`] and [`crate::index::choose_child`], so a key the walk emits
+//!   `read_node` and [`crate::index::choose_child`], so a key the walk emits
 //!   is a key the descent can reach. `tests/index_cursor_real.rs` asserts the
 //!   two sets are equal on real databases; that is the gate this module exists
 //!   to make passable.
@@ -25,7 +25,7 @@
 //! could not tell" are different facts, and the reader this replaces returned
 //! `None` for both.
 //!
-//! [`read_node`] and [`located`] are `pub(super)` so that
+//! `read_node` and `located` are `pub(super)` so that
 //! [`crate::index::diff`] merges the same nodes these two paths walk. Widening
 //! them further would let a caller outside the index module build its own
 //! descent, which is the thing this module exists to prevent.

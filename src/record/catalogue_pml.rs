@@ -28,7 +28,7 @@
 //! `0x17EF4B61`, above every base-27 name, and no `db1_dehash` reaches it. The
 //! word is the `UKEY` the name had when the catalogue was written, and only a
 //! Dictionary database can say which UDA that is. So the parser keeps the key
-//! ([`Attribute::uda_key`]), [`evaluate_words`] asks the environment for the
+//! (`Attribute::uda_key`), [`evaluate_words`] asks the environment for the
 //! value **by key** ([`ParamEnv::uda_number`]), and [`render_with_dictionary`]
 //! prints the name when a Dictionary knows the key and `:0x17EF4B61` when
 //! none does.
@@ -50,7 +50,7 @@
 //! like an answer.
 //!
 //! [`render`] prints the program and [`evaluate_words`] works it out, and both
-//! read the words through the one [`parse`]. Two walkers over the same wire
+//! read the words through the one `parse`. Two walkers over the same wire
 //! format drift: the renderer would keep accepting a shape the evaluator had
 //! quietly stopped reading, and the only symptom would be a number going
 //! missing on a formula that still prints.
@@ -314,7 +314,7 @@ const NAME_FLOOR: i32 = 0x0008_1BF2;
 /// E3D prints it as `( ATTRIB LEAWID OF PREV  )` (`Q PXLE` on `/RTUBE2-BOXI`,
 /// 2026-09-18, `_runs/ams-init-1112-7997-20260917-mc/e3d-hvac-all-121918/c6_plain_tubes.log`).
 const PREVIOUS_ELEMENT: i32 = 10;
-/// How E3D spells the [`PREVIOUS_ELEMENT`] owner, and the name an environment
+/// How E3D spells the `PREVIOUS_ELEMENT` owner, and the name an environment
 /// sees in [`AttribRef::owner_chain`] for it.
 pub const PREVIOUS_ELEMENT_NAME: &str = "PREV";
 /// The qualifier of an attribute whose subscript is taken from the stack.
@@ -548,7 +548,7 @@ pub fn render_with_dictionary(words: &[i32], dictionary: Option<&UdaCatalog>) ->
 /// as hundredths of a degree.
 ///
 /// Returns `None`, never a guess, when the environment cannot answer an
-/// attribute, when the program is one [`parse`] declines, when the stack does
+/// attribute, when the program is one `parse` declines, when the stack does
 /// not end on exactly one value, and when the arithmetic leaves the reals (a
 /// division by an unset parameter is a degenerate to report, not an infinity to
 /// pass on).
@@ -1233,7 +1233,7 @@ fn render_attribute(attribute: &Attribute, stack: &mut Vec<Term>) -> Option<Stri
 }
 
 /// Whether these words have the shape of a PML program at all: a length word
-/// that counts the whole blob, then [`PROGRAM_MARKER`].
+/// that counts the whole blob, then `PROGRAM_MARKER`.
 ///
 /// The explicit stream keys formulas by negated attribute hash, but not every
 /// body stored there is PML. The BS profile catalogue in ams7324 (`/BS-...`,
