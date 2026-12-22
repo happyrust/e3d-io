@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory,ParameterSetName='Run')][string]$InstallDir,
     [Parameter(Mandatory,ParameterSetName='Run')][string]$Runner,
     [Parameter(ParameterSetName='Run')][string]$Preflight,
+    [Parameter(ParameterSetName='Run')][switch]$PrepareVariant,
     [Parameter(ParameterSetName='Run')][ValidateRange(1,1000)][int]$Repeat=20,
     [Parameter(ParameterSetName='Run')][ValidateRange(0,3600)][int]$WaitForIdleSeconds=120
 )
@@ -38,6 +39,7 @@ if ([IO.Path]::GetTempPath().TrimEnd('\') -ine $env:TEMP.TrimEnd('\') -or $env:T
     $env:TMP -ine $env:TMPDIR) { throw 'Unexpected temporary directory' }
 Assert-X5Outputs
 $proof = $null
+if ($PrepareVariant -and (!$Preflight -or $Repeat -ne 20)) {throw 'Independent X5 preparation requires a preflight and 20 rounds'}
 if ($Preflight) {
     . "$PSScriptRoot/demo_runtime.ps1"
     $proof = New-DemoRuntimeCheck $Preflight $Project $InstallDir $Runner $Bin
@@ -62,6 +64,7 @@ $null=New-Item -ItemType Directory -Path $Scratch
 $inputs=[ordered]@{repeat=$Repeat; install=$InstallDir; version=(Get-Item -LiteralPath "$InstallDir\des.exe").VersionInfo.FileVersion
     files=$files; sha256=$hashes.Split(' '); base=242; extraction_session=243; evidence_version=2}
 if ($proof) {
+    if ($PrepareVariant) {$inputs['prepare_variant']=$true}
     $inputs['preflight'] = [ordered]@{}
     foreach ($file in $proof.Files) {
         $inputs.preflight[[IO.Path]::GetFileName($file)] = (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()
@@ -102,6 +105,13 @@ for ($i=1; $i -le $Repeat; $i++) {
                     throw "Incomplete archive $saved"
                 }
             }
+        }
+        if($PrepareVariant -and $code -eq 1){
+            $pin=& python -s -B "$PSScriptRoot/write_x5_seed.py" capture --project "$Scratch\first-1\e3d\AvevaMarineSample"
+            if($LASTEXITCODE){throw 'Cannot bind independent X5 preparation'}
+            $material=($pin -join [Environment]::NewLine) | ConvertFrom-Json
+            [ordered]@{round=$i;token=$row.token;project=$material.project;database=$material.database} |
+                ConvertTo-Json | Set-Content "$Scratch\first-1\native-seed.json" -Encoding utf8NoBOM
         }
         $kept[$code]=$i
     }

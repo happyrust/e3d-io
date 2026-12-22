@@ -9,6 +9,9 @@ param(
     [string]$Preflight,
     [string]$PreflightProject,
     [switch]$CompressedCopies,
+    [switch]$OriginalGeometry,
+    [string]$VariantSource,
+    [string]$VariantPin,
     [ValidateSet('first-0','first-1','both')][string]$Sample='both',
     [ValidateRange(0,3600)][int]$WaitForIdleSeconds=120
 )
@@ -27,9 +30,27 @@ $InstallDir=(Resolve-Path -LiteralPath $InstallDir).Path
 $pairRoot=[IO.Path]::GetFullPath($Root)
 $samples=if ($Sample -eq 'both') { 'first-1','first-0' } else { $Sample }
 foreach ($path in $Source,$pairRoot,$InstallDir,$Runner,$rel) {Assert-X5Environment $path}
+if([bool]$VariantSource -ne [bool]$VariantPin){throw 'Supply both -VariantSource and -VariantPin'}
+if($Preflight -and $samples -contains 'first-1' -and !$VariantSource){throw 'Missing independently frozen X5 variant'}
+$variantProof=$null
+if($VariantSource){
+    $VariantSource=(Resolve-Path -LiteralPath $VariantSource).ProviderPath
+    $VariantPin=(Resolve-Path -LiteralPath $VariantPin).ProviderPath
+    foreach($file in $VariantSource,$VariantPin){
+        Assert-X5Environment $file
+        if(Test-PathOverlap $pairRoot $file){throw 'Overlapping X5 variant and output'}
+    }
+    $variantProof=& python -s -B "$PSScriptRoot/write_x5_seed.py" check --project $VariantSource --pin $VariantPin
+    if($LASTEXITCODE){throw 'Invalid X5 variant'}
+    $variantHash=(Get-FileHash -LiteralPath $VariantPin).Hash
+}
+function Get-ContinuationInput([string]$Label){
+    if($Label -eq 'first-1' -and $VariantSource){return $VariantSource}
+    return "$Source\$Label\e3d\AvevaMarineSample"
+}
 $bytes=0L
 foreach ($label in $samples) {
-    $inputProject="$Source\$label\e3d\AvevaMarineSample"
+    $inputProject=Get-ContinuationInput $label
     Assert-X5Environment $inputProject
     if (Get-ChildItem -LiteralPath $inputProject -Recurse -Force -Attributes ReparsePoint | Select-Object -First 1) {
         throw 'Linked project entry'
@@ -75,6 +96,10 @@ function Read-EditedBranch([string]$out,[int]$expected) {
     }
     & $descriptor spamap-check --input $db --schema $schema --refno $branch --rules confirmed @files > "$out\check.json"
     if($LASTEXITCODE){throw 'spatial inspection failed'}
+    if(!$OriginalGeometry -and $expected -in 245,247,248){
+        & $descriptor spamap --db $db --refno $elbow --session $expected > "$out\elbow-map.json"
+        if($LASTEXITCODE){throw 'missing historical X5 elbow spatial evidence'}
+    }
     if($expected -eq 246){
         # Read both ports before the subsequent deletion can hide a bad outlet.
         & $descriptor branch-geometry --db $db --schema $schema --refno $elbow @files > "$out\elbow-geometry.json"
@@ -106,11 +131,15 @@ if ($checkedRuntime) {
 }
 $strict=@()
 foreach ($case in $samples){
-    $baseProject="$Source\$case\e3d\$leaf"
+    $baseProject=Get-ContinuationInput $case
     Assert-NoReparse $baseProject
     Assert-ProjectParityLiveEvars $baseProject (Split-Path $baseProject -Parent) AMS
     $digest=(Get-FileHash "$baseProject\$relDb").Hash
     $parent="$pairRoot\$case"
+    if($case -eq 'first-1' -and $VariantSource){
+        $null=New-Item -ItemType Directory -Path $parent
+        $variantProof | Set-Content "$parent\seed.json" -Encoding utf8NoBOM
+    }
     foreach($side in 'native','writer'){
         $sandbox="$parent\$side"
         $copy="$sandbox\$leaf"
@@ -125,6 +154,11 @@ foreach ($case in $samples){
             if($LASTEXITCODE -ge 8){throw 'copy failed'}
         }
         if((Get-FileHash $db).Hash -cne $digest){throw 'copy mismatch'}
+        if($case -eq 'first-1' -and $VariantSource){
+            if((Get-FileHash -LiteralPath $VariantPin).Hash -cne $variantHash){throw 'Changed X5 variant pin'}
+            & python -s -B "$PSScriptRoot/write_x5_seed.py" check --project $copy --pin "$parent\seed.json" | Out-Null
+            if($LASTEXITCODE){throw 'X5 variant copy mismatch'}
+        }
         $null=New-Item -ItemType Directory -Path "$sandbox\243"
         Read-EditedBranch "$sandbox\243" 243
         $cache=(Read-V2Json "$sandbox\243\record.json").cache
@@ -137,6 +171,15 @@ foreach ($case in $samples){
        @{mac="/V2-VERIFY-ELBO__NL__DELETE ELBO";op=@{op='delete';refno=$elbow}},
        @{mac="DESC 'V2-REOPENED'"}
     )
+    if(!$OriginalGeometry){
+        # Keep one save per change. Set the branch before insertion and restore it after deletion.
+        $turn=@{op='set';refno=$branch;attrs=[ordered]@{TPOS='10800 11541.29 -4004.8';TDIR='0 -1 0'}}
+        $restore=@{op='set';refno=$branch;attrs=[ordered]@{TPOS='13000 9341.29 -4004.8';TDIR='-1 0 0'}}
+        $edits[2].op=@($turn,$edits[2].op)
+        $edits[3].op=@($edits[3].op,$restore)
+        $edits[2].mac='TPOS E 10800 N 11541.29 D 4004.8__NL__TDIR S__NL__'+$edits[2].mac
+        $edits[3].mac+="__NL__$branchName"+"__NL__TPOS E 13000 N 9341.29 D 4004.8__NL__TDIR W"
+    }
     for($i=0;$i -lt $edits.Count;$i++) {
         $expect=244+$i
         foreach($side in 'native','writer'){
@@ -167,7 +210,10 @@ foreach ($case in $samples){
                 if($LASTEXITCODE -or (Get-FileHash $db).Hash -ne $before){throw "preview failed $out"}
                 & $writer @cmdArgs --report "$out\commit.json" *> "$out\commit.txt"
                 if($LASTEXITCODE){throw "commit failed $out"}
-                if($expect -eq 246 -and (Read-V2Json "$out\commit.json").ops[0].refno -ne $elbow){throw 'unknown elbow'}
+                if($expect -eq 246){
+                    $inserted=@((Read-V2Json "$out\commit.json").ops | Where-Object op -CEQ 'insert')
+                    if($inserted.Count -ne 1 -or $inserted[0].refno -cne $elbow){throw 'unknown elbow'}
+                }
             }
             Read-EditedBranch $out $expect
         }
@@ -194,7 +240,9 @@ foreach ($case in $samples){
 
 if (((Get-FileHash -LiteralPath $pins).Hash -join ',') -cne ($hashes.Hash -join ',')) {throw 'Input changed'}
 if ($checkedRuntime) { Assert-DemoRuntimeCheck $checkedRuntime $InstallDir $Runner }
-$result=& python -B "$PSScriptRoot/compare_edits.py" $pairRoot --sample $Sample --pinned --require-ports
+$modeArgs=@()
+if(!$OriginalGeometry){$modeArgs+='--aligned'}
+$result=& python -B "$PSScriptRoot/compare_edits.py" $pairRoot --sample $Sample --pinned --require-ports @modeArgs
 $verdict=$LASTEXITCODE
 if($verdict -notin 0,1 -or !$result){throw 'Incomplete or inconsistent edit evidence'}
 $checked=($result -join [char]10) | ConvertFrom-Json -NoEnumerate

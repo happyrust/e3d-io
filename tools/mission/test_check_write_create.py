@@ -213,6 +213,83 @@ class RepeatedCreation(unittest.TestCase):
         with self.assertRaises(ValueError):
             g.candidate.inspect(self.folder)
 
+    def test_variant_is_independent_of_the_twenty_scored_creations(self):
+        import struct
+        import write_x5_seed as seed
+        from test_write_first_save import PhysicalEvidence
+        from write_session_pages import PAGE
+
+        # All twenty formal creations succeed and remain unchanged.
+        scored = self.collect()
+        self.assertEqual(scored["passed"], 20)
+        formal = self.folder / "x5/create"
+        independent = self.cases.root / "preparation"
+        shutil.copytree(self.batch, independent)
+        info = g.load(independent / "inputs.json")
+        info["prepare_variant"] = True
+        (independent / "inputs.json").write_text(json.dumps(info), encoding="utf8")
+        for n in self.rows:
+            path = independent / f"round-{n}.json"
+            doc = g.load(path)
+            doc["inputs_sha256"] = self.sha(independent / "inputs.json").upper()
+            path.write_text(json.dumps(doc), encoding="utf8")
+        preflight = self.folder / "preflight"
+        with self.assertRaisesRegex(ValueError, "no independent"):
+            seed.prepare(independent, preflight)
+        with self.assertRaisesRegex(ValueError, "wrong X5 preparation"):
+            seed.prepare(self.batch, preflight)
+        folder = independent / "live/x5-v2"
+        value = 21028729
+        branch = g.load(folder / "e3d-v2-branch.json")
+        branch["attributes"][-1]["value"] = value
+        (folder / "e3d-v2-branch.json").write_text(json.dumps(branch), encoding="utf8")
+        diff = g.load(folder / "diff_ams7999_0001.json")
+        diff["summary"]["pass"] = False
+        diff["summary"]["scopes"]["record"].update(diffs=1, unexempted=1)
+        diff["content"]["record"].update(diff_count=1, unexempted_count=1, diffs=[
+            dict(key="explicit:CACHID", refno="24383/101743", noun="BRAN", exempt=False,
+                 a=[3072,value], b=[3072,1])])
+        (folder / "diff_ams7999_0001.json").write_text(json.dumps(diff), encoding="utf8")
+        path = independent / "round-1.json"
+        doc = g.load(path)
+        doc["exit"] = 1
+        path.write_text(json.dumps(doc), encoding="utf8")
+        project = independent / "first-1/e3d/AvevaMarineSample"
+        (project / "ams000").mkdir(parents=True)
+        for name in ("ams000/amssys", "ams000/amscom", "evarsAvevaMarineSample.bat"):
+            (project / name).write_bytes(name.encode())
+        original = project / "ams000/ams7999_0001"
+        raw, _, _ = PhysicalEvidence().x5()
+        for page, number in ((10,243),(4,242)):
+            struct.pack_into(">I",raw,page*PAGE+12,number)
+        struct.pack_into(">2I",raw,10*PAGE+0x7F0,242,0)
+        struct.pack_into(">I",raw,7*PAGE+60+28,value)
+        original.write_bytes(raw)
+        token = f"{5001:032x}"
+        # This is a separate test source. Never use its run token as a scored run.
+        for name in ("e3d.mac", "e3d.log"):
+            path = folder / name
+            path.write_bytes(path.read_bytes().replace(token.encode(), b"e"*32))
+        (folder / f"runner-{token}.pid").rename(folder / ("runner-"+"e"*32+".pid"))
+        binding = independent / "first-1/native-seed.json"
+        self.write(binding, dict(round=1, token="e"*32, database=self.sha(original),
+                                 project=seed.project_identity(project)))
+        pin = seed.prepare(independent, preflight)
+        self.assertEqual((pin["session"],pin["cache"],pin["round"]), (243,value,1))
+        self.assertNotEqual(pin["batch"],scored["rounds"]["1"]["x5_create_sha256"])
+        self.assertTrue(formal.is_dir())
+        seed.verify_source(project, pin)
+        for field, changed in (("cache",1), ("session",244), ("branch","24383/101744"),
+                               ("database","0"*64), ("project","1"*64)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                seed.verify_source(project, dict(pin, **{field:changed}))
+        struct.pack_into(">I",raw,7*PAGE+60+28,1)
+        original.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "physical"):
+            seed.verify_source(project, dict(pin, database=self.sha(original),
+                                             project=seed.project_identity(project)))
+        self.assertEqual(g.candidate.inspect(self.folder)["status"],"BLOCKED")
+
     def test_mismatching_cache_is_retained_as_a_real_failure(self):
         path = self.locations[2]
         def change(name, fn):

@@ -39,6 +39,9 @@ def freeze(folder, env, repo, writer, reader, schema, inputs, install, preflight
     meta = load(inputs)
     require(isinstance(meta, dict) and meta and "g1" not in meta, "expected original input manifest")
     change_bases(meta)
+    if "x5_variant" in meta:
+        from write_x5_seed import validate_pin
+        validate_pin(meta["x5_variant"])
     if "move_source_sha256" in meta:
         from write_evidence import SHA
         require(isinstance(meta["move_source_sha256"], str) and SHA.fullmatch(meta["move_source_sha256"])
@@ -114,7 +117,7 @@ def collect_x5(folder, source, start, expected_id):
         if start == "create":
             from write_g1_create import collect as collect_batch
             return collect_batch(folder, source, *context)
-        return collect(folder, source, start, *context)
+        return collect(folder, source, start, *context, variant=checked.inputs.get("x5_variant"))
 
 
 def collect_move(folder, source, archive, first_save_sha256, expected_id):

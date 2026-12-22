@@ -27,6 +27,7 @@ class G1(unittest.TestCase):
             p.write_bytes(p.name.encode())
         self.bases = {act: {str(db): 100 for db in DBS} for act in ACTIONS}
         self.write(self.inputs, {"sample": "control", "change_bases": self.bases,
+                                 "x5_variant": fixture.variant_pin(),
                                  "move_source_sha256": movement.move.source_identity(movement.inputs())})
         self.runs = []
         mock = patch.object(g.candidate, "source_state", return_value=("a" * 40, "b" * 64))
@@ -633,14 +634,14 @@ class G1(unittest.TestCase):
             return next(f for f in data["attributes"] if f["name"] == key)
 
         cases = [
-            ("writer/246/BRAN.json", lambda d: field(d, "TDIR").update(value=[0, -1, 0])),
+            ("writer/246/BRAN.json", lambda d: field(d, "TDIR").update(value=[-1, 0, 0])),
             ("writer/245/BRAN.json", lambda d: d["attributes"].insert(0, dict(name="TPOS", value=[0, 0, 0]))),
             ("native/244/BRAN.json", lambda d: field(d, "CACHID")["storage"].update(storage_words=True)),
             ("writer/246/ops.json", lambda d: d["ops"][0].update(op="delete", refno="24383/101744")),
             ("writer/244/ops.json", lambda d: d.update(ops=[])),
             ("writer/244/preview.json", lambda d: d.update(primary_dbno=8000)),
             ("writer/245/preview.json", lambda d: d["ops"][0].update(attrs=["DESC"])),
-            ("writer/246/commit.json", lambda d: d["ops"][0].update(owner="24383/101742")),
+            ("writer/246/commit.json", lambda d: d["ops"][1].update(owner="24383/101742")),
             ("writer/247/commit.json", lambda d: d.update(error="unverified")),
             ("writer/247/ops.json", lambda d: d["ops"][0].update(refno="24383/101743")),
             ("native/247/map.json", lambda d: d.update(sesno=246)),
@@ -670,6 +671,36 @@ class G1(unittest.TestCase):
                 path.write_bytes(saved)
         self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
 
+    def test_aligned_elbow_and_removed_spatial_entries_are_required(self):
+        folder = self.make("primary")
+        key = "x5/primary/resume/variant/246"
+        row = self.prepare_row(folder, key)
+        base = folder / "x5/variant"
+        before = (folder / "manifest.json").read_bytes()
+        for relative, mutate in (
+                ("first-1/seed.json", lambda obj: obj.update(cache=1)),
+                ("first-1/seed.json", lambda obj: obj.update(database="c"*64)),
+                ("first-1/seed.json", lambda obj: obj.update(session=244)),
+                ("first-1/native/247/elbow-map.json", lambda obj: obj.update(entries=[[1]])),
+                ("first-1/writer/248/elbow-map.json", lambda obj: obj.update(sesno=245)),
+                ("first-1/writer/246/ops.json", lambda obj: obj["ops"].pop(0)),
+                ("first-1/writer/247/ops.json", lambda obj: obj["ops"].reverse()),
+                ("first-1/native/246/elbow-geometry.json",
+                 lambda obj: obj["p_points"][1].update(direction=[1,0,0]))):
+            path = base / relative
+            original = path.read_bytes()
+            doc = g.load(path)
+            mutate(doc)
+            path.write_text(g.json.dumps(doc),encoding="utf8")
+            try:
+                with self.subTest(relative=relative), self.assertRaises(ValueError):
+                    g.candidate.record(folder, dict(row,x5_sha256=fixture.pin(base)))
+                self.assertEqual((folder / "manifest.json").read_bytes(), before)
+                self.assertFalse(list((folder / "records").iterdir()))
+            finally:
+                path.write_bytes(original)
+        self.assertEqual(g.candidate.record(folder,row)["cases"][key],"PASS")
+
     def test_writer_only_bad_leave_fails_without_tty_warning(self):
         import json
 
@@ -679,14 +710,9 @@ class G1(unittest.TestCase):
         row = self.prepare_row(folder, key)
         base = folder / "x5/baseline"
         step = base / "first-0/writer/246"
-        member = step / "elbow-geometry.json"
-        report = g.load(member)
-        report["p_points"][1].update(position_mm=[10800, 9436.29, -4004.8], direction=[0, 1, 0])
-        member.write_text(json.dumps(report))
         branch = step / "branch-geometry.json"
         report = g.load(branch)
-        report["segments"][1]["ends_mm"][1] = [10800, 9436.29, -4004.8]
-        # A stale 'holds' flag cannot overrule disconnected endpoints.
+        report["segments"][1]["holds"] = False
         branch.write_text(json.dumps(report))
         spatial = step / "elbow-map.json"
         report = g.load(spatial)
@@ -696,7 +722,7 @@ class G1(unittest.TestCase):
         for result in (g.candidate.record(folder, row), g.candidate.inspect(folder), self.check()["primary"]):
             self.assertEqual(result["cases"][key], "FAIL")
             notes = " ".join(result["diagnostics"][key]["writer"])
-            self.assertIn("2200.000000", notes)
+            self.assertIn("tube disconnected", notes)
             self.assertIn("key 1", notes)
         self.assertEqual(self.check()["status"], "FAIL")
 

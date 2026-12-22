@@ -17,11 +17,15 @@ def files(group):
     """Only include comparison inputs, never live databases, launchers or runner output."""
     yield "inputs.json"
     yield "preflight-sha256.json"
+    if group == GROUPS["variant"]:
+        yield f"{group}/seed.json"
     for n in STEPS:
         yield f"{group}/diff-{n}.json"
     for side, runs in LAUNCHES:
         for name in ("elbow-geometry.json", "branch-geometry.json", "elbow-map.json"):
             yield f"{group}/{side}/246/{name}"
+        for n in (245, 247, 248):
+            yield f"{group}/{side}/{n}/elbow-map.json"
         yield f"{group}/{side}/export/pipe.rvm"
         for step in runs:
             for name in ("attributes.log", "runtime.jsonl", "tty.pid"):
@@ -51,7 +55,7 @@ def digest(base, group, *, copy_to=None):
     return document_hash(hashes)
 
 
-def audit(base, start, expected, preflight, check_runtime, pins, originals):
+def audit(base, start, expected, preflight, check_runtime, pins, originals, *, variant=None):
     group = GROUPS[start]
     require(digest(base, group) == expected, f"wrong X5 capture digest {start}")
     require(load(base / "preflight-sha256.json") == {n: p["sha256"] for n, p in preflight.items()},
@@ -64,6 +68,15 @@ def audit(base, start, expected, preflight, check_runtime, pins, originals):
             and PureWindowsPath(inputs[-1]["Path"]).name == "parity_exempt.tsv"
             and inputs[-1]["Hash"].lower() == pins["exemptions"], "wrong X5 inputs")
     capture = base / group
+    if start == "variant":
+        from write_x5_seed import validate_pin
+        validate_pin(variant)
+        require(document_hash(load(capture / "seed.json")) == document_hash(variant),
+                "wrong frozen X5 variant")
+        for side, _ in LAUNCHES:
+            row = load(capture / side / "243/record.json")
+            require(type(row["cache"]) is int and row["cache"] == variant["cache"],
+                    "wrong X5 variant cache")
     for side, runs in LAUNCHES:
         for step in runs:
             folder = capture / side / str(step)
@@ -71,14 +84,14 @@ def audit(base, start, expected, preflight, check_runtime, pins, originals):
             _, macro = check_runtime(trace, pid, pins)
             require(macro == "run.mac", "wrong X5 runtime macro")
     try:
-        result = compare_group(base, group, pinned=True, require_ports=True)
+        result = compare_group(base, group, pinned=True, require_ports=True, aligned=True)
     except (IndexError, OverflowError, struct.error) as exc:
         raise ValueError(f"invalid X5 report {start}") from exc
     require(digest(base, group) == expected, "X5 capture changed during inspection")
     return result
 
 
-def check_step(folder, row, samples, preflight, check_runtime, pins, originals):
+def check_step(folder, row, samples, preflight, check_runtime, pins, originals, *, variant=None):
     """Tie this row to the same complete capture as the other four comparisons."""
     key, session = row["case"], row["session"]
     start = key.split("/")[3]
@@ -86,7 +99,7 @@ def check_step(folder, row, samples, preflight, check_runtime, pins, originals):
     checksum = row.get("x5_sha256")
     require(isinstance(checksum, str) and len(checksum) == 64, f"missing X5 capture digest {key}")
     if start not in samples:
-        result = audit(base, start, checksum, preflight, check_runtime, pins, originals)
+        result = audit(base, start, checksum, preflight, check_runtime, pins, originals, variant=variant)
         for _, other in samples.values():
             for field in ("att_sha256", "normalized_rvm_sha256"):
                 require(result[field] == other[field], f"inconsistent X5 exports {field}")
@@ -111,7 +124,7 @@ def evidence_files(base, start, session):
                   "sha256": hashlib.sha256(p.read_bytes()).hexdigest()} for key, p in records.items()}
 
 
-def collect(folder, source, start, preflight, check_runtime, pins, originals):
+def collect(folder, source, start, preflight, check_runtime, pins, originals, *, variant=None):
     """Copy a single complete sample to a new directory. Do not attest or record on behalf of the operator."""
     group = GROUPS[start]
     parent = folder / "x5"
@@ -122,7 +135,7 @@ def collect(folder, source, start, preflight, check_runtime, pins, originals):
     with tempfile.TemporaryDirectory(dir=parent) as tmp:
         base = Path(tmp) / "new"
         expected = digest(source, group, copy_to=base)
-        result = audit(base, start, expected, preflight, check_runtime, pins, originals)
+        result = audit(base, start, expected, preflight, check_runtime, pins, originals, variant=variant)
         require(digest(source, group) == expected, "X5 source changed during collection")
         base.rename(destination)
     links = {str(n): evidence_files(destination, start, n) for n in STEPS}

@@ -45,6 +45,14 @@ WRITER = {244: {'input': [{'op': 'set', 'refno': '24383/101743', 'attrs': {'DESC
        'output': [{'index': 0, 'op': 'delete', 'refno': '24383/101744'}]}}
 
 
+for number, index, pos, axis in ((246, 0, "10800 11541.29 -4004.8", "0 -1 0"),
+                                (247, 1, "13000 9341.29 -4004.8", "-1 0 0")):
+    WRITER[number]["input"].insert(index, dict(op="set", refno="24383/101743", attrs=dict(TPOS=pos, TDIR=axis)))
+    WRITER[number]["output"].insert(index, dict(op="set", refno="24383/101743", attrs=["TPOS","TDIR"]))
+    for j, result in enumerate(WRITER[number]["output"]):
+        result["index"] = j
+
+
 def tube():
     # One DN65 tube between the expected final endpoints, in an RVM container.
     out = bytearray()
@@ -76,6 +84,12 @@ def pin(base):
                           for p in base.rglob("*") if p.is_file()})
 
 
+def variant_pin():
+    return dict(format="x5-native-seed/1",branch="24383/101743",session=243,dbno=7999,
+                cache=1055,round=3,token="d"*32,
+                **{k:"b"*64 for k in ("batch","database","project","preflight","core","reader")})
+
+
 def capture(test, folder, start, comparison):
     base = folder / "x5" / start
     sample = "first-0" if start == "baseline" else "first-1"
@@ -89,6 +103,8 @@ def capture(test, folder, start, comparison):
         dict(Path="D:/tools/parity_exempt.tsv", Hash=test.digest(folder / "pins/exemptions"))])
     test.write(base / "preflight-sha256.json", {p.name: test.digest(p) for p in preflight.iterdir()})
     cache = 1 if start == "baseline" else 1055
+    if start == "variant":
+        test.write(root / "seed.json", variant_pin())
     for side in ("native", "writer"):
         for n in range(243, 249):
             p = root / side / str(n)
@@ -106,8 +122,8 @@ def capture(test, folder, start, comparison):
             test.write(p / "BRAN.json", dict(noun_name="BRAN", selected_session_number=n,
                        refno=dict(display="24383/101743"), attributes=[
                            dict(name="NAME", value="/E3DIO-X5-V2-BRAN"), dict(name="DESC", value=desc),
-                           dict(name="TPOS", value=[12000 if n < 245 else 13000, 9341.29, -4004.8]),
-                           dict(name="TDIR", value=[-1, 0, 0]), dict(name="HDIR", value=[1, 0, 0]),
+                           dict(name="TPOS", value=[10800, 11541.29, -4004.8] if n == 246 else [12000 if n < 245 else 13000, 9341.29, -4004.8]),
+                           dict(name="TDIR", value=[0, -1, 0] if n == 246 else [-1, 0, 0]), dict(name="HDIR", value=[1, 0, 0]),
                            dict(name="HPOS", value=[10000, 9341.29, -4004.8]),
                            dict(name="HSTU", value={"display": "13245/838807"}),
                            dict(name="CACHID", value=value, status=dict(kind="decoded_explicit"),
@@ -115,15 +131,15 @@ def capture(test, folder, start, comparison):
             test.write(p / "map.json", dict(entries=keys, sesno=n, refno="24383/101743"))
             test.write(p / "check.json", dict(errors=[], databases=[
                 dict(refno="24383/101743", sesno=n, entries=count, coverage=spatial)]))
+            if n in (245, 247, 248):
+                test.write(p / "elbow-map.json", dict(refno="24383/101744", sesno=n, entries=[]))
             if n == 246:
-                # Synthetic collinear ports keep the clean control independent
-                # of the real catalogue's deliberately disconnected 90-degree elbow.
-                head, tail = [10000, 9341.29, -4004.8], [13000, 9341.29, -4004.8]
-                p1, p2 = [10705, 9341.29, -4004.8], [10895, 9341.29, -4004.8]
+                head, tail = [10000, 9341.29, -4004.8], [10800, 11541.29, -4004.8]
+                p1, p2 = [10705, 9341.29, -4004.8], [10800, 9436.29, -4004.8]
                 test.write(p / "elbow-geometry.json", dict(
                     refno="24383/101744", sesno=246, noun="ELBO", role="member", rules="confirmed",
                     p_points=[dict(number=1, bore_mm=65, position_mm=p1, direction=[-1, 0, 0]),
-                              dict(number=2, bore_mm=65, position_mm=p2, direction=[1, 0, 0])]))
+                              dict(number=2, bore_mm=65, position_mm=p2, direction=[0, 1, 0])]))
                 test.write(p / "branch-geometry.json", dict(
                     refno="24383/101743", sesno=246, noun="BRAN", role="owner", rules="confirmed",
                     needs_unconfirmed=None, segments=[

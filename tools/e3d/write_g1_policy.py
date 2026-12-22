@@ -22,7 +22,7 @@ def verifier_hash():
     tools = Path(__file__).resolve().parents[1]
     paths = (tools / "mission/check_write_g1.py", Path(__file__).resolve(),
              *(tools / "e3d" / name for name in (
-                 "write_candidate.py", "write_evidence.py", "write_g1_x5.py", "write_g1_create.py",
+                 "write_candidate.py", "write_evidence.py", "write_g1_x5.py", "write_g1_create.py", "write_x5_seed.py",
                  "compare_edits.py", "verify_cache_steps.py", "compare_demo_pipe.py")))
     paths += tuple(tools / "e3d" / name for name in (
         "write_g1_move.py", "verify_equipment_move_evidence.py", "move_first_save.py",
@@ -214,6 +214,9 @@ def check_rows(folder, env, claims, checked, paired):
                     batch = audit(folder / "x5/create", *x5_inputs(folder, checked.g1, pins))
                 # The V2 runner restores both working paths between rounds.
                 token = verify_round(row, batch, captures)
+                pin = checked.inputs.get("x5_variant")
+                require(not pin or (pin["batch"] != batch[0] and pin["token"] != token),
+                        "X5 preparation reused for scoring")
                 sides = {(session, path, token) for path in canonical}
                 fingerprint = (fingerprint, token)
             else:
@@ -228,7 +231,8 @@ def check_rows(folder, env, claims, checked, paired):
             move = check_move(folder, row, checked, move)
         if key.startswith(f"x5/{env}/resume/"):
             from write_g1_x5 import check_step
-            detail = check_step(folder, row, samples, *x5_inputs(folder, checked.g1, pins))
+            detail = check_step(folder, row, samples, *x5_inputs(folder, checked.g1, pins),
+                                variant=checked.inputs.get("x5_variant"))
             if detail:
                 checked.diagnostics[key] = detail
 

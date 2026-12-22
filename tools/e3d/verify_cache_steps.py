@@ -26,34 +26,42 @@ def expected_writer_op(session):
     return dict(op="delete", refno=ELBOW)
 
 
-def check_edit(path, n, before, after):
-    operation = expected_writer_op(n)
-    require(load(path / "ops.json") == {"ops": [operation]}, f"wrong X5 edit at {n}")
+def writer_ops(n, aligned):
+    ops = [expected_writer_op(n)]
+    if aligned and n == 246:
+        ops.insert(0, dict(op="set", refno=BRANCH, attrs=dict(TPOS="10800 11541.29 -4004.8", TDIR="0 -1 0")))
+    if aligned and n == 247:
+        ops.append(dict(op="set", refno=BRANCH, attrs=dict(TPOS="13000 9341.29 -4004.8", TDIR="-1 0 0")))
+    return ops
+
+
+def check_edit(path, n, before, after, *, aligned=False):
+    expected = writer_ops(n, aligned)
+    require(load(path / "ops.json") == {"ops": expected}, f"wrong X5 edit at {n}")
     require(type(after["commit"]["written"]["sesno"]) is int
             and type(after["commit"]["previous"]["sesno"]) is int,
             f"invalid X5 writer session at {n}")
-    target = ELBOW if n >= 246 else BRANCH
     for report in (before, after):
         ops = report["ops"]
         require(report["project"] == "AMS" and report["mdb"] == "/ALL"
                 and type(report["primary_dbno"]) is int and report["primary_dbno"] == 7999
-                and report["error"] is None and isinstance(ops, list) and len(ops) == 1,
+                and report["error"] is None and isinstance(ops, list) and len(ops) == len(expected),
                 f"invalid X5 writer report at {n}")
-        result = ops[0]
-        require(result["op"] == operation["op"] and result["refno"] == target
-                and type(result["index"]) is int and result["index"] == 0,
-                f"wrong X5 operation result at {n}")
-        if "attrs" in operation:
-            require(sorted(result["attrs"]) == sorted(operation["attrs"]), "wrong X5 edit attributes")
-        if n == 246:
-            require(all(result[k] == operation[k] for k in ("owner", "noun", "id"))
-                    and result["given"] == ELBOW, "wrong X5 elbow insertion")
+        for index, (operation, result) in enumerate(zip(expected, ops)):
+            target = operation.get("refno", ELBOW)
+            require(result["op"] == operation["op"] and result["refno"] == target
+                    and type(result["index"]) is int and result["index"] == index,
+                    f"wrong X5 operation result at {n}")
+            if "attrs" in operation:
+                require(sorted(result["attrs"]) == sorted(operation["attrs"]), "wrong X5 edit attributes")
+            if operation["op"] == "insert":
+                require(all(result[k] == operation[k] for k in ("owner", "noun", "id"))
+                        and result["given"] == ELBOW, "wrong X5 elbow insertion")
     require(document_hash(before["ops"]) == document_hash(after["ops"]),
             "X5 preview and commit differ")
 
 
-
-def check_branch(path, branch, row, n):
+def check_branch(path, branch, row, n, *, aligned=False):
     """Reconcile the original test inputs with the session-pinned extract and index."""
     require(type(row["session"]) is int and row["session"] == n
             and type(branch["selected_session_number"]) is int
@@ -77,6 +85,8 @@ def check_branch(path, branch, row, n):
     for key, expected in (("HPOS", [10000, 9341.29, -4004.8]), ("HDIR", [1, 0, 0]),
                           ("TPOS", [12000 if n < 245 else 13000, 9341.29, -4004.8]),
                           ("TDIR", [-1, 0, 0])):
+        if aligned and n == 246:
+            expected = {"TPOS": [10800, 11541.29, -4004.8], "TDIR": [0, -1, 0]}.get(key, expected)
         v = fields[key]["value"]
         require(type(v) is list and all(type(x) in (int, float) for x in v) and v == expected,
                 f"wrong X5 {key} at {n}")
@@ -93,7 +103,7 @@ def check_branch(path, branch, row, n):
 
 
 
-def check_leave(branch, member, owner, spatial):
+def check_leave(branch, member, owner, spatial, *, aligned=False):
     """Compare the two measured ports and stored tube with both ends of the X5 branch."""
     def vector(v):
         require(type(v) is list and len(v) == 3
@@ -112,6 +122,13 @@ def check_leave(branch, member, owner, spatial):
     points = member["p_points"]
     require(len(points) == 2 and all(type(p["number"]) is int and p["number"] == n and p["bore_mm"] == 65
                                    for n, p in enumerate(points, 1)), "wrong X5 elbow ports")
+    if aligned:
+        for pt, location, direction_expected in (
+                (points[0], [10705, 9341.29, -4004.8], [-1, 0, 0]),
+                (points[1], [10800, 9436.29, -4004.8], [0, 1, 0])):
+            require(math.dist(vector(pt["position_mm"]), location) < 1e-5
+                    and math.dist(direction(pt["direction"]), direction_expected) < 1e-9,
+                    "wrong X5 catalogue tangent or port direction")
     segments = owner["segments"]
     require(len(segments) == 2 and {s["entry"] for s in segments} == {"head", "tube"},
             "missing X5 branch segments")
@@ -145,7 +162,7 @@ def check_leave(branch, member, owner, spatial):
     return issues
 
 
-def check_ports(root, steps, *, required):
+def check_ports(root, steps, *, required, aligned=False):
     """Keep legacy diagnostics readable. New G1 captures always include both sides."""
     files = ("elbow-geometry.json", "branch-geometry.json", "elbow-map.json")
     if not required and not any((root / side / "246" / name).exists()
@@ -157,7 +174,12 @@ def check_ports(root, steps, *, required):
         path = root / side / "246"
         branch = load(path / "BRAN.json")
         attrs = {f["name"]: f["value"] for f in branch["attributes"]}
-        issues = check_leave(attrs, *(load(path / name) for name in files))
+        issues = check_leave(attrs, *(load(path / name) for name in files), aligned=aligned)
+        if aligned:
+            for n in (245, 247, 248):
+                prior = load(root / side / str(n) / "elbow-map.json")
+                require(prior["refno"] == ELBOW and type(prior["sesno"]) is int and prior["sesno"] == n
+                        and prior["entries"] == [], f"unexpected X5 elbow record at {n}")
         if issues:
             step["diagnostics"].setdefault(side, []).extend(issues)
             step["geometry"] = False

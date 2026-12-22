@@ -88,14 +88,9 @@ def check_index(report, n, connected):
 
 
 def operations(aligned):
-    from verify_cache_steps import expected_writer_op
+    from verify_cache_steps import writer_ops
 
-    edits = [[expected_writer_op(n)] for n in range(244, 248)]
-    if aligned:
-        edits[2].insert(0, dict(op="set", refno=BRANCH,
-                                attrs=dict(TPOS="10800 11541.29 -4004.8", TDIR="0 -1 0")))
-        edits[3].append(dict(op="set", refno=BRANCH,
-                             attrs=dict(TPOS="13000 9341.29 -4004.8", TDIR="-1 0 0")))
+    edits = [writer_ops(n, aligned) for n in range(244, 248)]
     edits.append([dict(op="set", refno=BRANCH, attrs=dict(DESC="V2-REOPENED"))])
     return edits
 

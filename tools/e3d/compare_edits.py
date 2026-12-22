@@ -14,7 +14,7 @@ from write_evidence import load
 from verify_cache_steps import check_branch, check_edit, check_ports, check_steps
 
 
-def compare_group(base, group, pinned, *, require_ports=False):
+def compare_group(base, group, pinned, *, require_ports=False, aligned=False):
     root = base / group
     pair = []
     files = ["export/attributes.log", "export/pipe.rvm"] + [
@@ -102,7 +102,7 @@ def compare_group(base, group, pinned, *, require_ports=False):
             )
             branch = load(path / "BRAN.json")
             if pinned:
-                attributes = check_branch(path, branch, row, j)
+                attributes = check_branch(path, branch, row, j, aligned=aligned)
             else:
                 if "selected_session_number" in branch:
                     require(branch["selected_session_number"] == j, "Extract from wrong session")
@@ -149,7 +149,7 @@ def compare_group(base, group, pinned, *, require_ports=False):
                     for n in ("preview", "commit")
                 ]
                 if pinned:
-                    check_edit(path, j, before, after)
+                    check_edit(path, j, before, after, aligned=aligned)
                 require(
                     before["dry_run"] is True
                     and before["commit"] is None
@@ -180,7 +180,7 @@ def compare_group(base, group, pinned, *, require_ports=False):
     )
     if pinned:
         out["steps"] = check_steps(root, out["native_cache"], out["writer_cache"])
-        check_ports(root, out["steps"], required=require_ports)
+        check_ports(root, out["steps"], required=require_ports or aligned, aligned=aligned)
     return out
 
 
@@ -190,13 +190,14 @@ def main():
     parser.add_argument("--sample", choices=("first-0", "first-1", "both"), default="both")
     parser.add_argument("--pinned", action="store_true", help="Require session-pinned extracts and matched native session metadata")
     parser.add_argument("--require-ports", action="store_true", help="require both session 246 port reports")
+    parser.add_argument("--aligned", action="store_true", help="verify turn and tail restoration for G1")
     args = parser.parse_args()
     base = args.root
     groups = ["first-1", "first-0"] if args.sample == "both" else [args.sample]
-    pinned = (args.require_ports or args.pinned or any(base.glob("first-*/*/*/session.json"))
+    pinned = (args.aligned or args.require_ports or args.pinned or any(base.glob("first-*/*/*/session.json"))
               or any(b"X5-CE-" in (base / group / side / "export/attributes.log").read_bytes()
                      for group in groups for side in ("native", "writer")))
-    output = [compare_group(base, group, pinned, require_ports=args.require_ports) for group in groups]
+    output = [compare_group(base, group, pinned, require_ports=args.require_ports, aligned=args.aligned) for group in groups]
     require(
         len(output) == len(groups) and all(len({row[k] for row in output}) == 1 for k in ("att_sha256", "normalized_rvm_sha256")),
         "Missing or contradictory edit controls",

@@ -116,14 +116,16 @@ def check_branch(doc):
     return (status, cache["value"])
 
 
-def audit(source, preflight, check_runtime, pins, originals, *, output=None):
+def audit(source, preflight, check_runtime, pins, originals, *, output=None, preparation=False):
     require(source.resolve(strict=True) == source and source.is_dir(), "linked X5 creation source")
     hashes = {}
 
     def take(name):
         return read_file(source, name, hashes, output)
 
-    check_inputs(load(take("inputs.json")), preflight, originals, pins)
+    meta = load(take("inputs.json"))
+    check_inputs(meta, preflight, originals, pins)
+    require(meta.get("prepare_variant", False) is preparation, "wrong X5 preparation or scored batch")
     require({p.name for p in source.glob("round-*.json")} == {f"round-{n}.json" for n in ROUNDS},
             "incomplete X5 creation rounds")
     tokens, launches, rounds = set(), set(), {}

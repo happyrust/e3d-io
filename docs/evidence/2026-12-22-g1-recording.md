@@ -40,11 +40,23 @@ python -s -B tools/mission/check_write_g1.py collect-x5 --folder $folder --expec
 
 复核时只允许核对过的整批记录复用工作路径，并按各自原始标记区分。仍可使用逐轮独立路径的采集。两种来源不得在同一套环境混用。旧版采集没有本次预检或加载记录时仍可单独复算，无法补作本次 20 轮证据。
 
+### 在正式采集前固定非 1 变体
+
+在独立、空闲且已通过只读预检的授权环境执行一次准备批次。`repeat_x5_v2.ps1` 使用 `-PrepareVariant -Repeat 20 -Preflight $preparePreflight` 和全新 `-Scratch $preparation`。保存第一次不一致时的原厂工程及运行记录。准备批次不占用正式新建轮次。返回 1 时保留全部原始差异。专用校验器会核对所有轮次，要求首次差异为可核验的原厂显式非 1 缓存，写出侧为 1，数据库会话为 243。
+
+```powershell
+python -s -B tools/e3d/write_x5_seed.py prepare --source $preparation --preflight $preparePreflight
+```
+
+仅当该命令成功时才将输出 JSON 独立保存为 `$variantPin`，并在两套候选的共同输入清单中以 `x5_variant` 键保存同一对象。保留准备批次、原厂工程和摘要，重新进行两套正式预检和冻结。若准备批次没有合法变体，变体续写继续受阻。不能从正式轮次抽样、复制基准组、手工改写属性或沿用旧结果。
+
+正式新建仍要独立采集 20 轮。即使 20 轮全部通过，续写也可以用 `-VariantSource $variantProject -VariantPin $variantPin` 指定准备批次的 `first-1/e3d/AvevaMarineSample`。采集前及复制后都重新核对工程文件、数据库与索引中的目标 BRAN。两套环境可共用原始准备工程，各自从同一输入创建独立副本并采集新的运行证据。
+
 ### X5 续写的原始证据
 
 只在独立授权、空闲且所有输出已隔离的环境采集。运行 `tools/e3d/verify_cache_edits.ps1` 时同时传入 `-Preflight` 和 `-PreflightProject`，后者为预检使用的初始工程。采集器在每次调用原厂前后核对预检与进程，保存 `preflight-sha256.json`。旧资料可以按原入口诊断，缺少标识不能用于新 G1。
 
-在非系统盘的私有候选目录中分别导入两组完整的续写采集。`$edits` 为采集输出的根目录，`$id` 为独立保留的候选编号。`baseline` 对应 `first-0`，`variant` 对应 `first-1`。分别采集时按组传入各自的根目录。缺少变体时保留未执行状态，不得复制基准组凑数。
+在非系统盘的私有候选目录中分别导入两组完整的续写采集。`$edits` 为采集输出的根目录，`$id` 为独立保留的候选编号。`baseline` 对应 `first-0`，`variant` 对应 `first-1`。分别采集时按组传入各自的根目录。默认动作在 246 插入弯头前同步修改 TPOS 和 TDIR，247 删除后恢复原管尾。在 245、247、248 核对弯头空间键已清空。`-OriginalGeometry` 用于重现原断连，不可作为正式 G1 正例。缺少变体时保留未执行状态，不得复制基准组凑数。
 
 ```powershell
 python -s -B tools/mission/check_write_g1.py collect-x5 --folder $folder --expected-id $id --source $edits --start baseline
