@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import check_write_g1 as g
+from write_g1_policy import DBS, check_runtime, scenarios
 from write_evidence import SCOPES
 
 
@@ -72,7 +73,7 @@ class G1(unittest.TestCase):
 
     def record(self, folder, key, *, db=None, session=None, capture=None, op=None, prior=100):
         doc = g.load(folder / "manifest.json")
-        number, expected, _ = dict(g.scenarios(folder.name))[key]
+        number, expected, _ = dict(scenarios(folder.name))[key]
         session = session or expected or prior + 1
         db = db or number
         capture = capture or key
@@ -117,6 +118,214 @@ class G1(unittest.TestCase):
         tmp = folder / "next.json"
         self.write(tmp, doc)
         tmp.replace(folder / "manifest.json")
+
+    def prepare_row(self, folder, key):
+        # Make one complete capture, leaving it outside the candidate until record().
+        manifest = folder / "manifest.json"
+        original = manifest.read_bytes()
+        self.record(folder, key)
+        path = folder / "records" / (g.document_hash(key) + ".json")
+        row = g.load(path)
+        path.unlink()
+        manifest.write_bytes(original)
+        return row
+
+    def test_record_checks_the_g1_contract_before_publishing(self):
+        a = self.make("primary")
+        key = "move/primary/50/7997"
+        row = self.prepare_row(a, key)
+        manifest = a / "manifest.json"
+        before = manifest.read_bytes()
+        comparison = a / row["comparison"]["file"]
+        original = comparison.read_bytes()
+        for field in ("base", "session", "dbno", "runtime_log", "pid_file", "process"):
+            with self.subTest(field=field):
+                record = dict(row)
+                if field in ("base", "session"):
+                    diff = g.load(comparison)
+                    if field == "base":
+                        diff["content"]["base_session"] = 999999
+                    else:
+                        record["session"] += 1
+                        diff["session_a"] = diff["session_b"] = record["session"]
+                    comparison.write_text(g.json.dumps(diff), encoding="utf8")
+                    record["comparison"] = dict(row["comparison"], sha256=self.digest(comparison))
+                elif field == "dbno":
+                    record["dbno"] = 8000
+                elif field == "process":
+                    bad = a / "bad.pid"
+                    bad.write_text("9000", encoding="ascii")
+                    record["pid_file"] = dict(file=bad.name, sha256=self.digest(bad))
+                else:
+                    del record[field]
+                try:
+                    with self.assertRaises(ValueError):
+                        g.candidate.record(a, record)
+                finally:
+                    comparison.write_bytes(original)
+                self.assertEqual(manifest.read_bytes(), before)
+                self.assertEqual(list((a / "records").iterdir()), [])
+                for name in (".next.json", ".record.lock"):
+                    self.assertFalse((a / name).exists())
+        self.assertEqual(g.candidate.record(a, row)["cases"][key], "PASS")
+
+    def test_record_never_promotes_a_candidate_without_preflight(self):
+        a = self.make("primary", preflight=False)
+        key = "x5/primary/create/01"
+        row = self.prepare_row(a, key)
+        with self.assertRaisesRegex(ValueError, "preflight"):
+            g.candidate.record(a, row)
+        self.assertEqual(g.candidate.inspect(a)["cases"][key], "NOT_RUN")
+        result = g.candidate.record(a, dict(case=key, origin="current", status="BLOCKED"))
+        self.assertEqual(result["cases"][key], "BLOCKED")
+
+    def test_both_local_readers_check_a_handwritten_g1_row(self):
+        from write_evidence import report
+        a = self.make("primary")
+        key = "x5/primary/create/01"
+        self.record(a, key, session=244)
+        for inspect in (lambda: g.candidate.inspect(a), lambda: report(a / "manifest.json")):
+            with self.assertRaisesRegex(ValueError, "wrong business session"):
+                inspect()
+
+    def test_collection_refuses_reusing_a_launch_without_consuming_the_case(self):
+        a = self.make("primary")
+        keys = ["x5/primary/create/01", "x5/primary/create/02"]
+        first = self.prepare_row(a, keys[0])
+        g.candidate.record(a, first)
+        second = self.prepare_row(a, keys[1])
+        before = (a / "manifest.json").read_bytes()
+        with self.assertRaisesRegex(ValueError, "reused runtime"):
+            g.candidate.record(a, dict(second, runtime_log=first["runtime_log"], pid_file=first["pid_file"]))
+        self.assertEqual((a / "manifest.json").read_bytes(), before)
+        self.assertEqual(g.candidate.record(a, second)["cases"][keys[1]], "PASS")
+
+    def test_g1_namespace_cannot_downgrade_to_generic_comparisons(self):
+        from write_evidence import report
+        folder = self.make("primary")
+        key = "x5/primary/create/01"
+        row = self.prepare_row(folder, key)
+        manifest = folder / "manifest.json"
+        doc = g.load(manifest)
+        del doc["g1_environment"]
+        doc["candidate"] = row["candidate"] = g.candidate.identity(doc)
+        manifest.write_text(g.json.dumps(doc), encoding="utf8")
+        self.assertEqual(report(manifest)["status"], "BLOCKED")
+        before = manifest.read_bytes()
+        with self.assertRaisesRegex(ValueError, "G1 environment"):
+            g.candidate.record(folder, row)
+        self.assertEqual(manifest.read_bytes(), before)
+        self.assertFalse(list((folder / "records").iterdir()))
+        # Hand-write the same attempted row, keeping its original comparison.
+        entry = folder / "records" / (g.document_hash(key) + ".json")
+        self.write(entry, row)
+        doc["results"].append(dict(file="records/" + entry.name, sha256=self.digest(entry)))
+        manifest.write_text(g.json.dumps(doc), encoding="utf8")
+        for fn in (lambda: report(manifest), lambda: g.candidate.inspect(folder)):
+            with self.assertRaisesRegex(ValueError, "G1 environment"):
+                fn()
+
+    def test_declared_preflight_is_checked_even_before_the_first_row(self):
+        folder = self.make("primary")
+        self.assertEqual(g.candidate.inspect(folder)["status"], "BLOCKED")
+        trace = folder / "preflight" / "runtime.jsonl"
+        trace.write_bytes(trace.read_bytes() + b"\n")
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            g.candidate.inspect(folder)
+
+    def test_record_and_verify_clis_reject_bad_runtime_without_consuming_a_slot(self):
+        import subprocess
+        import sys
+
+        folder = self.make("primary")
+        key = "move/primary/50/7997"
+        row = self.prepare_row(folder, key)
+        spec = self.root / "new-result.json"
+        manifest = folder / "manifest.json"
+        before = manifest.read_bytes()
+        original = row.pop("runtime_log")
+        self.write(spec, row)
+        tool = str(Path(g.candidate.__file__).resolve())
+
+        def invoke(*args):
+            return subprocess.run([sys.executable, "-B", tool, *map(str, args)],
+                                  cwd=self.root, capture_output=True)
+
+        args = ("record", "--bundle", folder, "--result", spec)
+        invalid = invoke(*args)
+        self.assertEqual(invalid.returncode, 2, invalid.stdout)
+        self.assertIn(b"missing runtime evidence", invalid.stderr)
+        self.assertEqual(manifest.read_bytes(), before)
+        self.assertEqual(list((folder / "records").iterdir()), [])
+        row["runtime_log"] = original
+        spec.write_text(g.json.dumps(row), encoding="utf8")
+        recorded = invoke(*args)
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        self.assertEqual(g.json.loads(recorded.stdout)["cases"][key], "PASS")
+        (folder / original["file"]).write_bytes(b"altered")
+        for command in ([tool, "verify", "--bundle", folder],
+                        [str(Path(tool).with_name("write_evidence.py")), "--manifest", manifest]):
+            response = subprocess.run([sys.executable, "-B", *map(str, command)],
+                                      cwd=self.root, capture_output=True)
+            self.assertEqual(response.returncode, 2)
+            self.assertIn(b"digest mismatch", response.stderr)
+
+    def test_invalid_runtime_object_is_not_a_python_traceback(self):
+        import subprocess
+        import sys
+
+        folder = self.make("primary")
+        row = self.prepare_row(folder, "x5/primary/create/01")
+        trace = folder / row["runtime_log"]["file"]
+        trace.write_text(trace.read_text().replace('"core.dll"', 'null'), encoding="utf8")
+        row["runtime_log"]["sha256"] = self.digest(trace)
+        spec = self.root / "invalid-runtime.json"
+        self.write(spec, row)
+        before = (folder / "manifest.json").read_bytes()
+        proc = subprocess.run([sys.executable, "-B", g.candidate.__file__, "record",
+                               "--result", spec, "--bundle", folder], capture_output=True)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn(b"BLOCKED", proc.stderr)
+        self.assertNotIn(b"Traceback", proc.stderr)
+        self.assertEqual((folder / "manifest.json").read_bytes(), before)
+
+    def test_legacy_manifest_cannot_supply_a_g1_pass_by_stripping_the_candidate(self):
+        from write_evidence import report
+        folder = self.make("primary")
+        key = "move/primary/50/7997"
+        self.record(folder, key)
+        manifest = folder / "manifest.json"
+        doc = g.load(manifest)
+        for field in ("candidate", "source_sha256", "g1_environment"):
+            del doc[field]
+        item = doc["results"][0]
+        path = folder / item["file"]
+        row = g.load(path)
+        del row["candidate"], row["runtime"]
+        path.write_text(g.json.dumps(row), encoding="utf8")
+        item["sha256"] = self.digest(path)
+        manifest.write_text(g.json.dumps(doc), encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "G1 environment"):
+            report(manifest)
+
+    def test_unlabelled_blocked_candidate_remains_read_only_for_passes(self):
+        folder = self.make("primary", preflight=False)
+        manifest = folder / "manifest.json"
+        doc = g.load(manifest)
+        del doc["g1_environment"]
+        doc["candidate"] = g.candidate.identity(doc)
+        manifest.write_text(g.json.dumps(doc), encoding="utf8")
+        self.assertEqual(g.candidate.inspect(folder)["status"], "BLOCKED")
+
+    def test_environment_is_frozen_before_any_rows(self):
+        folder = self.make("primary")
+        manifest = folder / "manifest.json"
+        doc = g.load(manifest)
+        self.assertEqual(doc["g1_environment"], "primary")
+        doc["g1_environment"] = "secondary"
+        manifest.write_text(g.json.dumps(doc), encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "candidate identity"):
+            g.candidate.inspect(folder)
 
     def test_full_matrix_and_one_missing_database(self):
         for env in g.ENVIRONMENTS:
@@ -194,7 +403,7 @@ class G1(unittest.TestCase):
     def test_changes_must_be_one_operation(self):
         a = self.make("primary")
         self.make("secondary")
-        for db in g.DBS:
+        for db in DBS:
             self.record(a, f"change/primary/delete-pipe/copy/{db}", op=f"run-{db}")
         with self.assertRaisesRegex(ValueError, "mixed"):
             self.check()
@@ -334,7 +543,7 @@ class G1(unittest.TestCase):
     def test_different_environments_cannot_share_a_change_operation(self):
         for env in g.ENVIRONMENTS:
             folder = self.make(env)
-            for n in g.DBS:
+            for n in DBS:
                 self.record(folder, f"change/{env}/delete-pipe/copy/{n}", op="shared")
         with self.assertRaisesRegex(ValueError, "repeated change operation"):
             self.check()
@@ -375,13 +584,13 @@ class G1(unittest.TestCase):
         self.runtime(trace, "read.mac", 1, core, other)
         pins = dict(core=core, core3d=other)
         good = trace.read_text()
-        g.check_runtime(trace, pid, pins, preflight=True)
+        check_runtime(trace, pid, pins, preflight=True)
         for bad in [good.replace('"pid": 1', '"pid": true'), good.replace("read.mac", "run.mac"),
                     good.replace('"exit": 0', '"exit": false'), good.replace(core, other),
                     good + '{}\n', good.replace("core.dll", "wrong.dll")]:
             trace.write_text(bad, encoding="utf8")
             with self.subTest(trace=bad), self.assertRaises(ValueError):
-                g.check_runtime(trace, pid, pins, preflight=True)
+                check_runtime(trace, pid, pins, preflight=True)
 
     def test_wrong_business_pid_and_missing_proof(self):
         a = self.make("primary")

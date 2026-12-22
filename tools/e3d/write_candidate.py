@@ -54,7 +54,7 @@ def write_json(path, data):
         stream.write("\n")
 
 
-def freeze(output, inputs, expected, commit, source_hash):
+def freeze(output, inputs, expected, commit, source_hash, *, preflight=None):
     import re
     output = local(output)
     require(set(inputs) == set(PINS) and output.parent.is_dir(), "invalid candidate paths")
@@ -62,7 +62,7 @@ def freeze(output, inputs, expected, commit, source_hash):
             "invalid source identity")
     policy = {}
     if isinstance(expected, dict):
-        require("expected" in expected and set(expected) <= {"expected", "required_tables", "not_applicable"},
+        require("expected" in expected and set(expected) <= {"expected", "required_tables", "not_applicable", "g1_environment"},
                 "unknown case policy")
         policy = {k: v for k, v in expected.items() if k != "expected"}
         expected = expected["expected"]
@@ -78,6 +78,12 @@ def freeze(output, inputs, expected, commit, source_hash):
     doc = {"format": "e3d-write-evidence/1", "commit": commit, "source_sha256": source_hash,
            "pins": pins, "expected": expected, "results": [], **policy}
     case_policy(doc)
+    if "g1_environment" in doc:
+        from write_g1_policy import PREFLIGHT, check_scope
+        check_scope(doc)
+        require(preflight is None or set(preflight) == set(PREFLIGHT), "invalid preflight group")
+    else:
+        require(preflight is None, "preflight requires a G1 candidate")
     doc["candidate"] = identity(doc)
     output.mkdir()
     (output / "pins").mkdir()
@@ -88,6 +94,11 @@ def freeze(output, inputs, expected, commit, source_hash):
             while block := src.read(256 * 1024):
                 target.write(block)
         require(digest(dest) == meta["sha256"] == digest(paths[name]), f"pin drift {name}")
+    if preflight is not None:
+        (output / "preflight").mkdir()
+        for name in PREFLIGHT:
+            with (output / "preflight" / name).open("xb") as target:
+                target.write(local(preflight[name]).read_bytes())
     write_json(output / "manifest.json", doc)
     return inspect(output)
 
@@ -184,7 +195,7 @@ def main():
                 render(answer, local(args.output))
         print(json.dumps(answer, ensure_ascii=False))
         return {"PASS": 0, "FAIL": 1, "BLOCKED": 2}[answer["status"]] if args.action == "verify" else 0
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, subprocess.CalledProcessError) as exc:
         print(f"BLOCKED {exc}", file=sys.stderr)
         return 2
 

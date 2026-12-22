@@ -296,7 +296,7 @@ def document_hash(value):
 def identity(doc):
     # Preserve the identity of pre-policy bundles while binding every declared exception.
     fixed = {key: doc[key] for key in ("format", "commit", "source_sha256", "pins", "expected")}
-    for field in ("required_tables", "not_applicable"):
+    for field in ("required_tables", "not_applicable", "g1_environment"):
         if field in doc:
             fixed[field] = doc[field]
     return document_hash(fixed)
@@ -388,6 +388,18 @@ def report(manifest, *, require_candidate=False):
             if not strict_result(evidence, record["session"], key, required.get(key, ())):
                 status = "FAIL"
         cases[key] = status
+    # A G1 result must be admissible before the append-only recorder can
+    # consume its slot. The paired audit adds checks across environments.
+    if "g1_environment" in doc:
+        require(candidate, "G1 requires a frozen candidate")
+        from write_g1_policy import check_manifest
+        check_manifest(root, doc)
+    elif any(status == "PASS" and re.match(
+            r"^(?:x5|move|reconnect|reorient|change)/(?:primary|secondary)/", key)
+            for key, status in cases.items()):
+        # Old unlabelled manifests can describe missing runs, but their
+        # comparisons cannot qualify as new G1 evidence.
+        raise ValueError("missing G1 environment on a native comparison")
     for key in expected:
         cases.setdefault(key, "NOT_RUN")
     status = "FAIL" if "FAIL" in cases.values() else (
@@ -436,7 +448,7 @@ def main():
             render(result, args.output)
         print(json.dumps(result, ensure_ascii=False))
         return {"PASS": 0, "FAIL": 1, "BLOCKED": 2}[result["status"]]
-    except (OSError, KeyError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, RuntimeError, ImportError) as exc:
         print(f"BLOCKED {exc}", file=sys.stderr)
         return 2
 
