@@ -106,7 +106,11 @@ def collect_x5(folder, source, start, expected_id):
     with candidate.update_lock(folder):
         result, checked = candidate.inspect_with_policy(folder)
         require(checked and result["candidate"] == expected_id, "wrong frozen candidate")
-        return collect(folder, source, start, *x5_inputs(folder, checked.g1, checked.pins))
+        context = x5_inputs(folder, checked.g1, checked.pins)
+        if start == "create":
+            from write_g1_create import collect as collect_batch
+            return collect_batch(folder, source, *context)
+        return collect(folder, source, start, *context)
 
 
 def main():
@@ -120,7 +124,7 @@ def main():
     collect = sub.add_parser("collect-x5")
     collect.add_argument("--folder", type=Path, required=True)
     collect.add_argument("--source", type=Path, required=True)
-    collect.add_argument("--start", choices=("baseline", "variant"), required=True)
+    collect.add_argument("--start", choices=("baseline", "variant", "create"), required=True)
     collect.add_argument("--expected-id", required=True)
     audit = sub.add_parser("verify")
     for key in ENVIRONMENTS:
@@ -132,6 +136,8 @@ def main():
         if action == "collect-x5":
             result = collect_x5(**args)
             print(json.dumps(result, ensure_ascii=False, indent=2))
+            if args["start"] == "create":
+                return int(result["passed"] != 20)
             return int(any(not step["strict"] or not step["geometry"] for step in result["steps"]))
         result = freeze(**args) if action == "freeze" else verify(**args)
         print(json.dumps(result, ensure_ascii=False, indent=2))

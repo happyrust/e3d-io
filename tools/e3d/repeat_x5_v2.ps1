@@ -37,7 +37,11 @@ foreach ($p in $Scratch,$Project,$Bin,$InstallDir,$Runner,$env:TEMP,$env:TMP,$en
 if ([IO.Path]::GetTempPath().TrimEnd('\') -ine $env:TEMP.TrimEnd('\') -or $env:TEMP -ine $env:TMP -or
     $env:TMP -ine $env:TMPDIR) { throw 'Unexpected temporary directory' }
 Assert-X5Outputs
-if ($Preflight) { Assert-X5Preflight $Preflight $InstallDir $Runner $Project $Bin }
+$proof = $null
+if ($Preflight) {
+    . "$PSScriptRoot/demo_runtime.ps1"
+    $proof = New-DemoRuntimeCheck $Preflight $Project $InstallDir $Runner $Bin
+}
 if (Get-ChildItem -LiteralPath $Project -Force -Recurse -Attributes ReparsePoint | Select-Object -First 1) {
     throw 'Unexpected link inside X5 project'
 }
@@ -55,13 +59,21 @@ $files = @("$Project\ams000\ams7999_0001","$Project\ams000\amssys","$Project\ams
 function Get-InputHashes { (Get-FileHash -LiteralPath $files).Hash -join ' ' }
 $hashes=Get-InputHashes
 $null=New-Item -ItemType Directory -Path $Scratch
-[ordered]@{repeat=$Repeat; install=$InstallDir; version=(Get-Item -LiteralPath "$InstallDir\des.exe").VersionInfo.FileVersion
-    files=$files; sha256=$hashes.Split(' '); base=242; extraction_session=243; evidence_version=2} | ConvertTo-Json -Depth 4 | Set-Content "$Scratch\inputs.json" -Encoding utf8NoBOM
+$inputs=[ordered]@{repeat=$Repeat; install=$InstallDir; version=(Get-Item -LiteralPath "$InstallDir\des.exe").VersionInfo.FileVersion
+    files=$files; sha256=$hashes.Split(' '); base=242; extraction_session=243; evidence_version=2}
+if ($proof) {
+    $inputs['preflight'] = [ordered]@{}
+    foreach ($file in $proof.Files) {
+        $inputs.preflight[[IO.Path]::GetFileName($file)] = (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()
+    }
+}
+$inputs | ConvertTo-Json -Depth 4 | Set-Content "$Scratch\inputs.json" -Encoding utf8NoBOM
 $manifestHash=(Get-FileHash -LiteralPath "$Scratch/inputs.json").Hash
 $live=Join-Path $Scratch 'live'
 $kept=@{}
 for ($i=1; $i -le $Repeat; $i++) {
     if ((Get-InputHashes) -cne $hashes) { throw 'Inputs changed between rounds' }
+    if ($proof) { Assert-DemoRuntimeCheck $proof $InstallDir $Runner }
     $log = Join-Path $Scratch "driver-$i.txt"
     pwsh -NoProfile -File "$PSScriptRoot\project_parity.ps1" -Case $case -Scratch $live -Project $Project -Bin $Bin -InstallDir $InstallDir -Runner $Runner -WaitForIdleSeconds $WaitForIdleSeconds *> $log
     $code=$LASTEXITCODE
@@ -70,6 +82,11 @@ for ($i=1; $i -le $Repeat; $i++) {
     $relative=[IO.Path]::GetRelativePath($live, $outputs[0].Substring(9))
     [ordered]@{round=$i;exit=$code;directory=$relative;inputs_sha256=$manifestHash} | ConvertTo-Json | Set-Content "$Scratch\round-$i.json" -Encoding utf8NoBOM
     $row=Read-V2Result $Scratch $i
+    if ($proof) {
+        Assert-DemoRuntimeCheck $proof $InstallDir $Runner
+        $runPath = Join-Path $live $relative
+        Assert-X5RuntimeTrace $runPath $proof.Core $proof.Core3D 'e3d.mac' "runner-$($row.token).pid"
+    }
     if ((Get-InputHashes) -cne $hashes) { throw 'Inputs changed during a run' }
     if (!$kept.ContainsKey($code)) {
         Wait-ProjectDesignIdle $WaitForIdleSeconds

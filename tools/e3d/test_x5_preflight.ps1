@@ -48,6 +48,20 @@ foreach ($case in @(@('read.mac','tty.pid'), @('run.mac','runner.pid'))) {
     catch { if ($_.Exception.Message -like 'Invalid X5 runtime*') { continue }; throw }
     throw 'Accepted a different macro or a different process'
 }
+$createPid = "runner-$nonce.pid"
+[IO.File]::WriteAllText((Join-Path $root $createPid), "457")
+[IO.File]::WriteAllText($trace, $business.Replace('run.mac', 'e3d.mac'))
+Assert-X5RuntimeTrace $root $hashes[1].Hash $hashes[2].Hash 'e3d.mac' $createPid
+foreach ($wrong in @(@('run.mac',$createPid), @('e3d.mac','tty.pid'), @('e3d.mac','../runner.pid'))) {
+    try { Assert-X5RuntimeTrace $root $hashes[1].Hash $hashes[2].Hash $wrong[0] $wrong[1] }
+    catch {
+        if ($_.Exception.Message -like 'Invalid X5 runtime*' -or
+            $_.Exception -is [Management.Automation.ParameterBindingException]) { continue }
+        throw
+    }
+    throw 'Accepted an incorrect X5 creation macro or PID path'
+}
+Write-Output 'PASS one token-bound X5 creation and three invalid PID or macro controls'
 [IO.File]::WriteAllText($trace, $loaded)
 . "$PSScriptRoot/demo_runtime.ps1"
 $names = 'AVEVA_DESIGN_USER','AVEVA_DESIGN_WORK','AVEVA_DESIGN_DFLTS','AVEVA_APPLICATION_DATA',

@@ -305,8 +305,9 @@ def identity(doc):
 def has_comparison(row, doc):
     # Keep a legitimate failed capture auditable without claiming its geometry passed.
     return row.get("status") == "PASS" or (
-        row.get("status") == "FAIL" and "x5_sha256" in row and "g1_environment" in doc
-        and row["case"].startswith(f"x5/{doc['g1_environment']}/resume/"))
+        row.get("status") == "FAIL" and "g1_environment" in doc
+        and any(field in row and row["case"].startswith(f"x5/{doc['g1_environment']}/{kind}/")
+                for field, kind in (("x5_sha256", "resume"), ("x5_create_sha256", "create"))))
 
 
 def check_native(row, doc):
@@ -400,8 +401,13 @@ def audit_manifest(manifest, *, require_candidate=False, paired=None):
             if "g1_environment" in doc:
                 claims.append((record, evidence))
             capture = (record["session"], input_pair(evidence, key))
-            require(capture not in captures, f"comparison reused by {key}")
-            captures.add(capture)
+            # The G1 verifier separately checks the complete batch, including
+            # the token, input inventory and both original extracts per round.
+            if "x5_create_sha256" in record and "g1_environment" in doc:
+                require(key.startswith(f"x5/{doc['g1_environment']}/create/"), "unexpected X5 round")
+            else:
+                require(capture not in captures, f"comparison reused by {key}")
+                captures.add(capture)
             if not strict_result(evidence, record["session"], key, required.get(key, ())):
                 status = "FAIL"
         cases[key] = status

@@ -6,13 +6,25 @@
 
 在两个独立且空闲的授权环境分别使用 [tools/mission/check_write_g1.py](../../tools/mission/check_write_g1.py) 的 `freeze` 命令。Windows 临时目录、缓存和输出须位于独立非系统盘目录。输入清单、写入器、读取器、schema 包与豁免表按采集批次固定。命令和 74 项场景见[原厂复验清单](2026-12-22-write-g1-audit.md)。
 
-清单的 `g1_environment` 参与候选编号计算。验收规则也固定 `write_g1_policy.py`、`write_evidence.py`、`write_candidate.py` 与 `check_write_g1.py` 的文件摘要。本次还固定 `write_g1_x5.py`、`compare_edits.py`、`verify_cache_steps.py` 和 `compare_demo_pipe.py`。八个 Python 文件使用同一版本并保留相对目录。旧版清单使用原配检查器复算，不能直接升级已冻结的候选。预检声明包含 `inputs.json`、`preflight.json`、`read.log`、`runtime.jsonl` 及 `runner.pid`，即使尚未登记结果也会复核这些文件。没有预检的候选只能保留未运行、受阻或失败状态。
+清单的 `g1_environment` 参与候选编号计算。验收规则也固定 `write_g1_policy.py`、`write_evidence.py`、`write_candidate.py` 与 `check_write_g1.py` 的文件摘要。续写核验另固定 `write_g1_x5.py`、`compare_edits.py`、`verify_cache_steps.py` 和 `compare_demo_pipe.py`。新建轮次验证固定 `write_g1_create.py` 及 `parity_cases/project/x5-v2` 下的 `project.json`、`e3d.pml`、`dbs.txt`，请保留相对目录和原始文件字节。旧版清单使用原配检查器复算，不能直接升级已冻结的候选。预检声明包含 `inputs.json`、`preflight.json`、`read.log`、`runtime.jsonl` 及 `runner.pid`，即使尚未登记结果也会复核这些文件。没有预检的候选只能保留未运行、受阻或失败状态。
 
 ### 工程变更的起始会话
 
 在执行 `freeze` 前，将每种准备工程的实际会话填入 `--inputs` 指向的 JSON 的 `change_bases` 对象。按 `disconnect-head`、`disconnect-tail`、`delete-branch`、`delete-pipe`、`move-multi` 五个键逐项记录。每个值是一个包含 `"7997"`、`"8000"` 的对象，值为从对应库读回的正整数。两种写入模式和两个环境共用这份输入。保留起点库的独立记录。冻结值只能核对后续报告是否一致，不能替代实际读库。
 
 缺少整个对象时可以冻结待采集清单，但不能登记工程变更通过。部分填写或格式错误会在创建候选目录前被拒绝。若新证据需要增补起点，使用全新目录重新冻结。
+
+### X5 新建的 20 轮
+
+在通过原厂预检的隔离环境用 `repeat_x5_v2.ps1 -Repeat 20 -Preflight $preflight` 采集。其余参数按专项脚本指定。每轮开始前脚本会复原同一对工作路径，输出各轮独立的 `e3d.mac`、`e3d.log`、`runtime.jsonl`、`runner-<本轮标记>.pid`、操作、提交回执、双侧 BRAN 和七域比较。`$scratch` 是包含 `inputs.json`、`round-1.json` 至 `round-20.json` 和 `live` 的根目录。
+
+```powershell
+python -s -B tools/mission/check_write_g1.py collect-x5 --folder $folder --expected-id $id --source $scratch --start create
+```
+
+导入核对整个批次的输入、预检摘要、不同进程和运行标记、宏与回执、共同基准、会话 243、支管及 CACHID。只保留复算需要的文件，不读取报告记录的外部路径。将输出 `rounds["1"]` 的四个字段合入 `x5/primary/create/01` 的结果，依次对应到第 20 轮。副环境使用 `secondary`。`observations` 给出每轮的标记、两侧缓存值和判定。一次导入不会替操作者声明工程通过。单轮严格失败必须如实登记。返回 1 时保留完整批次，不能挑选成功轮次重组。
+
+复核时只允许核对过的整批记录复用工作路径，并按各自原始标记区分。仍可使用逐轮独立路径的采集。两种来源不得在同一套环境混用。旧版采集没有本次预检或加载记录时仍可单独复算，无法补作本次 20 轮证据。
 
 ### X5 续写的原始证据
 
@@ -54,7 +66,7 @@ python -B tools/e3d/write_evidence.py --manifest "$folder/manifest.json"
 旧版单条登记会先保存某些无效 PASS，双环境汇总才拒绝。回归覆盖错误基准、库号、结果会话、缺失运行记录、进程号冲突、预检损坏、去掉环境标记、重复采集，以及拒绝后使用同一结果位置补交正确证据。
 
 ```powershell
-python -B -m unittest discover -s tools/mission -p 'test_check_write_g1.py'
+python -B -m unittest discover -s tools/mission -p 'test_check_write_*.py'
 python -B -m unittest discover -s tools/e3d -p 'test_write_*.py'
 ```
 

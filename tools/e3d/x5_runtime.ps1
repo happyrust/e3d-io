@@ -36,9 +36,12 @@ function Test-X5ReadLog([string]$Text, [string]$Token) {
 # The launcher records the process, both loaded DLLs and its exit in that order.
 function Assert-X5RuntimeTrace(
     [string]$Path, [string]$Core, [string]$Core3D,
-    [ValidateSet('read.mac','run.mac')][string]$Macro = 'read.mac',
-    [ValidateSet('runner.pid','tty.pid')][string]$PidFileName = 'runner.pid'
+    [ValidateSet('read.mac','run.mac','e3d.mac')][string]$Macro = 'read.mac',
+    [ValidatePattern('\A(?:runner|tty|runner-[0-9a-f]{32})\.pid\z')][string]$PidFileName = 'runner.pid'
 ) {
+    if (($Macro -ceq 'e3d.mac') -ne ($PidFileName -cmatch '\Arunner-[0-9a-f]{32}\.pid\z')) {
+        throw 'Invalid X5 runtime creation marker'
+    }
     $trace = Join-Path $Path 'runtime.jsonl'
     $pidFile = Join-Path $Path $PidFileName
     Assert-NoReparse $trace

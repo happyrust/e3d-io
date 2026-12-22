@@ -22,8 +22,9 @@ def verifier_hash():
     tools = Path(__file__).resolve().parents[1]
     paths = (tools / "mission/check_write_g1.py", Path(__file__).resolve(),
              *(tools / "e3d" / name for name in (
-                 "write_candidate.py", "write_evidence.py", "write_g1_x5.py", "compare_edits.py",
-                 "verify_cache_steps.py", "compare_demo_pipe.py")))
+                 "write_candidate.py", "write_evidence.py", "write_g1_x5.py", "write_g1_create.py",
+                 "compare_edits.py", "verify_cache_steps.py", "compare_demo_pipe.py")))
+    paths += tuple(tools / "e3d/parity_cases/project/x5-v2" / n for n in ("project.json", "e3d.pml", "dbs.txt"))
     return document_hash({p.name: file_hash(p) for p in paths})
 
 
@@ -161,6 +162,8 @@ def check_rows(folder, env, claims, checked, paired):
     changes = {}
     launches = {}
     samples = {}
+    batch = None
+    create_mode = None
     for row, comparison in claims:
         require(checked.token is not None, "business result without read-only preflight")
         key = row["case"]
@@ -196,6 +199,22 @@ def check_rows(folder, env, claims, checked, paired):
         sides = {(session, path) for path in canonical}
         fingerprint = document_hash(comparison)
         require(len(sides) == 2, f"identical inputs {key}")
+        if key.startswith(f"x5/{env}/create/"):
+            repeated = "x5_create_sha256" in row
+            require(create_mode is None or create_mode == repeated, f"mixed X5 round sources {key}")
+            create_mode = repeated
+            if repeated:
+                from write_g1_create import audit, verify_round
+                if batch is None:
+                    batch = audit(folder / "x5/create", *x5_inputs(folder, checked.g1, pins))
+                # The V2 runner restores both working paths between rounds.
+                token = verify_round(row, batch, captures)
+                sides = {(session, path, token) for path in canonical}
+                fingerprint = (fingerprint, token)
+            else:
+                require(not any(len(path.parts) >= 5 and path.parts[-5] == "live"
+                                for path in map(PureWindowsPath, canonical)),
+                        f"missing X5 round evidence {key}")
         require(captures.isdisjoint(sides) and fingerprint not in comparisons, f"reused comparison {key}")
         captures.update(sides)
         comparisons.add(fingerprint)
