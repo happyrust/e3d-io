@@ -13,6 +13,7 @@ import subprocess
 from contextlib import contextmanager
 
 from copy_project_compressed import check_path, copy_project
+from write_evidence import load as load_evidence
 
 MIB = 1024**2
 TARGET = "24381/57737"
@@ -83,6 +84,29 @@ def db(root, n):
 
 def ordinary(path):
     return Path(str(path).removeprefix("\\\\?\\"))
+
+
+def wrong_head(staged):
+    """The expected heads follow publication order, primary first."""
+    rows = staged["data"]["expected"]
+    require(staged["phase"] == "move_staged" and len(rows) == 2, "unexpected staged databases")
+    head, peer = (row["session"] for row in rows)
+    require(type(head) is int and type(peer) is int and head > 0 and head != peer,
+            "ambiguous staged primary session")
+    return f'"session":{head}'.encode(), f'"session":{head + 1}'.encode()
+
+
+def check_local_base(session, pins, prepared, raw):
+    """Keep the historical gate unless an explicit local fixture was pinned."""
+    if pins is None:
+        require(type(session) is int and session == 523, "wrong initial fixture")
+        return
+    check_path(pins)
+    data = load_evidence(pins)
+    require(type(session) is int and session > 0 and type(data) is dict
+            and type(data.get("initial_session")) is int
+            and data == {"format": "e3d-local-move/1", "initial_session": session,
+                         "prepared": prepared, "raw": raw}, "wrong local move inputs")
 
 
 class Matrix:
@@ -424,6 +448,8 @@ class Matrix:
             )
             return line.split(b'","item":', 1)[1][:-1]
 
+        head, changed = wrong_head(json.loads(item(lines[2])))
+        require(item(lines[2]).count(head) == 1, "ambiguous primary head in journal")
         for label, index, before, after in [
             (
                 "wrong-delta",
@@ -441,7 +467,7 @@ class Matrix:
             ("wrong-db", 0, b'"relative":"AvevaMarineSample', b'"relative":"Other'),
             ("published-out-of-order", 3, b'"dbno":7997', b'"dbno":8000'),
             ("wrong-status", 8, b'"copy_published"', b'"move_verified"'),
-            ("wrong-head", 2, b'"session":525', b'"session":526'),
+            ("wrong-head", 2, head, changed),
             ("wrong-elbow", 0, b'"refno":"24384/26736"', b'"refno":"24384/26737"'),
         ]:
             name = journal.parent / (label + ".jsonl")
@@ -502,7 +528,7 @@ class Matrix:
             "refused" if refuse else "ok",
         )
 
-    def multi(self, frozen):
+    def multi(self, frozen, local_baseline=None):
         # Reuse one private tree for all eight nozzles. Only the initially
         # frozen 7997 and 8000 differ from the prepared cross-DB fixture.
         check_path(frozen)
@@ -542,7 +568,13 @@ class Matrix:
                 "newest"
             ]
 
-        require(latest() == 523, "wrong initial fixture")
+        start = latest()
+        check_local_base(start, local_baseline, self.inputs, before)
+        if local_baseline is not None:
+            save(self.out / "local-baseline.json", {
+                "format": "e3d-local-move/1", "initial_session": start,
+                "pins_sha256": sha(local_baseline), "native_acceptance": "NOT_RUN",
+            })
         initial = value(TARGET, "POS")
         first = 1
         for count, sign in [(2, 1), (4, -1), (8, 1), (8, -1)]:
@@ -747,15 +779,19 @@ def main():
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--multi-from-frozen", type=Path)
+    parser.add_argument("--local-baseline", type=Path,
+                        help="pinned local software fixture for --multi-from-frozen only")
     parser.add_argument(
         "--clean",
         action="store_true",
         help="discard only this run's verified private workspace",
     )
     args = parser.parse_args()
+    if args.local_baseline and not args.multi_from_frozen:
+        parser.error("--local-baseline requires --multi-from-frozen")
     matrix = Matrix(args.bin, args.source, args.out)
     files = (
-        matrix.multi(args.multi_from_frozen)
+        matrix.multi(args.multi_from_frozen, args.local_baseline)
         if args.multi_from_frozen
         else matrix.cross()
     )

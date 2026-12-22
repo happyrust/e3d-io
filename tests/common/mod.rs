@@ -123,10 +123,11 @@ pub const MARINE_PIC_DIR: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaMarineSample\am
 pub const PLANT_PADD_DIR: &str = r"D:\AVEVA\Projects\E3D3.1\AvevaPlantSample\aps000";
 pub const MARINE_PADD_DIR: &str = AMS000_DIR;
 
-/// The 30 Plant sheet thumbnails `draft31\gw\thumbs.py` pulled out of the
+/// The 57 Plant sheet thumbnails `draft31\gw\thumbs.py` pulled out of the
 /// PADD databases (`<sheet name with / → _>.png`, plus `thumbs.tsv`: db,
 /// refno, name, EXFI, PVNO, png, picture).
-pub const DRAFT31_THUMBS: &str = r"D:\ida_scratch\draft31\gw\thumbs";
+pub const DRAFT31_GW: &str = sample!(sample_roots::DRAFT31_DIR, "gw");
+pub const DRAFT31_THUMBS: &str = sample!(DRAFT31_GW, "thumbs");
 
 /// `/APS-0001`'s smallest sheet picture (SHEE 2013286677/4350, 42 KB: 31
 /// segments, 655 primitives) and its biggest (`/APS-0001/1`, SHEE
@@ -149,7 +150,7 @@ pub const MARINE_PIC_TEXT2: &str =
 /// plan Q8) wrote for those files — `<name>.raw.txt` in local coordinates,
 /// `<name>.page.txt` / `marine_<name>.page.txt` in sheet mm. The Rust
 /// listing is diffed against them line for line.
-pub const DRAFT31_LISTS: &str = r"D:\ida_scratch\draft31\lists";
+pub const DRAFT31_LISTS: &str = sample!(sample_roots::DRAFT31_DIR, "lists");
 
 /// Diff the `gwdump.py` listing of `file` (`--list`, `--page` when `page`)
 /// against the Rust one, line for line, and panic on the first difference.
@@ -173,7 +174,7 @@ pub fn assert_listing_matches(file: &e3d_io::picture::PictureFile, page: bool, o
 }
 
 /// True when any fixture is absent, after printing which. Call it as the first
-/// line of a test and return.
+/// line of a test and return. E3DIO_REQUIRE_FIXTURES=1 makes absence a failure.
 pub fn missing(paths: &[&str]) -> bool {
     let absent: Vec<&str> = paths
         .iter()
@@ -183,6 +184,11 @@ pub fn missing(paths: &[&str]) -> bool {
     if absent.is_empty() {
         return false;
     }
+    assert!(
+        std::env::var_os("E3DIO_REQUIRE_FIXTURES").as_deref() != Some(std::ffi::OsStr::new("1")),
+        "required fixtures not installed: {}",
+        absent.join(", ")
+    );
     eprintln!("skipped: fixtures not installed: {}", absent.join(", "));
     true
 }

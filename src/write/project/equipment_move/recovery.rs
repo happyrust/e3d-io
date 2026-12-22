@@ -88,28 +88,291 @@ pub(super) fn check_append(path: &Path, prior: &Value, expected: &Value) -> Resu
     )
 }
 
-pub(super) fn pending_marker(path: &Path, journal: &Path, op: &str) -> Result<Option<File>> {
-    storage::pending_marker(path, journal, op).map_err(bad)
+/// Check a database identity independently of the directory in which a
+/// verified copy is published. The source and copy deliberately have different IDs.
+pub(super) fn confirm_identity(dbno: u32, prior: &Value, actual: &Value) -> Result<()> {
+    ensure(
+        prior["dbno"] == dbno
+            && actual["dbno"] == dbno
+            && prior["file_id"].as_str().is_some_and(|id| !id.is_empty())
+            && prior["file_id"] == actual["file_id"],
+        format!("database identity or path mismatch for {dbno}"),
+    )
+}
+
+/// Validate the complete prefix. A durable "publishing" record is required
+/// before a changed page 1 or a newly published head can be attributed to it.
+pub(super) fn phases(records: &[Value], order: &[u32], copy: bool) -> Result<bool> {
+    let begin = &records[0]["data"];
+    let names = match string(begin, "format")? {
+        "project/4" => [
+            "project_prepared",
+            "project_backed_up",
+            "project_staged",
+            "project_verified",
+        ],
+        "move-equipment/1" => [
+            "move_prepared",
+            "move_backed_up",
+            "move_staged",
+            "move_verified",
+        ],
+        _ => return Err(bad("unrecognized project journal")),
+    };
+    let n = order.len();
+    let last = 3 + 2 * n;
+    let total = last + 1 + usize::from(copy);
+    ensure(
+        n > 0 && records.len() <= total,
+        "extra or empty journal phases",
+    )?;
+    for (i, row) in records.iter().enumerate() {
+        let data = &row["data"];
+        let phase = if i < 3 {
+            names[i]
+        } else if i < last {
+            ensure(
+                data["dbno"] == order[(i - 3) / 2],
+                "publication order mismatch",
+            )?;
+            if (i - 3) % 2 == 0 {
+                "publishing"
+            } else {
+                "published"
+            }
+        } else if i == last {
+            names[3]
+        } else {
+            ensure(
+                copy && data["output"] == begin["destination"],
+                "invalid copy publication record",
+            )?;
+            "copy_published"
+        };
+        ensure(row["phase"] == phase, "invalid publication order")?;
+        if i == 1 || i == last {
+            ensure(data["count"] == n, "wrong participant count")?;
+        } else if i == 2 {
+            ensure(
+                data["expected"].as_array().map(Vec::len) == Some(n),
+                "invalid stage records",
+            )?;
+        }
+    }
+    Ok(records.len() == total)
+}
+
+/// The preview fixes each original, its path and the size of its planned
+/// append. A backup is authoritative only after the backed-up record.
+pub(super) fn participants<'a>(
+    root: &Path,
+    journal: &'a Path,
+    records: &'a [Value],
+    receipt: &Value,
+    order: &[u32],
+    guards: &mut Vec<File>,
+) -> Result<Publication<'a>> {
+    let begin = &records[0]["data"];
+    let source_root = Path::new(string(begin, "root")?);
+    let copy = begin["copy"] == true;
+    let mut paths = BTreeSet::new();
+    let mut publication = Publication::new(journal, begin, records.len());
+    for (i, &dbno) in order.iter().enumerate() {
+        let entry = &begin["databases"][i];
+        let prior = &entry["source"];
+        let change = &receipt["databases"][i];
+        ensure(
+            entry["dbno"] == dbno
+                && prior["dbno"] == dbno
+                && change["dbno"] == dbno
+                && change["previous"] == prior["session"]
+                && number(change, "previous")?.checked_add(1) == Some(number(change, "written")?),
+            "participant differs from original intent",
+        )?;
+        for key in ["sha256", "page0", "page1"] {
+            check_digest(prior, key)?;
+        }
+        let relative = string(entry, "relative")?;
+        let original = &receipt["dependencies"]["files"][relative];
+        ensure(
+            original["sha256"] == prior["sha256"]
+                && original["bytes"] == prior["bytes"]
+                && (copy || receipt["identities"][dbno.to_string()] == prior["file_id"])
+                && source_root.join(relative) == Path::new(string(prior, "path")?),
+            "wrong preview preimage, file identity or path",
+        )?;
+        let path = entry_path(root, entry)?;
+        ensure(paths.insert(path.clone()), "duplicate database file")?;
+        let guard = storage::reader(&path).map_err(bad)?;
+        let actual = storage::fingerprint(&path, &guard).map_err(bad)?;
+        guards.push(guard);
+        confirm_identity(dbno, prior, &actual)?;
+        if records.len() >= 2 {
+            let backup = checked(&journal.with_file_name(format!("backup-{dbno}.db")))?;
+            let handle = storage::reader(&backup).map_err(bad)?;
+            let checked_backup = storage::fingerprint(&backup, &handle).map_err(bad)?;
+            storage::matches_copy(prior, &checked_backup).map_err(bad)?;
+            guards.push(handle);
+        }
+        let projected = records.get(2).map(|r| &r["data"]["expected"][i]);
+        if let Some(expected) = projected {
+            valid_staged(prior, expected)?;
+            ensure(
+                expected["session"] == change["written"]
+                    && number(prior, "end")?.checked_add(number(change, "append_pages")?)
+                        == Some(number(expected, "end")?),
+                "wrong publication session or size",
+            )?;
+        }
+        publication.inspect(&path, prior, &actual, projected, guards)?;
+    }
+    Ok(publication)
+}
+
+/// Both journal formats publish in the same order. Keep the verified marker
+/// handles alive with the participant locks until the last check completes.
+pub(super) struct Publication<'a> {
+    journal: &'a Path,
+    begin: &'a Value,
+    records: usize,
+    published: usize,
+    uncertain: bool,
+    pending: bool,
+    pub(super) databases: Vec<Value>,
+}
+
+impl<'a> Publication<'a> {
+    pub(super) fn new(journal: &'a Path, begin: &'a Value, records: usize) -> Self {
+        Self {
+            journal,
+            begin,
+            records,
+            published: 0,
+            uncertain: false,
+            pending: false,
+            databases: Vec::new(),
+        }
+    }
+
+    pub(super) fn inspect(
+        &mut self,
+        path: &Path,
+        prior: &Value,
+        actual: &Value,
+        expected: Option<&Value>,
+        guards: &mut Vec<File>,
+    ) -> Result<()> {
+        let i = self.databases.len();
+        let attempted = self.records > 3 + 2 * i;
+        let confirmed = self.records > 4 + 2 * i;
+        let marker =
+            storage::pending_marker(path, self.journal, string(self.begin, "operation_id")?)
+                .map_err(bad)?;
+        let pending = marker.is_some();
+        guards.extend(marker);
+        self.pending |= pending;
+        let old_head = ["page0", "session", "page", "end"]
+            .iter()
+            .all(|&k| prior[k] == actual[k]);
+        let bucket_changed = prior["page1"] != actual["page1"];
+        let mut append_verified = false;
+        let state = if storage::matches_copy(prior, actual).is_ok() {
+            ensure(!confirmed, "published database reverted")?;
+            if self.begin["format"] == "project/4" {
+                "original"
+            } else {
+                "not_published"
+            }
+        } else if let Some(projected) = expected {
+            if !confirmed && old_head {
+                ensure(pending, "staged file has no pending operation")?;
+                verify_staged(path, self.journal, prior, projected, actual, attempted)?;
+                append_verified = true;
+                if bucket_changed {
+                    "bucket_synced"
+                } else {
+                    "staged"
+                }
+            } else {
+                ensure(
+                    attempted && i == self.published,
+                    "changed unattempted database",
+                )?;
+                ensure(
+                    [
+                        "session", "end", "page", "bytes", "page0", "page1", "sha256",
+                    ]
+                    .iter()
+                    .all(|&key| actual[key] == projected[key]),
+                    "published database differs from projection",
+                )?;
+                check_append(path, prior, projected)?;
+                let db = ReadOnlyEngine::open(path)?;
+                let meta = &self.begin["session"];
+                ensure(
+                    db.session().user == string(meta, "user")?
+                        && db.session().comment == string(meta, "comment")?,
+                    "published session metadata mismatch",
+                )?;
+                self.published += 1;
+                append_verified = true;
+                "published"
+            }
+        } else {
+            // Before the staged record is durable there is no trustworthy
+            // append digest. Preserve the visible head without attesting data.
+            ensure(
+                self.records == 2 && old_head && !bucket_changed && pending,
+                "changed unattempted database",
+            )?;
+            self.uncertain = true;
+            "indeterminate"
+        };
+        self.databases.push(json!({
+            "dbno":actual["dbno"], "state":state, "session":actual["session"], "bytes":actual["bytes"],
+            "sha256":actual["sha256"], "old_head_visible":old_head,
+            "page1_changed":bucket_changed, "append_verified":append_verified,
+            "pending_marker":pending, "publication_attempted":attempted,
+            "publication_confirmed":confirmed,
+        }));
+        Ok(())
+    }
+
+    /// Only a complete, marker-free publication may proceed to geometry checks.
+    pub(super) fn incomplete(&self, finalised: bool) -> Option<(&'static str, &'static str)> {
+        if self.uncertain {
+            Some(("indeterminate", "unconfirmed append before staged record"))
+        } else if self.published == 0 {
+            Some(("not_committed", "no new session published"))
+        } else if self.published != self.databases.len() {
+            Some(("partial", "only some participants published"))
+        } else if !finalised {
+            Some(("indeterminate", "missing final publication confirmation"))
+        } else if self.pending {
+            Some(("indeterminate", "pending marker cleanup incomplete"))
+        } else {
+            None
+        }
+    }
 }
 
 /// A process can exit after appending to every participant and before
 /// publishing any of them. The uncommitted bytes may replace a preallocated
 /// tail. Check everything outside the append against the verified backup,
 /// and the entire append against the journal, while both handles are held.
-pub(super) fn verify_staged(
+fn verify_staged(
     path: &Path,
     journal: &Path,
-    op: &str,
     original: &Value,
     projected: &Value,
     actual: &Value,
+    attempted: bool,
 ) -> Result<()> {
     use std::io::{Read, Seek, SeekFrom};
     valid_staged(original, projected)?;
     ensure(
         [
             "page0",
-            "page1",
             "dbno",
             "extent",
             "page_size",
@@ -123,8 +386,12 @@ pub(super) fn verify_staged(
             && actual["bytes"] == projected["bytes"],
         "staged file has a changed header, identity, session or length",
     )?;
-    let _marker = pending_marker(path, journal, op)?
-        .ok_or_else(|| bad("staged file has no pending operation"))?;
+    // ADR-0003 permits a skipped allocation only between the two barriers.
+    let bucket_changed = original["page1"] != actual["page1"];
+    ensure(
+        !bucket_changed || (attempted && actual["page1"] == projected["page1"]),
+        "unexplained bucket page change before descriptor publication",
+    )?;
     let dbno = number(original, "dbno")?;
     let backup = journal.with_file_name(format!("backup-{dbno}.db"));
     let mut before = File::open(&backup)?;
@@ -134,12 +401,17 @@ pub(super) fn verify_staged(
     let end = (u64::from(number(projected, "end")?) + 1) * size;
     let len = before.metadata()?.len();
     ensure(
-        start <= len && start < end && len.max(end) == now.metadata()?.len(),
+        start >= 2 * size && start <= len && start < end && len.max(end) == now.metadata()?.len(),
         "invalid staged file bounds",
     )?;
     let mut a = vec![0; 128 * 1024];
     let mut b = vec![0; a.len()];
-    for (offset, count) in [(0, start), (end, len.saturating_sub(end))] {
+    let header = if bucket_changed { size } else { 2 * size };
+    for (offset, count) in [
+        (0, header),
+        (2 * size, start - 2 * size),
+        (end, len.saturating_sub(end)),
+    ] {
         if count == 0 {
             continue;
         }
@@ -212,13 +484,8 @@ pub(super) fn verify(root: &Path, journal: &Path, schema: Option<&Path>) -> Resu
             },
         "wrong participant count",
     )?;
-    let total = 3 + 2 * order.len();
     verify_intent(begin, &plan, &order)?;
-    ensure(
-        records.len() <= total + 1 + usize::from(copy),
-        "extra journal phases",
-    )?;
-    let finalised = records.len() == total + 1 + usize::from(copy);
+    let finalised = phases(&records, &order, copy)?;
     let intended_root = string(begin, "root")?;
     ensure(
         if copy {
@@ -253,142 +520,11 @@ pub(super) fn verify(root: &Path, journal: &Path, schema: Option<&Path>) -> Resu
         "invalid session metadata",
     )?;
     check_digest(begin, "dependencies_sha256")?;
-    if records.len() >= 2 {
-        ensure(
-            records[1]["phase"] == "move_backed_up" && records[1]["data"]["count"] == order.len(),
-            "expected backup step",
-        )?;
-    }
-    if records.len() >= 3 {
-        ensure(
-            records[2]["phase"] == "move_staged"
-                && records[2]["data"]["expected"]
-                    .as_array()
-                    .is_some_and(|v| v.len() == order.len()),
-            "invalid stage records",
-        )?;
-    }
-    for (i, row) in records.iter().enumerate().skip(3) {
-        if i == total + 1 {
-            ensure(
-                copy && row["phase"] == "copy_published"
-                    && row["data"]["output"] == begin["destination"],
-                "invalid copy publication record",
-            )?;
-        } else if i == total {
-            ensure(
-                row["phase"] == "move_verified" && row["data"]["count"] == order.len(),
-                "invalid final phase",
-            )?;
-        } else {
-            let expected = if (i - 3) % 2 == 0 {
-                "publishing"
-            } else {
-                "published"
-            };
-            ensure(
-                row["phase"] == expected && row["data"]["dbno"] == order[(i - 3) / 2],
-                "publication order mismatch",
-            )?;
-        }
-    }
-    let mut paths = BTreeSet::new();
-    let mut statuses = Vec::new();
     let mut guards = Vec::new();
-    let mut published = 0;
-    let mut unknown = false;
-    for (i, &dbno) in order.iter().enumerate() {
-        let entry = &entries[i];
-        let prior = &entry["source"];
-        let change = &plan["databases"][i];
-        ensure(
-            entry["dbno"] == dbno
-                && prior["dbno"] == dbno
-                && change["previous"] == prior["session"]
-                && number(change, "previous")?.checked_add(1) == Some(number(change, "written")?),
-            "move intent mismatch",
-        )?;
-        for k in ["sha256", "page0", "page1"] {
-            check_digest(prior, k)?;
-        }
-        let expected_file = &receipt["dependencies"]["files"][string(entry, "relative")?];
-        ensure(
-            expected_file["sha256"] == prior["sha256"]
-                && expected_file["bytes"] == prior["bytes"]
-                && (copy || receipt["identities"][dbno.to_string()] == prior["file_id"]),
-            "wrong preview preimage",
-        )?;
-        let f = entry_path(&root, entry)?;
-        ensure(paths.insert(f.clone()), "duplicate database file")?;
-        let guard = storage::reader(&f).map_err(bad)?;
-        let actual = storage::fingerprint(&f, &guard).map_err(bad)?;
-        guards.push(guard);
-        ensure(
-            actual["dbno"] == dbno
-                && actual["file_id"] == prior["file_id"]
-                && Path::new(intended_root).join(string(entry, "relative")?)
-                    == Path::new(string(prior, "path")?),
-            "database identity or path mismatch",
-        )?;
-        if records.len() >= 2 {
-            let backup = checked(&dir.join(format!("backup-{dbno}.db")))?;
-            let handle = storage::reader(&backup).map_err(bad)?;
-            let checked_backup = storage::fingerprint(&backup, &handle).map_err(bad)?;
-            storage::matches_copy(prior, &checked_backup).map_err(bad)?;
-            guards.push(handle);
-        }
-        let attempted = records.len() > 3 + 2 * i;
-        let confirmed = records.len() > 4 + 2 * i;
-        let mut state = "indeterminate";
-        if !confirmed && storage::matches_copy(prior, &actual).is_ok() {
-            state = "not_published";
-        }
-        if records.len() >= 3 {
-            let expected = &records[2]["data"]["expected"][i];
-            valid_staged(prior, expected)?;
-            ensure(
-                expected["session"] == change["written"]
-                    && number(prior, "end")?.checked_add(number(change, "append_pages")?)
-                        == Some(number(expected, "end")?),
-                "wrong publication session or size",
-            )?;
-            if !confirmed && state == "indeterminate" && actual["page0"] == prior["page0"] {
-                verify_staged(&f, &journal, op, prior, expected, &actual)?;
-                state = "staged";
-            }
-            if attempted
-                && published == i
-                && [
-                    "session", "end", "page", "bytes", "page0", "page1", "sha256",
-                ]
-                .iter()
-                .all(|&key| actual[key] == expected[key])
-            {
-                check_append(&f, prior, expected)?;
-                let db = ReadOnlyEngine::open(&f)?;
-                ensure(
-                    db.session().user == string(metadata, "user")?
-                        && db.session().comment == string(metadata, "comment")?,
-                    "published session metadata mismatch",
-                )?;
-                published += 1;
-                state = "published";
-            }
-        }
-        if state != "staged" {
-            guards.extend(pending_marker(&f, &journal, op)?);
-        }
-        unknown |= state == "indeterminate";
-        statuses.push(json!({"dbno":dbno,"state":state,"session":actual["session"],"sha256":actual["sha256"]}));
-    }
-    let status = if unknown {
-        "indeterminate"
-    } else if published == 0 {
-        "not_committed"
-    } else if published != order.len() {
-        "partial"
-    } else if !finalised {
-        "indeterminate"
+    let publication = participants(&root, &journal, &records, &receipt, &order, &mut guards)?;
+    let incomplete = publication.incomplete(finalised);
+    let status = if let Some((state, _)) = incomplete {
+        state
     } else {
         let schema = schema
             .map(Path::to_owned)
@@ -433,7 +569,8 @@ pub(super) fn verify(root: &Path, journal: &Path, schema: Option<&Path>) -> Resu
     };
     Ok(
         json!({"status":status,"operation_id":op,"format":"move-equipment/1","copy":copy,
-        "equipment":begin["equipment"],"databases":statuses,"finalised":finalised,"replay_allowed":false}),
+        "equipment":begin["equipment"],"databases":publication.databases,"finalised":finalised,
+        "reason":incomplete.map(|(_, reason)|reason),"replay_allowed":false}),
     )
 }
 

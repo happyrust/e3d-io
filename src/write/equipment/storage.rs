@@ -36,6 +36,10 @@ fn hash_stream(input: &mut File, mut copy: Option<&mut File>) -> Result<(String,
         sha.update(&buffer[..n]);
         if let Some(dest) = copy.as_deref_mut() {
             dest.write_all(&buffer[..n])?;
+            #[cfg(all(test, windows))]
+            if count == 0 {
+                synced_for_test("copying", None);
+            }
         }
         count += n as u64;
     }
@@ -660,6 +664,22 @@ impl Journal {
         let digest = hex(&payload);
         let mut line = serde_json::to_vec(&json!({"item":item,"digest":digest}))?;
         line.push(b'\n');
+        #[cfg(all(test, windows))]
+        if phase == "publishing" {
+            let (head, tail) = line.split_at(line.len() / 2);
+            self.file.write_all(head)?;
+            self.file.sync_all()?;
+            synced_for_test(
+                "journal_tail",
+                item["data"]["dbno"]
+                    .as_u64()
+                    .and_then(|n| n.try_into().ok()),
+            );
+            self.file.write_all(tail)?;
+        } else {
+            self.file.write_all(&line)?;
+        }
+        #[cfg(not(all(test, windows)))]
         self.file.write_all(&line)?;
         self.file.sync_all()?;
         #[cfg(all(test, windows))]

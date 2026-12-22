@@ -19,6 +19,23 @@ use std::process::Command;
 fn unsafe_or_ambiguous_change_arguments_are_rejected_before_opening_the_project() {
     let dir = tempfile::tempdir().unwrap();
     for values in [
+        &["project-restore-copy", "--full-project", "--full-project"][..],
+        &[
+            "project-restore-copy",
+            "--root",
+            "x",
+            "--full-project",
+            "yes",
+        ],
+        &[
+            "project-restore-copy",
+            "--root",
+            "x",
+            "--output",
+            "y",
+            "--output",
+            "z",
+        ],
         &[
             "project-change-preview",
             "--action",
@@ -107,6 +124,59 @@ fn disconnect_in_copy_then_delete_in_place() {
         verify_project_change(&target, journal, &schema).unwrap()["status"],
         "verified"
     );
+    let restored = state.path().join("restored-project");
+    let restore = |dest: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_e3d-write"))
+            .args(["project-restore-copy", "--full-project", "--root"])
+            .arg(&target)
+            .arg("--journal")
+            .arg(journal)
+            .arg("--schema")
+            .arg(&schema)
+            .arg("--output")
+            .arg(dest)
+            .output()
+            .unwrap()
+    };
+    let original_log = fs::read(journal).unwrap();
+    let unexpected = target.join("not-in-the-plan");
+    fs::write(&unexpected, b"untracked").unwrap();
+    assert!(!restore(&restored).status.success());
+    assert!(!restored.exists());
+    fs::remove_file(unexpected).unwrap();
+    let dependency = target.join("SCB/scb000/scbcom");
+    let held = state.path().join("held-dependency");
+    fs::rename(&dependency, &held).unwrap();
+    let denied = restore(&restored);
+    assert_eq!(denied.status.code(), Some(1));
+    assert!(!restored.exists());
+    fs::rename(&held, &dependency).unwrap();
+    let response = restore(&restored);
+    assert!(
+        response.status.success(),
+        "{}",
+        String::from_utf8_lossy(&response.stdout)
+    );
+    let receipt: Value = serde_json::from_slice(&response.stdout).unwrap();
+    assert_eq!(receipt["status"], "restored_project");
+    assert_eq!(receipt["source_status"], "verified");
+    assert_eq!(receipt["replay_allowed"], false);
+    assert_eq!(receipt["databases"].as_array().unwrap().len(), 2);
+    assert!(!restore(&restored).status.success());
+    assert!(!restore(&target.join("unsafe-output")).status.success());
+    assert!(!target.join("unsafe-output").exists());
+    assert_eq!(fs::read(journal).unwrap(), original_log);
+    {
+        let restored_cfg = ProjectOpenConfig::new(vec![restored.clone()], "AMS", "/ALL", &schema);
+        let prior = ProjectContext::open(&restored_cfg).unwrap();
+        assert!(prior.resolve_target(&branch).is_ok());
+        let head = prior
+            .db_set
+            .element(RefNo::new(24381, 57710))
+            .get_ref("CREF")
+            .unwrap();
+        assert_eq!(head, Some(RefNo::new(24384, 26732)));
+    }
     let cfg = ProjectOpenConfig::new(vec![target.clone()], "AMS", "/ALL", &schema);
     let pipe = DesignTarget::parse("/IO-EQUIP-065").unwrap();
     let plan = ProjectContext::preview_project_change(

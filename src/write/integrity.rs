@@ -11,9 +11,18 @@ use std::path::{Path, PathBuf};
 #[derive(Default)]
 pub(super) struct BatchChecks {
     pub(super) managed: bool,
+    pub(super) direct: bool,
+    topology: bool,
+    prior_topology: bool,
+    added: Option<Vec<(RefNo, bool)>>,
     watched: BTreeSet<RefNo>,
     arrays: BTreeSet<RefNo>,
-    design_files: BTreeMap<u32, PathBuf>,
+    design_files: BTreeMap<u32, DesignFile>,
+    ambiguous: BTreeSet<u32>,
+    // A list of manually bound peers cannot prove that all declarations
+    // in the MDB have been accounted for.
+    project: bool,
+    gaps: BTreeSet<String>,
 }
 
 fn violation(detail: impl Into<String>) -> TransactionError {
@@ -27,17 +36,153 @@ fn is_endpoint(noun: u32, attr: u32) -> bool {
         || ((noun == db1_hash("NOZZ") || noun == db1_hash("TEE")) && attr == db1_hash("CREF"))
 }
 
+fn file_identity(file: &std::fs::File) -> Result<String, TransactionError> {
+    super::equipment::storage::file_id(file).map_err(|e| violation(e.to_string()))
+}
+
+/// All declared design databases contribute to inbound-reference checks.
+/// Keep declaration errors separate from missing non-design catalogues.
+pub(super) fn design_gaps(binding: &crate::mdb::MdbBinding) -> BTreeSet<String> {
+    let mut gaps = BTreeSet::new();
+    if !binding.declaration_complete {
+        gaps.insert("incomplete MDB declaration".into());
+    }
+    let mut declared = BTreeSet::new();
+    for db in &binding.databases {
+        let n = db.declared.dbno;
+        if !declared.insert(n) {
+            gaps.insert(format!("duplicate database {n}"));
+        }
+        match (db.declared.styp, &db.path) {
+            (None, _) => {
+                gaps.insert(format!("unknown database type {n}"));
+            }
+            (Some(crate::mdb::DESI_STYP), None) => {
+                gaps.insert(format!("missing DESI {n}"));
+            }
+            _ => {}
+        }
+    }
+    gaps
+}
+
+#[derive(Clone)]
+pub(super) struct DesignFile {
+    path: PathBuf,
+    identity: Result<String, String>,
+}
+
+impl DesignFile {
+    pub(super) fn new(path: &Path) -> Self {
+        use super::equipment::storage;
+        let identity = storage::checked(path)
+            .and_then(|p| storage::file_id(&std::fs::File::open(p)?))
+            .map_err(|e| e.to_string());
+        Self {
+            path: path.to_owned(),
+            identity,
+        }
+    }
+
+    fn confirm(&self, n: u32, db: &mut ReadOnlyEngine) -> Result<(), TransactionError> {
+        let identity = self
+            .identity
+            .as_ref()
+            .map_err(|e| violation(format!("cannot verify DESI {n} in MDB: {e}")))?;
+        if db.descriptor().db_mark != n
+            || db.descriptor().ext_no != 1
+            || db.extent_paths().len() != 1
+            || db.descriptor().db_type_name().as_deref() != Some("DESI")
+            || file_identity(db.pages_mut().reader().primary_file())? != *identity
+        {
+            return Err(violation(format!(
+                "invalid design database binding or identity for DESI {n}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub(super) fn open(&self, n: u32) -> Result<(ReadOnlyEngine, std::fs::File), TransactionError> {
+        use super::equipment::storage;
+        let invalid = |e: String| violation(format!("cannot check DESI {n} in MDB: {e}"));
+        let path = storage::checked(&self.path).map_err(|e| invalid(e.to_string()))?;
+        let guard = storage::reader(&path).map_err(|e| invalid(e.to_string()))?;
+        super::pages::ensure_no_pending(&path).map_err(|e| invalid(e.to_string()))?;
+        super::pages::ensure_single_extent(&path).map_err(|e| invalid(e.to_string()))?;
+        let mut db = ReadOnlyEngine::open(&path).map_err(|e| invalid(e.to_string()))?;
+        self.confirm(n, &mut db)?;
+        if file_identity(&guard)? != file_identity(db.pages_mut().reader().primary_file())? {
+            return Err(invalid("database identity changed while opening".into()));
+        }
+        Ok((db, guard))
+    }
+}
+
 impl BatchChecks {
     pub(super) fn mount(&mut self, dbno: u32, path: &Path) {
-        self.design_files.insert(dbno, path.to_owned());
+        self.bind_design(dbno, DesignFile::new(path));
+    }
+
+    pub(super) fn bind_design(&mut self, dbno: u32, input: DesignFile) {
+        if self.design_files.insert(dbno, input).is_some() {
+            self.ambiguous.insert(dbno);
+            self.gaps.insert(format!("duplicate DESI {dbno}"));
+        }
+    }
+
+    pub(super) fn bind_project(&mut self, binding: &crate::mdb::MdbBinding) {
+        self.project = true;
+        self.gaps.extend(design_gaps(binding));
+        for (n, path) in binding.design_databases() {
+            self.mount(n, path);
+        }
+    }
+
+    fn require_project(&self, own: u32) -> Result<(), TransactionError> {
+        if !self.project || !self.design_files.contains_key(&own) || !self.gaps.is_empty() {
+            let reason = self.gaps.iter().cloned().collect::<Vec<_>>().join(", ");
+            return Err(violation(format!("checking inbound MDSYSF and connected objects requires a complete MDB for DESI {own}; use project-apply with all design databases. {reason}")));
+        }
+        Ok(())
+    }
+
+    pub(super) fn begin_instruction(&mut self) {
+        self.prior_topology = self.topology;
+        self.added = Some(Vec::new());
+    }
+
+    pub(super) fn finish_instruction(&mut self, accepted: bool) {
+        let added = self.added.take().expect("instruction in progress");
+        if !accepted {
+            self.topology = self.prior_topology;
+            for (id, array) in added {
+                if array {
+                    self.arrays.remove(&id);
+                } else {
+                    self.watched.remove(&id);
+                }
+            }
+        }
+    }
+
+    pub(super) fn topology_change(&mut self) {
+        self.topology = true;
     }
 
     pub(super) fn watch(&mut self, id: RefNo) {
-        self.watched.insert(id);
+        if self.watched.insert(id) {
+            if let Some(added) = &mut self.added {
+                added.push((id, false));
+            }
+        }
     }
 
     pub(super) fn array(&mut self, id: RefNo) {
-        self.arrays.insert(id);
+        if self.arrays.insert(id) {
+            if let Some(added) = &mut self.added {
+                added.push((id, true));
+            }
+        }
     }
 
     /// A normal merge can combine disjoint edits, but may not invalidate
@@ -148,18 +293,27 @@ impl BatchChecks {
                 }
             }
         }
-        if !self.design_files.is_empty() {
-            for edit in edits {
-                let ElementWrite::Delete(id) = edit else {
-                    continue;
-                };
-                if current
-                    .find_element(*id)?
-                    .is_some_and(|v| v.header().noun_hash == db1_hash("SYSGRP"))
-                {
-                    groups.insert(*id);
-                }
+        // Inspect the final deletion set, including descendants of a
+        // parent and objects moved between parents in this same batch.
+        let mut destructive = false;
+        for edit in edits {
+            let ElementWrite::Delete(id) = edit else {
+                continue;
+            };
+            let Some(v) = current.find_element(*id)? else {
+                continue;
+            };
+            let noun = v.header().noun_hash;
+            if noun == db1_hash("SYSGRP") {
+                groups.insert(*id);
+            } else if noun == db1_hash("BRAN") {
+                branches.insert(*id);
+            } else if noun == db1_hash("NOZZ") || noun == db1_hash("TEE") {
+                targets.insert(*id);
+            } else {
+                continue;
             }
+            destructive = true;
         }
         if targets.is_empty() && branches.is_empty() && groups.is_empty() {
             return Ok(Vec::new());
@@ -225,20 +379,22 @@ impl BatchChecks {
         };
         let own = current.descriptor().db_mark;
         check(current, true)?;
-        for (&n, path) in &self.design_files {
+        for (&n, input) in &self.design_files {
             if n == own {
+                input.confirm(n, current)?;
                 continue;
             }
-            let guard = super::equipment::storage::reader(path)
-                .map_err(|e| violation(format!("cannot check design database {n}: {e}")))?;
-            super::pages::ensure_no_pending(path)
-                .map_err(|e| violation(format!("cannot check design database {n}: {e}")))?;
-            let mut db = ReadOnlyEngine::open(path)?;
-            if db.descriptor().db_mark != n || db.extent_paths().len() != 1 {
-                return Err(violation(format!("invalid design database binding {n}")));
-            }
+            let (mut db, guard) = input.open(n)?;
             check(&mut db, false)?;
             guards.push(guard);
+        }
+        // Surface a known dangling edge first, even if another MDB member
+        // is unavailable. Never infer absence from an incomplete scan.
+        // A nozzle or tee can have an incoming BRAN even if its CREF
+        // is empty. Local, unlinked BRAN attribute edits do not themselves
+        // remove a target or transfer ownership.
+        if destructive || self.topology || !targets.is_empty() {
+            self.require_project(own)?;
         }
         Ok(guards)
     }
@@ -304,22 +460,16 @@ impl BatchChecks {
                     }
                 } else {
                     let n = target.dbno();
-                    let path = self
+                    if self.ambiguous.contains(&n) {
+                        return Err(invalid("is ambiguously bound"));
+                    }
+                    let input = self
                         .design_files
                         .get(&n)
                         .ok_or_else(|| invalid("is not in a bound design database"))?;
                     if let std::collections::btree_map::Entry::Vacant(slot) = external.entry(n) {
-                        guards.push(
-                            super::equipment::storage::reader(path)
-                                .map_err(|_| invalid("is being modified"))?,
-                        );
-                        super::pages::ensure_no_pending(path)
-                            .map_err(|_| invalid("has a pending or inaccessible database"))?;
-                        let reader =
-                            ReadOnlyEngine::open(path).map_err(|_| invalid("is inaccessible"))?;
-                        if reader.descriptor().db_mark != n || reader.extent_paths().len() != 1 {
-                            return Err(invalid("has an inconsistent database binding"));
-                        }
+                        let (reader, guard) = input.open(n).map_err(|e| invalid(&e.to_string()))?;
+                        guards.push(guard);
                         slot.insert(reader);
                     }
                     external
@@ -346,38 +496,70 @@ pub(super) fn qualify_attr(
     id: RefNo,
     attr: &super::batch::AttrInput,
 ) -> Result<(), String> {
-    use crate::record::descriptor::{DescriptorValue, UNSET_SENTINELS};
-    const NULL_REFERENCE: RefNo = RefNo::new(0, 0);
     let hash = db1_hash(&attr.name);
-    let system = hash == db1_hash("MDSYSF");
-    if !system
-        && (![db1_hash("HREF"), db1_hash("TREF"), db1_hash("CREF")].contains(&hash)
-            || !is_endpoint(tx.noun_of(id).map_err(|e| e.to_string())?, hash))
+    if hash != db1_hash("MDSYSF")
+        && ![db1_hash("HREF"), db1_hash("TREF"), db1_hash("CREF")].contains(&hash)
     {
         return Ok(());
     }
     let value = tx
         .parse_attr_value(id, &attr.name, &attr.text)
         .map_err(|e| e.to_string())?;
-    if system {
-        // Reverse-index extraction skips unset sentinels. Reject them in
-        // user-supplied pairs before they can disappear from the final check.
-        if let DescriptorValue::RefNoArray(refs) = &value {
-            if let Some(r) = refs.iter().find(|&&r| {
-                r != NULL_REFERENCE && (!r.is_valid() || UNSET_SENTINELS.contains(&r.word0))
-            }) {
-                return Err(format!("MDSYSF on {id}: invalid reference {r}"));
+    qualify_value(tx, id, &attr.name, &value)
+}
+
+pub(super) fn independent_attribute(name: &str) -> bool {
+    matches!(
+        name.to_ascii_uppercase().as_str(),
+        "DESC" | "PURP" | "FUNC" | "NUMB" | "BUIL"
+    )
+}
+
+pub(super) fn metadata_only(name: &str) -> bool {
+    independent_attribute(name) || name.eq_ignore_ascii_case("NAME")
+}
+
+/// MDSYSF targets are qualified separately after merge. Assigning system
+/// membership cannot move a nozzle or sever a pipe connection.
+pub(super) fn touches_geometry(name: &str) -> bool {
+    !metadata_only(name) && !name.eq_ignore_ascii_case("MDSYSF")
+}
+
+pub(super) fn qualify_value(
+    tx: &mut Transaction<'_>,
+    id: RefNo,
+    name: &str,
+    value: &crate::record::descriptor::DescriptorValue,
+) -> Result<(), String> {
+    use crate::record::descriptor::{DescriptorValue, UNSET_SENTINELS};
+    const NULL_REFERENCE: RefNo = RefNo::new(0, 0);
+    let hash = db1_hash(name);
+    if hash == db1_hash("MDSYSF") {
+        match value {
+            DescriptorValue::RefNoArray(refs) => {
+                if let Some(r) = refs.iter().find(|&&r| {
+                    r != NULL_REFERENCE && (!r.is_valid() || UNSET_SENTINELS.contains(&r.word0))
+                }) {
+                    return Err(format!("MDSYSF on {id}: invalid reference {r}"));
+                }
             }
+            DescriptorValue::Unset => {}
+            _ => return Err(format!("MDSYSF on {id}: expected a reference array")),
         }
         tx.batch_checks.array(id);
-    } else if !matches!(
-        value,
-        DescriptorValue::Unset | DescriptorValue::RefNo(NULL_REFERENCE)
-    ) {
-        return Err(format!(
-            "connected endpoint {id}.{} requires a dedicated project operation",
-            attr.name
-        ));
+    } else if [db1_hash("HREF"), db1_hash("TREF"), db1_hash("CREF")].contains(&hash)
+        && is_endpoint(tx.noun_of(id).map_err(|e| e.to_string())?, hash)
+    {
+        // protect() has already refused live endpoints. Null -> null
+        // does not create an edge or change the topology of an empty BRAN.
+        if !matches!(
+            value,
+            DescriptorValue::Unset | DescriptorValue::RefNo(NULL_REFERENCE)
+        ) {
+            return Err(format!(
+                "connected endpoint {id}.{name} requires a dedicated project operation"
+            ));
+        }
     }
     Ok(())
 }

@@ -738,16 +738,15 @@ pub fn verify_project_change(root: &Path, journal: &Path, schema: &Path) -> Resu
     // file_id is stable when a staged directory is renamed on the same
     // volume. A byte-equivalent database in another project is not evidence.
     let original_root = Path::new(string(begin, "root")?);
-    let expected_root = if copy && records.len() == 4 + 2 * n + 1 {
+    let finalised = recovery::phases(&records, &wanted, copy)?;
+    let expected_root = if copy && finalised {
         Path::new(string(begin, "destination")?)
     } else {
         original_root
     };
     ensure(
         root == expected_root
-            || (copy
-                && records.len() <= 4 + 2 * n
-                && root == Path::new(string(begin, "destination")?)),
+            || (copy && !finalised && root == Path::new(string(begin, "destination")?)),
         "journal belongs to another project",
     )?;
     if copy {
@@ -756,144 +755,9 @@ pub fn verify_project_change(root: &Path, journal: &Path, schema: &Path) -> Resu
             "copy intent aliases source",
         )?;
     }
-    let mut phases = vec!["project_prepared", "project_backed_up", "project_staged"];
-    for _ in 0..n {
-        phases.extend(["publishing", "published"]);
-    }
-    phases.push("project_verified");
-    if copy {
-        phases.push("copy_published");
-    }
-    ensure(records.len() <= phases.len(), "extra operation records")?;
-    for (i, row) in records.iter().enumerate() {
-        ensure(row["phase"] == phases[i], "invalid publication order")?;
-        if (3..3 + 2 * n).contains(&i) {
-            ensure(
-                row["data"]["dbno"] == wanted[(i - 3) / 2],
-                "unexpected DBNO",
-            )?;
-        }
-        if i == 1 || i == 3 + 2 * n {
-            ensure(row["data"]["count"] == n, "wrong participant count")?;
-        }
-        if i == 4 + 2 * n {
-            ensure(
-                row["data"]["output"] == begin["destination"],
-                "published destination mismatch",
-            )?;
-        }
-    }
-    let expected = records
-        .get(2)
-        .and_then(|r| r["data"]["expected"].as_array());
-    if records.len() >= 3 {
-        ensure(
-            expected.map(Vec::len) == Some(n),
-            "missing or duplicate projected results",
-        )?;
-    }
     let mut files = Vec::new();
-    let mut result = Vec::new();
-    let mut published = 0usize;
-    let mut participants = BTreeSet::new();
-    let mut dependencies = plan["dependencies"].clone();
-    for (i, &dbno) in wanted.iter().enumerate() {
-        let entry = &originals[i];
-        let rel = string(entry, "relative")?;
-        let path = recovery::entry_path(&root, entry)?;
-        ensure(
-            participants.insert(path.clone()),
-            "duplicate participant path",
-        )?;
-        let source = &entry["source"];
-        ensure(
-            entry["dbno"] == dbno
-                && source["dbno"] == dbno
-                && source["session"] == plan["databases"][i]["previous"]
-                && plan["dependencies"]["files"][rel]["sha256"] == source["sha256"]
-                && source["sha256"].is_string(),
-            "original database identity differs",
-        )?;
-        if records.len() >= 2 {
-            let backup = checked(&dir.join(format!("backup-{dbno}.db")))?;
-            let guard = storage::reader(&backup).map_err(bad)?;
-            let actual = storage::fingerprint(&backup, &guard).map_err(bad)?;
-            storage::matches_copy(source, &actual).map_err(bad)?;
-            files.push(guard);
-        }
-        let guard = storage::reader(&path).map_err(bad)?;
-        let actual = storage::fingerprint(&path, &guard).map_err(bad)?;
-        files.push(guard);
-        ensure(
-            source["file_id"].is_string()
-                && source["file_id"] == actual["file_id"]
-                && source["dbno"] == actual["dbno"]
-                && source["bytes"] == plan["dependencies"]["files"][rel]["bytes"]
-                && (copy || plan["identities"][dbno.to_string()] == source["file_id"])
-                && original_root.join(rel) == Path::new(string(source, "path")?),
-            "participant path, file identity or length changed",
-        )?;
-        if let Some(projected) = expected {
-            recovery::valid_staged(source, &projected[i])?;
-            ensure(
-                projected[i]["session"] == plan["databases"][i]["written"]
-                    && number(source, "end")?
-                        .checked_add(number(&plan["databases"][i], "append_pages")?)
-                        == Some(number(&projected[i], "end")?),
-                "staged boundaries disagree with plan",
-            )?;
-        }
-        let attempted = records.len() > 3 + i * 2;
-        let confirmed = records.len() > 4 + i * 2;
-        let state = if storage::matches_copy(source, &actual).is_ok() {
-            ensure(!confirmed, "published database reverted")?;
-            "original"
-        } else if !confirmed && actual["page0"] == source["page0"] && expected.is_some() {
-            let projected = &expected.ok_or_else(|| bad("missing staged result"))?[i];
-            recovery::verify_staged(
-                &path,
-                &journal,
-                string(begin, "operation_id")?,
-                source,
-                projected,
-                &actual,
-            )?;
-            "staged"
-        } else {
-            ensure(attempted && i == published, "changed unattempted database")?;
-            let projected = &expected.ok_or_else(|| bad("missing projected result"))?[i];
-            ensure(
-                projected["session"] == plan["databases"][i]["written"],
-                "unexpected written session",
-            )?;
-            for key in [
-                "page0", "page1", "bytes", "sha256", "session", "page", "end",
-            ] {
-                ensure(
-                    actual[key] == projected[key],
-                    "published database differs from projection",
-                )?;
-            }
-            recovery::check_append(&path, source, projected)?;
-            let db = ReadOnlyEngine::open(&path)?;
-            ensure(
-                db.session().user == string(&plan["session"], "user")?
-                    && db.session().comment == string(&plan["session"], "comment")?,
-                "published change session metadata mismatch",
-            )?;
-            dependencies["files"][rel] = json!({"bytes":actual["bytes"],"sha256":actual["sha256"]});
-            published += 1;
-            "published"
-        };
-        if state != "staged" {
-            files.extend(recovery::pending_marker(
-                &path,
-                &journal,
-                string(begin, "operation_id")?,
-            )?);
-        }
-        result.push(json!({"dbno":dbno,"state":state,"session":actual["session"]}));
-    }
+    let publication =
+        recovery::participants(&root, &journal, &records, &plan, &wanted, &mut files)?;
     if records.len() >= 2 {
         let pack = SchemaPack::open(&schema)?;
         ensure(
@@ -908,15 +772,10 @@ pub fn verify_project_change(root: &Path, journal: &Path, schema: &Path) -> Resu
         )?;
         impact.check_old_identity(dir, &schema)?;
     }
-    let status = if published == 0 {
-        "not_committed"
-    } else if published < n {
-        "partial"
+    let incomplete = publication.incomplete(finalised);
+    let status = if let Some((state, _)) = incomplete {
+        state
     } else {
-        ensure(
-            records.len() == phases.len(),
-            "missing final publication confirmation",
-        )?;
         let cfg = ProjectOpenConfig::new(
             vec![root.clone()],
             string(&plan, "project")?,
@@ -924,6 +783,12 @@ pub fn verify_project_change(root: &Path, journal: &Path, schema: &Path) -> Resu
             schema,
         );
         let check = Snapshot::open(&cfg, None)?;
+        let mut dependencies = plan["dependencies"].clone();
+        for (entry, current) in originals.iter().zip(&publication.databases) {
+            let rel = string(entry, "relative")?;
+            dependencies["files"][rel] =
+                json!({"bytes":current["bytes"],"sha256":current["sha256"]});
+        }
         ensure(
             check.manifest == dependencies,
             "project content or schema differs",
@@ -940,7 +805,8 @@ pub fn verify_project_change(root: &Path, journal: &Path, schema: &Path) -> Resu
     };
     Ok(
         json!({"status":status,"journal_format":FORMAT,"operation_id":begin["operation_id"],
-        "databases":result,"impact":plan["impact"],"replay_allowed":false}),
+        "databases":publication.databases,"impact":plan["impact"],"finalised":finalised,
+        "reason":incomplete.map(|(_, reason)|reason),"replay_allowed":false}),
     )
 }
 

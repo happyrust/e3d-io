@@ -6,24 +6,23 @@ import json
 import math
 import re
 import struct
+import sys
 from pathlib import Path
 
 from compare_demo_pipe import primitive, require
+from write_evidence import load
+from verify_cache_steps import check_steps
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("root", type=Path)
-parser.add_argument("--sample", choices=("first-0", "first-1", "both"), default="both")
-parser.add_argument("--pinned", action="store_true", help="Require session-pinned extracts and matched native session metadata")
-args = parser.parse_args()
-base = args.root
-groups = ["first-1", "first-0"] if args.sample == "both" else [args.sample]
-output = []
-for group in groups:
+
+def compare_group(base, group, pinned):
     root = base / group
     pair = []
-    for relative in ["export/attributes.log", "export/pipe.rvm"] + [
+    files = ["export/attributes.log", "export/pipe.rvm"] + [
         f"{j}/{n}.json" for j in range(243, 249) for n in ["record", "map", "check", "BRAN"]
-    ]:
+    ]
+    if pinned:
+        files += [f"{j}/session.json" for j in range(243, 249)] + ["248/attributes.log"]
+    for relative in files:
         require(not (root / "native" / relative).samefile(root / "writer" / relative), "shared edit input")
     for side in ["native", "writer"]:
         folder = root / side / "export"
@@ -93,7 +92,7 @@ for group in groups:
         cache = []
         for j in range(243, 249):
             path = root / side / str(j)
-            row = json.loads((path / "record.json").read_text(encoding="utf-8-sig"))
+            row = load(path / "record.json")
             require(
                 row["side"] == side
                 and row["session"] == j
@@ -101,15 +100,16 @@ for group in groups:
                 and row["explicit"] == "decoded_explicit",
                 f"Invalid {group}/{side}/{j}",
             )
-            branch = json.loads((path / "BRAN.json").read_text(encoding="utf-8-sig"))
-            if args.pinned:
+            branch = load(path / "BRAN.json")
+            if pinned:
                 require(branch["noun_name"] == "BRAN", "Wrong branch type")
                 fields = [f for f in branch["attributes"] if f["name"] == "CACHID"]
                 require(len(fields) == 1 and fields[0]["status"]["kind"] == "decoded_explicit"
                         and fields[0]["storage_type_code"] == 3 and fields[0]["hash"] == 0x03bf50d7
-                        and fields[0]["storage"]["storage_words"] == 1 and type(row["cache"]) is int,
+                        and fields[0]["storage"]["storage_words"] == 1 and type(row["cache"]) is int
+                        and type(fields[0]["value"]) is int and 0 <= row["cache"] < 2**32,
                         "Wrong CACHID shape")
-            if args.pinned or "selected_session_number" in branch:
+            if pinned or "selected_session_number" in branch:
                 require(branch["selected_session_number"] == j, "Extract from wrong session")
             attributes = {d["name"]: d["value"] for d in branch["attributes"]}
             require(
@@ -119,35 +119,20 @@ for group in groups:
                 "Wrong branch or cache value",
             )
             require(
-                row["keys"] == json.loads((path / "map.json").read_text(encoding="utf-8-sig"))["entries"],
+                row["keys"] == load(path / "map.json")["entries"],
                 "Inconsistent spatial keys",
             )
             if j > 243:
                 require(
                     row["description"] == ("V2-REOPENED" if j == 248 else "V2-EQUAL-INPUT"), "Description"
                 )
-                diff = json.loads((root / f"diff-{j}.json").read_text(encoding="utf-8-sig"))
+                diff = load(root / f"diff-{j}.json")
                 require(diff["session_a"] == diff["session_b"] == j, "Wrong edit diff")
-                if args.pinned:
-                    scopes = diff["summary"]["scopes"]
-                    require(set(scopes) == {"session", "page0", "page1", "base", "table", "record", "elements"},
-                            "Missing strict scope")
-                    require(all(type(v["diffs"]) is int and type(v["unexempted"]) is int
-                                and 0 <= v["unexempted"] <= v["diffs"] for v in scopes.values()),
-                            "Invalid strict counts")
-                    require(diff["summary"]["pass"] is all(v["unexempted"] == 0 for v in scopes.values()),
-                            "Inconsistent strict verdict")
-                    require(len(diff["session"]["unexempted"]) == scopes["session"]["unexempted"],
-                            "Missing session words")
-                    for scope in ("page1", "elements", "table", "record"):
-                        detail = diff["content"][scope]
-                        require(len(detail["diffs"]) == detail["diff_count"] == scopes[scope]["diffs"]
-                                and detail["unexempted_count"] == scopes[scope]["unexempted"],
-                                "Missing or truncated strict evidence")
+                if pinned:
                     require(attributes["DESC"] == row["description"] and
                             attributes["TPOS"] == [12000 if j == 244 else 13000, 9341.29, -4004.8],
                             "Wrong edit inputs or results")
-            check = json.loads((path / "check.json").read_text(encoding="utf-8-sig"))
+            check = load(path / "check.json")
             (db,) = check["databases"]
             require(
                 check["errors"] == []
@@ -160,14 +145,14 @@ for group in groups:
                 "Edit SPAMAP mismatch",
             )
             if j > 243 and side == "writer" and j < 248:
-                if args.pinned:
-                    ops = json.loads((path / "ops.json").read_text(encoding="utf-8-sig"))["ops"]
+                if pinned:
+                    ops = load(path / "ops.json")["ops"]
                     if j == 246:
                         require(ops[0]["attrs"]["DELDSG"] == "FALS", "ELBO input differs from native token")
                     require(not set(diff["session"]["unexempted"]).intersection([30,31,32,*range(40,47)]),
                             "Session metadata differs")
                 before, after = [
-                    json.loads((path / (n + ".json")).read_text(encoding="utf-8-sig"))
+                    load(path / (n + ".json"))
                     for n in ("preview", "commit")
                 ]
                 require(
@@ -188,8 +173,6 @@ for group in groups:
         )
         pair.append((att, norm, cache))
     require(pair[0][:2] == pair[1][:2], "Invalid paired edit evidence")
-    if args.pinned:
-        require(pair[0][2][0] == pair[1][2][0], "Initial cache mismatch")
     out = dict(
         sample=group,
         att_rows=n,
@@ -200,9 +183,35 @@ for group in groups:
         native_cache=pair[0][2],
         writer_cache=pair[1][2],
     )
-    output.append(out)
-require(
-    len(output) == len(groups) and all(len({row[k] for row in output}) == 1 for k in ("att_sha256", "normalized_rvm_sha256")),
-    "Missing or contradictory edit controls",
-)
-print(json.dumps(output, indent=2))
+    if pinned:
+        out["steps"] = check_steps(root, out["native_cache"], out["writer_cache"])
+    return out
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--sample", choices=("first-0", "first-1", "both"), default="both")
+    parser.add_argument("--pinned", action="store_true", help="Require session-pinned extracts and matched native session metadata")
+    args = parser.parse_args()
+    base = args.root
+    groups = ["first-1", "first-0"] if args.sample == "both" else [args.sample]
+    pinned = (args.pinned or any(base.glob("first-*/*/*/session.json"))
+              or any(b"X5-CE-" in (base / group / side / "export/attributes.log").read_bytes()
+                     for group in groups for side in ("native", "writer")))
+    output = [compare_group(base, group, pinned) for group in groups]
+    require(
+        len(output) == len(groups) and all(len({row[k] for row in output}) == 1 for k in ("att_sha256", "normalized_rvm_sha256")),
+        "Missing or contradictory edit controls",
+    )
+    print(json.dumps(output, indent=2))
+    if pinned and any(not step["strict"] or not step["geometry"] for group in output for step in group["steps"]):
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError, struct.error) as error:
+        print("UNJUDGED:", error, file=sys.stderr)
+        sys.exit(2)

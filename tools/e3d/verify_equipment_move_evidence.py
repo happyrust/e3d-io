@@ -1,11 +1,14 @@
 """Recheck the captured E3D 3.1 equipment-move evidence without opening any database."""
 
 import argparse
+from write_evidence import strict_result
 import hashlib
 import json
 import math
 import re
 import sys
+import struct
+import zipfile
 from pathlib import Path, PureWindowsPath
 
 from compare_equipment import BRANCH, CENTRES, PORTS, attributes, geometry
@@ -539,6 +542,8 @@ def audit(root):
                 "unexpected common history",
             )
             check_strict_details(diff)
+            require(strict_result(diff, number, f"move/{dbno}/{number}") == pair["pass"],
+                    "inconsistent seven-domain verdict")
             require(
                 type(event["round"]) is int
                 and type(event["strict"]) is int
@@ -620,11 +625,67 @@ def audit(root):
     }
 
 
+def page_layout(root, deltas):
+    """Diagnose page allocation in retained tail blocks, without reconstructing or opening a project."""
+    preview = read(root / "preview.json")["dependencies"]["files"]
+    events = read(root / "events.json")
+    result = []
+    for side in SIDES:
+        archive = deltas / f"capture-{side}-AvevaMarineSample.zip"
+        require(sha_file(archive) == read(archive.with_suffix(".json"))["sha256"], "wrong delta archive")
+        with zipfile.ZipFile(archive) as z:
+            require(len(z.namelist()) == len(set(z.namelist())), "duplicate delta archive member")
+            require(z.getinfo("manifest.json").file_size <= 8 * 1024**2, "oversized delta manifest")
+            manifest = unique_json(z.read("manifest.json"))
+            size = manifest["block_size"]
+            require(type(size) is int and size == 1024**2, "unknown delta block size")
+            for dbno, role in ((7997, "peer"), (8000, "design")):
+                name = f"ams000\\ams{dbno}_0001"
+                db = manifest["files"][name]
+                origin = preview["AvevaMarineSample\\" + name]
+                require(db["original"] == manifest["baseline"][name] == origin["sha256"], "wrong delta source")
+                offset, digest = db["changed_blocks"][-1]
+                require(type(offset) is int and offset >= 0 and offset % size == 0
+                        and re.fullmatch("[0-9a-f]{64}", digest), "invalid tail identity")
+                entry = z.getinfo("blocks/" + digest)
+                require(type(db["bytes"]) is int and 0 < entry.file_size <= size
+                        and offset + entry.file_size == db["bytes"]
+                        and entry.file_size % 2048 == 0, "invalid tail extent")
+                block = z.read(entry)
+                require(sha(block) == digest, "wrong tail digest")
+                for event in sorted((v for v in events if v["db"] == role), key=lambda v: v["round"]):
+                    row = event[side]
+                    first, page = row["previous_page"], row["page"]
+                    require(offset <= first * 2048 < page * 2048 < db["bytes"], "session outside saved tail")
+                    header = struct.unpack_from(">10I", block, page * 2048 - offset)
+                    require(header[:4] == (3, first, 1, row["sesno"]) and header[7] == row["index_root"]
+                            and row["end_page"] <= header[5] < db["bytes"] // 2048,
+                            "session page disagrees with capture")
+                    # Later logins can update word 5 and the current claim root in an older session.
+                    counts = {}
+                    prefix = 0
+                    for i in range(first + 1, page):
+                        kind, table = struct.unpack_from(">II", block, i * 2048 - offset)
+                        key = {7618377: "CLAIM", 13387743: "INDEX", 230902453: "SPAMAP"}.get(table)
+                        name_of_page = (key or "other") if kind == 5 else "DATA" if kind == 7 else "other"
+                        counts[name_of_page] = counts.get(name_of_page, 0) + 1
+                        if name_of_page == "CLAIM" and first + 1 + prefix == i:
+                            prefix += 1
+                    result.append(dict(side=side, dbno=dbno, session=row["sesno"], page=page,
+                                       previous_page=first, captured_end=row["end_page"], later_end=header[5],
+                                       leading_claim_pages=prefix, between_sessions=counts))
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
+    parser.add_argument("--page-deltas", type=Path, help="Optional directory with both retained block archives and their digests")
+    args = parser.parse_args()
     try:
-        result = audit(parser.parse_args().root)
+        result = audit(args.root)
+        if args.page_deltas:
+            result["page_layout"] = page_layout(args.root, args.page_deltas)
     except (
         OSError,
         ValueError,
@@ -633,6 +694,9 @@ def main():
         IndexError,
         AttributeError,
         OverflowError,
+        zipfile.BadZipFile,
+        struct.error,
+        RuntimeError,
     ) as exc:
         print("UNJUDGED", exc, file=sys.stderr)
         return 2

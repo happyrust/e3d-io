@@ -146,6 +146,9 @@ def test(root):
             reject([path], mask)
         edit("peer-0.json", ["summary", "scopes", "record", "diffs"], 1000)
         edit("design-0.json", ["content", "table", "compared"], [])
+        rows = read(root / "peer-0.json")["content"]["table"]["compared"]
+        i = next(j for j, r in enumerate(rows) if r["table"] == "CLAIM")
+        edit("peer-0.json", ["content", "table", "compared", i, "entries_b"], rows[i]["entries_b"] + 1)
         edit(
             "native/export-2/spatial.json",
             ["databases", 0, "branch", "tube", "waiting"],

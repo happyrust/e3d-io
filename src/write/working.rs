@@ -3,13 +3,20 @@
 //! History contains the user's instructions, not database pages. Each preview
 //! reconstructs the staged change against the pinned base. A rejected action
 //! leaves the prior work set intact. Nothing is published until save.
+#[path = "working/dependencies.rs"]
+mod dependencies;
+
 use super::{
     batch::{apply_batch, BatchSpec},
     dictionary::Dictionary,
     transaction::{Transaction, TransactionCommit},
     SessionRequest,
 };
-use crate::{record::template::TemplateProvider, session::SessionSelector};
+use crate::{
+    record::{descriptor::ElementExtraction, element::ParsedElement, template::TemplateProvider},
+    session::{SessionPage, SessionSelector},
+    ReadOnlyEngine, RefNo,
+};
 use std::path::{Path, PathBuf};
 
 /// An opaque marker is valid only in the originating session. Restoring a
@@ -34,10 +41,17 @@ pub enum WorkError {
     Transaction(#[from] super::transaction::TransactionError),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Operand {
+    Stored(crate::RefNo),
+    Created { batch: u64, operation: usize },
+}
+
 #[derive(Clone)]
 struct Entry {
     id: u64,
     instructions: String,
+    operands: Vec<Operand>,
 }
 
 /// Pinned identities prevent instructions and saved marks from being replayed
@@ -54,6 +68,8 @@ impl WorkIdentity {
     fn read(path: &Path, schema: &Path, base: u32) -> Result<Self, WorkError> {
         use super::equipment::storage;
         let guard = storage::reader(path).map_err(invalid)?;
+        super::pages::ensure_no_pending(path).map_err(invalid)?;
+        super::pages::ensure_single_extent(path).map_err(invalid)?;
         let file = storage::file_id(&guard).map_err(invalid)?;
         let view =
             crate::ReadOnlyEngine::open_at(path, SessionSelector::Exact(base)).map_err(invalid)?;
@@ -81,11 +97,102 @@ impl WorkIdentity {
     }
 }
 
+/// The same query across the saved base, local edits, current disk and staged merge.
+/// The projected references are provisional until the save actually commits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkPreview<T> {
+    pub base_session: u32,
+    pub latest_session: u32,
+    pub new_session: u32,
+    pub base: Option<T>,
+    pub working: Option<T>,
+    pub latest: Option<T>,
+    pub new: Option<T>,
+    pub reminted: Vec<(RefNo, RefNo)>,
+}
+
+/// Name resolution before and after a guarded merge preview.
+pub type WorkNamePreview = WorkPreview<RefNo>;
+
+/// Descriptor values, owner and ordered membership for one object.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkElement {
+    pub element: ElementExtraction,
+    pub members: Vec<RefNo>,
+}
+
+/// Element contents before and after a guarded merge preview.
+pub type WorkElementPreview = WorkPreview<WorkElement>;
+
+impl<T> WorkPreview<T> {
+    fn json_with(&self, render: impl Fn(&T) -> serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "base_session": self.base_session,
+            "latest_session": self.latest_session,
+            "new_session": self.new_session,
+            "base": self.base.as_ref().map(&render),
+            "working": self.working.as_ref().map(&render),
+            "latest": self.latest.as_ref().map(&render),
+            "new": self.new.as_ref().map(&render),
+            "reminted": self.reminted.iter().map(|(a,b)| [a.to_string(),b.to_string()]).collect::<Vec<_>>()
+        })
+    }
+}
+
+impl WorkNamePreview {
+    /// Common wire representation for CLI and language bindings.
+    pub fn to_json(&self) -> serde_json::Value {
+        self.json_with(|id| serde_json::json!(id.to_string()))
+    }
+}
+
+impl WorkElementPreview {
+    /// Attributes remain in descriptor order, including repeated names and unset values.
+    pub fn to_json(&self) -> serde_json::Value {
+        use crate::schema_compile::{attribute_status_json, descriptor_value_json};
+        use serde_json::json;
+        self.json_with(|view| {
+            let e = &view.element;
+            json!({
+                "refno": e.refno.to_string(),
+                "owner": e.owner.to_string(),
+                "noun_hash": e.noun_hash,
+                "noun_name": e.noun_name,
+                "members": view.members.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                "attributes": e.attributes.iter().map(|a| json!({
+                    "name": a.name, "hash": a.hash,
+                    "storage_type_code": a.storage_type_code,
+                    "status": attribute_status_json(&a.status),
+                    "value": a.value.as_ref().map(descriptor_value_json),
+                })).collect::<Vec<_>>()
+            })
+        })
+    }
+}
+
+pub(super) fn stored_record(
+    engine: &mut ReadOnlyEngine,
+    root: crate::page::PageId,
+    id: RefNo,
+) -> Result<Option<ParsedElement>, super::TransactionError> {
+    let Some(view) = engine.find_element_at_root(root, id)? else {
+        return Ok(None);
+    };
+    let parse = |detail| super::TransactionError::Parse { refno: id, detail };
+    let mut parsed =
+        ParsedElement::parse_as(&view.raw_bytes, engine.text_format()).map_err(parse)?;
+    engine
+        .resolve_hunks(&mut parsed)
+        .map_err(|e| parse(e.to_string()))?;
+    Ok(Some(parsed))
+}
+
 /// A local edit history over one DESI file, not an online E3D login.
 /// Each appended batch has its own @id namespace. Use stored names for
 /// dependencies between batches. An ordinary save commits the active work set.
 pub struct WorkingSession {
     identity: WorkIdentity,
+    allocation: std::sync::OnceLock<super::alloc::Allocator>,
     path: PathBuf,
     schema: PathBuf,
     base: u32,
@@ -94,11 +201,14 @@ pub struct WorkingSession {
     next_id: u64,
     owner: std::sync::Arc<()>,
     uncertain: bool,
+    peers: std::collections::BTreeMap<u32, super::integrity::DesignFile>,
+    compact: bool,
+    on_clash: super::OnClash,
 }
 
 impl WorkingSession {
     pub fn open(db: &Path, schema: &Path) -> Result<Self, WorkError> {
-        let path = db.canonicalize().map_err(invalid)?;
+        let path = super::equipment::storage::checked(db).map_err(invalid)?;
         let schema = schema.canonicalize().map_err(invalid)?;
         let view = crate::ReadOnlyEngine::open(&path).map_err(invalid)?;
         if view.descriptor().db_type_name().as_deref() != Some("DESI")
@@ -109,6 +219,7 @@ impl WorkingSession {
         let base = view.session().sesno;
         let result = Self {
             identity: WorkIdentity::read(&path, &schema, base)?,
+            allocation: Default::default(),
             path,
             schema,
             base,
@@ -117,11 +228,70 @@ impl WorkingSession {
             next_id: 0,
             owner: std::sync::Arc::new(()),
             uncertain: false,
+            peers: Default::default(),
+            compact: false,
+            on_clash: super::OnClash::Refuse,
         };
         result.validate(&[])?;
         Ok(result)
     }
 
+    /// Pin the identity of a visible design peer before appending the first instruction.
+    pub fn bind_design_peer(&mut self, dbno: u32, path: &Path) -> Result<(), WorkError> {
+        if self.next_id != 0 || self.peers.contains_key(&dbno) || dbno == self.dbno() {
+            return Err(invalid("cannot change the active design bindings"));
+        }
+        let input = super::integrity::DesignFile::new(path);
+        input.open(dbno)?;
+        self.peers.insert(dbno, input);
+        Ok(())
+    }
+
+    /// Select an explicit merge policy for full saves. Partial saves always
+    /// require the exact base. Writer priority cannot bypass integrity checks.
+    pub fn set_on_clash(&mut self, policy: super::OnClash) -> Result<(), WorkError> {
+        self.ready()?;
+        self.on_clash = policy;
+        Ok(())
+    }
+
+    /// Allow conversion of compact drafts on first modification only.
+    /// The fresh-base rule of Transaction::with_compact_widening still applies.
+    pub fn enable_compact_widening(&mut self) -> Result<(), WorkError> {
+        self.ready()?;
+        if self.next_id != 0 {
+            return Err(invalid("set compact policy before appending edits"));
+        }
+        self.compact = true;
+        Ok(())
+    }
+
+    /// Latest committed session of the same database, without rebasing edits.
+    pub fn latest_session(&self) -> Result<u32, WorkError> {
+        self.verify_base()?;
+        let guard = super::equipment::storage::reader(&self.path).map_err(invalid)?;
+        if super::equipment::storage::file_id(&guard).map_err(invalid)? != self.identity.file {
+            return Err(invalid("database identity changed"));
+        }
+        Ok(crate::ReadOnlyEngine::open(&self.path)
+            .map_err(invalid)?
+            .session()
+            .sesno)
+    }
+
+    /// Resolve a name against the current edits, including unsaved changes.
+    pub fn find_by_name(&self, name: &str) -> Result<Option<crate::RefNo>, WorkError> {
+        let (mut t, d) = self.resources()?;
+        let mut tx = self.build(&self.entries[..self.cursor], &mut t, &d)?;
+        Ok(tx.find_by_name(name)?)
+    }
+
+    /// Database number bound to this work set.
+    pub fn dbno(&self) -> u32 {
+        self.identity.dbno
+    }
+
+    /// Session on which the current instructions are based.
     pub fn base_session(&self) -> u32 {
         self.base
     }
@@ -143,18 +313,63 @@ impl WorkingSession {
         templates: &'a mut TemplateProvider,
         dictionary: &'a Dictionary,
     ) -> Result<Transaction<'a>, WorkError> {
+        self.replay(entries, templates, dictionary, None)
+    }
+
+    // A numeric operand alone cannot identify a pending element. The same
+    // number may belong to a different INSERT after dropping an earlier batch.
+    fn replay<'a>(
+        &self,
+        entries: &[Entry],
+        templates: &'a mut TemplateProvider,
+        dictionary: &'a Dictionary,
+        mut capture: Option<(u64, &mut Vec<Operand>)>,
+    ) -> Result<Transaction<'a>, WorkError> {
         self.ready()?;
+        let mut origins = std::collections::HashMap::new();
         let mut tx =
             Transaction::open_at(&self.path, SessionSelector::Exact(self.base), templates)?
-                .with_dictionary(dictionary);
+                .with_dictionary(dictionary)
+                .with_on_clash(self.on_clash);
+        if self.compact {
+            tx = tx.with_compact_widening();
+        }
         tx.pin_file_identity(self.identity.file.clone());
+        tx.pin_work_allocation(&self.allocation)?;
+        for (&n, input) in &self.peers {
+            input.open(n)?;
+            tx.batch_checks.bind_design(n, input.clone());
+        }
         for entry in entries {
             let spec = BatchSpec::from_json_str(&entry.instructions).map_err(invalid)?;
             if spec.ops.is_empty() {
                 return Err(invalid("empty instruction batch"));
             }
-            apply_batch(&mut tx, &spec.ops)
+            tx.trace_work_operands();
+            let applied = apply_batch(&mut tx, &spec.ops)
                 .map_err(|e| invalid(format!("batch {}: {e}", entry.id)))?;
+            for (operation, id) in applied.inserts {
+                origins.insert(
+                    id,
+                    Operand::Created {
+                        batch: entry.id,
+                        operation,
+                    },
+                );
+            }
+            let actual: Vec<_> = tx
+                .take_work_operands()
+                .into_iter()
+                .map(|id| origins.get(&id).copied().unwrap_or(Operand::Stored(id)))
+                .collect();
+            if let Some((_, dst)) = capture.as_mut().filter(|(id, _)| *id == entry.id) {
+                **dst = actual;
+            } else if actual != entry.operands {
+                return Err(invalid(format!(
+                    "batch {} would refer to a different element after replay",
+                    entry.id
+                )));
+            }
         }
         Ok(tx)
     }
@@ -192,8 +407,12 @@ impl WorkingSession {
         entries.push(Entry {
             id,
             instructions: instructions.into(),
+            operands: Vec::new(),
         });
-        self.validate(&entries)?;
+        let (mut t, d) = self.resources()?;
+        let mut operands = Vec::new();
+        self.replay(&entries, &mut t, &d, Some((id, &mut operands)))?;
+        entries.last_mut().expect("appended above").operands = operands;
         self.entries = entries;
         self.cursor += 1;
         self.next_id = id;
@@ -206,6 +425,9 @@ impl WorkingSession {
         self.ready()?;
         let (kept, _) = self.partition(ids, false)?;
         self.validate(&kept)?;
+        if kept.is_empty() {
+            self.allocation.take();
+        }
         self.entries = kept;
         self.cursor = self.entries.len();
         self.owner = std::sync::Arc::new(());
@@ -235,9 +457,9 @@ impl WorkingSession {
             .partition(|e| unique.contains(&e.id) == selected_first))
     }
 
-    /// Save a set of independent scalar edits, retaining the rest. This
-    /// deliberately rejects name dependencies, topology changes and overlapping
-    /// objects. Arbitrary element-based DPSWRK is a separate native operation.
+    /// Save independent metadata, system references, group membership,
+    /// reordering and local BOX/CYLI edits. Shared ownership and dependencies
+    /// are checked before staging either subset.
     pub fn save_batches(
         &mut self,
         ids: &[u64],
@@ -248,46 +470,13 @@ impl WorkingSession {
         if remaining.is_empty() {
             return self.save(request);
         }
-        let targets =
-            |entries: &[Entry]| -> Result<std::collections::BTreeSet<crate::RefNo>, WorkError> {
-                use super::batch::{BatchOp, ElementRef};
-                let mut ids = std::collections::BTreeSet::new();
-                for entry in entries {
-                    let ops = BatchSpec::from_json_str(&entry.instructions).map_err(invalid)?;
-                    for op in ops.ops {
-                        let BatchOp::Set {
-                            refno: ElementRef::RefNo(id),
-                            attrs,
-                            aabb: None,
-                        } = op
-                        else {
-                            return Err(invalid(
-                                "partial save needs independent scalar sets by RefNo",
-                            ));
-                        };
-                        if attrs.is_empty()
-                            || attrs.iter().any(|a| {
-                                a.hunk
-                                    || !matches!(
-                                        a.name.to_ascii_uppercase().as_str(),
-                                        "DESC" | "PURP" | "FUNC" | "NUMB" | "BUIL"
-                                    )
-                            })
-                        {
-                            return Err(invalid("unqualified partial-save attribute"));
-                        }
-                        ids.insert(id);
-                    }
-                }
-                Ok(ids)
-            };
-        if !targets(&selected)?.is_disjoint(&targets(&remaining)?) {
-            return Err(invalid(
-                "the selected and retained batches affect the same element",
-            ));
-        }
-        self.validate(&remaining)?;
         let (mut t, d) = self.resources()?;
+        {
+            let mut base = self.build(&[], &mut t, &d)?;
+            let chosen = dependencies::Dependencies::collect(&mut base, &selected)?;
+            chosen.check(&dependencies::Dependencies::collect(&mut base, &remaining)?)?;
+        }
+        self.build(&remaining, &mut t, &d)?;
         let tx = self.build(&selected, &mut t, &d)?;
         // Do not silently advance the base of pending edits past another
         // writer. A guarded commit is valid only at our exact base.
@@ -327,6 +516,7 @@ impl WorkingSession {
         };
         self.identity.base_page = result.report.written.page.page;
         self.base = result.report.written.sesno;
+        self.allocation.take();
         self.entries = remaining;
         self.cursor = self.entries.len();
         self.owner = std::sync::Arc::new(());
@@ -353,12 +543,18 @@ impl WorkingSession {
         if self.cursor == 0 || self.uncertain {
             return false;
         }
+        if self.validate(&self.entries[..self.cursor - 1]).is_err() {
+            return false;
+        }
         self.cursor -= 1;
         true
     }
 
     pub fn redo(&mut self) -> bool {
         if self.cursor == self.entries.len() || self.uncertain {
+            return false;
+        }
+        if self.validate(&self.entries[..=self.cursor]).is_err() {
             return false;
         }
         self.cursor += 1;
@@ -384,6 +580,7 @@ impl WorkingSession {
         {
             return Err(WorkError::InvalidMark);
         }
+        self.validate(&self.entries[..mark.ids.len()])?;
         self.cursor = mark.ids.len();
         Ok(())
     }
@@ -392,10 +589,189 @@ impl WorkingSession {
     /// instructions after discard or publication.
     pub fn discard(&mut self) -> Result<(), WorkError> {
         self.ready()?;
+        self.allocation.take();
         self.entries.clear();
         self.cursor = 0;
         self.owner = std::sync::Arc::new(());
         Ok(())
+    }
+
+    /// Inspect a name in the base, working, latest and staged new views.
+    /// Requires a pending batch and a writable copy, like preview(). The
+    /// staged NAME root is read before rollback, without publishing page 0.
+    pub fn preview_name(
+        &mut self,
+        name: &str,
+        request: &SessionRequest<'_>,
+    ) -> Result<WorkNamePreview, WorkError> {
+        self.ready()?;
+        if self.cursor == 0 {
+            return Err(WorkError::Empty);
+        }
+        if name.is_empty() || name.contains('\0') {
+            return Err(invalid("invalid name"));
+        }
+        self.preview_views(
+            request,
+            |tx| Ok(tx.find_by_name(name)?),
+            |engine, page, _| {
+                let hash = crate::index::name_table_hash();
+                let format = engine.text_format();
+                match page.table_root(hash) {
+                    Some(root) => crate::index::NamedTable::at_root(engine.pages_mut(), root, hash)
+                        .lookup_name_as(name, format)
+                        .map_err(invalid),
+                    None => Ok(None),
+                }
+            },
+        )
+    }
+
+    /// Inspect one numeric reference in four views without publishing a session.
+    /// Base, working and latest use the requested number. Only the new view
+    /// follows the local insert's remint, even if another writer took its number.
+    pub fn preview_element(
+        &mut self,
+        id: RefNo,
+        request: &SessionRequest<'_>,
+    ) -> Result<WorkElementPreview, WorkError> {
+        self.preview_element_with_uda(id, request, None)
+    }
+
+    /// Use one ordered, read-only project dictionary for all four views.
+    /// The catalog supplies stored and default values without enabling new writes.
+    pub fn preview_element_with_uda(
+        &mut self,
+        id: RefNo,
+        request: &SessionRequest<'_>,
+        catalog: Option<&crate::uda_catalog::UdaCatalog>,
+    ) -> Result<WorkElementPreview, WorkError> {
+        self.ready()?;
+        if self.cursor == 0 {
+            return Err(WorkError::Empty);
+        }
+        if !id.is_valid() || id.dbno() != self.dbno() {
+            return Err(invalid("expected a local RefNo"));
+        }
+        let pack = crate::schema::SchemaPack::open(&self.schema).map_err(invalid)?;
+        let attlib_path = super::equipment::storage::checked(&pack.attlib().map_err(invalid)?)
+            .map_err(invalid)?;
+        if !attlib_path.starts_with(&self.schema) {
+            return Err(invalid("attribute library is outside the selected schema"));
+        }
+        let _attlib_guard = super::equipment::storage::reader(&attlib_path).map_err(invalid)?;
+        let attlib = pack.load_attlib().map_err(invalid)?;
+        let records = self.preview_views(
+            request,
+            |tx| Ok(tx.work_record(id)?),
+            |engine, page, reminted| {
+                let target = reminted
+                    .iter()
+                    .find(|(old, _)| *old == id)
+                    .map_or(id, |m| m.1);
+                Ok(stored_record(engine, page.index_root, target)?)
+            },
+        )?;
+        let mut templates = TemplateProvider::open(self.schema.join("binaries/desvir.dat"), None)
+            .map_err(invalid)?;
+        let mut decode = |parsed: ParsedElement| -> Result<WorkElement, WorkError> {
+            let template = templates
+                .template_for(parsed.noun_hash)
+                .map_err(invalid)?
+                .ok_or_else(|| invalid("missing noun template"))?;
+            let mut element = crate::engine::extract_parsed_element_with_descriptors(
+                parsed.refno,
+                &parsed,
+                &attlib,
+                template,
+            )
+            .map_err(invalid)?;
+            if let Some(catalog) = catalog {
+                catalog.materialize_for_element(&mut element, &parsed.explicit_attributes);
+            }
+            Ok(WorkElement {
+                element,
+                members: parsed.members,
+            })
+        };
+        Ok(WorkPreview {
+            base_session: records.base_session,
+            latest_session: records.latest_session,
+            new_session: records.new_session,
+            base: records.base.map(&mut decode).transpose()?,
+            working: records.working.map(&mut decode).transpose()?,
+            latest: records.latest.map(&mut decode).transpose()?,
+            new: records.new.map(&mut decode).transpose()?,
+            reminted: records.reminted,
+        })
+    }
+
+    fn preview_views<T>(
+        &mut self,
+        request: &SessionRequest<'_>,
+        pending: impl FnOnce(&mut Transaction<'_>) -> Result<Option<T>, WorkError>,
+        read: impl Fn(
+            &mut ReadOnlyEngine,
+            &SessionPage,
+            &[(RefNo, RefNo)],
+        ) -> Result<Option<T>, WorkError>,
+    ) -> Result<WorkPreview<T>, WorkError> {
+        let (mut t, d) = self.resources()?;
+        let mut tx = self.build(&self.entries[..self.cursor], &mut t, &d)?;
+        let working = pending(&mut tx)?;
+        let (mut stage, reminted) = match tx.stage_reporting(request) {
+            Ok(pair) => pair,
+            Err(e) => {
+                self.uncertain = uncertain_transaction(&e);
+                return Err(e.into());
+            }
+        };
+        // Always roll back, including when a view cannot be decoded.
+        let result = (|| {
+            let mut saved =
+                crate::ReadOnlyEngine::open_at(&self.path, self.base).map_err(invalid)?;
+            let mut current = crate::ReadOnlyEngine::open(&self.path).map_err(invalid)?;
+            for view in [&mut saved, &mut current] {
+                let handle = view.pages_mut().reader().primary_file();
+                if super::equipment::storage::file_id(handle).map_err(invalid)?
+                    != self.identity.file
+                {
+                    return Err(invalid("database replaced during preview"));
+                }
+            }
+            let prior = stage.previous();
+            let written = stage.staged();
+            if current.session().page != prior.page
+                || current.session().sesno != prior.sesno
+                || saved.session().page.page != self.identity.base_page
+            {
+                return Err(invalid("session changed during preview"));
+            }
+            let format = current.text_format();
+            let bytes = stage.file.read_page(written.page.page).map_err(invalid)?;
+            let next = crate::session::SessionPage::parse_as(written.page, &bytes, format)
+                .map_err(invalid)?;
+            if next.sesno != written.sesno || next.previous != Some(prior.page) {
+                return Err(invalid("unexpected staged session"));
+            }
+            let base_page = saved.session().clone();
+            let latest_page = current.session().clone();
+            Ok(WorkPreview {
+                base_session: self.base,
+                latest_session: prior.sesno,
+                new_session: written.sesno,
+                base: read(&mut saved, &base_page, &[])?,
+                working,
+                latest: read(&mut current, &latest_page, &[])?,
+                new: read(&mut current, &next, &reminted)?,
+                reminted,
+            })
+        })();
+        if let Err(e) = stage.rollback() {
+            self.uncertain = true;
+            return Err(invalid(e));
+        }
+        result
     }
 
     /// Stage and roll back using the same validation path as a real save.

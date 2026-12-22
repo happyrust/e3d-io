@@ -684,6 +684,30 @@ pub fn compile_attr_info_document(
     })
 }
 
+/// Stable status representation shared by descriptor and work-session queries.
+pub fn attribute_status_json(status: &crate::record::descriptor::AttributeExtractionStatus) -> Value {
+    use crate::record::descriptor::AttributeExtractionStatus;
+    match status {
+        AttributeExtractionStatus::Decoded => json!({"kind": "decoded"}),
+        AttributeExtractionStatus::DecodedExplicit => json!({"kind": "decoded_explicit"}),
+        AttributeExtractionStatus::TemplateDefault => json!({"kind": "template_default"}),
+        AttributeExtractionStatus::CatalogDefault => json!({"kind": "catalog_default"}),
+        AttributeExtractionStatus::RuntimeDerived { evaluator } => {
+            json!({"kind": "runtime_derived", "evaluator": evaluator})
+        }
+        AttributeExtractionStatus::NonImplicit => json!({"kind": "non_implicit"}),
+        AttributeExtractionStatus::DefaultRequired => json!({"kind": "default_required"}),
+        #[allow(deprecated)]
+        AttributeExtractionStatus::MetadataMissing => json!({"kind": "metadata_missing"}),
+        AttributeExtractionStatus::Unsupported { detail } => {
+            json!({"kind": "unsupported", "detail": detail})
+        }
+        AttributeExtractionStatus::OutOfBounds { detail } => {
+            json!({"kind": "out_of_bounds", "detail": detail})
+        }
+    }
+}
+
 /// 将单个解析后的 [`DescriptorValue`] 序列化为诊断与描述符 JSON 视图。
 pub fn descriptor_value_json(value: &DescriptorValue) -> Value {
     match value {

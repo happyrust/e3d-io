@@ -69,9 +69,8 @@ try { & $Runner "$Scratch\read.mac" *> "$Scratch\runner.txt";$rc=$LASTEXITCODE }
 if(((Get-FileHash -LiteralPath $files).Hash -join ',') -cne ($hashes.Hash -join ',')){throw 'Input changed'}
 $s=Get-ProjectLatestSession $desc "$dst\ams000\ams7999_0001"
 $raw=if(Test-Path $log){Get-Content $log -Raw}else{''}
-$ok=$rc -eq 0 -and $s -eq 242 -and (Test-ProjectParityMarkers $raw $nonce) -and
-    $raw -match '(?m)^\s*Ref\s+=24383/66458\s*$' -and $raw -match '(?mi)^\s*Type\s+PIPE\s*$' -and
-    $raw -notmatch '(?m)^\s*\(\d+,\d+\)|PML-ERR'
+$ok=$rc -eq 0 -and $s -eq 242 -and (Test-X5ReadLog $raw $nonce)
+if($ok){Assert-X5RuntimeTrace $Scratch $hashes[1].Hash $hashes[2].Hash}
 [ordered]@{ready=$ok;session=$s;token=$nonce;runner_exit=$rc;install=$InstallDir;core_sha256=$hashes[1].Hash;core3d_sha256=$hashes[2].Hash}|
     ConvertTo-Json|Set-Content "$Scratch\preflight.json" -Encoding utf8NoBOM
 if(!$ok){throw "No valid TTY preflight. Inspect $Scratch"}

@@ -78,6 +78,9 @@
 //! A caller who wants the merge's tie-breaking without the facade uses
 //! [`write_merge_session_with`](crate::write::write_merge_session_with) directly.
 
+#[path = "transaction/uda.rs"]
+mod uda;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -89,6 +92,8 @@ use crate::record::text::{TextEncodeError, TextFormat};
 use crate::refno::RefNo;
 use crate::session::SessionSelector;
 use crate::ReadOnlyEngine;
+
+mod instruction;
 
 use super::attr::AttributeWriteError;
 use super::cachid;
@@ -328,6 +333,9 @@ struct PendingReferences {
 /// keyed tables. Reads the base session lazily for the records an update, a
 /// rename, a delete or an owner-membership change touches.
 pub struct Transaction<'a> {
+    savepoint: Option<Box<instruction::Instruction>>,
+    // Work sessions trace each resolved operand, including reference attributes.
+    work_operands: Option<Vec<RefNo>>,
     widen_compact_on_edit: bool,
     pinned_identity: Option<String>,
     pub(super) batch_checks: super::integrity::BatchChecks,
@@ -416,6 +424,49 @@ impl<'a> Transaction<'a> {
         Self::open_at(path, SessionSelector::Latest, templates)
     }
 
+    /// Open a single database for the typed business editing API. Pin its
+    /// identity while opening and apply the same topology and target checks as
+    /// ordinary batches. Raw draft callbacks remain a trusted import surface.
+    pub fn open_managed_at(
+        path: impl AsRef<Path>,
+        at: impl Into<SessionSelector>,
+        templates: &'a mut TemplateProvider,
+    ) -> Result<Self, TransactionError> {
+        let path = path.as_ref();
+        let error = |detail: String| TransactionError::Integrity { detail };
+        let guard = super::equipment::storage::reader(path).map_err(|e| error(e.to_string()))?;
+        super::pages::ensure_no_pending(path).map_err(|e| error(e.to_string()))?;
+        super::pages::ensure_single_extent(path).map_err(|e| error(e.to_string()))?;
+        let mut tx = Self::open_at(path, at, templates)?;
+        tx.pin_file_identity(super::equipment::storage::file_id(&guard).map_err(|e| error(e.to_string()))?);
+        tx.batch_checks.managed = true;
+        tx.batch_checks.direct = true;
+        Ok(tx)
+    }
+
+    /// Include another visible design DB in final inbound and reference checks.
+    /// The peer is read under a lock, and never written by this transaction.
+    pub fn bind_design_peer(&mut self, dbno: u32, path: &Path) {
+        self.batch_checks.mount(dbno, path);
+    }
+
+    fn protect_edit(&mut self, id: RefNo) -> Result<(), TransactionError> {
+        if self.batch_checks.direct {
+            // Resolve missing and deleted objects before converting topology
+            // violations, so callers keep their original typed errors.
+            self.draft_noun(id, "edited")?;
+            super::integrity::protect(self, id).map_err(|detail| TransactionError::Integrity { detail })?;
+        }
+        Ok(())
+    }
+
+    fn protect_new_owner(&mut self, id: RefNo) -> Result<(), TransactionError> {
+        if self.batch_checks.direct && self.noun_of(id)? == e3d_attlib::db1_hash("BRAN") {
+            self.protect_edit(id)?;
+        }
+        Ok(())
+    }
+
     /// Open a transaction on the session `at` selects — the **base** every
     /// edit is relative to and every read (`update`, `set`, `delete`, an owner
     /// read for its member list) comes from. A commit onto a database whose
@@ -440,6 +491,8 @@ impl<'a> Transaction<'a> {
             engine,
             templates,
             text_format,
+            savepoint: None,
+            work_operands: None,
             order: Vec::new(),
             writes: HashMap::new(),
             names: Vec::new(),
@@ -604,6 +657,7 @@ impl<'a> Transaction<'a> {
     }
 
     pub(crate) fn preserve_existing_spamap(&mut self, refno: RefNo) {
+        self.remember_spatial(refno);
         self.spatial_preserved.insert(refno);
     }
 
@@ -692,6 +746,8 @@ impl<'a> Transaction<'a> {
         if !is_geometric {
             return Err(SpatialError::NotGeometric { refno, noun }.into());
         }
+        self.protect_edit(refno)?;
+        self.remember_spatial(refno);
         self.spatial_given.insert(refno, aabb);
         Ok(())
     }
@@ -742,6 +798,7 @@ impl<'a> Transaction<'a> {
         }
         parsed.sort_by_key(|entry| entry.k);
         parsed.dedup_by_key(|entry| entry.k);
+        self.remember_spatial(refno);
         self.spatial_fallback.insert(refno, parsed);
         Ok(())
     }
@@ -983,6 +1040,20 @@ impl<'a> Transaction<'a> {
         hunk: bool,
         raw_input: Option<&str>,
     ) -> Result<(), TransactionError> {
+        if self.batch_checks.direct {
+            if super::integrity::touches_geometry(name) {
+                self.protect_edit(refno)?;
+            }
+            super::integrity::qualify_value(self, refno, name, value)
+                .map_err(|detail| TransactionError::Integrity { detail })?;
+        }
+        if let Some(operands) = &mut self.work_operands {
+            match value {
+                DescriptorValue::RefNo(id) => operands.push(*id),
+                DescriptorValue::RefNoArray(ids) => operands.extend_from_slice(ids),
+                _ => {}
+            }
+        }
         if let Some(dictionary) = self.dictionary {
             let already_set = self.attribute_is_set(refno, attr)?;
             dictionary.check(attr.hash, name, value, already_set)?;
@@ -1169,7 +1240,9 @@ impl<'a> Transaction<'a> {
         name: Option<&str>,
         build: impl FnOnce(&mut RecordDraft, &NounTemplate) -> Result<(), TransactionError>,
     ) -> Result<RefNo, TransactionError> {
+        self.protect_new_owner(owner)?;
         let template = self.insert_template(owner, noun)?;
+        self.remember_allocation();
         let refno = self.allocate(owner.word0)?;
         self.insert_as(owner, refno, template, name, build)
     }
@@ -1188,6 +1261,7 @@ impl<'a> Transaction<'a> {
         refno: RefNo,
         build: impl FnOnce(&mut RecordDraft, &NounTemplate) -> Result<(), TransactionError>,
     ) -> Result<RefNo, TransactionError> {
+        self.protect_new_owner(owner)?;
         let template = self.insert_template(owner, noun)?;
         self.reserve_refno(refno)?;
         self.insert_as(owner, refno, template, name, build)
@@ -1280,6 +1354,8 @@ impl<'a> Transaction<'a> {
         at: MemberPosition,
     ) -> Result<(), TransactionError> {
         self.draft_noun(refno, "moved")?; // exists, not deleted
+        self.protect_edit(refno)?;
+        self.protect_new_owner(new_owner)?;
         let old_owner = self
             .owner_of(refno)?
             .ok_or(TransactionError::NotFound { refno })?;
@@ -1310,8 +1386,10 @@ impl<'a> Transaction<'a> {
             cursor = self.owner_of(at_ref)?.filter(|o| o.is_valid());
         }
         self.check_anchor(new_owner, Some(refno), at)?;
+        // A change of owner can move an entire connected subtree.
+        self.batch_checks.topology_change();
         self.draft_mut(refno, "moved")?.owner = new_owner;
-        self.reordered.retain(|r| *r != refno);
+        self.forget_reorder(refno);
         self.unlink_member(old_owner, refno, false);
         self.member_ops.push(MemberOp::Add {
             owner: new_owner,
@@ -1327,6 +1405,7 @@ impl<'a> Transaction<'a> {
     /// whose `CACHID` E3D raises (the `write::cachid` module).
     pub fn reorder(&mut self, refno: RefNo, at: MemberPosition) -> Result<(), TransactionError> {
         self.draft_noun(refno, "reordered")?;
+        self.protect_edit(refno)?;
         let owner = self
             .owner_of(refno)?
             .ok_or(TransactionError::NotFound { refno })?;
@@ -1481,7 +1560,7 @@ impl<'a> Transaction<'a> {
         }
         // Whatever this transaction had queued for the element's name is
         // superseded: the record now says `new`, the table must say the same.
-        self.names.retain(|edit| edit.refno != refno);
+        self.forget_name_edits(refno);
         Self::file_name_edits(&mut self.names, refno, format, stored.as_deref(), new)?;
         Ok(())
     }
@@ -1526,6 +1605,7 @@ impl<'a> Transaction<'a> {
     /// deleted, and a deleted element leaves every `GROU` list that holds it.
     /// Holders in other databases are E3D's to change in their own files.
     pub fn delete(&mut self, refno: RefNo) -> Result<(), TransactionError> {
+        self.protect_edit(refno)?;
         let mut gone = HashSet::from([refno]);
         let descendants = self.descendants_of(refno, &mut gone)?;
         let (items, listed) = self.held_by_reference(&gone)?;
@@ -1692,13 +1772,15 @@ impl<'a> Transaction<'a> {
     fn delete_record(&mut self, refno: RefNo) -> Result<(), TransactionError> {
         let (owner, stored) = match self.writes.get(&refno) {
             Some(ElementWrite::Insert(draft)) => {
+                let owner_before_cancel = draft.owner;
                 if !cachid::is_carrier(draft.noun_hash)
                     && matches!(self.writes.get(&draft.owner), Some(ElementWrite::Insert(parent))
                         if parent.noun_hash == e3d_attlib::db1_hash("BRAN"))
                 {
-                    self.cancelled_member_owners.insert(draft.owner);
+                    let branch = draft.owner;
+                    self.mark_cancelled_owner(branch);
                 }
-                (draft.owner, None)
+                (owner_before_cancel, None)
             }
             pending => {
                 let view = self
@@ -1721,9 +1803,9 @@ impl<'a> Transaction<'a> {
         if !matches!(self.writes.get(&owner), Some(ElementWrite::Delete(_))) {
             self.unlink_member(owner, refno, false);
         }
-        self.reordered.retain(|r| *r != refno);
-        self.names.retain(|edit| edit.refno != refno);
-        self.member_ops.discard_owner(refno);
+        self.forget_reorder(refno);
+        self.forget_name_edits(refno);
+        self.discard_member_ops(refno);
         self.register(ElementWrite::Delete(refno));
         if let Some(old) = stored {
             Self::file_name_edits(
@@ -1734,7 +1816,8 @@ impl<'a> Transaction<'a> {
                 None,
             )?;
         } else {
-            self.cancelled_inserts.insert(refno);
+            self.mark_cancelled(refno);
+            self.remember_spatial(refno);
             self.spatial_given.remove(&refno);
             self.spatial_fallback.remove(&refno);
             self.spatial_preserved.remove(&refno);
@@ -1764,6 +1847,29 @@ impl<'a> Transaction<'a> {
         request: &SessionRequest<'_>,
     ) -> Result<(StagedSession, Vec<(RefNo, RefNo)>), TransactionError> {
         self.stage_with_vacant_references(request, &[])
+    }
+
+    /// Resolve ordered membership on the disposable replay used for a preview.
+    pub(super) fn work_record(
+        &mut self,
+        id: RefNo,
+    ) -> Result<Option<crate::record::element::ParsedElement>, TransactionError> {
+        self.resolve_members()?;
+        match self.writes.get(&id) {
+            Some(ElementWrite::Delete(_)) => Ok(None),
+            Some(ElementWrite::Insert(draft) | ElementWrite::Update(draft)) => {
+                let templates = std::rc::Rc::new(std::cell::RefCell::new(&mut *self.templates));
+                let snapshot = super::spamap::Snapshot::from_engine(&mut self.engine, templates);
+                snapshot.parsed(draft).map(Some).map_err(|_| TransactionError::Parse {
+                    refno: id,
+                    detail: "cannot decode pending element or its hunks".into(),
+                })
+            }
+            None => {
+                let root = self.engine.index_root();
+                super::working::stored_record(&mut self.engine, root, id)
+            }
+        }
     }
 
     /// Inspect pending records in the same coordinate system used by the SPAMAP walk.
@@ -1857,6 +1963,38 @@ impl<'a> Transaction<'a> {
                 Err(WriteError::Moved { .. }) if !retried_after_move => retried_after_move = true,
                 Err(error) => return Err(error.into()),
             }
+        }
+    }
+
+    // Keep provisional numbers stable while the work history is rebuilt.
+    // Only the locked stage may remint them against current page 1.
+    pub(super) fn pin_work_allocation(
+        &mut self,
+        seed: &std::sync::OnceLock<super::alloc::Allocator>,
+    ) -> Result<(), TransactionError> {
+        let initial = seed.get_or_init(|| self.allocator.clone());
+        if initial.basis.index_session != self.base_sesno
+            || initial.basis.index_root != self.engine.index_root()
+        {
+            return Err(TransactionError::Integrity {
+                detail: "work allocation base changed".into(),
+            });
+        }
+        self.allocator.clone_from(initial);
+        Ok(())
+    }
+
+    pub(super) fn trace_work_operands(&mut self) {
+        self.work_operands = Some(Vec::new());
+    }
+
+    pub(super) fn take_work_operands(&mut self) -> Vec<RefNo> {
+        self.work_operands.take().unwrap_or_default()
+    }
+
+    pub(super) fn note_operand(&mut self, id: RefNo) {
+        if let Some(operands) = &mut self.work_operands {
+            operands.push(id);
         }
     }
 
@@ -2511,6 +2649,7 @@ impl<'a> Transaction<'a> {
         if matches!(self.writes.get(&refno), Some(ElementWrite::Delete(_))) {
             return Err(TransactionError::Deleted { refno, what });
         }
+        self.remember_draft(refno);
         if !self.writes.contains_key(&refno) {
             let view = self
                 .engine
@@ -2532,6 +2671,7 @@ impl<'a> Transaction<'a> {
             ElementWrite::Insert(draft) | ElementWrite::Update(draft) => draft.refno,
             ElementWrite::Delete(refno) => *refno,
         };
+        self.remember_draft(refno);
         if !self.writes.contains_key(&refno) {
             self.order.push(refno);
         }

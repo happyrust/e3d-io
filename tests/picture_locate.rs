@@ -3,7 +3,7 @@
 //!
 //! 期望值来自读法 3 第一轮 §2.2 / §2.4（`paddprobe pics / eldata`）：Plant 61 个 PADD 库
 //! 328 个 PVNO > 0 的属主 328 命中、Marine 20 个库 720 个属主 718 命中（缺的 2 个在
-//! `/MARKS` 库）、子目录 = w1 mod 32 零反例；`gw\thumbs.py` 从 Plant 库拉出 30 张缩略图
+//! `/MARKS` 库）、子目录 = w1 mod 32 零反例；`gw\thumbs.py` 从 Plant 库拉出 57 张缩略图
 //! （`/APS-0001/1` 898 字 → 3 564 字节载荷 → 3 402 字节 PNG）。每个工程要开几十个库、
 //! 扫全部元素，各约 1–2 s，不 `#[ignore]`。
 
@@ -166,6 +166,20 @@ fn every_marine_sheet_picture_but_the_two_marks_sheets_is_on_disk() {
         .starts_with("M2013287597-16864-")));
 }
 
+// The export records absolute Windows paths. Keep all PNGs beside the selected TSV.
+fn thumbnail_file(recorded: &str) -> std::path::PathBuf {
+    let name = recorded.rsplit(['/', '\\']).next().unwrap();
+    assert!(!name.contains(':') && name.to_ascii_lowercase().ends_with(".png"));
+    Path::new(common::DRAFT31_THUMBS).join(name)
+}
+
+#[test]
+fn moved_thumbnail_export_uses_only_its_own_pngs() {
+    let expected = Path::new(common::DRAFT31_THUMBS).join("sheet.png");
+    assert_eq!(thumbnail_file(r"D:\original\thumbs\sheet.png"), expected);
+    assert_eq!(thumbnail_file("old/thumbs/sheet.png"), expected);
+}
+
 #[test]
 fn every_plant_thumbnail_comes_out_as_the_png_thumbs_py_wrote() {
     let tsv = format!(r"{}\thumbs.tsv", common::DRAFT31_THUMBS);
@@ -190,7 +204,10 @@ fn every_plant_thumbnail_comes_out_as_the_png_thumbs_py_wrote() {
     );
     let independent = rows.iter().filter(|r| r[7] == "paddprobe").count();
     assert_eq!(independent, 28);
-    let paths: std::collections::BTreeSet<&str> = rows.iter().map(|r| r[5].as_str()).collect();
+    let paths: std::collections::BTreeSet<_> = rows
+        .iter()
+        .map(|row| thumbnail_file(&row[5]).to_string_lossy().to_ascii_lowercase())
+        .collect();
     assert_eq!(paths.len(), rows.len(), "one file per sheet");
 
     let pack = SchemaPack::open(common::SCHEMA_PACK).unwrap();
@@ -226,7 +243,7 @@ fn every_plant_thumbnail_comes_out_as_the_png_thumbs_py_wrote() {
             u32::from_be_bytes(thumb.png[20..24].try_into().unwrap()),
             128
         );
-        let want = std::fs::read(&row[5]).unwrap();
+        let want = std::fs::read(thumbnail_file(&row[5])).unwrap();
         assert_eq!(
             thumb.png, want,
             "{} ({}) differs from {}",
@@ -245,7 +262,7 @@ fn every_plant_thumbnail_comes_out_as_the_png_thumbs_py_wrote() {
         .iter()
         .find(|r| r[2] == "/APS-1000/1")
         .expect("/APS-1000/1 is in the table");
-    assert_eq!(std::fs::read(&aps_1000[5]).unwrap().len(), 2574);
+    assert_eq!(std::fs::read(thumbnail_file(&aps_1000[5])).unwrap().len(), 2574);
 
     // /APS-0001/1 of aps250133: 898 words → 3 564-byte payload → 3 402-byte PNG.
     let sheet = project.element(RefNo::new(2013286677, 265));

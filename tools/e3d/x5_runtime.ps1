@@ -7,6 +7,64 @@ function Assert-X5Environment([string]$Path) {
     Assert-NoReparse $Path
 }
 
+# Only the two replies inside this invocation's marker pair identify the object.
+function Test-X5ReadLog([string]$Text, [string]$Token) {
+    if ($Token -cnotmatch '^[a-f0-9]{32}$' -or !(Test-ProjectParityMarkers $Text $Token) -or
+        $Text -match 'PML-ERR|(?m)^\s*\(\d+,\d+\)') { return $false }
+    $inside = $false
+    $refs = 0
+    $types = 0
+    foreach ($line in ($Text -split '\r?\n')) {
+        $s = $line.Trim()
+        if ($s -ceq "PARITY-BEGIN $Token") { $inside = $true; continue }
+        if ($s -ceq "PARITY-END $Token") { break }
+        if (!$inside) { continue }
+        if ($s -match '^Ref(?:\s|$)') {
+            if ($s -cnotmatch '^Ref\s+=24383/66458$') { return $false }
+            $refs++
+        }
+        if ($s -match '^Type(?:\s|$)') {
+            if ($s -notmatch '^Type\s+PIPE$') { return $false }
+            $types++
+        }
+    }
+    return $refs -eq 1 -and $types -eq 1
+}
+
+# The launcher records the process, both loaded DLLs and its exit in that order.
+function Assert-X5RuntimeTrace([string]$Path, [string]$Core, [string]$Core3D) {
+    $trace = Join-Path $Path 'runtime.jsonl'
+    $pidFile = Join-Path $Path 'runner.pid'
+    Assert-NoReparse $trace
+    Assert-NoReparse $pidFile
+    $lines = @(Get-Content -LiteralPath $trace -Encoding utf8 -ErrorAction Stop)
+    $process = (Get-Content -LiteralPath $pidFile -Raw -Encoding utf8 -ErrorAction Stop).Trim()
+    if ($lines.Count -ne 4 -or $process -notmatch '^[1-9][0-9]*$') { throw 'Invalid X5 runtime records' }
+    $rows = foreach ($line in $lines) {
+        $record = [Text.Json.JsonDocument]::Parse([string]$line)
+        try {
+            $fields = @{}
+            foreach ($prop in $record.RootElement.EnumerateObject()) {
+                if ($fields.ContainsKey($prop.Name)) { throw 'Invalid X5 runtime duplicate field' }
+                $fields.Add($prop.Name, $prop.Value.Clone())
+            }
+            $fields
+        } finally { $record.Dispose() }
+    }
+    if ($rows[0]['pid'].GetRawText() -cne $process -or $rows[0]['macro'].GetString() -cne 'read.mac' -or
+        $rows[3].Count -ne 1 -or $rows[3]['exit'].GetRawText() -cne '0') {
+        throw 'Invalid X5 runtime process, macro or exit'
+    }
+    $expected = @{'core.dll'=$Core; 'core3d.dll'=$Core3D}
+    foreach ($row in $rows[1..2]) {
+        $name = $row['module'].GetString()
+        if (!$expected.ContainsKey($name) -or $row['sha256'].GetString() -ine $expected[$name]) {
+            throw 'Invalid X5 runtime loaded module'
+        }
+        $expected.Remove($name)
+    }
+}
+
 function Assert-X5Preflight([string]$Path,[string]$InstallDir,[string]$Runner,[string]$Project,[string]$Bin) {
     Assert-X5Environment $Path
     $proof=Read-V2Json "$Path\preflight.json"
@@ -15,9 +73,7 @@ function Assert-X5Preflight([string]$Path,[string]$InstallDir,[string]$Runner,[s
     $lines=Get-Content -LiteralPath "$Path\read.log" -Raw
     if ($proof.ready -isnot [bool] -or !$proof.ready -or !(Test-ProjectCount $proof.session) -or
         $proof.session -ne 242 -or !(Test-ProjectCount $proof.runner_exit) -or $proof.runner_exit -ne 0 -or $proof.install -ine $InstallDir -or
-        $proof.token -cnotmatch '^[a-f0-9]{32}$' -or !(Test-ProjectParityMarkers $lines $proof.token) -or
-        $lines -notmatch '(?m)^\s*Ref\s+=24383/66458\s*$' -or $lines -notmatch '(?mi)^\s*Type\s+PIPE\s*$' -or
-        $lines -match 'PML-ERR|(?m)^\s*\(\d+,\d+\)' -or $pins.Count -ne 10) {
+        $proof.token -isnot [string] -or !(Test-X5ReadLog $lines $proof.token) -or $pins.Count -ne 10) {
         throw 'Preflight does not identify a successful read-only TTY'
     }
     $files=@("$InstallDir\des.exe","$InstallDir\core.dll","$InstallDir\Core3D.dll",$Runner,"$Bin\e3d-descriptor.exe","$Bin\e3d-write.exe","$Project\evarsAvevaMarineSample.bat",
@@ -32,6 +88,7 @@ function Assert-X5Preflight([string]$Path,[string]$InstallDir,[string]$Runner,[s
     if ($proof.core_sha256 -cne $pins[1].Hash -or $proof.core3d_sha256 -cne $pins[2].Hash) {
         throw 'Runtime hashes differ from preflight'
     }
+    Assert-X5RuntimeTrace $Path $pins[1].Hash $pins[2].Hash
 }
 
 function Assert-X5Outputs {

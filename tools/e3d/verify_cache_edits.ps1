@@ -51,7 +51,10 @@ $leaf='AvevaMarineSample'
 $relDb='ams000\ams7999_0001'
 $elbow='24383/101744'
 function Read-EditedBranch([string]$out,[int]$expected) {
-    if((Get-ProjectLatestSession $descriptor $db) -ne $expected){throw "incorrect session $expected at $db"}
+    $history=& $descriptor sessions --db $db | ConvertFrom-Json -NoEnumerate
+    if($LASTEXITCODE -or $history.newest -ne $expected){throw "incorrect session $expected at $db"}
+    $saved=Get-ProjectParitySession $history $db ($expected-1)
+    $saved | ConvertTo-Json -Depth 8 | Set-Content "$out\session.json" -Encoding utf8NoBOM
     & $descriptor extract --db $db --schema $schema --refno $branch --session $expected > "$out\BRAN.json"
     if($LASTEXITCODE){throw 'extract failed'}
     $r=Read-V2Json "$out\BRAN.json"
@@ -122,7 +125,7 @@ foreach ($case in $samples){
             Assert-NoReparse $db
             if((Get-ProjectLatestSession $descriptor $db) -ne ($expect-1)){throw "unconfirmed $db"}
             if($side -eq 'native' -or $expect -eq 248){
-                $lines=@('ALPHA LOG "@DIR@/attributes.log" OVER',$branchName,$edits[$i].mac,$branchName,'SAVEWORK','Q REFNO','Q DESC','Q TPOS','Q MEM','CHECK CE','$P CREATE-DONE','ALPHA LOG END','FINISH')
+                $lines=@('ALPHA LOG "@DIR@/attributes.log" OVER',$branchName,$edits[$i].mac,$branchName,'SAVEWORK','Q REFNO','Q DESC','Q TPOS','Q MEM',('$P X5-CE-BEGIN '+"$case $side $expect"),'CHECK CE',('$P X5-CE-END '+"$case $side $expect"),'$P CREATE-DONE','ALPHA LOG END','FINISH')
                 Invoke-DemoPipeMacro $sandbox "$expect" CREATE-DONE (($lines -join [char]10).Replace('__NL__',[string][char]10))
             }else{
                 $null=New-Item -ItemType Directory -Path $out
@@ -158,7 +161,7 @@ foreach ($case in $samples){
     if((Get-FileHash "$baseProject\$relDb").Hash -ne $digest){throw 'source changed'}
     foreach($side in 'native','writer'){
         $sandbox="$parent\$side";$copy="$sandbox\$leaf";$db="$copy\$relDb"
-        $lines=@('ALPHA LOG "@DIR@/attributes.log" OVER','$P BRAN-BEGIN',$branchName,'Q ATT','Q MEM','CHECK CE','$P GEOMETRY-START','REPRE INSU OFF','REPRE OBST OFF','REPRE TUBE ON','EXPORT IMPLIED TUBE INTO SEPARATE CONTAINERS','EXPORT SYSTEM /expdri.so','EXPORT FILE "@DIR@/pipe.rvm"',"EXPORT FILENOTE 'IO V2 post-edit tube'",'EXPORT HOLES ON','EXPORT AUTOCOLOUR DISPLAYEXPORT ON','EXPORT REPR ON',"EXPORT $branchName",'EXPORT FINISH','$P PIPE-EXPORTED','ALPHA LOG END','FINISH')
+        $lines=@('ALPHA LOG "@DIR@/attributes.log" OVER','$P BRAN-BEGIN',$branchName,'Q ATT','Q MEM',('$P X5-CE-BEGIN '+"$case $side export"),'CHECK CE',('$P X5-CE-END '+"$case $side export"),'$P GEOMETRY-START','REPRE INSU OFF','REPRE OBST OFF','REPRE TUBE ON','EXPORT IMPLIED TUBE INTO SEPARATE CONTAINERS','EXPORT SYSTEM /expdri.so','EXPORT FILE "@DIR@/pipe.rvm"',"EXPORT FILENOTE 'IO V2 post-edit tube'",'EXPORT HOLES ON','EXPORT AUTOCOLOUR DISPLAYEXPORT ON','EXPORT REPR ON',"EXPORT $branchName",'EXPORT FINISH','$P PIPE-EXPORTED','ALPHA LOG END','FINISH')
         Invoke-DemoPipeMacro $sandbox export PIPE-EXPORTED ($lines -join [char]10)
         Read-EditedBranch "$sandbox\export" 248
     }
@@ -168,8 +171,11 @@ foreach ($case in $samples){
 
 if (((Get-FileHash -LiteralPath $pins).Hash -join ',') -cne ($hashes.Hash -join ',')) {throw 'Input changed'}
 $result=& python -B "$PSScriptRoot/compare_edits.py" $pairRoot --sample $Sample --pinned
-if($LASTEXITCODE){throw 'Incomplete or inconsistent edit evidence'}
+$verdict=$LASTEXITCODE
+if($verdict -notin 0,1 -or !$result){throw 'Incomplete or inconsistent edit evidence'}
+$checked=($result -join [char]10) | ConvertFrom-Json -NoEnumerate
+if($checked.Count -ne @($samples).Count -or @($checked.steps).Count -ne $strict.Count){throw 'Missing edit results'}
 $result|Set-Content "$pairRoot/comparison.json" -Encoding utf8NoBOM
 $result
-if ($strict | Where-Object { !$_.pass }) { exit 1 }
+if ($verdict -eq 1 -or ($strict | Where-Object { !$_.pass })) { exit 1 }
 exit 0

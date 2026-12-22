@@ -21,6 +21,9 @@
 //! `tests/sample_roots.rs` compares the compiled-in roots with the variables
 //! at run time.
 //!
+//! E3DIO_DRAFT31_ROOT points to an independent DRAFT reference export containing
+//! the gw and lists subdirectories. It does not move the original picture inputs.
+//!
 //! The pinned write fixtures (`PINNED_DIR`) are defined here too. They are a
 //! third set of copies. E3DIO_WRITE_FIXTURES also applies to read-only
 //! tests using pinned! paths, so they share the writer's fixture directory.
@@ -56,6 +59,14 @@ pub const AMS000_DIR: &str = match option_env!("E3DIO_SAMPLES_AMS000") {
 pub const TES000_DIR: &str = match option_env!("E3DIO_SAMPLES_TES000") {
     Some(root) if !root.is_empty() => root,
     _ => TES000_INSTALLED,
+};
+
+/// The independent DRAFT listings, thumbnails and colours used by picture tests.
+pub const DRAFT31_ENV: &str = "E3DIO_DRAFT31_ROOT";
+pub const DRAFT31_INSTALLED: &str = r"D:\ida_scratch\draft31";
+pub const DRAFT31_DIR: &str = match option_env!("E3DIO_DRAFT31_ROOT") {
+    Some(root) if !root.is_empty() => root,
+    _ => DRAFT31_INSTALLED,
 };
 
 /// Names another directory than [`PINNED_DIR`] for the pinned write fixtures.

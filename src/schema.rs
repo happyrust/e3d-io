@@ -1204,11 +1204,33 @@ mod tests {
             Err(SchemaError::AutomaticVersionSelectionUnavailable { .. })
         ));
 
-        let idle =
-            project_version_evidence(r"D:\AVEVA\Projects\E3D2.1\AvevaMarineSample\ams000").unwrap();
+        // A 2.1 project can retain client VERS after a newer client opened it.
+        let installed = project_version_evidence(old).unwrap();
+        assert_eq!(installed.version, None);
+        assert_eq!(installed.raw_value, Some(12010104));
+        assert!(matches!(
+            detect_project_version(old),
+            Err(SchemaError::AutomaticVersionSelectionUnavailable { .. })
+        ));
+
+        // Check the no-client fallback on a separate, explicitly idle COMM snapshot.
+        let idle_root = std::env::var_os("E3DIO_IDLE_COMM_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| old.to_owned());
+        let idle = project_version_evidence(&idle_root).unwrap();
         assert_eq!(idle.version, None);
-        assert_eq!(idle.source, VersionEvidenceSource::DatabaseUpgradeNumber);
+        assert_eq!(
+            idle.source,
+            VersionEvidenceSource::DatabaseUpgradeNumber,
+            "expected an idle COMM snapshot at {} (set E3DIO_IDLE_COMM_DIR)",
+            idle_root.display()
+        );
+        assert_eq!(idle.raw_text, None);
         assert_eq!(idle.raw_value, Some(12010104));
+        assert!(matches!(
+            detect_project_version(&idle_root),
+            Err(SchemaError::AutomaticVersionSelectionUnavailable { .. })
+        ));
     }
 
     #[test]

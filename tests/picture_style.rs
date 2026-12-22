@@ -9,7 +9,7 @@ mod common;
 
 use e3d_io::picture::{colour_name, colour_rgb8, pen_name, Colour, Pen, COLOUR_TABLE_SIZE};
 
-const DRAFT_COLOURS_TSV: &str = r"D:\ida_scratch\draft31\gw\draft_colours.tsv";
+const DRAFT_COLOURS_TSV: &str = common::sample!(common::DRAFT31_GW, "draft_colours.tsv");
 
 #[test]
 fn every_colour_table_entry_matches_the_round_13_table() {

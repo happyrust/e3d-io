@@ -136,7 +136,7 @@ impl<'a> Snapshot<'a> {
                 .unwrap_or_else(|| format!("{hash:#x}")),
         }
     }
-    fn parsed(&self, draft: &RecordDraft) -> Result<ParsedElement, ()> {
+    pub(crate) fn parsed(&self, draft: &RecordDraft) -> Result<ParsedElement, ()> {
         let error = || ();
         let text = self.engine.borrow().as_ref().text_format();
         let mut parsed =

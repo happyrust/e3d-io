@@ -7,8 +7,9 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::sample_roots::{
-    ams000, AMS000_DIR, AMS000_ENV, AMS000_INSTALLED, DEFAULT_PINNED_DIR, PINNED_DIR, PINNED_ENV,
-    RETIRED_SAMPLE_DIRS, TES000_DIR, TES000_ENV, TES000_INSTALLED,
+    ams000, AMS000_DIR, AMS000_ENV, AMS000_INSTALLED, DEFAULT_PINNED_DIR, DRAFT31_DIR, DRAFT31_ENV,
+    DRAFT31_INSTALLED, PINNED_DIR, PINNED_ENV, RETIRED_SAMPLE_DIRS, TES000_DIR, TES000_ENV,
+    TES000_INSTALLED,
 };
 
 const AMS8000: &str = common::ams000!("ams8000_0001");
@@ -22,6 +23,11 @@ fn a_sample_path_is_its_root_and_its_file() {
     assert_eq!(AMS8000, format!("{AMS000_DIR}{sep}ams8000_0001"));
     assert_eq!(TES023, format!("{TES000_DIR}{sep}TES023"));
     assert_eq!(Path::new(AMS8000), ams000("ams8000_0001"));
+    assert_eq!(Path::new(common::DRAFT31_LISTS), Path::new(DRAFT31_DIR).join("lists"));
+    assert_eq!(
+        Path::new(common::DRAFT31_THUMBS),
+        Path::new(DRAFT31_DIR).join("gw").join("thumbs")
+    );
 }
 
 /// The roots are compiled in. A binary built for one root and run while the
@@ -34,6 +40,7 @@ fn this_binary_was_built_for_the_roots_the_environment_names() {
         (AMS000_ENV, AMS000_DIR, AMS000_INSTALLED),
         (TES000_ENV, TES000_DIR, TES000_INSTALLED),
         (PINNED_ENV, PINNED_DIR, DEFAULT_PINNED_DIR),
+        (DRAFT31_ENV, DRAFT31_DIR, DRAFT31_INSTALLED),
     ] {
         let named = std::env::var(variable).ok().filter(|root| !root.is_empty());
         assert_eq!(

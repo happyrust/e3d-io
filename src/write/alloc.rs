@@ -40,6 +40,7 @@ pub struct AllocationBasis {
     pub extents: BTreeMap<u32, ExtentAllocationBasis>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Allocator {
     floors: BTreeMap<u32, u32>,
     next: HashMap<u32, u32>,
@@ -54,7 +55,7 @@ pub(crate) struct Allocator {
 /// AF-61, `docs/evidence/2026-12-07-b3-new-extent.md`): page 1's entries in
 /// page order with their claim words, and page 0's `NXTBKT` (word 12),
 /// `OWNEXT` (word 6) and DBNO.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Buckets {
     /// `(extent word0, claim word)` in page order; `None` when page 1 does not
     /// read as a bucket table.
@@ -74,7 +75,29 @@ const NO_OWNING_EXTRACT: u32 = u32::MAX;
 /// The largest bucket number an extent word holds.
 const MAX_BUCKET: u32 = 0x1FFF;
 
+/// Mutable part of automatic allocation. Bucket entries, floors and explicitly
+/// reserved IDs cannot change during a declarative instruction.
+pub(super) struct AllocationMark {
+    session: Option<u32>,
+    next: HashMap<u32, u32>,
+    extents: BTreeMap<u32, ExtentAllocationBasis>,
+}
+
 impl Allocator {
+    pub(super) fn mark(&self) -> AllocationMark {
+        AllocationMark {
+            session: self.buckets.session,
+            next: self.next.clone(),
+            extents: self.basis.extents.clone(),
+        }
+    }
+
+    pub(super) fn restore(&mut self, mark: AllocationMark) {
+        self.buckets.session = mark.session;
+        self.next = mark.next;
+        self.basis.extents = mark.extents;
+    }
+
     pub(crate) fn open(engine: &mut ReadOnlyEngine) -> Result<Self, TransactionError> {
         let table = engine.read_page(1).map_err(|e| e.to_string()).and_then(BucketTable::parse);
         Ok(Self::from_table(engine, table))

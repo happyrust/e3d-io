@@ -253,6 +253,21 @@ impl<'de> de::Deserialize<'de> for OrderedJson {
 }
 
 impl BatchSpec {
+    /// Decode a one-operation work command. Keep the ordered batch parser's
+    /// existing handling of repeated attribute assignments inside an ops list.
+    pub fn parse_work_command(text: &str) -> Result<(String, Value), BatchParseError> {
+        let value = serde_json::from_str::<OrderedJson>(text)
+            .map_err(|e| BatchParseError::InvalidJson(e.to_string()))?;
+        if let OrderedJson::Object(mut fields) = value {
+            if fields.len() == 1 {
+                if let Some((name, value)) = fields.pop() {
+                    return Ok((name, value.into_value()));
+                }
+            }
+        }
+        Err(BatchParseError::InvalidRoot("expected one operation per object".into()))
+    }
+
     /// Parse a batch JSON file (array of ops or `{"user", "comment", "ops"}`),
     /// stripping any leading UTF-8 BOM while preserving `"attrs"` key order.
     pub fn from_json_str(text: &str) -> Result<Self, BatchParseError> {
@@ -790,10 +805,12 @@ fn resolve_element(
             .map_err(|e| format!("/*: {e}"))?
             .ok_or_else(|| "/*: the database indexes no WORL".to_string())?,
         ElementRef::Name(name) => {
-            return tx
+            let resolved = tx
                 .find_by_name(name)
                 .map_err(|e| format!("{name}: {e}"))?
-                .ok_or_else(|| format!("{name}: no element of the base session is so named (an element inserted in this file is named by its @id)"));
+                .ok_or_else(|| format!("{name}: no element of the base session is so named (an element inserted in this file is named by its @id)"))?;
+            tx.note_operand(resolved);
+            return Ok(resolved);
         }
     };
     // Numeric references and @ids can outlive the element they identify.
@@ -803,6 +820,7 @@ fn resolve_element(
         ),
         other => other.to_string(),
     })?;
+    tx.note_operand(refno);
     Ok(refno)
 }
 
@@ -860,6 +878,8 @@ pub fn apply_batch(
 
 /// Apply all declarative [`BatchOp`] instructions onto `tx`, appending each
 /// successfully executed instruction into `applied` even if a later operation fails.
+/// On rejection the failing instruction leaves no draft, name or membership
+/// changes. The successfully applied prefix remains available to the caller.
 pub fn apply_batch_into(
     tx: &mut Transaction<'_>,
     ops: &[BatchOp],
@@ -887,222 +907,234 @@ pub(super) fn apply_batch_checked<E: From<BatchApplyError>>(
     applied: &mut AppliedBatch,
     mut check: impl FnMut(&mut Transaction<'_>, BatchTarget<'_>) -> Result<(), E>,
 ) -> Result<(), E> {
-    tx.batch_checks.managed = true;
     let mut ids: HashMap<String, RefNo> = HashMap::new();
     applied.ops.reserve(ops.len());
 
     for (index, op) in ops.iter().enumerate() {
-        let refused = |context: String, reason: String| BatchApplyError {
-            op: index,
-            context,
-            reason,
-        };
-        let detail = match op {
-            BatchOp::Insert {
-                id,
-                owner,
-                noun,
-                name,
-                attrs,
-                at,
-                aabb,
-            } => {
-                let what = format!("insert {noun} under {owner}");
-                let owner_refno = resolve_element(tx, &ids, owner, "an owner")
-                    .map_err(|r| refused(what.clone(), r))?;
-                check(
-                    tx,
-                    BatchTarget::Insert {
-                        owner: owner_refno,
-                        noun,
-                    },
-                )?;
-                if tx.noun_of(owner_refno).map_err(|e| refused(what.clone(), e.to_string()))?
-                    == e3d_attlib::db1_hash("BRAN")
-                {
-                    protect_connected(tx, owner_refno).map_err(|e| refused(what.clone(), e))?;
-                }
-                let noun_hash = e3d_attlib::db1_hash(noun);
-                let refno = tx
-                    .insert(owner_refno, noun_hash, name.as_deref(), |_, _| Ok(()))
-                    .map_err(|e| refused(what.clone(), e.to_string()))?;
-                for attr in attrs {
-                    super::integrity::qualify_attr(tx, refno, attr)
-                        .and_then(|()| set_attr(tx, refno, attr))
-                        .map_err(|r| refused(format!("{what}: {}", attr.name), r))?;
-                }
-                if let Some(aabb) = aabb {
-                    tx.set_aabb(refno, *aabb)
-                        .map_err(|e| refused(what.clone(), e.to_string()))?;
-                }
-                let resolved_at = match at {
-                    Some(at) => {
-                        let position =
-                            resolve_position(tx, &ids, at).map_err(|r| refused(what.clone(), r))?;
-                        tx.reorder(refno, position).map_err(|e| {
-                            refused(
-                                format!("{what} at {}", format_position(&position)),
-                                e.to_string(),
-                            )
-                        })?;
-                        Some(position)
-                    }
-                    None => None,
-                };
-                if let Some(id) = id {
-                    ids.insert(id.clone(), refno);
-                }
-                applied.inserts.push((index, refno));
-                AppliedOpDetail::Insert {
-                    id: id.clone(),
-                    owner: owner_refno,
-                    noun: noun.clone(),
-                    name: name.clone(),
-                    attrs: attrs.iter().map(|a| a.name.clone()).collect(),
-                    at: resolved_at,
-                    aabb: *aabb,
-                    given: refno,
-                    refno,
-                    taken_in_latest: None,
-                }
-            }
-            BatchOp::Set { refno, attrs, aabb } => {
-                let what = format!("set {refno}");
-                let target = resolve_element(tx, &ids, refno, "set")
-                    .map_err(|r| refused(what.clone(), r))?;
-                if aabb.is_some() || attrs.iter().any(|a| !matches!(
-                    a.name.to_ascii_uppercase().as_str(),
-                    "DESC" | "PURP" | "FUNC" | "NAME" | "NUMB" | "BUIL"
-                )) {
-                    protect_connected(tx, target).map_err(|e| refused(what.clone(), e))?;
-                }
-                check(tx, BatchTarget::Set(target))?;
-                for attr in attrs {
-                    super::integrity::qualify_attr(tx, target, attr)
-                        .and_then(|()| set_attr(tx, target, attr))
-                        .map_err(|r| refused(format!("set {target} {}", attr.name), r))?;
-                }
-                if let Some(aabb) = aabb {
-                    tx.set_aabb(target, *aabb)
-                        .map_err(|e| refused(what.clone(), e.to_string()))?;
-                }
-                AppliedOpDetail::Set {
-                    refno: target,
-                    attrs: attrs.iter().map(|a| a.name.clone()).collect(),
-                    aabb: *aabb,
-                }
-            }
-            BatchOp::Rename { refno, name } => {
-                let what = format!("rename {refno} {name}");
-                let target = resolve_element(tx, &ids, refno, "renamed")
-                    .map_err(|r| refused(what.clone(), r))?;
-                check(tx, BatchTarget::Rename(target))?;
-                tx.rename(target, name)
-                    .map_err(|e| refused(what, e.to_string()))?;
-                AppliedOpDetail::Rename {
-                    refno: target,
-                    name: name.clone(),
-                }
-            }
-            BatchOp::Delete { refno } => {
-                let what = format!("delete {refno}");
-                let target = resolve_element(tx, &ids, refno, "deleted")
-                    .map_err(|r| refused(what.clone(), r))?;
-                protect_connected(tx, target).map_err(|e| refused(what.clone(), e))?;
-                check(tx, BatchTarget::Delete(target))?;
-                tx.delete(target)
-                    .map_err(|e| refused(what, e.to_string()))?;
-                AppliedOpDetail::Delete { refno: target }
-            }
-            BatchOp::Move {
-                refno,
-                owner,
-                at,
-                aabb,
-            } => {
-                let what = format!("move {refno} under {owner}");
-                let target = resolve_element(tx, &ids, refno, "moved")
-                    .map_err(|r| refused(what.clone(), r))?;
-                let owner_refno = resolve_element(tx, &ids, owner, "an owner")
-                    .map_err(|r| refused(what.clone(), r))?;
-                let position =
-                    resolve_position(tx, &ids, at).map_err(|r| refused(what.clone(), r))?;
-                protect_connected(tx, target).map_err(|e| refused(what.clone(), e))?;
-                check(
-                    tx,
-                    BatchTarget::Move {
-                        target,
-                        owner: owner_refno,
-                    },
-                )?;
-                if tx.noun_of(owner_refno).map_err(|e| refused(what.clone(), e.to_string()))?
-                    == e3d_attlib::db1_hash("BRAN")
-                {
-                    protect_connected(tx, owner_refno).map_err(|e| refused(what.clone(), e))?;
-                }
-                tx.move_to(target, owner_refno, position)
-                    .map_err(|e| refused(what, e.to_string()))?;
-                if let Some(aabb) = aabb {
-                    tx.set_aabb(target, *aabb)
-                        .map_err(|e| refused(format!("move {target}"), e.to_string()))?;
-                }
-                AppliedOpDetail::Move {
-                    refno: target,
-                    owner: owner_refno,
-                    at: position,
-                    aabb: *aabb,
-                }
-            }
-            BatchOp::Reorder { refno, at } => {
-                let what = format!("reorder {refno}");
-                let target = resolve_element(tx, &ids, refno, "reordered")
-                    .map_err(|r| refused(what.clone(), r))?;
-                let position =
-                    resolve_position(tx, &ids, at).map_err(|r| refused(what.clone(), r))?;
-                protect_connected(tx, target).map_err(|e| refused(what.clone(), e))?;
-                check(tx, BatchTarget::Reorder(target))?;
-                tx.reorder(target, position)
-                    .map_err(|e| refused(what, e.to_string()))?;
-                AppliedOpDetail::Reorder {
-                    refno: target,
-                    at: position,
-                }
-            }
-            BatchOp::Reference { group, member, at } => {
-                let what = format!("reference {member} in {group}");
-                let group_refno = resolve_element(tx, &ids, group, "a reference list")
-                    .map_err(|r| refused(what.clone(), r))?;
-                let member_refno = resolve_element(tx, &ids, member, "referenced")
-                    .map_err(|r| refused(what.clone(), r))?;
-                let position =
-                    resolve_position(tx, &ids, at).map_err(|r| refused(what.clone(), r))?;
-                check(tx, BatchTarget::Group(group_refno))?;
-                tx.add_reference_member(group_refno, member_refno, position)
-                    .map_err(|e| refused(what, e.to_string()))?;
-                AppliedOpDetail::Reference {
-                    group: group_refno,
-                    member: member_refno,
-                    at: position,
-                }
-            }
-            BatchOp::Unreference { group, member } => {
-                let what = format!("unreference {member} from {group}");
-                let group_refno = resolve_element(tx, &ids, group, "a reference list")
-                    .map_err(|r| refused(what.clone(), r))?;
-                let member_refno = resolve_element(tx, &ids, member, "referenced")
-                    .map_err(|r| refused(what.clone(), r))?;
-                check(tx, BatchTarget::Group(group_refno))?;
-                tx.remove_reference_member(group_refno, member_refno)
-                    .map_err(|e| refused(what, e.to_string()))?;
-                AppliedOpDetail::Unreference {
-                    group: group_refno,
-                    member: member_refno,
-                }
-            }
-        };
+        let detail = tx.instruction(|tx| {
+            apply_instruction(tx, op, index, &mut ids, &mut check)
+        })?;
+        tx.batch_checks.managed = true;
+        if let AppliedOpDetail::Insert { refno, .. } = &detail {
+            applied.inserts.push((index, *refno));
+        }
         applied.ops.push(AppliedOp { index, detail });
     }
     Ok(())
+}
+
+fn apply_instruction<E: From<BatchApplyError>>(
+    tx: &mut Transaction<'_>,
+    op: &BatchOp,
+    index: usize,
+    ids: &mut HashMap<String, RefNo>,
+    check: &mut impl FnMut(&mut Transaction<'_>, BatchTarget<'_>) -> Result<(), E>,
+) -> Result<AppliedOpDetail, E> {
+    let refused = |context: String, reason: String| BatchApplyError {
+        op: index,
+        context,
+        reason,
+    };
+    let detail = match op {
+        BatchOp::Insert {
+            id,
+            owner,
+            noun,
+            name,
+            attrs,
+            at,
+            aabb,
+        } => {
+            let what = format!("insert {noun} under {owner}");
+            let owner_refno = resolve_element(tx, ids, owner, "an owner")
+                .map_err(|r| refused(what.clone(), r))?;
+            check(
+                tx,
+                BatchTarget::Insert {
+                    owner: owner_refno,
+                    noun,
+                },
+            )?;
+            if tx.noun_of(owner_refno).map_err(|e| refused(what.clone(), e.to_string()))?
+                == e3d_attlib::db1_hash("BRAN")
+            {
+                protect_connected(tx, owner_refno).map_err(|e| refused(what.clone(), e))?;
+            }
+            let noun_hash = e3d_attlib::db1_hash(noun);
+            let refno = tx
+                .insert(owner_refno, noun_hash, name.as_deref(), |_, _| Ok(()))
+                .map_err(|e| refused(what.clone(), e.to_string()))?;
+            for attr in attrs {
+                super::integrity::qualify_attr(tx, refno, attr)
+                    .and_then(|()| set_attr(tx, refno, attr))
+                    .map_err(|r| refused(format!("{what}: {}", attr.name), r))?;
+            }
+            if let Some(aabb) = aabb {
+                tx.set_aabb(refno, *aabb)
+                    .map_err(|e| refused(what.clone(), e.to_string()))?;
+            }
+            let resolved_at = match at {
+                Some(at) => {
+                    let position =
+                        resolve_position(tx, ids, at).map_err(|r| refused(what.clone(), r))?;
+                    tx.reorder(refno, position).map_err(|e| {
+                        refused(
+                            format!("{what} at {}", format_position(&position)),
+                            e.to_string(),
+                        )
+                    })?;
+                    Some(position)
+                }
+                None => None,
+            };
+            if let Some(id) = id {
+                ids.insert(id.clone(), refno);
+            }
+            AppliedOpDetail::Insert {
+                id: id.clone(),
+                owner: owner_refno,
+                noun: noun.clone(),
+                name: name.clone(),
+                attrs: attrs.iter().map(|a| a.name.clone()).collect(),
+                at: resolved_at,
+                aabb: *aabb,
+                given: refno,
+                refno,
+                taken_in_latest: None,
+            }
+        }
+        BatchOp::Set { refno, attrs, aabb } => {
+            let what = format!("set {refno}");
+            let target = resolve_element(tx, ids, refno, "set")
+                .map_err(|r| refused(what.clone(), r))?;
+            if aabb.is_some() || attrs.iter().any(|a| super::integrity::touches_geometry(&a.name)) {
+                protect_connected(tx, target).map_err(|e| refused(what.clone(), e))?;
+            }
+            check(tx, BatchTarget::Set(target))?;
+            for attr in attrs {
+                super::integrity::qualify_attr(tx, target, attr)
+                    .and_then(|()| set_attr(tx, target, attr))
+                    .map_err(|r| refused(format!("set {target} {}", attr.name), r))?;
+            }
+            if let Some(aabb) = aabb {
+                tx.set_aabb(target, *aabb)
+                    .map_err(|e| refused(what.clone(), e.to_string()))?;
+            }
+            AppliedOpDetail::Set {
+                refno: target,
+                attrs: attrs.iter().map(|a| a.name.clone()).collect(),
+                aabb: *aabb,
+            }
+        }
+        BatchOp::Rename { refno, name } => {
+            let what = format!("rename {refno} {name}");
+            let target = resolve_element(tx, ids, refno, "renamed")
+                .map_err(|r| refused(what.clone(), r))?;
+            check(tx, BatchTarget::Rename(target))?;
+            tx.rename(target, name)
+                .map_err(|e| refused(what, e.to_string()))?;
+            AppliedOpDetail::Rename {
+                refno: target,
+                name: name.clone(),
+            }
+        }
+        BatchOp::Delete { refno } => {
+            let what = format!("delete {refno}");
+            let target = resolve_element(tx, ids, refno, "deleted")
+                .map_err(|r| refused(what.clone(), r))?;
+            protect_connected(tx, target).map_err(|e| refused(what.clone(), e))?;
+            check(tx, BatchTarget::Delete(target))?;
+            tx.delete(target)
+                .map_err(|e| refused(what, e.to_string()))?;
+            AppliedOpDetail::Delete { refno: target }
+        }
+        BatchOp::Move {
+            refno,
+            owner,
+            at,
+            aabb,
+        } => {
+            let what = format!("move {refno} under {owner}");
+            let target = resolve_element(tx, ids, refno, "moved")
+                .map_err(|r| refused(what.clone(), r))?;
+            let owner_refno = resolve_element(tx, ids, owner, "an owner")
+                .map_err(|r| refused(what.clone(), r))?;
+            let position =
+                resolve_position(tx, ids, at).map_err(|r| refused(what.clone(), r))?;
+            protect_connected(tx, target).map_err(|e| refused(what.clone(), e))?;
+            check(
+                tx,
+                BatchTarget::Move {
+                    target,
+                    owner: owner_refno,
+                },
+            )?;
+            if tx.noun_of(owner_refno).map_err(|e| refused(what.clone(), e.to_string()))?
+                == e3d_attlib::db1_hash("BRAN")
+            {
+                protect_connected(tx, owner_refno).map_err(|e| refused(what.clone(), e))?;
+            }
+            tx.move_to(target, owner_refno, position)
+                .map_err(|e| refused(what, e.to_string()))?;
+            if let Some(aabb) = aabb {
+                tx.set_aabb(target, *aabb)
+                    .map_err(|e| refused(format!("move {target}"), e.to_string()))?;
+            }
+            AppliedOpDetail::Move {
+                refno: target,
+                owner: owner_refno,
+                at: position,
+                aabb: *aabb,
+            }
+        }
+        BatchOp::Reorder { refno, at } => {
+            let what = format!("reorder {refno}");
+            let target = resolve_element(tx, ids, refno, "reordered")
+                .map_err(|r| refused(what.clone(), r))?;
+            let position =
+                resolve_position(tx, ids, at).map_err(|r| refused(what.clone(), r))?;
+            protect_connected(tx, target).map_err(|e| refused(what.clone(), e))?;
+            check(tx, BatchTarget::Reorder(target))?;
+            tx.reorder(target, position)
+                .map_err(|e| refused(what, e.to_string()))?;
+            AppliedOpDetail::Reorder {
+                refno: target,
+                at: position,
+            }
+        }
+        BatchOp::Reference { group, member, at } => {
+            let what = format!("reference {member} in {group}");
+            let group_refno = resolve_element(tx, ids, group, "a reference list")
+                .map_err(|r| refused(what.clone(), r))?;
+            let member_refno = resolve_element(tx, ids, member, "referenced")
+                .map_err(|r| refused(what.clone(), r))?;
+            let position =
+                resolve_position(tx, ids, at).map_err(|r| refused(what.clone(), r))?;
+            check(tx, BatchTarget::Group(group_refno))?;
+            tx.add_reference_member(group_refno, member_refno, position)
+                .map_err(|e| refused(what, e.to_string()))?;
+            AppliedOpDetail::Reference {
+                group: group_refno,
+                member: member_refno,
+                at: position,
+            }
+        }
+        BatchOp::Unreference { group, member } => {
+            let what = format!("unreference {member} from {group}");
+            let group_refno = resolve_element(tx, ids, group, "a reference list")
+                .map_err(|r| refused(what.clone(), r))?;
+            let member_refno = resolve_element(tx, ids, member, "referenced")
+                .map_err(|r| refused(what.clone(), r))?;
+            check(tx, BatchTarget::Group(group_refno))?;
+            tx.remove_reference_member(group_refno, member_refno)
+                .map_err(|e| refused(what, e.to_string()))?;
+            AppliedOpDetail::Unreference {
+                group: group_refno,
+                member: member_refno,
+            }
+        }
+    };
+    Ok(detail)
 }
 
 fn format_position(at: &MemberPosition) -> String {

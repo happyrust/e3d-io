@@ -12,6 +12,8 @@ mod geometry;
 pub use change::{verify_project_change, ProjectChange};
 mod persistence;
 mod recovery;
+mod restore;
+pub use restore::{restore_project_backups, restore_project_copy};
 mod snapshot;
 use geometry::{discover, Impact};
 use snapshot::Snapshot;

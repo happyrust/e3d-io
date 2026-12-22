@@ -159,6 +159,8 @@ fn guarded_publish(
         )
         .map_err(uncertain)?;
         backups.push(storage::reader(&dest).map_err(uncertain)?);
+        #[cfg(all(test, windows))]
+        storage::synced_for_test("backup", Some(n));
     }
     log.record(
         if is_change {
@@ -175,6 +177,8 @@ fn guarded_publish(
             .iter()
             .map(|db| storage::PendingMarker::create(db, &body).map_err(bad))
             .collect::<Result<Vec<_>>>()?;
+        #[cfg(all(test, windows))]
+        storage::synced_for_test("marked", None);
         let mut stages = Vec::new();
         let mut expected = Vec::new();
         let ready = (|| -> Result<()> {
@@ -189,6 +193,8 @@ fn guarded_publish(
                     }
                 };
                 stages.push(pending);
+                #[cfg(all(test, windows))]
+                storage::synced_for_test("appended", Some(n));
                 ensure(
                     compare_rows(&row, &plan["databases"][i]),
                     format!("staged changes differ from preview in {n}"),
@@ -259,8 +265,10 @@ fn guarded_publish(
             json!({"count":order.len()}),
         )
         .map_err(bad)?;
-        for marker in markers {
+        for (marker, _dbno) in markers.into_iter().zip(&order) {
             marker.finish().map_err(bad)?;
+            #[cfg(all(test, windows))]
+            storage::synced_for_test("cleared", Some(*_dbno));
         }
         let mut result = json!({"status":"verified","operation_id":op,"journal":journal,"copy":copy,
             "databases":sessions,"replay_allowed":false});
@@ -281,7 +289,7 @@ fn guarded_publish(
         })
 }
 
-fn publish_directory(src: &Path, dst: &Path) -> Result<()> {
+pub(super) fn publish_directory(src: &Path, dst: &Path) -> Result<()> {
     ensure(!dst.try_exists()?, "output exists")?;
     #[cfg(windows)]
     {
@@ -421,9 +429,20 @@ fn execute_plan(
             work.manifest == snapshot.manifest,
             "copy differs from source project",
         )?;
-        guarded_publish(&clone, &mut work, &plan, dir, Some(&dest), &plan_digest)
+        // Remember the very files under the staging locks. Holding their
+        // names across the directory rename is not portable on Windows.
+        let original_files = order
+            .iter()
+            .map(|&n| {
+                let fp = work.design(n)?.fingerprint()?;
+                Ok(json!({"dbno":n,"file_id":fp["file_id"]}))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let (report, log) =
+            guarded_publish(&clone, &mut work, &plan, dir, Some(&dest), &plan_digest)?;
+        Ok((report, log, original_files))
     })();
-    let (mut result, mut log) = result.map_err(|e| {
+    let (mut result, mut log, original_files) = result.map_err(|e| {
         if dir.join("journal.jsonl").exists() {
             ProjectWriteError::MoveUncertain {
                 journal: dir.join("journal.jsonl"),
@@ -453,8 +472,12 @@ fn execute_plan(
                     .to_str()
                     .ok_or_else(|| bad("invalid path"))?;
                 let fp = copy.design(n)?.fingerprint()?;
+                recovery::confirm_identity(n, &original_files[i], &fp)?;
                 ensure(
-                    fp["sha256"] == result["databases"][i]["sha256"],
+                    copy.relative(n)? == snapshot.relative(n)?
+                        && result["databases"][i]["dbno"] == n
+                        && fp["session"] == result["databases"][i]["session"]
+                        && fp["sha256"] == result["databases"][i]["sha256"],
                     "published copy changed",
                 )?;
                 expected["files"][rel] = json!({"bytes":fp["bytes"],"sha256":fp["sha256"]});
@@ -503,6 +526,24 @@ mod tests {
     }
 
     #[test]
+    fn invalid_final_identity_rejects_a_byte_identical_replacement() {
+        use super::recovery::confirm_identity;
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("source");
+        let b = tmp.path().join("other");
+        std::fs::write(&a, b"identical participant").unwrap();
+        std::fs::copy(&a, &b).unwrap();
+        let identity = |path: &Path| {
+            let f = std::fs::File::open(path).unwrap();
+            json!({"dbno":7997, "file_id":storage::file_id(&f).unwrap()})
+        };
+        let old = identity(&a);
+        assert!(confirm_identity(7997, &old, &identity(&a)).is_ok());
+        assert!(confirm_identity(7997, &old, &identity(&b)).is_err());
+        assert!(confirm_identity(8000, &old, &identity(&a)).is_err());
+    }
+
+    #[test]
     fn guarded_publication_never_replaces_existing_directory() {
         let temp = tempfile::tempdir().unwrap();
         let src = temp.path().join("partial");
@@ -513,6 +554,144 @@ mod tests {
         assert!(publish_directory(&src, &out).is_err());
         assert!(out.read_dir().unwrap().next().is_none());
         assert_eq!(fs::read(src.join("data")).unwrap(), b"preserve");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn interrupted_descriptor_publication() {
+        const CHILD: &str = "E3DIO_TEST_PAGE_BARRIER";
+        if let Some(phase) = std::env::var_os(CHILD) {
+            let db = checked(&std::env::current_dir().unwrap())
+                .unwrap()
+                .join("aps0101_0001");
+            fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/create/aps0101_0001"),
+                &db,
+            )
+            .unwrap();
+            let source = storage::fingerprint(&db, &File::open(&db).unwrap()).unwrap();
+            let n = number(&source, "dbno").unwrap();
+            fs::copy(&db, db.with_file_name(format!("backup-{n}.db"))).unwrap();
+            let schema =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/e3d31/binaries/desvir.dat");
+            let mut templates =
+                crate::record::template::TemplateProvider::open(schema, None).unwrap();
+            let mut tx = crate::write::Transaction::open(&db, &mut templates).unwrap();
+            let world = tx.world().unwrap().unwrap();
+            tx.insert(
+                world,
+                e3d_attlib::db1_hash("SITE"),
+                Some("/CHECK-PUBLISH"),
+                |_, _| Ok(()),
+            )
+            .unwrap();
+            let stage = tx
+                .stage(&SessionRequest {
+                    user: "test",
+                    comment: "storage barrier",
+                    clock: None,
+                })
+                .unwrap();
+            assert!(
+                stage.page1.is_some(),
+                "an actual bucket allocation is required"
+            );
+            let expected = storage::projected(&stage).unwrap();
+            let journal = db.with_file_name("barrier.json");
+            let data = json!({"source":source, "expected":expected, "operation_id":"barrier",
+                "format":"project/4", "session":{"user":"test","comment":"storage barrier"}});
+            storage::write_new(&journal, &serde_json::to_vec(&data).unwrap()).unwrap();
+            let body =
+                serde_json::to_vec(&json!({"operation_id":"barrier","journal":journal})).unwrap();
+            let marker = storage::PendingMarker::create(&db, &body).unwrap();
+            storage::on_sync_for_test(move |name, _| {
+                if phase == name {
+                    std::process::exit(86);
+                }
+            });
+            stage.publish_locked(Some(&marker)).unwrap();
+            panic!("barrier was not reached");
+        }
+        let src = Path::new("tests/fixtures/create/aps0101_0001");
+        let old = ReadOnlyEngine::open(src).unwrap();
+        let size = old.descriptor().page_size as usize;
+        let base = old.session().sesno;
+        let orig = fs::read(src).unwrap();
+        for phase in ["bucket_synced", "descriptor_synced"] {
+            let home = tempfile::tempdir().unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .current_dir(home.path())
+                .env(CHILD, phase)
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(
+                child.status.code(),
+                Some(86),
+                "{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            let db = home.path().join("aps0101_0001");
+            let db = checked(&db).unwrap();
+            let journal = db.with_file_name("barrier.json");
+            let data: Value = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+            let guard = storage::reader(&db).unwrap();
+            let actual = storage::fingerprint(&db, &guard).unwrap();
+            let inspect = |attempted: bool, expected: &Value| -> Result<Value> {
+                let mut publication =
+                    recovery::Publication::new(&journal, &data, if attempted { 4 } else { 3 });
+                publication.inspect(
+                    &db,
+                    &data["source"],
+                    &actual,
+                    Some(expected),
+                    &mut Vec::new(),
+                )?;
+                Ok(publication.databases.remove(0))
+            };
+            let expected = &data["expected"];
+            let report = inspect(true, expected).unwrap();
+            let bytes = fs::read(&db).unwrap();
+            let published = phase == "descriptor_synced";
+            assert_eq!(
+                report["state"],
+                if published {
+                    "published"
+                } else {
+                    "bucket_synced"
+                }
+            );
+            assert_eq!(report["old_head_visible"], !published);
+            for k in ["pending_marker", "page1_changed", "append_verified"] {
+                assert_eq!(report[k], true, "{k}");
+            }
+            assert!(inspect(false, expected).is_err());
+            for key in ["page1", "appended_sha256"] {
+                let mut wrong = expected.clone();
+                wrong[key] = json!("0".repeat(64));
+                assert!(inspect(true, &wrong).is_err());
+            }
+            assert_eq!(bytes[..size] != orig[..size], published);
+            assert!(bytes[size..2 * size] != orig[size..2 * size]);
+            let mut current = ReadOnlyEngine::open(&db).unwrap();
+            assert_eq!(current.session().sesno, base + u32::from(published));
+            assert_eq!(
+                current.find_by_name("/CHECK-PUBLISH").unwrap().is_some(),
+                published
+            );
+            assert!(ReadOnlyEngine::open_at(&db, base)
+                .unwrap()
+                .find_by_name("/CHECK-PUBLISH")
+                .unwrap()
+                .is_none());
+            eprintln!(
+                "descriptor barrier {phase}: published={published}, old session {base} readable"
+            );
+        }
     }
 
     #[test]

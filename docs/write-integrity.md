@@ -12,6 +12,16 @@
 - 低层 Transaction 的直接记录操作留给受控导入和隔离的故障测试。业务调用使用受检批次或专用工程变更。普通命令不会自动替用户处理对端。
 - 数据库旁存在待恢复标记时先停止写入，保存原像、日志和备份，执行只读核验。写入器不主动清除其他操作的标记。
 
+## 操作失败后如何继续
+
+### 普通批次与工作会话
+
+`apply_batch_into` 对每条指令建立内存保存点。发生错误时，已成功的前缀保留在事务和返回清单中，失败指令的草稿、名称、成员、发号、空间数据和引用检查状态一并撤回。调用方可以修正指令后继续，也可以丢弃整个事务。普通 CLI 仍按一次命令的成功与否决定是否提交。低层直接记录回调面向受控导入，调用方应自行处理错误。
+
+工作会话将已保存的引用按 RefNo 识别，将临时引用按当前会话中的批次和新建操作序号识别。目标、属主、成员、排序锚点与引用属性都参与重放检查。假设先创建 A 和 B，再按数字编号给 A 写描述。丢弃 A 后如果 B 会取得 A 的原编号，整次丢弃失败，原来的批次、游标和书签仍然有效。先移除依赖 A 的修改，再处理 A。选择性保存仍允许同一对象上互不依赖的标量字段分开提交。
+
+删除已保存的 SYSGRP、BRAN、TEE、NOZZ 或含有这些节点的父级，及改变连接对象属主时，需要能够检查完整的 MDB 设计库集合。单文件入口或手工列出的几个外库不能证明不存在其他入边。独立描述编辑不要求补齐无关库。对外部 MDSYSF 目标单独检查数据库类型、分卷、文件身份、待恢复标记和目标类型。锁内以合并和重发号后的实际记录为准。完整工程先解除引用，再删除目标。不得通过关闭字典检查或空间计算绕过连接检查。
+
 ## 提交前检查
 
 旧事务合并时，在写锁内核对文件身份和原会话在最新会话链中的内容。数据库路径被替换、原会话已移除或同号会话被改写时，应重新打开数据库并复查编辑意图。Windows 写入前按实际增长量检查可用空间，后续 I/O 仍可能失败。当前仅支持单物理分卷。按编号命名的数据库即使只有第一卷和第三卷也会拒写。
@@ -67,7 +77,7 @@ if ($LASTEXITCODE -or $result.status -ne 'verified') { throw '停止写入，保
 
 ## 单库工作历史
 
-Rust 的 WorkingSession 基于一个本地 DESI 库和配套 schema 打开工作集。append 追加一组批次指令，每批拥有独立的 @id 范围，跨批引用使用已存名称。mark、restore、undo、redo 和 discard 只变更内存状态。撤销后添加批次使已放弃分支的标记失效。
+Rust 的 WorkingSession 基于一个本地 DESI 库和配套 schema 打开工作集。append 追加一组批次指令，每批拥有独立的 @id 范围。跨批可用名称或数字 RefNo，引用新建对象时校验其创建来源。mark、restore、undo、redo 和 discard 只变更内存状态。撤销后添加批次使已放弃分支的标记失效。
 
 preview 通过相同的 Transaction 暂存并恢复文件，save 只发布当前保留的前缀并清除工作集。失败后先读回，禁止自动重放。该入口保留普通单库事务的语义，尚不提供受管工程变更的持久备份、在线 CLAIM、任意元素选择性保存或与原厂工作栈等价的保证。
 
@@ -79,6 +89,119 @@ preview 通过相同的 Transaction 暂存并恢复文件，save 只发布当前
 
 ## 独立工作集
 
-按批次 ID 调用 save_batches、save_all_but 或 discard_batches。当前部分保存限定为按数字 RefNo 指定、对象集合不重叠的独立 DESC、PURP、FUNC、NUMB、BUIL 编辑。依赖名称、成员或几何的操作不能拆分提交。整批保存继续走普通事务检查。编辑工作集绑定原文件身份、基线会话页和 schema 摘要，拒绝替换后的文件或版本漂移。
+按批次 ID 调用 save_batches、save_all_but 或 discard_batches。按数字 RefNo 选择相互独立的 DESC、PURP、FUNC、NUMB、BUIL、本库 MDSYSF、组引用、成员重排或 BOX、CYLI 局部尺寸及姿态编辑。同一对象的不同描述属性可以单独保存。涉及新建、删除、改名或改属主的操作保留整批保存。整批保存继续走普通事务检查。编辑工作集绑定原文件身份、基线会话页和 schema 摘要，拒绝替换后的文件或版本漂移。
 
 单库命令行启用展宽时要求 E3D 3.1 schema 包、字典和必需的空间检查。默认应用保留拒绝保护。完整原厂对拍之前，仅对已隔离的副本启用。
+
+## 工作会话和语言绑定
+
+`e3d-write work --db <独立库副本> --schema <schema/e3d31>` 从标准输入逐行读取 JSON。每行只能给一个命令，返回一行带有 `line`、`dbno`、`base`、`pending` 和 `result` 的 JSON。遇到错误停止处理，关闭时丢弃尚未保存的批次。每次成功的保存独立生效。若后续行失败，之前的保存仍然有效。输出中断时先重新读库，不得重放整个输入。
+
+以下示例适用于含有 WORL 的独立空白 DESI 测试库。默认仅预演。需要实际提交时，在启动参数中增加 `--allow-save`，确认预演结果后另发一行 `{"save":true}`。
+
+```jsonl
+{"status":true}
+{"mark":"start"}
+{"ops":[{"op":"insert","owner":"/*","noun":"SITE","name":"/SDK-SITE"}]}
+{"find":"/SDK-SITE"}
+{"undo":true}
+{"redo":true}
+{"preview":true}
+```
+
+- `{"latest":true}` 查询同一文件的最新会话，不推进当前基线。`find` 解析包含未保存编辑的名称。预演会短暂暂存数据并回滚，要求独立可写副本。
+- `{"restore":"start"}` 恢复本会话的有效标记。`{"discard":true}` 放弃全部编辑。`{"discard":[2]}` 放弃活动批次 2。放弃、发布或切换历史分支后，已失效的标记不能再次使用。
+- `{"save":[1,3]}` 仅保存给定批次，`{"save_all_but":[2]}` 保留批次 2。使用回执中的活动 ID。选择为空、重复、失效、涉及同一属性或共享不可拆分的依赖时拒绝。成功后以新会话为基线保留其余批次。
+- 默认拒绝属性冲突。仅显式指定 `--writer-wins` 时允许整批属性冲突采用写方值。部分保存仍要求基线未被推进。连接检查、文件身份和待恢复标记始终有效。
+- `--widen-compact` 在首次修改时展宽受支持的紧凑记录。SDK 通过 `enable_compact_widening` 在追加首批编辑前启用。暂不允许过期基线展宽合并。
+
+| 入口 | 打开工作集 | 释放方式 |
+|---|---|---|
+| Rust 核心 | `WorkingSession::open` | 离开作用域 |
+| Rust SDK | `Workspace::begin_work` 或 `WorkingSession::open` | 离开作用域 |
+| C ABI v2 | `e3d_workspace_begin_work` 或 `e3d_work_open` | `e3d_work_free`，回执字符串使用 `e3d_string_free` |
+| C# | `Workspace.BeginWork` 或 `WorkingSession.Open` | `using` 或 `Dispose` |
+| Python | `Workspace.begin_work` 或 `WorkingSession(db, schema)` | `with` 或 `close()` |
+
+查询未保存的名称时，Rust SDK 和 Python 使用 `find_by_name`，C# 使用 `FindByName`，C ABI 使用 `e3d_work_find_by_name`。未找到时分别返回 `None`、`null` 或 `found=false`。C 调用必须提供引用号和命中标志两个输出指针。并发保存可能重新分配未提交对象的引用号，保存后应再次按名称查询。
+
+工作集有活动批次时，可以执行 `{"preview_name":"/SDK-SITE"}`。Rust 和 Python 使用 `preview_name`，C# 使用 `PreviewName`，C ABI v2 使用 `e3d_work_preview_name`，字符串由 `e3d_string_free` 释放。Rust 核心返回 `WorkNamePreview`，其他调用层返回同构 JSON。此操作与普通预演一样需要可写的隔离副本，临时暂存后回滚。
+
+| 字段 | 含义 |
+|---|---|
+| base | 工作集的原始会话中的引用号 |
+| working | 应用所有活动批次后的临时引用号 |
+| latest | 预演取得写锁时最新已提交会话中的引用号 |
+| new | 读自合并后暂存名称表的预计引用号 |
+| reminted | 预演期间整批的旧号和新号对 |
+
+未命中返回 null。三项会话号分别见 `base_session`、`latest_session`、`new_session`。预演不会保证后续保存时其他进程没有继续写入。实际保存后按名称重新查询对象，并复核提交回执。若并发写者改变了基线，部分保存仍拒绝执行。工作会话的按批保存和排除式保存均返回会话冲突，C ABI 错误码为 21。调用者可检查当前批次与已提交会话，再决定如何处理未保存编辑。
+
+### 按引用号预演属性与成员
+
+在可写的隔离副本中打开 `e3d-write work`，每行发送一条 JSON 命令。下例使用冻结的 AMS 8000，结束输入后放弃编辑。
+
+```json
+{"ops":[{"op":"set","refno":"24384/24776","attrs":{"DESC":"preview only"}}]}
+{"preview_element":"24384/24776"}
+```
+
+核心接口 `WorkingSession::preview_element` 返回 `WorkElementPreview`。Rust SDK 和 Python 调用 `preview_element(refno, user, comment)`，C# 调用 `PreviewElement`。C ABI v2 新增 `e3d_work_preview_element`，调用方通过 `e3d_string_free` 释放返回的 JSON。须更新对应 DLL 和语言包。
+
+`base`、`working`、`latest` 以请求中的本库数字引用号查询，`new` 在写锁内读取预计发布的索引，并跟随本地新建对象的重发号结果。两个写入者可能使用同一个临时号，此时 `latest` 中的对象可能属于另一个写入者。对比 `reminted` 及各视图的 `refno` 后再解释差异。未命中或删除返回 null，成员为空返回空数组。
+
+每个对象均返回属主、有序成员、名词及按描述符顺序排列的属性。属性带有存储类型、解码状态和类型化值，显式未设置与无解码值分别保留。工作区附带的有序项目字典用于四次解码，独立路径入口只使用 schema。Rust 核心可以通过 `preview_element_with_uda` 指定同一份只读项目字典。查询不扩大写入资格。
+
+空工作集、非法或外库引用、身份冲突和无法解码的记录会返回错误。读出暂存数据后先回滚再返回，回滚失败时工作集进入未确认状态。禁用自动重放，先核对数据库。
+
+工作区入口执行只读检查，与普通事务共用同库互斥登记。快照过期时先刷新。按路径打开独立工作集不继承任何已有工作区的权限和其他库绑定。跨库编辑使用完整工程。工作集句柄仅由一个调用者独占操作。
+
+### 项目属性和建库
+
+使用有序字典快照将 `:属性名` 传给 SDK 的类型化 `Transaction.set`。C 接口通过 `e3d_workspace_open_with_dictionaries` 挂载字典，C# 使用 `WorkspaceOptions.UdaDictionaries`，Python 使用 `Workspace.open(..., uda_dictionaries=[...])`。在 Rust 核心可用 `Transaction::set_dictionary_uda`。按声明顺序解析适用名词、当前键与旧键。首次赋值也检查目标键，若另一条已挂载的定义用同一键读取当前值或旧值，写入会被拒绝。清除时移除存储值，读回字典默认值。当前覆盖内联 TEXT、REAL、INT 和 LOG。伪属性、歧义键、类型不符和需要外部存储的字段拒绝写入。字典快照由调用方选择，正式使用前仍须验证项目授权和原厂赋值行为。
+
+`Workspace::create_database` 创建独立 DESI 文件，目标必须不存在。只支持已验证的 512 字页面、格式 1、Multiwrite。建库后会话为 2。通过 `Workspace::load_stream` 一次导入或在事务里调用 `load_stream` 后显式提交。解析或应用失败时放弃该事务。此入口不修改 ADMIN 或 MDB 注册信息。
+
+### 本地设备平移回归
+
+历史同库测试保留起始会话 523 的约束。使用其他已核实的隔离工程时，传入 `--multi-from-frozen` 和 `--local-baseline`。本地清单 `e3d-local-move/1` 的 `initial_session` 是正整数，`prepared` 和 `raw` 分别记录已建管工程与原始 AMS 目录相对路径到 SHA-256 的映射。运行前独立固定清单，保留实际读取到的会话与清单摘要。原厂验收不接受本地回归代替。详见[本地复算步骤](evidence/2026-12-22-write-rerun.md#复算)。
+
+### 参与库与完整工程恢复
+
+在 Windows 本地独立工程上运行 `e3d-descriptor verify-recovery --root <工程根> --journal <journal.jsonl> --schema <schema/e3d31>`。检查每个参与库的会话、发布尝试及确认、追加区、标记和摘要。仅对已核实的 `project/4`、`move-equipment/1` 日志运行下列命令。
+
+```powershell
+e3d-write project-restore-copy --root $copy --journal $journal --schema $schema --output $newDirectory
+```
+
+输出必须为工程、schema 和证据目录之外的全新目录，父目录须已存在。默认导出参与库，核对 `restore.json` 与 `db-<DBNO>.db` 的原像摘要及旧会话。Rust 入口为 `restore_project_backups`。
+
+要恢复预演时的整个工程目录，使用 `--full-project`。对应的 Rust 入口为 `restore_project_copy`。两种方式都要求日志已确认备份阶段，且状态为 `not_committed`、`partial` 或 `verified`。
+
+```powershell
+e3d-write project-restore-copy --full-project --root $copy --journal $journal --schema $schema --output $newDirectory
+```
+
+完整工程模式从已核实备份读取参与库，按预演清单逐项检查其余目录、文件长度、摘要和 schema。只排除本次操作已验证的待恢复标记，不修改现场。缺文件、额外文件、未知标记、重定向路径、硬链接、备份损坏或输出重叠均拒绝。先在同卷独立目录恢复，按原项目和 MDB 重新打开核验，再以不覆盖方式发布并复核。成功回执 `restored_project` 从标准输出返回，工程内不增加回执文件。请将回执保存在工程外。
+
+完整模式逐项比对创建时记录的相对路径及文件身份，参与库导出也检查回执文件的身份。两种模式在发布前拒绝均返回 1。已发布但复核无法确认时均返回 2 和 `indeterminate`。详见[发布异常复验](evidence/2026-12-22-write-acceptance.md)。保留现场及输出，禁止自动回放、覆盖或清理标记。即使返回 0，也应先复核旧会话和连接，再在隔离环境进行原厂重开验收。
+
+| 逐库状态 | 可核实的事实 |
+|---|---|
+| `original`、`not_published` | 文件仍与原像一致，两种旧日志保留各自的状态名称 |
+| `staged` | 旧会话仍为当前会话，追加区、前驱和标记已经核对 |
+| `bucket_synced` | 已进入该库的发布阶段，页 1 匹配日志预测值，页 0 和旧会话未改变。保留跳号 |
+| `published` | 实际内容、前驱、会话和发布预测一致，整体仍需检查其他库和终态 |
+| `indeterminate` | 无法确认，例如追加后尚无完整暂存记录。保留现场 |
+
+逐库查看 `old_head_visible`、`page1_changed`、`append_verified`、`pending_marker`、`publication_attempted`、`publication_confirmed`。整体 `partial` 表示只有一部分参与库已发布。即使全部库已发布，只要缺少最终确认或仍有待恢复标记，整体也保持 `indeterminate`。日志尾部损坏或标记归属不符时核验失败，CLI 返回 2。任何状态都不允许自动重放。恢复工具只在备份齐全且状态可核验时导出到新目录，原库、日志和标记保持不变。
+
+### 候选版本复算
+
+在私有非系统盘目录中使用 `tools/e3d/write_candidate.py freeze`，传入 `--repo`、`--writer`、`--reader`、`--schema`、`--inputs`、`--core`、`--core3d`、`--cases`、`--bundle`。模式和输入参数使用文件摘要清单。冻结目录含程序和原厂组件，禁止作为公共分发包。场景清单可预先声明 `required_tables` 和 `not_applicable`。不得按结果补豁免。
+
+用 `record --bundle <目录> --result <单项记录>` 逐项登记。通过项须自带候选标识、提交、各文件摘要、实际加载模块摘要、业务会话、原厂重开及续写、工程核验和七域比较记录。用 `verify --bundle <目录> --output <新目录>` 复算。退出码 0 表示通过，1 表示已确认差异，2 表示阻断。缺轮不补算，旧对照不计作本次采集。
+
+`write_candidate.py freeze` 接受场景列表，或带 `expected`、`required_tables`、`not_applicable` 的对象。每项必测表必须有扫描明细。设备平移必须包含 CLAIM 和 SPAMAP。比较器核对双侧条目数、只在一侧的记录、值变化数量和表级汇总。缺输入用 BLOCKED 或 NOT_RUN。NOT_APPLICABLE 的依据须在冻结时登记，并和当前记录完全一致。
+
+`write_candidate.py verify` 和 `write_evidence.py --manifest` 共用候选身份校验。候选记录声称 PASS 时还要提供候选、提交、全部输入和构建摘要以及实际加载的 core、core3d 摘要。磁盘上的程序哈希只能固定预期版本。原厂进程实际加载证据由专项核验。历史报告和未固定候选的兼容清单不能替代本次 G1。

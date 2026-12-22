@@ -61,7 +61,10 @@ def test(result, reference):
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(checked(src), dest)
         require(verify(copy, reference) == baseline, "copy mismatch")
+        rows = read(copy / "peer.json")["content"]["table"]["compared"]
+        i = next(j for j, r in enumerate(rows) if r["table"] == "CLAIM")
         cases = [
+            ("peer.json", ["content", "table", "compared", i, "entries_b"], rows[i]["entries_b"] + 1),
             ("comparison.json", ["fresh_native"], True),
             ("comparison.json", ["archive_stage"], "after-save"),
             ("comparison.json", ["events", 0, "native", "page"], 9),

@@ -360,3 +360,68 @@ fn cli_widening_is_explicit_and_a_preview_does_not_modify_the_file() {
     );
     independent_readback(&db, RefNo::new(15001, 6), "XLEN", "850");
 }
+
+#[test]
+fn working_session_widens_only_the_modified_record_and_preserves_history() {
+    use e3d_io::write::{SessionRequest, WorkingSession};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("TES6809_0001");
+    fs::copy(sample(), &db).unwrap();
+    let mut work = WorkingSession::open(&db, std::path::Path::new("schema/e3d31")).unwrap();
+    let base = work.base_session();
+    let original = fs::read(&db).unwrap();
+    let id = RefNo::new(15001, 6);
+    let before = read_record(&mut e3d_io::ReadOnlyEngine::open(&db).unwrap(), id);
+    work.enable_compact_widening().unwrap();
+    let request = SessionRequest {
+        user: "test",
+        comment: "compact",
+        clock: None,
+    };
+    for value in ["850", "870"] {
+        work.append(
+            &serde_json::json!({"ops":[{"op":"set","refno":"15001/6","attrs":{"XLEN":value}}]})
+                .to_string(),
+        )
+        .unwrap();
+        work.preview(&request).unwrap();
+        let preview = work.preview_element(id, &request).unwrap();
+        let prior = preview.base.as_ref().unwrap();
+        let local = preview.working.as_ref().unwrap();
+        let staged = preview.new.as_ref().unwrap();
+        assert_eq!(preview.base, preview.latest);
+        assert_eq!(
+            local.element.layout,
+            e3d_io::record::template::StorageLayout::Wide
+        );
+        assert_eq!(
+            local.element.find_attribute("XLEN"),
+            staged.element.find_attribute("XLEN")
+        );
+        assert_eq!(
+            staged
+                .element
+                .find_attribute("XLEN")
+                .unwrap()
+                .value
+                .as_ref()
+                .unwrap()
+                .to_string(),
+            value
+        );
+        if value == "850" {
+            assert_eq!(
+                prior.element.layout,
+                e3d_io::record::template::StorageLayout::Compact
+            );
+            assert!(original == fs::read(&db).unwrap());
+        }
+        work.save(&request).unwrap();
+        independent_readback(&db, id, "XLEN", value);
+        assert_eq!(
+            read_record(&mut e3d_io::ReadOnlyEngine::open_at(&db, base).unwrap(), id),
+            before
+        );
+    }
+    assert_eq!(work.base_session(), base + 2);
+}

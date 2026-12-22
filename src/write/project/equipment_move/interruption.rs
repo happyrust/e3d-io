@@ -75,6 +75,16 @@ fn interrupted_project_publication() {
         for (cut, expected) in [
             ("published-primary", "partial"),
             ("prepared", "not_committed"),
+            ("copying", "not_committed"),
+            ("journal_tail-primary", "indeterminate"),
+            ("journal_tail-peer", "indeterminate"),
+            ("backup-primary", "not_committed"),
+            ("backup-peer", "not_committed"),
+            ("marked", "not_committed"),
+            ("appended-primary", "indeterminate"),
+            ("appended-peer", "indeterminate"),
+            ("cleared-primary", "indeterminate"),
+            ("cleared-peer", "verified"),
             ("backed_up", "not_committed"),
             ("staged", "not_committed"),
             ("publishing-primary", "not_committed"),
@@ -84,7 +94,7 @@ fn interrupted_project_publication() {
             ("published-peer", "indeterminate"),
             ("verified", "indeterminate"),
         ] {
-            let stop = if cut.contains('-') {
+            let stop = if cut.contains('-') || matches!(cut, "marked" | "copying") {
                 cut.to_owned()
             } else {
                 format!("{prefix}_{cut}")
@@ -113,6 +123,90 @@ fn interrupted_project_publication() {
             assert!(receipt.starts_with(&base));
             let journal = receipt.parent().unwrap().join("journal.jsonl");
             let root = base.join("copy");
+            // Optional end-to-end run against the descriptor built from this tree.
+            if let Some(exe) = std::env::var_os("E3DIO_TEST_RECOVERY_CLI") {
+                let out = Command::new(exe)
+                    .arg("verify-recovery")
+                    .arg("--root")
+                    .arg(&root)
+                    .arg("--schema")
+                    .arg(&schema)
+                    .arg("--journal")
+                    .arg(&journal)
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    out.status.code(),
+                    Some(if expected == "verified" { 0 } else { 2 })
+                );
+                let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(report["status"], expected, "{mode}/{stop}: {report}");
+                assert_eq!(report["replay_allowed"], false);
+                if cut.starts_with("journal_tail-") {
+                    assert!(string(&report, "reason")
+                        .unwrap()
+                        .contains("incomplete journal tail"));
+                } else {
+                    assert_eq!(report["databases"].as_array().unwrap().len(), 2);
+                }
+                eprintln!("cli {mode}/{stop}: {report}");
+            }
+            if cut.starts_with("journal_tail-") {
+                let bytes = fs::read(&journal).unwrap();
+                let last = bytes.iter().rposition(|b| *b == b'\n').unwrap();
+                assert!(last + 1 < bytes.len());
+                assert!(storage::read_log(&journal)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("incomplete journal tail"));
+                let first: Value =
+                    serde_json::from_slice(bytes.split(|b| *b == b'\n').next().unwrap()).unwrap();
+                let participants = first["item"]["data"]["databases"].as_array().unwrap();
+                assert_eq!(participants.len(), 2);
+                let snapshot = || {
+                    participants
+                        .iter()
+                        .map(|entry| {
+                            let db = recovery::entry_path(&root, entry).unwrap();
+                            let marker = storage::pending(&db).unwrap();
+                            let number = ReadOnlyEngine::open(&db).unwrap().session().sesno;
+                            (hash(&db).unwrap(), fs::read(marker).unwrap(), number)
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let prior = snapshot();
+                for (i, (_, _, session)) in prior.iter().enumerate() {
+                    let published = i == 0 && cut == "journal_tail-peer";
+                    assert_eq!(
+                        *session,
+                        number(&participants[i]["source"], "session").unwrap()
+                            + u32::from(published)
+                    );
+                }
+                let error = if mode == "change" {
+                    verify_project_change(&root, &journal, &schema)
+                } else {
+                    verify_equipment_move(&root, &journal, Some(&schema))
+                }
+                .unwrap_err();
+                assert!(
+                    error.to_string().contains("incomplete journal tail"),
+                    "{error}"
+                );
+                let output = base.join("invalid-tail");
+                assert!(restore_project_backups(&root, &journal, &schema, &output).is_err());
+                assert!(!output.exists());
+                let retry = if mode == "change" {
+                    ProjectContext::commit_project_change(&root, &receipt)
+                } else {
+                    ProjectContext::commit_equipment_move_across_databases(&root, &receipt)
+                };
+                assert!(retry.is_err());
+                assert_eq!(prior, snapshot());
+                assert_eq!(fs::read(&journal).unwrap(), bytes);
+                eprintln!("cut {mode}/{stop}: indeterminate");
+                continue;
+            }
             let before = storage::read_log(&journal).unwrap();
             let participants = before[0]["data"]["databases"].as_array().unwrap();
             let capture = || {
@@ -134,47 +228,78 @@ fn interrupted_project_publication() {
             // Do not treat an unrelated read or parsing failure as evidence
             // of an incomplete publication. Both databases must have reached
             // their projected bytes before either final cut is accepted.
-            if expected == "indeterminate" {
+            if cut.starts_with("appended-") {
+                assert_eq!(before.len(), 2);
+                assert!(original.iter().all(|(_, m)| m.is_some()));
+                for (i, (digest, _)) in original.iter().enumerate() {
+                    assert_eq!(
+                        digest == string(&participants[i]["source"], "sha256").unwrap(),
+                        cut == "appended-primary" && i == 1
+                    );
+                }
+            } else if expected == "indeterminate" || cut == "cleared-peer" {
                 let projected = before[2]["data"]["expected"].as_array().unwrap();
                 assert_eq!(projected.len(), 2);
-                for ((digest, marker), plan) in original.iter().zip(projected) {
+                for (i, ((digest, marker), plan)) in original.iter().zip(projected).enumerate() {
                     assert_eq!(digest, string(plan, "sha256").unwrap());
-                    assert!(marker.is_some());
+                    assert_eq!(
+                        marker.is_some(),
+                        cut != "cleared-peer" && (cut != "cleared-primary" || i == 1)
+                    );
                 }
             }
-            let actual = match (&checked, mode, cut) {
-                (Err(ProjectWriteError::InvalidMove(reason)), _, "verified") => {
-                    assert_eq!(
-                        reason,
-                        "unresolved pending operation or unrelated repository"
-                    );
-                    eprintln!("verified journal, pending markers retained: {mode}");
-                    "indeterminate"
+            let report = checked
+                .as_ref()
+                .unwrap_or_else(|e| panic!("{mode}/{stop}: {e}"));
+            let actual = string(report, "status").unwrap();
+            assert_eq!(report["replay_allowed"], false);
+            let databases = report["databases"].as_array().unwrap();
+            assert_eq!(databases.len(), participants.len());
+            for (i, (row, (digest, marker))) in databases.iter().zip(&original).enumerate() {
+                let source = &participants[i]["source"];
+                assert_eq!(row["dbno"], source["dbno"]);
+                assert_eq!(row["sha256"], *digest);
+                assert_eq!(row["pending_marker"], marker.is_some());
+                assert_eq!(row["publication_attempted"], before.len() > 3 + 2 * i);
+                assert_eq!(row["publication_confirmed"], before.len() > 4 + 2 * i);
+                let db = recovery::entry_path(&root, &participants[i]).unwrap();
+                let observed = ReadOnlyEngine::open(&db).unwrap().session().sesno;
+                assert_eq!(row["session"], observed);
+                assert_eq!(
+                    row["old_head_visible"],
+                    observed == number(source, "session").unwrap()
+                );
+                assert_eq!(
+                    row["append_verified"],
+                    matches!(string(row, "state").unwrap(), "staged" | "published")
+                );
+                if row["state"] == "published" {
+                    assert_eq!(row["sha256"], before[2]["data"]["expected"][i]["sha256"]);
+                    assert_eq!(observed, number(source, "session").unwrap() + 1);
+                } else {
+                    assert_eq!(row["page1_changed"], false);
                 }
-                (
-                    Err(ProjectWriteError::InvalidMove(reason)),
-                    "change",
-                    "committed-peer" | "published-peer",
-                ) => {
-                    assert_eq!(reason, "missing final publication confirmation");
-                    eprintln!("published without final confirmation: {mode}/{stop}");
-                    "indeterminate"
-                }
-                (Ok(v), "move", "committed-peer" | "published-peer") => {
-                    assert_eq!(v["replay_allowed"], false);
-                    assert_eq!(v["finalised"], false);
-                    let dbs = v["databases"].as_array().unwrap();
-                    assert_eq!(dbs.len(), 2);
-                    assert!(dbs.iter().all(|db| db["state"] == "published"));
-                    eprintln!("published without final confirmation: {mode}/{stop}");
-                    string(v, "status").unwrap()
-                }
-                (Ok(v), _, _) if expected != "indeterminate" => {
-                    assert_eq!(v["replay_allowed"], false);
-                    string(v, "status").unwrap()
-                }
-                _ => panic!("unexpected recovery result for {mode}/{stop}: {checked:?}"),
-            };
+            }
+            if expected == "indeterminate" {
+                let reason = if cut.starts_with("appended-") {
+                    assert_eq!(databases[0]["state"], "indeterminate");
+                    "unconfirmed append before staged record"
+                } else {
+                    assert!(databases.iter().all(|v| v["state"] == "published"));
+                    if matches!(cut, "verified" | "cleared-primary") {
+                        assert_eq!(report["finalised"], true);
+                        "pending marker cleanup incomplete"
+                    } else {
+                        assert_eq!(report["finalised"], false);
+                        "missing final publication confirmation"
+                    }
+                };
+                assert_eq!(report["reason"], reason);
+                let output = base.join("uncertain");
+                assert!(restore_project_backups(&root, &journal, &schema, &output).is_err());
+                assert!(restore_project_copy(&root, &journal, &schema, &output).is_err());
+                assert!(!output.exists());
+            }
             eprintln!("cut {mode}/{stop}: {actual}");
             assert_eq!(actual, expected, "{mode}/{stop}: {checked:?}");
             if matches!(
@@ -196,9 +321,195 @@ fn interrupted_project_publication() {
             assert!(replay.is_err());
             assert_eq!(capture(), original);
             assert_eq!(storage::read_log(&journal).unwrap(), before);
+            if cut == "copying" {
+                assert_eq!(before.len(), 1);
+                let dir = receipt.parent().unwrap();
+                let mut unfinished = 0;
+                for entry in fs::read_dir(dir).unwrap() {
+                    let file = entry.unwrap();
+                    if file.path().extension().is_some_and(|v| v == "copy") {
+                        let size = file.metadata().unwrap().len();
+                        assert!(
+                            size > 0 && size < participants[0]["source"]["bytes"].as_u64().unwrap()
+                        );
+                        unfinished += 1;
+                    }
+                    assert!(!file.file_name().to_string_lossy().starts_with("backup-"));
+                }
+                assert_eq!(unfinished, 1);
+                for (row, (digest, marker)) in participants.iter().zip(&original) {
+                    assert_eq!(digest, string(&row["source"], "sha256").unwrap());
+                    assert!(marker.is_none());
+                }
+                let out = base.join("unconfirmed");
+                assert!(restore_project_backups(&root, &journal, &schema, &out).is_err());
+                assert!(!out.exists());
+            }
+            if cut.starts_with("backup-") {
+                let files = receipt.parent().unwrap();
+                assert_eq!(before.len(), 1);
+                for (i, participant) in participants.iter().enumerate() {
+                    let backup = files.join(format!(
+                        "backup-{}.db",
+                        number(participant, "dbno").unwrap()
+                    ));
+                    assert_eq!(backup.exists(), i == 0 || cut == "backup-peer");
+                    if backup.exists() {
+                        assert_eq!(hash(&backup).unwrap(), original[i].0);
+                    }
+                }
+                let out = base.join("early");
+                assert!(restore_project_backups(&root, &journal, &schema, &out).is_err());
+                assert!(!out.exists());
+            }
+            if before.len() >= 2 && expected != "indeterminate" {
+                let output = base.join("preimages");
+                let restored = restore_project_backups(&root, &journal, &schema, &output).unwrap();
+                assert_eq!(restored["source_status"], expected);
+                assert_eq!(
+                    restored["databases"].as_array().unwrap().len(),
+                    participants.len()
+                );
+                for participant in participants {
+                    let dbno = number(participant, "dbno").unwrap();
+                    let file = output.join(format!("db-{dbno}.db"));
+                    let expected = &participant["source"];
+                    assert_eq!(hash(&file).unwrap(), expected["sha256"]);
+                    assert_eq!(
+                        ReadOnlyEngine::open(file).unwrap().session().sesno,
+                        number(expected, "session").unwrap()
+                    );
+                }
+                assert!(restore_project_backups(&root, &journal, &schema, &output).is_err());
+                assert_eq!(capture(), original);
+                assert_eq!(storage::read_log(&journal).unwrap(), before);
+                eprintln!("restored {mode}/{stop}: both old sessions verified");
+            }
             if cut == "published-primary" {
                 use std::io::{Read, Seek, SeekFrom, Write};
                 let peer = recovery::entry_path(&root, &participants[1]).unwrap();
+                let refuse = |output: &Path| {
+                    assert!(restore_project_backups(&root, &journal, &schema, output).is_err());
+                    assert!(!output.exists());
+                    assert_eq!(capture(), original);
+                };
+                refuse(&root.join("do-not-write-here"));
+                refuse(&receipt.parent().unwrap().join("bad-output"));
+                // A partial commit still has the original marker pair. Only the two
+                // verified backups may replace records in the recovered project.
+                let recovered = base.join("original-project");
+                let unexpected = root.join(".unrelated.e3dio-pending");
+                fs::write(&unexpected, b"not our operation").unwrap();
+                assert!(restore_project_copy(&root, &journal, &schema, &recovered).is_err());
+                assert!(!recovered.exists());
+                assert_eq!(fs::read(&unexpected).unwrap(), b"not our operation");
+                fs::remove_file(unexpected).unwrap();
+                let dep = root.join("SCB/scb000/scbcom");
+                let saved = fs::read(&dep).unwrap();
+                let mut bad_bytes = saved.clone();
+                *bad_bytes.last_mut().unwrap() ^= 1;
+                fs::write(&dep, &bad_bytes).unwrap();
+                assert!(restore_project_copy(&root, &journal, &schema, &recovered).is_err());
+                assert!(!recovered.exists());
+                fs::write(&dep, &saved).unwrap();
+                // A byte-for-byte replacement after the directory becomes visible
+                // must leave the output in place and require manual inspection.
+                let swapped = base.join("swapped-output");
+                let full = mode == "change";
+                let rel = if full {
+                    "SCB/scb000/scbcom"
+                } else {
+                    "restore.json"
+                };
+                let target = swapped.join(rel);
+                let saved_copy = base.join("original-file");
+                let victim = target.clone();
+                let saved_path = saved_copy.clone();
+                storage::on_sync_for_test(move |phase, _| {
+                    if phase == "restore-published" {
+                        fs::rename(&victim, &saved_path).unwrap();
+                        fs::copy(&saved_path, &victim).unwrap();
+                    }
+                });
+                let attempt = if full {
+                    restore_project_copy
+                } else {
+                    restore_project_backups
+                };
+                let outcome = attempt(&root, &journal, &schema, &swapped);
+                storage::on_sync_for_test(|_, _| {});
+                assert!(
+                    matches!(outcome, Err(ProjectWriteError::MoveUncertain { journal: ref j, .. }) if *j == journal)
+                );
+                assert_eq!(fs::read(&target).unwrap(), fs::read(&saved_copy).unwrap());
+                assert_eq!(capture(), original);
+                assert_eq!(storage::read_log(&journal).unwrap(), before);
+                eprintln!("replacement {mode}/{stop}: {rel} unconfirmed, output retained");
+                let restored = restore_project_copy(&root, &journal, &schema, &recovered).unwrap();
+                assert_eq!(restored["source_status"], "partial");
+                assert_eq!(restored["replay_allowed"], false);
+                let plan = if mode == "change" {
+                    change::load(&receipt).unwrap()
+                } else {
+                    load_plan(&receipt).unwrap()
+                };
+                let config =
+                    ProjectOpenConfig::new(vec![recovered.clone()], "AMS", "/ALL", &schema);
+                let snapshot = Snapshot::open(&config, None).unwrap();
+                assert_eq!(snapshot.manifest, plan["dependencies"]);
+                for participant in participants {
+                    let n = number(participant, "dbno").unwrap();
+                    let db = snapshot.design(n).unwrap();
+                    assert_eq!(
+                        db.fingerprint().unwrap()["session"],
+                        participant["source"]["session"]
+                    );
+                    assert!(!storage::pending(&db.path).unwrap().exists());
+                }
+                assert_eq!(capture(), original);
+                assert_eq!(storage::read_log(&journal).unwrap(), before);
+                assert_eq!(restored["journal_sha256"], hash(&journal).unwrap());
+                assert_eq!(restored["plan_sha256"], hash(&receipt).unwrap());
+                let hashes: BTreeMap<_, _> = snapshot.manifest["files"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(path, info)| (path, &info["sha256"]))
+                    .collect();
+                let digest = storage::hex(&serde_json::to_vec(&hashes).unwrap());
+                let proof = json!({"receipt":restored, "manifest_sha256":digest});
+                eprintln!("full-proof {mode}/{stop}: {proof}");
+                eprintln!(
+                    "full-project {mode}/{stop}: {} files match, source unchanged",
+                    restored["files"]
+                );
+                let backup = receipt.parent().unwrap().join(format!(
+                    "backup-{}.db",
+                    number(&participants[0], "dbno").unwrap()
+                ));
+                let flip = || {
+                    let mut f = fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(&backup)
+                        .unwrap();
+                    let mut b = [0];
+                    f.seek(SeekFrom::End(-1)).unwrap();
+                    f.read_exact(&mut b).unwrap();
+                    f.seek(SeekFrom::End(-1)).unwrap();
+                    f.write_all(&[b[0] ^ 1]).unwrap();
+                    f.sync_all().unwrap();
+                };
+                flip();
+                refuse(&base.join("damaged"));
+                assert!(
+                    restore_project_copy(&root, &journal, &schema, &base.join("damaged-full"))
+                        .is_err()
+                );
+                assert!(!base.join("damaged-full").exists());
+                flip();
+                assert_eq!(hash(&backup).unwrap(), participants[0]["source"]["sha256"]);
+                eprintln!("recovery {mode}: verified original backup set, damaged and overlapping copies refused");
                 let marker = storage::pending(&peer).unwrap();
                 let verify = || {
                     if mode == "change" {
@@ -222,7 +533,7 @@ fn interrupted_project_publication() {
                 let prior = &participants[1]["source"];
                 let size = u64::from(number(prior, "page_size").unwrap());
                 let end = u64::from(number(prior, "end").unwrap());
-                for offset in [size * 2 + 37, (end + 1) * size + 17] {
+                for offset in [size + 37, size * 2 + 37, (end + 1) * size + 17] {
                     let patch = || {
                         let mut f = fs::OpenOptions::new()
                             .read(true)

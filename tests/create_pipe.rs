@@ -625,6 +625,10 @@ fn rename_resize_and_delete_leave_no_names_members_or_spatial_residue() {
     drop(read);
     let before = state(root);
     let delete = json!([{"op":"delete","refno":elbow},{"op":"delete","refno":branch},{"op":"delete","refno":pipe}]);
+    let rejected = batch(root, delete.clone(), true, false);
+    assert!(rejected["error"]["message"].as_str().unwrap().contains("complete MDB"));
+    assert_eq!(before, state(root));
+    fixture::complete_design_set(root);
     batch(root, delete.clone(), true, true);
     assert_eq!(before, state(root));
     batch(root, delete, false, true);
@@ -1100,74 +1104,102 @@ fn rotates_to_another_nozzle_and_rejects_the_short_span() {
         ] {
             fs::copy(folder.join(file), dir.join(file)).unwrap();
         }
-        let initial = state(root);
-        let target = ["--target", "/IO-EQUIP-065/B1"];
-        let req = reconnect_manifest("tail", old, "24381/57717");
-        let preview = run(
+        check_rotated_tail(root, old, ok);
+    }
+}
+
+// Start with the local engineering fixture. This covers the same two turns
+// even when the original, independently edited offset projects are absent.
+#[test]
+fn rotated_tail_after_local_offsets_preserves_or_rejects_the_route() {
+    for (end, from, to, tail, ok) in [
+        ("head", "24381/57710", "24381/57711", "24381/57801", false),
+        ("tail", "24381/57801", "24381/57802", "24381/57802", true),
+    ] {
+        let sandbox = fixture::legacy_sandbox().unwrap();
+        let root = sandbox.path();
+        let spec: Value =
+            serde_json::from_str(include_str!("../tools/e3d/pipe_equipment.json")).unwrap();
+        run(root, &spec, &[], true);
+        let offset = run(
             root,
-            &req,
-            &["--target", "/IO-EQUIP-065/B1", "--dry-run"],
-            ok,
-        );
-        assert_eq!(state(root), initial);
-        if !ok {
-            assert!(
-                preview["error"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("minimum"),
-                "{preview}"
-            );
-            run(root, &req, &target, false);
-            assert_eq!(state(root), initial);
-            continue;
-        }
-        let result = run(root, &req, &target, true);
-        assert_eq!(result["rotation"], preview["rotation"]);
-        assert_eq!(
-            result["rotation"]["orientation_deg"],
-            json!([90.0, 0.0, 124.0])
-        );
-        assert_eq!(result["moved_member"], "24384/26736");
-        assert_eq!(result["adjacent_move"]["refno"], "24384/26735");
-        for (i, x) in [7528.578337, 11630.96119049149, -4918.8].iter().enumerate() {
-            assert!((result["member_position_mm"][i].as_f64().unwrap() - x).abs() < 1e-6);
-        }
-        let after = state(root);
-        assert_eq!(after[0].0, initial[0].0 + 1);
-        assert_eq!(after[1].0, initial[1].0 + 1);
-        verify(root, &result, true);
-        for field in [
-            "orientation_deg",
-            "old_direction",
-            "new_direction",
-            "old_orientation_deg",
-        ] {
-            let mut bad = result.clone();
-            bad["rotation"][field] = json!([0, 0, 0]);
-            verify(root, &bad, false);
-        }
-        let mut bad = result.clone();
-        bad.as_object_mut().unwrap().remove("rotation");
-        verify(root, &bad, false);
-        run(root, &req, &target, false);
-        assert_eq!(state(root), after);
-        let undo = run(
-            root,
-            &reconnect_manifest("tail", "24381/57717", old),
-            &target,
+            &reconnect_manifest(end, from, to),
+            &["--target", "/IO-EQUIP-065/B1"],
             true,
         );
-        verify(root, &undo, true);
-        assert_reversed_turn(
-            &result,
-            &undo,
-            [
-                [7528.578337, -12442.70566375248, -5246.8],
-                [7528.578337, -12442.70566375248, -2200.],
-            ],
-        );
+        verify(root, &offset, true);
+        check_rotated_tail(root, tail, ok);
     }
+}
+
+fn check_rotated_tail(root: &Path, old: &str, ok: bool) {
+    let initial = state(root);
+    let target = ["--target", "/IO-EQUIP-065/B1"];
+    let req = reconnect_manifest("tail", old, "24381/57717");
+    let preview = run(
+        root,
+        &req,
+        &["--target", "/IO-EQUIP-065/B1", "--dry-run"],
+        ok,
+    );
+    assert_eq!(state(root), initial);
+    if !ok {
+        assert!(
+            preview["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("minimum"),
+            "{preview}"
+        );
+        run(root, &req, &target, false);
+        assert_eq!(state(root), initial);
+        return;
+    }
+    let result = run(root, &req, &target, true);
+    assert_eq!(result["rotation"], preview["rotation"]);
+    assert_eq!(
+        result["rotation"]["orientation_deg"],
+        json!([90.0, 0.0, 124.0])
+    );
+    assert_eq!(result["moved_member"], "24384/26736");
+    assert_eq!(result["adjacent_move"]["refno"], "24384/26735");
+    for (i, x) in [7528.578337, 11630.96119049149, -4918.8].iter().enumerate() {
+        assert!((result["member_position_mm"][i].as_f64().unwrap() - x).abs() < 1e-6);
+    }
+    let after = state(root);
+    assert_eq!(after[0].0, initial[0].0 + 1);
+    assert_eq!(after[1].0, initial[1].0 + 1);
+    verify(root, &result, true);
+    for field in [
+        "orientation_deg",
+        "old_direction",
+        "new_direction",
+        "old_orientation_deg",
+    ] {
+        let mut bad = result.clone();
+        bad["rotation"][field] = json!([0, 0, 0]);
+        verify(root, &bad, false);
+    }
+    let mut bad = result.clone();
+    bad.as_object_mut().unwrap().remove("rotation");
+    verify(root, &bad, false);
+    run(root, &req, &target, false);
+    assert_eq!(state(root), after);
+    let undo = run(
+        root,
+        &reconnect_manifest("tail", "24381/57717", old),
+        &target,
+        true,
+    );
+    verify(root, &undo, true);
+    assert_reversed_turn(
+        &result,
+        &undo,
+        [
+            [7528.578337, -12442.70566375248, -5246.8],
+            [7528.578337, -12442.70566375248, -2200.],
+        ],
+    );
 }
 
 #[test]

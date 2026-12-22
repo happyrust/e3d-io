@@ -49,14 +49,16 @@ BASE = [
     "verify_pipe_delete.ps1",
     "equipment_export.mac",
     "pipe_equipment.json",
-    "parity_exempt.tsv",
     "verify_cache_edits.ps1",
+    "x5_runtime.ps1",
+    "copy_project_compressed.py",
     "verify_pipe_edits.ps1",
     "verify_valve_edit.ps1",
     "v2_evidence.ps1",
     "demo_pipe.md",
 ]
 CHECKS = [
+    "parity_exempt.tsv",
     "compare_demo_pipe.py",
     "compare_extended.py",
     "compare_combined.py",
@@ -75,6 +77,8 @@ CHECKS = [
     "test_extended.py",
     "verify_pipe_evidence.py",
     "compare_edits.py",
+    "verify_cache_steps.py",
+    "write_evidence.py",
     "compare_pipe_edits.py",
     "compare_valve_edit.py",
     "test_pipe_evidence.py",
@@ -252,6 +256,7 @@ def cases(
                     file = f"{side}/{step}/{name}"
                     yield "lifecycle/" + file, lifecycle / file
     if edits:
+        pinned = any(edits.glob("first-*/*/*/session.json"))
         for group in ("first-0", "first-1"):
             for j in range(244, 249):
                 yield f"edits/{group}/diff-{j}.json", edits / group / f"diff-{j}.json"
@@ -261,6 +266,10 @@ def cases(
                     yield f"edits/{group}/{side}/export/{f}", src / "export" / f
                 for j in range(243, 249):
                     names = ["record.json", "map.json", "check.json", "BRAN.json"]
+                    if pinned:
+                        names.append("session.json")
+                        if j >= 244 and (side == "native" or j == 248):
+                            names.append("attributes.log")
                     if side == "writer" and 244 <= j <= 247:
                         names += ["commit.json", "preview.json", "ops.json"]
                     for f in names:
@@ -531,7 +540,9 @@ def main():
     if args.lifecycle:
         result["pipe_edits"] = json.loads(run("compare_pipe_edits.py", docs / "lifecycle"))
     if args.edits:
-        result["cache_edits"] = json.loads(run("compare_edits.py", docs / "edits"))
+        edits = docs / "edits"
+        flags = [] if "edits" in historical and not any(edits.glob("first-*/*/*/session.json")) else ["--pinned"]
+        result["cache_edits"] = json.loads(run("compare_edits.py", edits, *flags))
     if "Straight" not in historical:
         verify_demo_program(exe, root, args.demos, docs)
     if history:

@@ -1,6 +1,7 @@
 """Compare a fresh Rust AMS move with archived native sessions. Never start E3D."""
 
 import argparse
+from write_evidence import strict_result
 import json
 import re
 from pathlib import Path
@@ -303,6 +304,8 @@ def verify(result, reference):
         report = read(result / f"{role}.json")
         verdict = check_session(result / f"{role}.json", number)
         check_strict_details(report)
+        require(strict_result(report, number, f"move/{n}/{number}") == verdict["pass"],
+                "inconsistent seven-domain verdict")
         source, staged = first[n]
         writer = event["current"]
         check_native_session(event["native"], native, n)

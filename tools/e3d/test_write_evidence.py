@@ -56,6 +56,72 @@ class Gate(unittest.TestCase):
         self.put("manifest", self.doc)
         return gate.report(self.root / "manifest")
 
+    def test_table_cardinality_and_required_tables(self):
+        self.run_gate()
+        data = gate.load(self.root / "compare")
+        table = data["content"]["table"]
+        row = dict(table="CLAIM", entries_a=23931, entries_b=23932, diffs=0, unexempted=0)
+        table["compared"] = [row]
+        with self.assertRaisesRegex(ValueError, "cardinality"):
+            gate.strict_result(data, 245, "ordinary")
+        row["entries_b"] = 23931
+        with self.assertRaisesRegex(ValueError, "SPAMAP"):
+            gate.strict_result(data, 245, "move/7997/525")
+        table["compared"].append(dict(row, table="SPAMAP"))
+        self.assertTrue(gate.strict_result(data, 245, "move/7997/525"))
+        table["compared"].pop(0)
+        with self.assertRaisesRegex(ValueError, "CLAIM"):
+            gate.strict_result(data, 245, "move/7997/525")
+        # A named mandatory table cannot disappear into an untouched count.
+        table["untouched"] = 2
+        with self.assertRaisesRegex(ValueError, "CLAIM"):
+            gate.strict_result(data, 245, "move/7997/525")
+
+    def test_missing_claim_when_its_root_changed(self):
+        self.run_gate()
+        data = gate.load(self.root / "compare")
+        data["session"].update(diffs=[dict(word=9, a=13, b=14)], unexempted=[])
+        data["summary"]["scopes"]["session"]["diffs"] = 1
+        with self.assertRaisesRegex(ValueError, "CLAIM"):
+            gate.strict_result(data, 245, "control")
+        data["content"]["table"]["compared"].append(dict(
+            table="CLAIM", entries_a=1, entries_b=1, diffs=0, unexempted=0))
+        self.assertTrue(gate.strict_result(data, 245, "control"))
+
+    def test_table_presence_and_entry_deltas(self):
+        self.run_gate()
+        data = gate.load(self.root / "compare")
+        detail = data["content"]["table"]
+        for kind, a, b in [("only_a", 3, 2), ("only_b", 2, 3),
+                           ("table_only_a", 0, None), ("table_only_b", None, 0)]:
+            row = dict(table="NAME", entries_a=a, entries_b=b, diffs=1, unexempted=1)
+            diff = dict(table="NAME", kind=kind, exempt=False, a=None, b=None)
+            if kind.startswith("only_"):
+                diff[kind[-1]] = [7]
+            detail.update(compared=[row], diff_count=1, unexempted_count=1, diffs=[diff])
+            data["summary"]["scopes"]["table"].update(diffs=1, unexempted=1)
+            data["summary"]["pass"] = False
+            self.assertFalse(gate.strict_result(data, 245, kind))
+            row["entries_a"], row["entries_b"] = b, a
+            with self.assertRaises(ValueError):
+                gate.strict_result(data, 245, kind)
+
+    def test_missing_inputs_cannot_be_declared_inapplicable(self):
+        self.row.update(status="NOT_APPLICABLE", basis="missing fixture", origin="historical")
+        with self.assertRaises(ValueError):
+            self.run_gate()
+        self.row["origin"] = "current"
+        with self.assertRaises(ValueError):
+            self.run_gate()
+
+    def test_frozen_exclusion_requires_matching_basis(self):
+        self.doc["not_applicable"] = {"control": "non-spatial dictionary case"}
+        self.row.update(status="NOT_APPLICABLE", basis="different")
+        with self.assertRaises(ValueError):
+            self.run_gate()
+        self.row.update(basis="non-spatial dictionary case")
+        self.assertEqual(self.run_gate()["status"], "BLOCKED")
+
     def test_clean_and_output(self):
         result = self.run_gate()
         self.assertEqual(result["status"], "PASS")

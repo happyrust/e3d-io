@@ -70,7 +70,7 @@ mod integrity;
 mod compact;
 pub use compact::WidenError;
 mod working;
-pub use working::{WorkError, WorkMark, WorkingSession};
+pub use working::{WorkElement, WorkElementPreview, WorkError, WorkMark, WorkNamePreview, WorkPreview, WorkingSession};
 pub mod transaction;
 pub mod value;
 
@@ -519,6 +519,8 @@ impl StagedSession {
         if let Some(page1) = &self.page1 {
             self.file.write_page(1, page1)?;
             self.file.sync()?;
+            #[cfg(all(test, windows))]
+            equipment::storage::synced_for_test("bucket_synced", None);
             confirm(&self.file)?;
         }
         self.file
@@ -528,6 +530,8 @@ impl StagedSession {
                 sesno: self.written.sesno,
                 source: Box::new(source),
             })?;
+        #[cfg(all(test, windows))]
+        equipment::storage::synced_for_test("descriptor_synced", None);
         Ok((CommitReport {
             path: self.file.path().to_path_buf(),
             previous: self.previous,

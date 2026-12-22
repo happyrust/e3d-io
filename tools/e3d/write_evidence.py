@@ -167,24 +167,60 @@ def check_key_exemptions(name, detail, rules, key):
     require(bad == detail["unexempted_count"], f"contradictory {name} exemption count {key}")
 
 
-def check_table_totals(detail, key):
-    """Match each table's own verdict to its listed differences."""
+def check_table_totals(detail, key, required=()):
+    """Reconcile each walked table with the multiset diff produced by compare_entries."""
     rows = detail["compared"]
-    require(isinstance(rows, list), f"missing table counts {key}")
-    counts = {}
+    untouched = detail.get("untouched", 0)
+    require(isinstance(rows, list) and type(untouched) is int and untouched >= 0,
+            f"missing table counts {key}")
+    by_table = {}
     for row in rows:
         name = row["table"]
         n, bad = row["diffs"], row["unexempted"]
-        require(isinstance(name, str) and name and name not in counts
+        require(isinstance(name, str) and name and name not in by_table
                 and type(n) is int and type(bad) is int and 0 <= bad <= n,
                 f"invalid table counts {key}")
-        counts[name] = [n, bad]
+        by_table[name] = []
     for diff in detail["diffs"]:
-        name = diff["table"]
-        require(name in counts, f"unlisted table difference {key}")
-        counts[name][0] -= 1
-        counts[name][1] -= int(not diff["exempt"])
-    require(all(row == [0, 0] for row in counts.values()), f"contradictory table totals {key}")
+        require(diff["table"] in by_table, f"unlisted table difference {key}")
+        by_table[diff["table"]].append(diff)
+    for row in rows:
+        name = row["table"]
+        diffs = by_table[name]
+        require(len(diffs) == row["diffs"]
+                and sum(not d["exempt"] for d in diffs) == row["unexempted"],
+                f"contradictory table totals {key}")
+        a, b = row["entries_a"], row["entries_b"]
+        require(all(x is None or (type(x) is int and x >= 0) for x in (a, b))
+                and (a is not None or b is not None), f"invalid cardinality {name} {key}")
+        if a is None or b is None:
+            kind = "table_only_a" if b is None else "table_only_b"
+            require(len(diffs) == 1 and diffs[0]["kind"] == kind
+                    and diffs[0].get("a") is None and diffs[0].get("b") is None,
+                    f"invalid table presence {name} {key}")
+            continue
+        kinds = [d["kind"] for d in diffs]
+        if "shape" in kinds:
+            require(kinds == ["shape"] and a > 0 and b > 0,
+                    f"unexpected shape comparison {name} {key}")
+            continue
+        for d in diffs:
+            kind = d["kind"]
+            require(kind in ("only_a", "only_b", "value")
+                    and all(isinstance(d.get(side), list) if kind in ("value", "only_" + side)
+                            else d.get(side) is None for side in ("a", "b")),
+                    f"invalid entry difference {name} {key}")
+        # A value replacement consumes one entry on each side. Duplicates
+        # are counted individually, including repeated reference-array keys.
+        common = a - kinds.count("only_a")
+        require(common == b - kinds.count("only_b") and common >= kinds.count("value"),
+                f"contradictory table cardinality {name} {key}")
+
+    mandatory = set(required)
+    if key.lower().split("/")[0] in ("move", "equipment-move", "project-move"):
+        mandatory.update(("CLAIM", "SPAMAP"))
+    for table in sorted(mandatory):
+        require(table in by_table, f"missing required table {table} {key}")
 
 
 def check_base_detail(detail, scope, key):
@@ -207,7 +243,7 @@ def check_base_detail(detail, scope, key):
             and len(pages) == len(set(pages)), f"invalid base pages {key}")
 
 
-def strict_result(evidence, session, key):
+def strict_result(evidence, session, key, required=()):
     """Check every reported domain, including raw totals and the pinned business session."""
     require(type(session) is int and session > 0, f"missing session {key}")
     require(all(type(evidence[k]) is int and evidence[k] == session for k in ("session_a", "session_b")),
@@ -234,7 +270,12 @@ def strict_result(evidence, session, key):
         if name in ("record", "table"):
             check_key_exemptions(name, detail, rules[name], key)
             if name == "table":
-                check_table_totals(detail, key)
+                # A moved CLAIM root (session word 9) cannot have been
+                # skipped as an untouched shared tree, even for legacy cases.
+                mandatory = set(required)
+                if any(d["word"] == 9 for d in evidence["session"]["diffs"]):
+                    mandatory.add("CLAIM")
+                check_table_totals(detail, key, mandatory)
         elif name == "elements":
             require(detail["unexempted_count"] == detail["diff_count"],
                     f"element changes cannot be exempted {key}")
@@ -247,17 +288,65 @@ def strict_result(evidence, session, key):
     return passed
 
 
-def report(manifest):
+def document_hash(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                                     separators=(",", ":")).encode()).hexdigest()
+
+
+def identity(doc):
+    # Preserve the identity of pre-policy bundles while binding every declared exception.
+    fixed = {key: doc[key] for key in ("format", "commit", "source_sha256", "pins", "expected")}
+    for field in ("required_tables", "not_applicable"):
+        if field in doc:
+            fixed[field] = doc[field]
+    return document_hash(fixed)
+
+
+def check_native(row, doc):
+    if row.get("status") == "PASS":
+        require(row.get("origin") == "current" and row.get("runtime") == {
+            n: doc["pins"][n]["sha256"] for n in ("core", "core3d")
+        }, "loaded runtime does not match the candidate")
+        require(row.get("candidate") == doc["candidate"], "missing candidate on native evidence")
+        require(row.get("commit") == doc["commit"] and row.get("pins") == {
+            n: p["sha256"] for n, p in doc["pins"].items()
+        }, "native evidence must supply the original commit and pins")
+
+
+def case_policy(doc):
+    """Validate case requirements before materializing or reading a candidate."""
+    expected = doc["expected"]
+    require(isinstance(expected, list) and expected and all(isinstance(x, str) and x.strip() for x in expected), "empty case set")
+    require(len(set(expected)) == len(expected), "duplicate expected case")
+    exclusions = doc.get("not_applicable", {})
+    required = doc.get("required_tables", {})
+    require(isinstance(exclusions, dict) and set(exclusions) <= set(expected)
+            and all(isinstance(b, str) and b.strip() for b in exclusions.values()),
+            "invalid frozen exclusions")
+    require(isinstance(required, dict) and set(required) <= set(expected)
+            and all(isinstance(names, list) and names
+                    and all(isinstance(n, str) and n.strip() == n and n for n in names)
+                    and len(set(names)) == len(names) for names in required.values()),
+            "invalid required tables")
+    require(not set(required).intersection(exclusions), "conflicting case policy")
+    return expected, exclusions, required
+
+
+def report(manifest, *, require_candidate=False):
     root = manifest.resolve(strict=True).parent
     doc = load(manifest)
+    require(isinstance(doc, dict) and isinstance(doc.get("results"), list), "invalid manifest")
     require(doc["format"] == "e3d-write-evidence/1", "unsupported manifest")
+    candidate = require_candidate or "candidate" in doc or "source_sha256" in doc
+    if candidate:
+        require(isinstance(doc.get("source_sha256"), str) and SHA.fullmatch(doc["source_sha256"])
+                and doc.get("candidate") == identity(doc), "candidate identity mismatch")
+        require(doc["pins"]["exemptions"]["sha256"] == RULES_SHA256, "unexpected comparison rules")
     require(re.fullmatch("[0-9a-f]{40}", doc["commit"]), "invalid commit")
     require(set(doc["pins"]) == set(PINS), "missing build or input identity")
     for item in doc["pins"].values():
         pinned_file(root, item)
-    expected = doc["expected"]
-    require(isinstance(expected, list) and expected and all(isinstance(x, str) and x.strip() for x in expected), "empty case set")
-    require(len(set(expected)) == len(expected), "duplicate expected case")
+    expected, exclusions, required = case_policy(doc)
     cases = {}
     comparison_paths = set()
     captures = set()
@@ -267,6 +356,11 @@ def report(manifest):
         require(path not in seen, "repeated result file")
         seen.add(path)
         record = load(path)
+        if candidate:
+            require(record.get("candidate") == doc["candidate"], "foreign candidate")
+            check_native(record, doc)
+        else:
+            require("candidate" not in record and "runtime" not in record, "missing candidate identity")
         key = record["case"]
         require(key in expected and key not in cases, f"duplicate or unexpected result {key}")
         require(record["commit"] == doc["commit"], f"wrong revision {key}")
@@ -275,7 +369,9 @@ def report(manifest):
         require(status in STATES, f"invalid status {key}")
         require(record["origin"] in ("current", "historical"), f"unknown provenance {key}")
         if status == "NOT_APPLICABLE":
-            require(record.get("basis", "").strip(), f"missing inapplicability justification {key}")
+            require(record["origin"] == "current" and key in exclusions
+                    and record.get("basis") == exclusions[key],
+                    f"missing or unapproved inapplicability justification {key}")
         if status == "PASS":
             require(record["origin"] == "current", f"historical result cannot pass {key}")
             require(type(record["session"]) is int and record["session"] > 0, f"missing session {key}")
@@ -289,14 +385,17 @@ def report(manifest):
             capture = (record["session"], input_pair(evidence, key))
             require(capture not in captures, f"comparison reused by {key}")
             captures.add(capture)
-            if not strict_result(evidence, record["session"], key):
+            if not strict_result(evidence, record["session"], key, required.get(key, ())):
                 status = "FAIL"
         cases[key] = status
     for key in expected:
         cases.setdefault(key, "NOT_RUN")
     status = "FAIL" if "FAIL" in cases.values() else (
         "BLOCKED" if "PASS" not in cases.values() or set(cases.values()) - {"PASS", "NOT_APPLICABLE"} else "PASS")
-    return {"commit": doc["commit"], "status": status, "cases": cases}
+    result = {"commit": doc["commit"], "status": status, "cases": cases}
+    if candidate:
+        result.update(candidate=doc["candidate"], source_sha256=doc["source_sha256"])
+    return result
 
 
 def render(doc, out):

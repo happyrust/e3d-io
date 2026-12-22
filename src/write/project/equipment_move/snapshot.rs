@@ -53,10 +53,11 @@ fn project_dirs(ctx: &ProjectContext, root: &Path) -> Result<BTreeSet<PathBuf>> 
             allowed.insert(dir.to_owned());
         }
     }
+    let gaps = crate::write::integrity::design_gaps(&ctx.binding);
+    if !gaps.is_empty() {
+        return Err(bad(gaps.into_iter().collect::<Vec<_>>().join(", ")));
+    }
     for db in &ctx.binding.databases {
-        if db.declared.styp == Some(DESI_STYP) && db.path.is_none() {
-            return Err(bad(format!("missing DESI {}", db.declared.dbno)));
-        }
         if let Some(p) = &db.path {
             ensure(
                 checked(p)?.starts_with(root),
@@ -69,6 +70,13 @@ fn project_dirs(ctx: &ProjectContext, root: &Path) -> Result<BTreeSet<PathBuf>> 
 }
 
 fn list_tree(root: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    list_tree_except(root, &BTreeSet::new())
+}
+
+fn list_tree_except(
+    root: &Path,
+    markers: &BTreeSet<PathBuf>,
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     let mut dirs = vec![PathBuf::new()];
     let mut files = Vec::new();
     let mut i = 0;
@@ -88,6 +96,9 @@ fn list_tree(root: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
                 format!("unexpected path {}", path.display()),
             )?;
             let t = e.file_type()?;
+            if t.is_file() && markers.contains(&path) {
+                continue;
+            }
             ensure(
                 !e.file_name().to_string_lossy().eq_ignore_ascii_case(".git")
                     && !e
@@ -157,7 +168,7 @@ fn guard_schema(ctx: &ProjectContext) -> Result<(Value, Vec<File>)> {
 struct PartialCopy<'a> {
     root: &'a Path,
     dirs: Vec<PathBuf>,
-    created: Vec<(PathBuf, String)>,
+    created: BTreeMap<PathBuf, String>,
     keep: bool,
 }
 impl<'a> PartialCopy<'a> {
@@ -165,7 +176,7 @@ impl<'a> PartialCopy<'a> {
         Self {
             root,
             dirs: Vec::new(),
-            created: Vec::new(),
+            created: BTreeMap::new(),
             keep: false,
         }
     }
@@ -175,7 +186,8 @@ impl Drop for PartialCopy<'_> {
         if self.keep {
             return;
         }
-        for (path, id) in &self.created {
+        for (rel, id) in &self.created {
+            let path = &self.root.join(rel);
             if !path.starts_with(self.root) || checked(path).ok().as_ref() != Some(path) {
                 continue;
             }
@@ -328,50 +340,147 @@ impl Snapshot {
     }
 
     pub(super) fn copy_to(&self, dst: &Path) -> Result<()> {
-        storage::space(dst, self.bytes.saturating_add(64 * 1024 * 1024)).map_err(bad)?;
-        fs::create_dir(dst)?;
-        let mut partial = PartialCopy::new(dst);
-        self.populate(dst, &mut partial)?;
-        partial.keep = true;
-        Ok(())
+        copy_tree(&self.files, &self.manifest, self.bytes, dst).map(drop)
     }
 
-    fn populate(&self, dst: &Path, partial: &mut PartialCopy<'_>) -> Result<()> {
-        for rel in self.manifest["dirs"]
-            .as_array()
-            .ok_or_else(|| bad("missing directory list"))?
-            .iter()
-            .skip(1)
-        {
-            let path = dst.join(rel.as_str().ok_or_else(|| bad("invalid directory"))?);
-            let parent = path.parent().ok_or_else(|| bad("invalid directory"))?;
-            ensure(checked(parent)? == parent, "redirected copy parent")?;
-            fs::create_dir(&path)?;
-            partial.dirs.push(path);
-        }
-        for (rel, src) in &self.files {
-            let path = dst.join(rel);
-            let parent = path.parent().ok_or_else(|| bad("invalid file parent"))?;
-            ensure(checked(parent)? == parent, "redirected copy parent")?;
-            let mut file = fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&path)?;
-            partial
-                .created
-                .push((path.clone(), storage::file_id(&file).map_err(bad)?));
-            io::copy(&mut File::open(&src.path)?, &mut file)?;
-            file.flush()?;
-            file.sync_all()?;
-            let expected =
-                &self.manifest["files"][rel.to_str().ok_or_else(|| bad("invalid file name"))?];
+    // Recovery must preserve the identity of every file we created. The
+    // design-only identities in a write plan have a separate, narrower scope.
+    pub(super) fn verify_copy_ids(&self, created: &BTreeMap<PathBuf, String>) -> Result<()> {
+        ensure(
+            self.files.len() == created.len(),
+            "restored file count changed",
+        )?;
+        for (rel, input) in &self.files {
+            let id = storage::file_id(input.handle()).map_err(bad)?;
             ensure(
-                hash(&path)? == expected["sha256"],
-                "short or changed project copy",
+                created.get(rel) == Some(&id),
+                format!("restored file identity changed: {}", rel.display()),
             )?;
         }
         Ok(())
     }
+}
+
+// The source can contain a mixture of old and newly published heads. Enumerate
+// the real tree, never create a path taken solely from a supplied JSON file.
+pub(super) fn copy_preimages(
+    root: &Path,
+    dst: &Path,
+    dependencies: &Value,
+    replacements: &BTreeMap<PathBuf, PathBuf>,
+    markers: &BTreeSet<PathBuf>,
+    guards: &mut Vec<File>,
+) -> Result<BTreeMap<PathBuf, String>> {
+    let (dirs, paths) = list_tree_except(root, markers)?;
+    let expected = dependencies["files"]
+        .as_object()
+        .ok_or_else(|| bad("missing file list"))?;
+    ensure(
+        dependencies["dirs"] == json!(dirs) && paths.len() == expected.len(),
+        "recovery tree differs from preview",
+    )?;
+    let mut files = BTreeMap::new();
+    let mut total = 0u64;
+    for rel in paths {
+        let key = rel
+            .to_str()
+            .ok_or_else(|| bad("invalid project file name"))?;
+        let data = expected
+            .get(key)
+            .ok_or_else(|| bad("unexpected recovery input"))?;
+        let path = replacements
+            .get(&rel)
+            .cloned()
+            .unwrap_or_else(|| root.join(&rel));
+        let handle = storage::reader(&path).map_err(bad)?;
+        storage::file_id(&handle).map_err(bad)?;
+        let length = handle.metadata()?.len();
+        ensure(
+            data["bytes"] == length && data["sha256"] == hash(&path)?,
+            format!("changed recovery input {key}"),
+        )?;
+        total = total
+            .checked_add(length)
+            .ok_or_else(|| bad("project size overflow"))?;
+        files.insert(
+            rel,
+            Input {
+                path,
+                guard: Some(FileGuard::Read(handle)),
+                fingerprint: None,
+            },
+        );
+    }
+    ensure(
+        replacements.keys().all(|p| files.contains_key(p)),
+        "participant absent from manifest",
+    )?;
+    let created = copy_tree(&files, dependencies, total, dst)?;
+    ensure(
+        list_tree_except(root, markers)? == (dirs, files.keys().cloned().collect()),
+        "recovery source tree changed",
+    )?;
+    for mut file in files.into_values() {
+        if let Some(FileGuard::Read(handle)) = file.guard.take() {
+            guards.push(handle);
+        }
+    }
+    Ok(created)
+}
+
+fn copy_tree(
+    files: &BTreeMap<PathBuf, Input>,
+    manifest: &Value,
+    bytes: u64,
+    dst: &Path,
+) -> Result<BTreeMap<PathBuf, String>> {
+    storage::space(dst, bytes.saturating_add(64 * 1024 * 1024)).map_err(bad)?;
+    fs::create_dir(dst)?;
+    let mut partial = PartialCopy::new(dst);
+    populate(files, manifest, dst, &mut partial)?;
+    partial.keep = true;
+    Ok(std::mem::take(&mut partial.created))
+}
+
+fn populate(
+    files: &BTreeMap<PathBuf, Input>,
+    manifest: &Value,
+    dst: &Path,
+    partial: &mut PartialCopy<'_>,
+) -> Result<()> {
+    for rel in manifest["dirs"]
+        .as_array()
+        .ok_or_else(|| bad("missing directory list"))?
+        .iter()
+        .skip(1)
+    {
+        let path = dst.join(rel.as_str().ok_or_else(|| bad("invalid directory"))?);
+        let parent = path.parent().ok_or_else(|| bad("invalid directory"))?;
+        ensure(checked(parent)? == parent, "redirected copy parent")?;
+        fs::create_dir(&path)?;
+        partial.dirs.push(path);
+    }
+    for (rel, src) in files {
+        let path = dst.join(rel);
+        let parent = path.parent().ok_or_else(|| bad("invalid file parent"))?;
+        ensure(checked(parent)? == parent, "redirected copy parent")?;
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)?;
+        partial
+            .created
+            .insert(rel.clone(), storage::file_id(&file).map_err(bad)?);
+        io::copy(&mut File::open(&src.path)?, &mut file)?;
+        file.flush()?;
+        file.sync_all()?;
+        let expected = &manifest["files"][rel.to_str().ok_or_else(|| bad("invalid file name"))?];
+        ensure(
+            hash(&path)? == expected["sha256"],
+            "short or changed project copy",
+        )?;
+    }
+    Ok(())
 }
 
 impl Snapshot {
@@ -425,10 +534,10 @@ mod tests {
         {
             let mut partial = PartialCopy::new(&root);
             for path in [&owned, &changed] {
-                partial.created.push((
-                    path.clone(),
+                partial.created.insert(
+                    path.strip_prefix(&root).unwrap().to_owned(),
                     storage::file_id(&File::open(path).unwrap()).unwrap(),
-                ));
+                );
             }
             fs::rename(&changed, root.join("old")).unwrap();
             fs::write(&changed, b"replacement").unwrap();

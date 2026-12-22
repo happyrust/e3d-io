@@ -12,7 +12,8 @@
 //! printed as text can be lined up against the words that produced it without
 //! capturing anything first.
 //!
-//! Run with:
+//! Set E3DIO_ENCODING_REPORT_DIR to an existing, empty absolute directory.
+//! The two diagnostics create new TSV files and refuse to overwrite a report.
 //! `cargo test --test scratch_pick_encoding_samples -- --ignored --nocapture`
 
 use std::collections::BTreeMap;
@@ -29,7 +30,7 @@ const AMS: &str = common::AMS000_DIR;
 mod common;
 
 const SHADOW: &str = common::SCHEMA_BINARIES;
-const MANIFEST_OUT: &str = r"D:\work\plant-code\e3d-io-noun-descriptor\evidence\20260827-encoding-samples\sample-angles.tsv";
+const MANIFEST_OUT: &str = "sample-angles.tsv";
 
 /// How a capture set is thinned. One TTY reading per group is enough; the
 /// question each attribute asks decides what counts as the same reading.
@@ -241,14 +242,20 @@ fn report_one_element_per_distinct_stored_value() {
 fn write_manifest(target: &str, manifest: &mut Vec<String>, values_tsv: &[String]) {
     manifest.sort();
     manifest.dedup();
-    let path = std::path::Path::new(target);
-    std::fs::create_dir_all(path.parent().expect("manifest parent")).expect("create evidence dir");
-    std::fs::write(path, format!("{}\n", manifest.join("\n"))).expect("write manifest");
+    use std::io::Write;
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("E3DIO_ENCODING_REPORT_DIR").expect("set E3DIO_ENCODING_REPORT_DIR"),
+    );
+    assert!(dir.is_absolute() && dir.is_dir(), "provide an existing absolute report directory");
+    let path = dir.join(target);
     let values_path = path.with_file_name(format!(
         "{}-values.tsv",
         path.file_stem().expect("stem").to_string_lossy()
     ));
-    std::fs::write(&values_path, format!("{}\n", values_tsv.join("\n"))).expect("write values");
+    let mut out = std::fs::File::create_new(&path).expect("new manifest");
+    let mut values = std::fs::File::create_new(&values_path).expect("new values");
+    writeln!(out, "{}", manifest.join("\n")).expect("write manifest");
+    writeln!(values, "{}", values_tsv.join("\n")).expect("write values");
     println!("stored words -> {}", values_path.display());
     println!("\n--- manifest ({} rows) -> {target} ---", manifest.len());
     for row in manifest.iter() {
@@ -272,8 +279,7 @@ const AXIS_SCAN_DBS: &[&str] = &[
     common::ams000!("ams7000_0001"),
 ];
 
-const AXIS_MANIFEST_OUT: &str =
-    r"D:\work\plant-code\e3d-io-noun-descriptor\evidence\20260827-encoding-samples\sample-axes.tsv";
+const AXIS_MANIFEST_OUT: &str = "sample-axes.tsv";
 
 /// Where does a `Paxis` pair that the decoder declines take its angle from?
 ///

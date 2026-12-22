@@ -89,3 +89,59 @@ pub fn phase3_sandbox(files: &[&str]) -> (tempfile::TempDir, PathBuf) {
     let source = configured_frozen().unwrap_or_else(|| PathBuf::from(FROZEN_DEFAULT));
     (frozen_copy(&source, files), source)
 }
+
+/// Complete the design set of the sandbox's original AMS /ALL declaration.
+/// Preserve any databases already edited in the sandbox. Additional project
+/// roots are inputs only and are never passed to the writer.
+#[allow(dead_code)]
+pub fn complete_design_set(sandbox: &Path) {
+    use e3d_io::write::{ProjectContext, ProjectOpenConfig};
+    let extra = env::var_os("E3DIO_EQUIPMENT_MOVE_ROOT")
+        .map(PathBuf::from)
+        .expect("set E3DIO_EQUIPMENT_MOVE_ROOT to isolated AMS + ACP + SCB for MDB-wide writes");
+    let cfg = |root: &Path| {
+        ProjectOpenConfig::new(
+            vec![root.to_owned()],
+            "AMS",
+            "/ALL",
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/e3d31"),
+        )
+    };
+    let source = ProjectContext::open(&cfg(&extra)).unwrap();
+    assert!(source.binding.declaration_complete);
+    let copy = |file: &Path| {
+        let rel = file.strip_prefix(&extra).expect("database outside input");
+        let dest = sandbox.join(rel);
+        if !dest.exists() {
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            assert!(file.symlink_metadata().unwrap().is_file());
+            fs::copy(file, &dest).unwrap();
+            assert_eq!(file_sha256(&dest), file_sha256(file));
+        }
+    };
+    for (project, code) in [("AvevaCatalogue", "acp"), ("SCB", "scb")] {
+        for suffix in ["sys", "com"] {
+            copy(
+                &extra
+                    .join(project)
+                    .join(format!("{code}000/{code}{suffix}")),
+            );
+        }
+    }
+    for (_, file) in source.binding.design_databases() {
+        copy(file);
+    }
+    let local = ProjectContext::open(&cfg(sandbox)).unwrap();
+    assert!(local.binding.declaration_complete);
+    assert!(local
+        .binding
+        .databases
+        .iter()
+        .all(|d| d.declared.styp.is_some()
+            && (d.declared.styp != Some(e3d_io::mdb::DESI_STYP)
+                || d.path.as_ref().is_some_and(|p| p.starts_with(sandbox)))));
+    assert_eq!(
+        source.binding.design_databases().len(),
+        local.binding.design_databases().len()
+    );
+}

@@ -96,10 +96,11 @@ pub(super) fn ensure_single_extent(path: &Path) -> Result<(), WriteError> {
         if !same || suffix.len() < number.len() || !suffix.bytes().all(|c| c.is_ascii_digit()) {
             continue;
         }
-        if let Ok(ext) = suffix.parse::<u16>() {
-            if ext > 1 && suffix == format!("{ext:0width$}", width = number.len()) {
-                return Err(unsupported(u32::from(ext)));
-            }
+        // A numeric sibling outside PageId's range or an alias using
+        // additional leading zeroes cannot certify a single-volume database.
+        let ext = suffix.parse::<u32>().unwrap_or(u32::MAX);
+        if ext != 1 || suffix != number {
+            return Err(unsupported(ext));
         }
     }
     Ok(())

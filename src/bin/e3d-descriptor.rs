@@ -13,7 +13,7 @@ use e3d_io::refno::RefNo;
 use e3d_io::schema::SchemaPack;
 use e3d_io::session::content_diff::{self, ContentDiff, Side, TableRootWord, Treatment};
 use e3d_io::schema_compile::{
-    attribute_name, compile_attr_info_document, compile_metadata_document,
+    attribute_name, attribute_status_json as status_json, compile_attr_info_document, compile_metadata_document,
     compile_uda_table_document, descriptor_value_json as value_json, slot_json, write_output,
     sha256_bytes, AttrInfoCompileSpec,
 };
@@ -2987,28 +2987,6 @@ fn extraction_json(extraction: &ElementExtraction, metadata: &AttributeMetadataC
             "value": attribute.value.as_ref().map(value_json),
         })).collect::<Vec<_>>()
     })
-}
-
-fn status_json(status: &AttributeExtractionStatus) -> Value {
-    match status {
-        AttributeExtractionStatus::Decoded => json!({"kind": "decoded"}),
-        AttributeExtractionStatus::DecodedExplicit => json!({"kind": "decoded_explicit"}),
-        AttributeExtractionStatus::TemplateDefault => json!({"kind": "template_default"}),
-        AttributeExtractionStatus::CatalogDefault => json!({"kind": "catalog_default"}),
-        AttributeExtractionStatus::RuntimeDerived { evaluator } => {
-            json!({"kind": "runtime_derived", "evaluator": evaluator})
-        }
-        AttributeExtractionStatus::NonImplicit => json!({"kind": "non_implicit"}),
-        AttributeExtractionStatus::DefaultRequired => json!({"kind": "default_required"}),
-        #[allow(deprecated)]
-        AttributeExtractionStatus::MetadataMissing => json!({"kind": "metadata_missing"}),
-        AttributeExtractionStatus::Unsupported { detail } => {
-            json!({"kind": "unsupported", "detail": detail})
-        }
-        AttributeExtractionStatus::OutOfBounds { detail } => {
-            json!({"kind": "out_of_bounds", "detail": detail})
-        }
-    }
 }
 
 fn layout_name(layout: StorageLayout) -> &'static str {

@@ -1,6 +1,7 @@
 //! `e3d-write` — declarative batch & project-level CLI driving [`e3d_io::write`].
 //!
 //! ```text
+//! e3d-write work --db <file> [--schema <dir>] [--allow-save] [--widen-compact] [--writer-wins] [--user <name>] [--comment <text>]
 //! e3d-write apply --db <file> --ops <ops.json>
 //!                 [--catalogue <file>...]
 //!                 [--schema <dir>]
@@ -60,6 +61,10 @@ mod report;
 mod equipment_move;
 #[path = "e3d-write/project_change.rs"]
 mod project_change;
+#[path = "e3d-write/project_restore.rs"]
+mod project_restore;
+#[path = "e3d-write/work.rs"]
+mod work;
 #[path = "e3d-write/equipment.rs"]
 mod equipment;
 
@@ -70,7 +75,7 @@ const APPLY_USAGE: &str = "usage: e3d-write apply --db <file> --ops <ops.json> [
 const PROJECT_USAGE: &str = "usage: e3d-write project-apply --root <dir>... --project <code|dir> --mdb <name> --ops <ops.json> \
 [--target <refno|/NAME>] [--schema <dir>] [--base <sesno>] [--on-clash refuse|writer-wins] [--spatial require|skip|off] \
 [--journal <new-journal.jsonl>] [--peer-policy require-both|allow-one-way] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <new-report.json>]";
-const USAGE: &str = "usage: e3d-write <apply|load|create|project-apply|equipment-preview|equipment-commit|equipment-snapshot|equipment-restore-copy|project-move-preview|project-move-commit|project-move-commit-multi|project-move-copy|project-change-preview|project-change-commit|project-change-copy> ...";
+const USAGE: &str = "usage: e3d-write <apply|work|load|create|project-apply|equipment-preview|equipment-commit|equipment-snapshot|equipment-restore-copy|project-move-preview|project-move-commit|project-move-commit-multi|project-move-copy|project-change-preview|project-change-commit|project-change-copy|project-restore-copy> ...\n  project-restore-copy --root DIR --journal FILE --schema DIR --output NEW_DIR [--full-project]";
 
 #[derive(Debug)]
 enum Failure {
@@ -2237,6 +2242,12 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
 
 fn main() -> ExitCode {
     let mut argv = std::env::args().skip(1).peekable();
+    if argv.peek().map(String::as_str) == Some("work") {
+        return work::command(argv.skip(1));
+    }
+    if argv.peek().map(String::as_str) == Some("project-restore-copy") {
+        return project_restore::command(argv.skip(1));
+    }
     if argv.peek().is_some_and(|s| s.starts_with("project-change-")) {
         return project_change::command(&argv.next().unwrap(), argv);
     }

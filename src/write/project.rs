@@ -4,7 +4,7 @@
 
 mod pipe;
 mod equipment_move;
-pub use equipment_move::{EquipmentMovePlan, ProjectChange, verify_equipment_move, verify_project_change};
+pub use equipment_move::{EquipmentMovePlan, ProjectChange, restore_project_backups, restore_project_copy, verify_equipment_move, verify_project_change};
 mod reconnect;
 pub use reconnect::{ElbowRotation, NozzleEnd, ProjectReconnectReport, ReconnectChange, ReconnectSpec};
 mod staged;
@@ -1579,13 +1579,7 @@ impl ProjectContext {
         let desvir = self.schema.template("DESI")?;
         let mut templates = TemplateProvider::open(&desvir, None)?;
         let mut tx = self.open_transaction(&db_path, selector, &mut templates, config)?;
-        for db in &self.binding.databases {
-            if db.declared.styp == Some(DESI_STYP) {
-                if let Some(path) = &db.path {
-                    tx.batch_checks.mount(db.declared.dbno, path);
-                }
-            }
-        }
+        tx.batch_checks.bind_project(&self.binding);
         let mut applied = AppliedBatch::default();
         apply_batch_checked(
             &mut tx,

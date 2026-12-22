@@ -469,8 +469,15 @@ impl ReadOnlyEngine {
     ///
     /// Delegates to [`IndexCursor`], which is the crate's only descent.
     pub fn search_index(&mut self, target: RefNo) -> Result<Option<SearchResult>, E3dReaderError> {
+        self.search_index_at(self.view.index_root(), target)
+    }
+
+    fn search_index_at(
+        &mut self,
+        root: PageId,
+        target: RefNo,
+    ) -> Result<Option<SearchResult>, E3dReaderError> {
         crate::read_stats::note_index_point_lookup();
-        let root = self.view.index_root();
         let found = IndexCursor::at_root(self.view.pages_mut(), root)
             .seek(target)
             .map_err(|source| E3dReaderError::IndexError {
@@ -634,13 +641,20 @@ impl ReadOnlyEngine {
         &mut self,
         refno: RefNo,
     ) -> Result<Option<ElementRecordView>, E3dReaderError> {
-        let Some(found) = self.search_index(refno)? else {
+        self.find_element_at_root(self.view.index_root(), refno)
+    }
+
+    /// Read the unpublished tree while a staged writer holds the file lock.
+    pub(crate) fn find_element_at_root(
+        &mut self,
+        root: PageId,
+        refno: RefNo,
+    ) -> Result<Option<ElementRecordView>, E3dReaderError> {
+        let Some(found) = self.search_index_at(root, refno)? else {
             return Ok(None);
         };
-        // The entry names a page but not a file. Every page of the descended
-        // tree inherits the root's extent — the rule `RecordLoc` states — so
-        // the root's extent is the entry's.
-        let ext = self.view.index_root().ext;
+        // The index entry inherits its root's physical extent.
+        let ext = root.ext;
         let view = record::read_element_record(self.view.pages_mut(), ext, &found.entry)?;
         let stated = RefNo::new(
             u32::from_be_bytes(view.raw_bytes[4..8].try_into().expect("record header")),
@@ -878,13 +892,15 @@ pub(crate) fn extract_parsed_with_optional_dictionary(
                         .rev()
                         .find(|attribute| attribute.hash == descriptor.hash)
                     {
-                        extracted.value = Some(explicit_value_to_descriptor_value(
-                            &explicit.value,
-                            meta.semantics,
-                            def,
-                            descriptor.storage_type_code,
-                            descriptor.hash,
-                        ));
+                        extracted.value = Some(explicit_bitset(explicit, descriptor).unwrap_or_else(|| {
+                            explicit_value_to_descriptor_value(
+                                &explicit.value,
+                                meta.semantics,
+                                def,
+                                descriptor.storage_type_code,
+                                descriptor.hash,
+                            )
+                        }));
                         extracted.status =
                             record::descriptor::AttributeExtractionStatus::DecodedExplicit;
                     }
@@ -935,6 +951,33 @@ fn read_implicit_u32(parsed: &record::element::ParsedElement, word: u32) -> Opti
             .try_into()
             .ok()?,
     ))
+}
+
+// Only interpret a canonical counted bitset when both the persisted tag and
+// the template agree. Preserve unknown shapes as raw words for lossless reads.
+fn explicit_bitset(
+    field: &record::explicit::ExplicitAttribute,
+    descriptor: &record::template::TemplateAttr,
+) -> Option<record::descriptor::DescriptorValue> {
+    if descriptor.storage_type_code != 9 || field.type_code != 9 << 10 {
+        return None;
+    }
+    let record::explicit::ExplicitValue::RawWords(words) = &field.value else {
+        return None;
+    };
+    let (&count, data) = words.split_first()?;
+    if usize::from(field.data_words) != words.len()
+        || count == 0
+        || (descriptor.logical_count != 0 && count > descriptor.logical_count)
+        || count.div_ceil(32) as usize != data.len()
+        || (count % 32 != 0 && data.last()? >> (count % 32) != 0)
+    {
+        return None;
+    }
+    let bits = (0..count)
+        .map(|i| data[(i / 32) as usize] & (1 << (i % 32)) != 0)
+        .collect();
+    Some(record::descriptor::DescriptorValue::BoolArray(bits))
 }
 
 fn explicit_value_to_descriptor_value(
@@ -1026,6 +1069,46 @@ fn explicit_value_to_descriptor_value(
 #[cfg(test)]
 mod explicit_semantic_tests {
     use super::*;
+
+    #[test]
+    fn explicit_bitset_rejects_noncanonical_or_unrelated_storage() {
+        use record::explicit::{ExplicitAttribute, ExplicitValue};
+        let mut attr = record::template::TemplateAttr::single_word(42);
+        attr.storage_type_code = 9;
+        attr.logical_count = 100;
+        let field = |words: &[u32]| ExplicitAttribute {
+            hash: 42,
+            type_code: 9 << 10,
+            data_words: words.len() as u16,
+            is_uda: false,
+            value: ExplicitValue::RawWords(words.to_vec()),
+        };
+        for bad in [
+            &[][..],
+            &[0],
+            &[1],
+            &[33, 1],
+            &[1, 2],
+            &[32, 1, 0],
+            &[101, 0, 0, 0, 0],
+            &[u32::MAX, 1],
+        ] {
+            assert_eq!(explicit_bitset(&field(bad), &attr), None);
+        }
+        let mut good = field(&[3, 5]);
+        assert_eq!(
+            explicit_bitset(&good, &attr),
+            Some(record::descriptor::DescriptorValue::BoolArray(vec![true, false, true]))
+        );
+        good.data_words = 1;
+        assert_eq!(explicit_bitset(&good, &attr), None);
+        good.data_words = 2;
+        good.type_code = 17 << 10;
+        assert_eq!(explicit_bitset(&good, &attr), None);
+        good.type_code = 9 << 10;
+        attr.storage_type_code = 17;
+        assert_eq!(explicit_bitset(&good, &attr), None);
+    }
 
     #[test]
     fn authoritative_zero_attribute_noun_extracts_as_empty() {
