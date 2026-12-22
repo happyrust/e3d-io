@@ -38,19 +38,29 @@ SKIP = re.compile(r"^(?:test [\w:]+ \.\.\. )?\s*(skip(?:ped)?:.*)", re.IGNORECAS
 
 
 def release_counts(text):
-    """Count fixture returns separately from libtest's successful return codes."""
+    """Group all missing-input diagnostics for one serial test into one skip."""
     counts = dict(groups=0, passed=0, failed=0, ignored=0)
     skips = []
+    pending = []
+    group_skips = 0
     for line in text.splitlines():
         if line.startswith("test result:"):
             match = re.match(r"test result: ok\. (\d+) passed; 0 failed; (\d+) ignored\b", line)
             require(match, "failed or malformed release group")
+            require(not pending and group_skips <= int(match[1]), "unmatched release skip")
             counts["groups"] += 1
             counts["passed"] += int(match[1])
             counts["ignored"] += int(match[2])
+            group_skips = 0
         elif match := SKIP.match(line):
-            skips.append(match[1])
-    require(counts["groups"] and len(skips) <= counts["passed"], "inconsistent release counts")
+            pending.append(match[1])
+        elif pending and re.fullmatch(r"(?:test [\w:]+ \.\.\. )?ok", line):
+            # With --nocapture, stderr can precede the test name or fall
+            # between the name and libtest's final line.
+            skips.append("\n".join(pending))
+            pending.clear()
+            group_skips += 1
+    require(counts["groups"] and not pending and not group_skips, "inconsistent release counts")
     return dict(counts, actual_passes=counts["passed"] - len(skips), skips=skips)
 
 

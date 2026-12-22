@@ -39,6 +39,40 @@ class Inventory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "storage type"):
             check.matrix_index(self.matrix.replace("ST-08", "XX-08"))
 
+    def test_two_missing_inputs_for_one_test_are_one_skip(self):
+        raw = (" Running tests/live.rs (live.exe)\nrunning 3 tests\n"
+               "SKIP: first.tsv missing\nSKIP: second.tsv missing\n"
+               "test needs_both ... ok\n"
+               "test diagnostic ... skipped: first.tsv missing\n"
+               "more diagnostics\nSKIP: second.tsv missing\nok\n"
+               "test real ... ok\n"
+               "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n")
+        counts = check.release_counts(raw)
+        self.assertEqual(counts["actual_passes"], 1)
+        self.assertEqual(len(counts["skips"]), 2)
+        for entry in counts["skips"]:
+            self.assertIn("first.tsv", entry)
+            self.assertIn("second.tsv", entry)
+        self.assertEqual(sum(check.test_results(raw).values()), 1)
+
+    def test_identical_missing_file_in_distinct_tests_is_counted_twice(self):
+        raw = (" Running tests/live.rs (live.exe)\nrunning 2 tests\n"
+               "SKIP: missing.tsv\ntest one ... ok\n"
+               "SKIP: missing.tsv\ntest two ... ok\n"
+               "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n")
+        counts = check.release_counts(raw)
+        self.assertEqual(counts["skips"], ["SKIP: missing.tsv"] * 2)
+        self.assertEqual(counts["actual_passes"], 0)
+
+    def test_orphan_diagnostics_do_not_carry_over_to_the_next_group(self):
+        raw = (" Running tests/live.rs (live.exe)\nrunning 1 test\n"
+               "test one ... ok\nSKIP: stray\n"
+               "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+               " Running tests/other.rs (other.exe)\nrunning 1 test\ntest two ... ok\n"
+               "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n")
+        with self.assertRaises(ValueError):
+            check.release_counts(raw)
+
     def test_serial_skip_does_not_hide_the_next_test(self):
         raw = (" Running tests/hello.rs (test.exe)\n"
                "test first ... skipped: fixtures not installed: missing\nok\n"
