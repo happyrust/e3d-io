@@ -17,8 +17,11 @@ foreach ($name in $controls.cases.Keys) {
         if ($source.IndexOf($from, [StringComparison]::Ordinal) -lt 0) { throw "Missing test input for $name" }
         $source = $source.Replace($from, $to)
     }
-    [IO.File]::WriteAllText("$work\runtime.jsonl", $source)
-    [IO.File]::WriteAllText("$work\tty.pid", ($case.pid ?? '321'))
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    $traceEncoding = if ($case.utf16 -eq 'trace') { [Text.Encoding]::Unicode } else { $utf8 }
+    $pidEncoding = if ($case.utf16 -eq 'pid') { [Text.Encoding]::Unicode } else { $utf8 }
+    [IO.File]::WriteAllText("$work\runtime.jsonl", $source, $traceEncoding)
+    [IO.File]::WriteAllText("$work\tty.pid", ($case.pid ?? '321'), $pidEncoding)
     try {
         Assert-X5RuntimeTrace $work $controls.core $controls.core3d 'run.mac' 'tty.pid'
         if (!$case.ok) { $failures += "$name accepted" }

@@ -25,8 +25,8 @@ class RuntimeEvidence(unittest.TestCase):
                     before, after = case["replace"]
                     self.assertEqual(raw.count(before), 1, name)
                     raw = raw.replace(before, after)
-                trace.write_bytes(raw.encode())
-                pid.write_bytes(case.get("pid", "321").encode())
+                trace.write_bytes(raw.encode("utf16" if case.get("utf16") == "trace" else "utf8"))
+                pid.write_bytes(case.get("pid", "321").encode("utf16" if case.get("utf16") == "pid" else "utf8"))
                 (folder / "tty.pid").write_bytes(pid.read_bytes())
                 row = {"runtime_sha256": hashlib.sha256(trace.read_bytes()).hexdigest().upper(),
                        "pid_sha256": hashlib.sha256(pid.read_bytes()).hexdigest().upper()}

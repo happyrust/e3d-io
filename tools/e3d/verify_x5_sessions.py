@@ -6,7 +6,8 @@ import re
 import struct
 from pathlib import Path
 
-from write_evidence import load, document_hash, obj
+from write_evidence import load, document_hash
+from write_runtime_evidence import check_launch
 from write_session_pages import PAGE, cache_in_session, descriptor
 
 
@@ -32,14 +33,8 @@ def check_runtime(folder, row, pins):
     pid_data = evidence_path(folder / "runner.pid").read_bytes()
     check(hashlib.sha256(capture).hexdigest().upper() == row["runtime_sha256"]
           and hashlib.sha256(pid_data).hexdigest().upper() == row["pid_sha256"], "changed runtime evidence")
-    lines = [json.loads(line, object_pairs_hook=obj) for line in capture.decode("utf-8-sig").splitlines()]
-    check(len(lines) == 4 and all(type(line) is dict for line in lines)
-          and lines[0]["macro"] == "run.mac" and type(lines[0]["pid"]) is int and lines[0]["pid"] > 0
-          and pid_data.decode("utf-8-sig").strip() == str(lines[0]["pid"])
-          and type(lines[-1].get("exit")) is int and lines[-1] == {"exit": 0}, "bad runtime identity")
-    modules = {m["module"].lower(): m["sha256"].lower() for m in lines[1:3]}
-    check(modules == {name: pins[name].lower() for name in ("core.dll", "core3d.dll")}, "wrong loaded modules")
-    return lines[0]["pid"]
+    pid, _ = check_launch(capture, pid_data, pins["core.dll"], pins["core3d.dll"], macro="run.mac")
+    return pid
 
 
 def audit(root, *, require_runtime=False):

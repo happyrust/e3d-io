@@ -1,11 +1,11 @@
 """G1 evidence rules shared by candidate recording, local inspection and paired audit."""
 import hashlib
-import json
 from pathlib import Path, PureWindowsPath
 import re
 from typing import NamedTuple
 
-from write_evidence import document_hash, input_pair, load, obj, pinned_file, require
+from write_evidence import document_hash, input_pair, load, pinned_file, require
+from write_runtime_evidence import check_launch
 
 
 ENVIRONMENTS = ("primary", "secondary")
@@ -22,6 +22,7 @@ def verifier_hash():
     tools = Path(__file__).resolve().parents[1]
     paths = (tools / "mission/check_write_g1.py", Path(__file__).resolve(),
              *(tools / "e3d" / name for name in (
+                 "write_runtime_evidence.py", "x5_runtime.ps1",
                  "write_candidate.py", "write_evidence.py", "write_g1_x5.py", "write_g1_create.py", "write_x5_seed.py",
                  "compare_edits.py", "verify_cache_steps.py", "compare_demo_pipe.py")))
     paths += tuple(tools / "e3d" / name for name in (
@@ -74,26 +75,10 @@ def policy(env):
     }}
 
 
-def check_runtime(trace, pid_file, pins, *, preflight=False):
-    """Audit the guarded launcher's four records. Never follow paths in the trace."""
-    rows = [json.loads(line, object_pairs_hook=obj)
-            for line in trace.read_text(encoding="utf-8-sig").splitlines()]
-    require(len(rows) == 4 and all(type(row) is dict for row in rows)
-            and type(rows[-1].get("exit")) is int and rows[-1] == {"exit": 0},
-            "missing or failed runtime exit")
-    name = rows[0].get("macro")
-    require(isinstance(name, str) and (name == "read.mac" if preflight
-            else name.lower() != "read.mac" and PureWindowsPath(name).name == name
-            and name.lower().endswith(".mac")), "wrong runtime macro")
-    pid = rows[0].get("pid")
-    require(type(pid) is int and pid > 0 and pid_file.read_text(encoding="utf-8-sig").strip() == str(pid),
-            "wrong runtime process id")
-    require(all(isinstance(row.get(key), str) for row in rows[1:3] for key in ("module", "sha256")),
-            "invalid loaded module record")
-    modules = {row["module"].lower(): row["sha256"].lower() for row in rows[1:3]}
-    require(modules == {"core.dll": pins["core"], "core3d.dll": pins["core3d"]},
-            "missing or mismatched loaded module")
-    return pid, name.lower()
+def check_runtime(trace, pid_file, pins, *, preflight=False, creation=False):
+    require(not (preflight and creation), "ambiguous runtime scenario")
+    macro = "read.mac" if preflight else "e3d.mac" if creation else "run.mac"
+    return check_launch(trace.read_bytes(), pid_file.read_bytes(), pins["core"], pins["core3d"], macro=macro)
 
 
 def check_preflight(files, pins, des, *, selected=None):
@@ -189,12 +174,8 @@ def check_rows(folder, env, claims, checked, paired):
             base = prior
         require(row["session"] == session, f"wrong business session {key}")
         require("runtime_log" in row and "pid_file" in row, f"missing runtime evidence {key}")
-        launch = check_runtime(pinned_file(folder, row["runtime_log"]),
-                               pinned_file(folder, row["pid_file"]), pins)
-        # A single native run can cover a DB pair or a branch continuation.
-        # Each fresh creation requires its own process even at session 243.
-        run = key if "/create/" in key and key.startswith("x5/") else key.rsplit("/", 1)[0]
-        require(launches.setdefault(launch, run) == run, f"reused runtime trace {key}")
+        creation = key.startswith(f"x5/{env}/create/")
+        repeated = creation and "x5_create_sha256" in row
         actual = comparison["content"].get("base_session")
         require(type(actual) is int and actual == base, f"wrong base session {key}")
         paths = input_pair(comparison, key)
@@ -204,8 +185,7 @@ def check_rows(folder, env, claims, checked, paired):
         sides = {(session, path) for path in canonical}
         fingerprint = document_hash(comparison)
         require(len(sides) == 2, f"identical inputs {key}")
-        if key.startswith(f"x5/{env}/create/"):
-            repeated = "x5_create_sha256" in row
+        if creation:
             require(create_mode is None or create_mode == repeated, f"mixed X5 round sources {key}")
             create_mode = repeated
             if repeated:
@@ -223,6 +203,12 @@ def check_rows(folder, env, claims, checked, paired):
                 require(not any(len(path.parts) >= 5 and path.parts[-5] == "live"
                                 for path in map(PureWindowsPath, canonical)),
                         f"missing X5 round evidence {key}")
+        launch = check_runtime(pinned_file(folder, row["runtime_log"]),
+                               pinned_file(folder, row["pid_file"]), pins, creation=repeated)
+        # A single native run can cover a DB pair or a branch continuation.
+        # Each fresh creation requires its own process even at session 243.
+        run = key if creation else key.rsplit("/", 1)[0]
+        require(launches.setdefault(launch, run) == run, f"reused runtime trace {key}")
         require(captures.isdisjoint(sides) and fingerprint not in comparisons, f"reused comparison {key}")
         captures.update(sides)
         comparisons.add(fingerprint)

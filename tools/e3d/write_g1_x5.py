@@ -87,8 +87,7 @@ def audit(base, start, expected, preflight, check_runtime, pins, originals, *, v
         for step in runs:
             folder = capture / side / str(step)
             trace, pid = folder / "runtime.jsonl", folder / "tty.pid"
-            _, macro = check_runtime(trace, pid, pins)
-            require(macro == "run.mac", "wrong X5 runtime macro")
+            check_runtime(trace, pid, pins)
     try:
         result = compare_group(base, group, pinned=True, require_ports=True, aligned=True)
     except (IndexError, OverflowError, struct.error) as exc:

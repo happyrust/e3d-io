@@ -157,8 +157,8 @@ def audit(source, preflight, check_runtime, pins, originals, *, output=None, pre
         require(token not in tokens, f"duplicate token {key}")
         tokens.add(token)
         pid = f"runner-{token}.pid"
-        launch = check_runtime(take(root / "runtime.jsonl"), take(root / pid), pins)
-        require(launch[1] == "e3d.mac" and launch not in launches, f"wrong or reused runtime {key}")
+        launch = check_runtime(take(root / "runtime.jsonl"), take(root / pid), pins, creation=True)
+        require(launch not in launches, f"wrong or reused runtime {key}")
         launches.add(launch)
         commit = load(take(root / "project.report.json"))
         require(commit["dry_run"] is False and not commit.get("error")

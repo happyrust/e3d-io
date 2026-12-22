@@ -332,9 +332,9 @@ class G1(unittest.TestCase):
         for invalid in variants:
             trace.write_bytes(invalid)
             stored["runtime_log"]["sha256"] = self.digest(trace)
-            self.write(entry, stored)
+            entry.write_text(g.json.dumps(stored), encoding="utf8")
             item["sha256"] = self.digest(entry)
-            self.write(manifest, doc)
+            manifest.write_text(g.json.dumps(doc), encoding="utf8")
             frozen = manifest.read_bytes()
             with self.assertRaises(ValueError):
                 g.candidate.inspect(folder)

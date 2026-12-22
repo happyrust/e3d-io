@@ -33,44 +33,75 @@ function Test-X5ReadLog([string]$Text, [string]$Token) {
     return $refs -eq 1 -and $types -eq 1
 }
 
+# Read as UTF-8 only. ReadAllText also auto-detects UTF-16/32 BOMs.
+function Read-X5RuntimeText([string]$Path) {
+    Assert-NoReparse $Path
+    $text = [Text.UTF8Encoding]::new($false, $true).GetString([IO.File]::ReadAllBytes($Path))
+    if ($text.Length -and $text[0] -eq [char]0xfeff) { return $text.Substring(1) }
+    return $text
+}
+
+# Match the Python decoder's duplicate checks even inside extra metadata.
+function Assert-X5RuntimeFields([Text.Json.JsonElement]$Value, [string[]]$Allowed) {
+    if ($Value.ValueKind -eq 'Array') {
+        foreach ($item in $Value.EnumerateArray()) { Assert-X5RuntimeFields $item }
+    } elseif ($Value.ValueKind -eq 'Object') {
+        $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($prop in $Value.EnumerateObject()) {
+            if (!$seen.Add($prop.Name)) { throw "duplicate field $($prop.Name)" }
+            if ($Allowed -and $prop.Name -in 'pid','macro','module','sha256','exit' -and
+                $prop.Name -cnotin $Allowed) { throw "unexpected field $($prop.Name)" }
+            if ($prop.Value.ValueKind -in 'Object','Array') { Assert-X5RuntimeFields $prop.Value }
+        }
+        if ($Allowed -contains 'exit' -and $seen.Count -ne 1) { throw 'unexpected exit fields' }
+    } elseif ($Allowed) { throw 'expected an object' }
+}
+
 # The launcher records the process, both loaded DLLs and its exit in that order.
 function Assert-X5RuntimeTrace(
     [string]$Path, [string]$Core, [string]$Core3D,
-    [ValidateSet('read.mac','run.mac','e3d.mac')][string]$Macro = 'read.mac',
+    [ValidateSet('read.mac','run.mac','e3d.mac', IgnoreCase = $false)][string]$Macro = 'read.mac',
     [ValidatePattern('\A(?:runner|tty|runner-[0-9a-f]{32})\.pid\z')][string]$PidFileName = 'runner.pid'
 ) {
-    if (($Macro -ceq 'e3d.mac') -ne ($PidFileName -cmatch '\Arunner-[0-9a-f]{32}\.pid\z')) {
-        throw 'Invalid X5 runtime creation marker'
+    if (($Macro -ceq 'e3d.mac') -ne ($PidFileName -cmatch '\Arunner-[0-9a-f]{32}\.pid\z') -or
+        ($Macro -ceq 'read.mac' -and $PidFileName -cne 'runner.pid')) {
+        throw 'Invalid X5 runtime PID file for macro'
     }
-    $trace = Join-Path $Path 'runtime.jsonl'
-    $pidFile = Join-Path $Path $PidFileName
-    Assert-NoReparse $trace
-    Assert-NoReparse $pidFile
-    $lines = @(Get-Content -LiteralPath $trace -Encoding utf8 -ErrorAction Stop)
-    $process = (Get-Content -LiteralPath $pidFile -Raw -Encoding utf8 -ErrorAction Stop).Trim()
-    if ($lines.Count -ne 4 -or $process -notmatch '^[1-9][0-9]*$') { throw 'Invalid X5 runtime records' }
-    $rows = foreach ($line in $lines) {
-        $record = [Text.Json.JsonDocument]::Parse([string]$line)
-        try {
-            $fields = @{}
-            foreach ($prop in $record.RootElement.EnumerateObject()) {
-                if ($fields.ContainsKey($prop.Name)) { throw 'Invalid X5 runtime duplicate field' }
-                $fields.Add($prop.Name, $prop.Value.Clone())
-            }
-            $fields
-        } finally { $record.Dispose() }
-    }
-    if ($rows[0]['pid'].GetRawText() -cne $process -or $rows[0]['macro'].GetString() -cne $Macro -or
-        $rows[3].Count -ne 1 -or $rows[3]['exit'].GetRawText() -cne '0') {
-        throw 'Invalid X5 runtime process, macro or exit'
-    }
-    $expected = @{'core.dll'=$Core; 'core3d.dll'=$Core3D}
-    foreach ($row in $rows[1..2]) {
-        $name = $row['module'].GetString()
-        if (!$expected.ContainsKey($name) -or $row['sha256'].GetString() -ine $expected[$name]) {
-            throw 'Invalid X5 runtime loaded module'
+    try {
+        $text = Read-X5RuntimeText (Join-Path $Path 'runtime.jsonl')
+        $process = (Read-X5RuntimeText (Join-Path $Path $PidFileName)).Trim()
+        $lines = ($text -creplace '(?:\r\n?|\n)\z','') -csplit '\r\n?|\n'
+        if ($lines.Count -ne 4 -or $process -cnotmatch '\A[1-9][0-9]*\z') { throw 'expected four records and a PID' }
+        $expected = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $expected.Add('core.dll', $Core)
+        $expected.Add('core3d.dll', $Core3D)
+        for ($i = 0; $i -lt 4; $i++) {
+            $doc = [Text.Json.JsonDocument]::Parse($lines[$i])
+            try {
+                $row = $doc.RootElement
+                if ($i -eq 0) {
+                    Assert-X5RuntimeFields $row @('pid','macro')
+                    if ($row.GetProperty('pid').GetRawText() -cne $process -or
+                        ![string]::Equals($row.GetProperty('macro').GetString(), $Macro, [StringComparison]::Ordinal)) {
+                        throw 'wrong process or macro'
+                    }
+                } elseif ($i -eq 3) {
+                    Assert-X5RuntimeFields $row @('exit')
+                    if ($row.GetProperty('exit').GetRawText() -cne '0') { throw 'missing or failed exit' }
+                } else {
+                    Assert-X5RuntimeFields $row @('module','sha256')
+                    $name = $row.GetProperty('module').GetString()
+                    $hash = $row.GetProperty('sha256').GetString()
+                    if (!$expected.ContainsKey($name) -or $hash -cnotmatch '\A[0-9a-fA-F]{64}\z' -or
+                        ![string]::Equals($hash, $expected[$name], [StringComparison]::OrdinalIgnoreCase)) {
+                        throw 'wrong loaded module'
+                    }
+                    $null = $expected.Remove($name)
+                }
+            } finally { $doc.Dispose() }
         }
-        $expected.Remove($name)
+    } catch {
+        throw "Invalid X5 runtime record: $($_.Exception.Message)"
     }
 }
 

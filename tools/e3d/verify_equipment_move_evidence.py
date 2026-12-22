@@ -2,6 +2,7 @@
 
 import argparse
 from write_evidence import strict_result
+from write_runtime_evidence import check_launch
 from write_session_pages import PAGE, page_counts, split_allocation
 import hashlib
 import json
@@ -59,22 +60,8 @@ def unique_json(line):
 
 
 def runtime(folder, pins, seen):
-    records = [unique_json(line) for line in raw(folder / "runtime.jsonl").splitlines()]
-    require(
-        len(records) == 4
-        and all(type(row) is dict for row in records)
-        and type(records[-1].get("exit")) is int
-        and records[-1] == {"exit": 0}
-        and records[0]["macro"] == "run.mac",
-        "incomplete runtime",
-    )
-    pid = records[0]["pid"]
-    require(
-        type(pid) is int and pid > 0 and raw(folder / "tty.pid").decode("utf-8-sig").strip() == str(pid),
-        "wrong process id",
-    )
-    modules = {r["module"].lower(): r["sha256"].lower() for r in records[1:3]}
-    require(modules == {"core.dll": pins[4], "core3d.dll": pins[5]}, "runtime mismatch")
+    pid, _ = check_launch(raw(folder / "runtime.jsonl"), raw(folder / "tty.pid"),
+                          pins[4], pins[5], macro="run.mac")
     # Windows can recycle process IDs. The macro includes its original output
     # directory, so matching both bytes and PID detects a replay without
     # rejecting two genuine processes that happened to reuse the same ID.

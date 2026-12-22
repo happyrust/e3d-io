@@ -68,6 +68,16 @@
     "escaped_value": {"ok": true, "replace": ["run.mac", "r\\u0075n.mac"]},
     "duplicate_exit_escape": {"ok": false, "replace": ["\"exit\":0", "\"ex\\u0069t\":1,\"exit\":0"]},
     "empty_metadata": {"ok": true, "replace": ["\"pid\":321", "\"pid\":321,\"info\":{}"]},
-    "noninteger_pid": {"ok": false, "replace": ["\"pid\":321", "\"pid\":3.21e2"]}
+    "noninteger_pid": {"ok": false, "replace": ["\"pid\":321", "\"pid\":3.21e2"]},
+    "nested_metadata_duplicate": {"ok": false, "replace": ["\"pid\":321", "\"pid\":321,\"more\":[{\"field\":1,\"FIELD\":2}]"]},
+    "nested_metadata": {"ok": true, "replace": ["\"pid\":321", "\"pid\":321,\"more\":[{\"pid\":456,\"note\":\"ok\"}]"]},
+    "end_crlf": {"ok": true, "replace": ["{\"exit\":0}\n", "{\"exit\":0}\r\n"]},
+    "no_trailing_newline": {"ok": true, "replace": ["{\"exit\":0}\n", "{\"exit\":0}"]},
+    "extra_blank_crlf": {"ok": false, "replace": ["{\"exit\":0}\n", "{\"exit\":0}\r\n\r\n"]},
+    "nul_module": {"ok": false, "replace": ["core.dll", "co\\u0000re.dll"]},
+    "leading_zero_json": {"ok": false, "replace": ["\"pid\":321", "\"pid\":0321"]},
+    "uppercase_hash_in_exit": {"ok": false, "replace": ["\"exit\":0", "\"exit\":0,\"SHA256\":\"a\""]},
+    "utf16_trace": {"ok": false, "utf16": "trace"},
+    "utf16_pid": {"ok": false, "utf16": "pid"}
   }
 }
