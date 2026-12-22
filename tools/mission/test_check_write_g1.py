@@ -9,13 +9,14 @@ import check_write_g1 as g
 import g1_x5_fixture as fixture
 import g1_move_fixture as movement
 import g1_route_fixture as routing
+import g1_change_fixture as changing
 from write_g1_policy import ACTIONS, DBS, check_runtime, scenarios
 from write_evidence import SCOPES
 
 
 class G1(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(prefix="g")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.write = g.candidate.write_json
@@ -125,7 +126,14 @@ class G1(unittest.TestCase):
         if key.startswith(("reconnect/", "reorient/")):
             _, pair, route_run, route_hash = routing.capture(self, folder, key, compare, pins)
             compare = g.load(pair)
+        if key.startswith("change/"):
+            change, identity, change_hash, actual = changing.capture(self, folder, key, compare, pins, op)
+            compare = g.load(actual)
+            compare["content"]["base_session"] = prior
+            compare["session_a"] = compare["session_b"] = session
         self.write(path, compare)
+        if key.startswith("change/") and compare == g.load(actual):
+            path.write_bytes(actual.read_bytes())
         result = dict(case=key, status="PASS", origin="current", commit=doc["commit"],
                       candidate=doc["candidate"], pins=pins, dbno=db, session=session, rust=True,
                       native_read=True, native_resume=True, engineering=True,
@@ -149,10 +157,14 @@ class G1(unittest.TestCase):
             trace.write_bytes((route_run / "runtime.jsonl").read_bytes())
             pid.write_bytes((route_run / "tty.pid").read_bytes())
             result["route_sha256"] = route_hash
+        if key.startswith("change/"):
+            trace.write_bytes((change / "native/change/runtime.jsonl").read_bytes())
+            pid.write_bytes((change / "native/change/tty.pid").read_bytes())
+            result["change_sha256"] = change_hash
         result.update(runtime_log=dict(file=trace.name, sha256=self.digest(trace)),
                       pid_file=dict(file=pid.name, sha256=self.digest(pid)))
         if expected is None:
-            result.update(prior_session=prior, operation_id=op or key.rsplit("/", 1)[0])
+            result.update(prior_session=prior, operation_id=identity)
         # Write the simulated files directly. The audit must reject bad evidence
         # even if it did not come through the incremental recorder.
         row = folder / "records" / path.name
@@ -838,6 +850,150 @@ class G1(unittest.TestCase):
             finally:
                 path.write_bytes(original)
         self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
+
+    def test_change_cli_collects_portable_receipts_and_rejects_rehashed_bad_records(self):
+        import subprocess
+        import sys
+
+        folder = self.make("primary")
+        key = "change/primary/disconnect-tail/copy/8000"
+        row = self.prepare_row(folder, key)
+        target = folder / "changes/disconnect-tail/copy"
+        outside = self.root / "actual"
+        target.rename(outside)
+        command = [sys.executable, "-B", g.__file__, "collect-change", "--folder", str(folder),
+                   "--source", str(outside), "--scenario", "disconnect-tail", "--mode", "copy",
+                   "--expected-id", row["candidate"]]
+        before = (folder / "manifest.json").read_bytes()
+        receipt = outside / "recovery.json"
+        raw = receipt.read_bytes()
+        changing.write(receipt, dict(g.load(receipt), finalised=False))
+        result = subprocess.run(command, cwd=self.root, capture_output=True)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(b"BLOCKED", result.stderr)
+        self.assertFalse(target.exists())
+        self.assertFalse(list(folder.glob(".collect-change-*")))
+        self.assertFalse((folder / ".record.lock").exists())
+        self.assertEqual(before, (folder / "manifest.json").read_bytes())
+        receipt.write_bytes(raw)
+        result = subprocess.run(command, cwd=self.root, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = g.json.loads(result.stdout)
+        self.assertEqual(len(manifest["rows"]), 2)
+        row.update(manifest["rows"][key])
+        self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
+        moved = self.root / "m"
+        shutil.copytree(folder, moved)
+        self.assertEqual(g.candidate.inspect(moved)["cases"][key], "PASS")
+        (moved / "changes/disconnect-tail/copy/writer/reopen/check.log").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "change evidence digest"):
+            g.candidate.inspect(moved)
+        self.assertEqual(g.candidate.inspect(folder)["cases"][key], "PASS")
+
+    def test_change_originals_reject_rehashed_corruption_before_recording(self):
+        folder = self.make("primary")
+        key = "change/primary/delete-pipe/copy/7997"
+        row = self.prepare_row(folder, key)
+        capture = folder / "changes/delete-pipe/copy"
+        before = (folder / "manifest.json").read_bytes()
+        journal = capture / "state" / row["operation_id"] / "journal.jsonl"
+        events = [g.json.loads(line)["item"] for line in journal.read_bytes().splitlines()]
+        original = journal.read_bytes()
+        def refused():
+            changed = dict(row, change_sha256=g.document_hash(changing.changes.snapshot(capture)))
+            with self.assertRaises((ValueError, KeyError, TypeError)):
+                g.candidate.record(folder, changed)
+            self.assertEqual((folder / "manifest.json").read_bytes(), before)
+            self.assertFalse(list((folder / "records").iterdir()))
+            self.assertFalse((folder / ".record.lock").exists())
+            self.assertFalse((folder / ".next.json").exists())
+        for index, value in [(3, {"dbno": 7997}), (7, {"count": 1}), (8, {"output": "D:/other"})]:
+            with self.subTest(event=index):
+                changing.chain(journal, [(e["phase"], value if i == index else e["data"])
+                                         for i, e in enumerate(events)])
+                refused()
+                journal.write_bytes(original)
+        for file, field, bad in [
+            ("recovery.json", "finalised", False),
+            ("recovery.json", "replay_allowed", True),
+            ("commit.json", "copy", False),
+            ("commit.json", "operation_id", "foreign"),
+            ("preview.json", "target", "24384/42"),
+            ("peer.json", "session_b", 999),
+            ("design.json", "input_b", "D:/other/ams8000_0001"),
+        ]:
+            with self.subTest(file=file, field=field):
+                path = capture / file
+                raw = path.read_bytes()
+                changing.write(path, dict(g.load(path), **{field: bad}))
+                refused()
+                path.write_bytes(raw)
+        for name in ["native/reopen/tty.pid", "writer/reopen/run.mac", "native/change/attributes.log",
+                     "writer/reopen/attributes.log", "writer/reopen/check.log"]:
+            with self.subTest(path=name):
+                path = capture / name
+                raw = path.read_bytes()
+                path.write_bytes(b"invalid")
+                refused()
+                path.write_bytes(raw)
+        self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
+
+    def test_change_marker_and_coordinate_are_not_check_codes(self):
+        folder = self.make("primary")
+        key = "change/primary/disconnect-head/copy/8000"
+        row = self.prepare_row(folder, key)
+        capture = folder / "changes/disconnect-head/copy"
+        for side in ("native", "writer"):
+            path = capture / side / "reopen/attributes.log"
+            path.write_text("E 1200 N 3400 U 10\\n" + path.read_text(), encoding="ascii")
+        row["change_sha256"] = g.document_hash(changing.changes.snapshot(capture))
+        self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
+
+    def test_change_rejects_native_errors_even_when_marker_follows(self):
+        folder = self.make("primary")
+        key = "change/primary/disconnect-tail/copy/7997"
+        row = self.prepare_row(folder, key)
+        capture = folder / "changes/disconnect-tail/copy"
+        path = capture / "native/change/attributes.log"
+        original = path.read_text()
+        before = (folder / "manifest.json").read_bytes()
+        for line in ("PML-ERR call failed", "(12, 456) failed to save"):
+            with self.subTest(line=line):
+                path.write_text(line + "\\n" + original, encoding="ascii")
+                row["change_sha256"] = g.document_hash(changing.changes.snapshot(capture))
+                with self.assertRaisesRegex(ValueError, "launch marker"):
+                    g.candidate.record(folder, row)
+                self.assertEqual((folder / "manifest.json").read_bytes(), before)
+                self.assertFalse(list((folder / "records").iterdir()))
+
+    def test_change_matching_error_logs_cannot_pass(self):
+        folder = self.make("primary")
+        key = "change/primary/delete-branch/copy/8000"
+        row = self.prepare_row(folder, key)
+        capture = folder / "changes/delete-branch/copy"
+        for side in ("native", "writer"):
+            path = capture / side / "reopen/check.log"
+            path.write_text("  D400 Bad tube\n" + path.read_text(), encoding="ascii")
+        row["change_sha256"] = g.document_hash(changing.changes.snapshot(capture))
+        with self.assertRaisesRegex(ValueError, "CHECK CE"):
+            g.candidate.record(folder, row)
+        self.assertFalse(list((folder / "records").iterdir()))
+
+    def test_change_requires_publication_and_reopen_originals(self):
+        folder = self.make("primary")
+        manifest = folder / "manifest.json"
+        for action in ACTIONS:
+            for mode in ("copy", "isolated-in-place"):
+                key = f"change/primary/{action}/{mode}/8000"
+                row = self.prepare_row(folder, key)
+                row.pop("change_sha256", None)
+                before = manifest.read_bytes()
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "change originals"):
+                    g.candidate.record(folder, row)
+                self.assertEqual(before, manifest.read_bytes())
+                self.assertFalse(list((folder / "records").iterdir()))
+                self.assertFalse((folder / ".next.json").exists())
+                self.assertFalse((folder / ".record.lock").exists())
 
     def test_changes_must_be_one_operation(self):
         a = self.make("primary")

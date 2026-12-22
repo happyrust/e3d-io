@@ -140,6 +140,16 @@ def collect_route(folder, source, kind, end, expected_id):
         return collect(folder, source, kind, end, checked)
 
 
+def collect_change(folder, source, scenario, mode, expected_id):
+    from write_g1_changes import collect
+
+    folder, source = candidate.local(folder), candidate.local(source)
+    with candidate.update_lock(folder):
+        result, checked = candidate.inspect_with_policy(folder)
+        require(checked and result["candidate"] == expected_id, "wrong frozen candidate")
+        return collect(folder, source, scenario, mode, checked)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -164,6 +174,13 @@ def main():
     route.add_argument("--kind", choices=("reconnect", "reorient"), required=True)
     route.add_argument("--end", choices=("head", "tail", "head-offset", "tail-offset"), required=True)
     route.add_argument("--expected-id", required=True)
+    change = sub.add_parser("collect-change")
+    for key in ("folder", "source"):
+        change.add_argument("--" + key, type=Path, required=True)
+    from write_g1_policy import ACTIONS
+    change.add_argument("--scenario", choices=ACTIONS, required=True)
+    change.add_argument("--mode", choices=("copy", "isolated-in-place"), required=True)
+    change.add_argument("--expected-id", required=True)
     identify = sub.add_parser("move-source")
     identify.add_argument("--source", type=Path, required=True)
     audit = sub.add_parser("verify")
@@ -183,6 +200,9 @@ def main():
                 if path.is_file():
                     files.append({"Path": str(path), "Hash": candidate.digest(regular(path))})
             print(json.dumps({"move_source_sha256": source_identity(files), "files": len(files)}))
+            return 0
+        if action == "collect-change":
+            print(json.dumps(collect_change(**args), ensure_ascii=False, indent=2))
             return 0
         if action == "collect-route":
             print(json.dumps(collect_route(**args), ensure_ascii=False, indent=2))
