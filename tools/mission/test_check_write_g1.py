@@ -701,6 +701,34 @@ class G1(unittest.TestCase):
                 path.write_bytes(original)
         self.assertEqual(g.candidate.record(folder,row)["cases"][key],"PASS")
 
+    def test_x5_counts_distinguish_two_elements_from_three_spatial_entries(self):
+        folder = self.make("primary")
+        key = "x5/primary/resume/baseline/246"
+        row = self.prepare_row(folder, key)
+        base = folder / "x5/baseline"
+        step = base / "first-0/native/246"
+        before = (folder / "manifest.json").read_bytes()
+        for field, bad in (("entries", 2), ("entries", 4), ("coverage", 3)):
+            saved = {}
+            try:
+                for name in ("check.json", "record.json"):
+                    path = step / name
+                    saved[path] = path.read_bytes()
+                    doc = g.load(path)
+                    actual = doc["databases"][0] if name == "check.json" else doc
+                    if field == "entries":
+                        actual["entries"] = bad
+                    else:
+                        actual["coverage" if name == "check.json" else "spatial"].update(total=bad, agree=bad)
+                    path.write_text(g.json.dumps(doc), encoding="utf8")
+                with self.subTest(field=field, bad=bad), self.assertRaises(ValueError):
+                    g.candidate.record(folder, dict(row, x5_sha256=fixture.pin(base)))
+                self.assertEqual((folder / "manifest.json").read_bytes(), before)
+            finally:
+                for path, content in saved.items():
+                    path.write_bytes(content)
+        self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
+
     def test_writer_only_bad_leave_fails_without_tty_warning(self):
         import json
 
@@ -718,6 +746,12 @@ class G1(unittest.TestCase):
         report = g.load(spatial)
         report["entries"].pop()
         spatial.write_text(json.dumps(report))
+        for name in ("record.json", "check.json"):
+            path = step / name
+            contents = g.load(path)
+            db = contents["databases"][0] if name == "check.json" else contents
+            db["entries"] = 2
+            path.write_text(json.dumps(contents))
         row["x5_sha256"] = fixture.pin(base)
         for result in (g.candidate.record(folder, row), g.candidate.inspect(folder), self.check()["primary"]):
             self.assertEqual(result["cases"][key], "FAIL")

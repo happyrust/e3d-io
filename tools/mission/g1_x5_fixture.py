@@ -113,8 +113,9 @@ def capture(test, folder, start, comparison):
                 sesno=n, page=n*10, previous_page=n*10-10, end_page=n*10+1, tail=dict(base_sesno=n-1, reason=0)))
             desc = "V2-REOPENED" if n == 248 else "V2-EQUAL-INPUT"
             value = cache + (n >= 246) + (n >= 247)
-            count = 2 if n == 246 else 1
-            spatial = dict(agree=count, total=count)
+            count = 3 if n == 246 else 1
+            elements = 2 if n == 246 else 1
+            spatial = dict(agree=elements, total=elements)
             keys = [[1399959587, 24383, 101743, 1, 100000, 93048, 4294926883,
                      107050 if n == 246 else 120000 if n < 245 else 130000, 93778, 4294927613, 2]]
             test.write(p / "record.json", dict(side=side, session=n, initial=sample, explicit="decoded_explicit",

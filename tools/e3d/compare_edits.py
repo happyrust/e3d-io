@@ -137,7 +137,9 @@ def compare_group(base, group, pinned, *, require_ports=False, aligned=False):
                 and db["coverage"] == row["spatial"]
                 and db["coverage"]["agree"] == db["coverage"]["total"]
                 and db["entries"] == row["entries"]
-                and row["entries"] == (2 if j == 246 else 1),
+                and (row["entries"] in (2, 3) if aligned and j == 246
+                     else row["entries"] == (2 if j == 246 else 1))
+                and (not aligned or db["coverage"]["total"] == (2 if j == 246 else 1)),
                 "Edit SPAMAP mismatch",
             )
             if j > 243 and side == "writer" and j < 248:

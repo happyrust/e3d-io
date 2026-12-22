@@ -174,8 +174,14 @@ def check_ports(root, steps, *, required, aligned=False):
         path = root / side / "246"
         branch = load(path / "BRAN.json")
         attrs = {f["name"]: f["value"] for f in branch["attributes"]}
-        issues = check_leave(attrs, *(load(path / name) for name in files), aligned=aligned)
+        member, owner, spatial = (load(path / name) for name in files)
+        issues = check_leave(attrs, member, owner, spatial, aligned=aligned)
         if aligned:
+            # The two authored elements can produce three spatial entries.
+            head = load(path / "map.json")["entries"]
+            count = load(path / "record.json")["entries"]
+            require([row[3] for row in head] == [1] and count == len(head) + len(spatial["entries"]),
+                    "X5 spatial total disagrees with stored branch and elbow keys")
             for n in (245, 247, 248):
                 prior = load(root / side / str(n) / "elbow-map.json")
                 require(prior["refno"] == ELBOW and type(prior["sesno"]) is int and prior["sesno"] == n

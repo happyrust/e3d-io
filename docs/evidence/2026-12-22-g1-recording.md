@@ -56,7 +56,7 @@ python -s -B tools/e3d/write_x5_seed.py prepare --source $preparation --prefligh
 
 只在独立授权、空闲且所有输出已隔离的环境采集。运行 `tools/e3d/verify_cache_edits.ps1` 时同时传入 `-Preflight` 和 `-PreflightProject`，后者为预检使用的初始工程。采集器在每次调用原厂前后核对预检与进程，保存 `preflight-sha256.json`。旧资料可以按原入口诊断，缺少标识不能用于新 G1。
 
-在非系统盘的私有候选目录中分别导入两组完整的续写采集。`$edits` 为采集输出的根目录，`$id` 为独立保留的候选编号。`baseline` 对应 `first-0`，`variant` 对应 `first-1`。分别采集时按组传入各自的根目录。默认动作在 246 插入弯头前同步修改 TPOS 和 TDIR，247 删除后恢复原管尾。在 245、247、248 核对弯头空间键已清空。`-OriginalGeometry` 用于重现原断连，不可作为正式 G1 正例。缺少变体时保留未执行状态，不得复制基准组凑数。
+在非系统盘的私有候选目录中分别导入两组完整的续写采集。`$edits` 为采集输出的根目录，`$id` 为独立保留的候选编号。`baseline` 对应 `first-0`，`variant` 对应 `first-1`。分别采集时按组传入各自的根目录。默认动作在 246 插入弯头前同步修改 TPOS 和 TDIR，247 删除后恢复原管尾。246 的正常状态有两个对象、三条空间记录，分别是支管键 1、弯头本体键 0 和出口管段键 1。在 245、247、248 核对弯头空间键已清空。`-OriginalGeometry` 用于重现原断连，不可作为正式 G1 正例。缺少变体时保留未执行状态，不得复制基准组凑数。
 
 ```powershell
 python -s -B tools/mission/check_write_g1.py collect-x5 --folder $folder --expected-id $id --source $edits --start baseline
