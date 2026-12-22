@@ -225,6 +225,58 @@ fn primary_uncertainty_does_not_assume_an_attempt_published_a_session() {
 }
 
 #[test]
+fn journal_failure_before_a_peer_preserves_the_unattempted_set() {
+    let (root, committed) = fixture(Some(BRANCH));
+    for count in 0..=1 {
+        let mut report = recovery(&committed, "partial_commit");
+        let d = &mut report["recovery"];
+        let peers = committed["peer_commits"].as_array().unwrap();
+        d["committed_peers"] = json!(&peers[..count]);
+        d["failed_peer"] = Value::Null;
+        d["unattempted_peers"] = json!(peers[count..].iter().map(pending).collect::<Vec<_>>());
+        let reply = verify(root.path(), &report, false);
+        assert_eq!(reply["primary"]["status"], "matched", "{reply}");
+        assert_eq!(reply["status"], "unverified");
+        assert_eq!(reply["replay_allowed"], false);
+        assert_eq!(reply["peers"].as_array().unwrap().len(), 2);
+        for (i, peer) in reply["peers"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(
+                peer["phase"],
+                if i < count {
+                    "committed"
+                } else {
+                    "unattempted"
+                }
+            );
+            assert_eq!(peer["targets"][0]["status"], "matched");
+        }
+    }
+}
+
+#[test]
+fn partial_commit_rejects_missing_or_contradictory_peer_roles() {
+    let (root, committed) = fixture(Some(BRANCH));
+    for bad in ["missing", "empty", "duplicate", "wrong-type"] {
+        let mut report = recovery(&committed, "partial_commit");
+        let d = &mut report["recovery"];
+        match bad {
+            "missing" => {
+                d.as_object_mut().unwrap().remove("failed_peer");
+            }
+            "empty" => {
+                d["failed_peer"] = Value::Null;
+                d["unattempted_peers"] = json!([]);
+            }
+            "duplicate" => d["committed_peers"] = json!([committed["peer_commits"][0]]),
+            _ => d["failed_peer"] = json!(false),
+        }
+        let reply = verify(root.path(), &report, false);
+        assert_eq!(reply["status"], "indeterminate", "{bad}: {reply}");
+        assert_eq!(reply["replay_allowed"], false);
+    }
+}
+
+#[test]
 fn first_and_later_peer_failure_show_each_cref_and_the_last_published_session() {
     let (root, committed) = fixture(Some(OLD));
     let mut report = recovery(&committed, "partial_commit");

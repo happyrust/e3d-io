@@ -61,6 +61,8 @@ def check_steps(root, native, writer):
             continue
         key = f"x5/{root.name}/{step}"
         diff = load(root / f"diff-{step}.json")
+        base = diff["content"].get("base_session")
+        require(type(base) is int and base == 243, f"wrong continuation base session {key}")
         strict = strict_result(diff, step, key)
         require(type(diff["content"]["record"]["compared"]) is int
                 and diff["content"]["record"]["compared"] > 0, f"missing records {key}")

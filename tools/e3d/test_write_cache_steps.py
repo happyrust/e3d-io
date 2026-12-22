@@ -35,6 +35,7 @@ class CacheSteps(unittest.TestCase):
             keys = ("base", "elements", "record", "table", "page1")
             report["content"] = {k: dict(diff_count=0, unexempted_count=0, diffs=[]) for k in keys}
             report["content"]["base"].update(base_writer_claim=0, writer_claims=[], first_unexempted_pages=[])
+            report["content"]["base_session"] = 243
             report["content"]["record"]["compared"] = 1
             report["content"]["table"]["compared"] = []
             report["content"]["page1"]["unexempted"] = []
@@ -62,6 +63,18 @@ class CacheSteps(unittest.TestCase):
 
     def verify(self, native=None):
         return check_steps(self.root, native or self.cache, self.cache)
+
+    def test_continuation_compares_to_the_shared_243_copy(self):
+        comparison = self.files["diff-246.json"]
+        for invalid in (242, 245, 243.0, "243", True, None):
+            with self.subTest(base=invalid):
+                comparison["content"]["base_session"] = invalid
+                self.put("diff-246.json", comparison)
+                with self.assertRaisesRegex(ValueError, "base session"):
+                    self.verify()
+        comparison["content"]["base_session"] = 243
+        self.put("diff-246.json", comparison)
+        self.assertEqual(len(self.verify()), 5)
 
     def test_clean_and_intermediate_geometry_failure(self):
         self.assertTrue(all(r["strict"] and r["geometry"] for r in self.verify()))

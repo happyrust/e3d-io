@@ -40,28 +40,37 @@ def verifier_hash():
     return document_hash({p.name: candidate.digest(p) for p in paths})
 
 
+# The common history is the session before the two copies diverge, not
+# necessarily the session immediately preceding the compared result.
+class Scenario(NamedTuple):
+    dbno: int
+    session: int | None
+    base: int | None
+
+
 def scenarios(env):
-    """Map each independent comparison to its physical DB and expected session."""
+    """Bind each comparison to its database, business session and common history."""
     require(env in ENVIRONMENTS, "unknown environment")
     for n in range(1, 21):
-        yield f"x5/{env}/create/{n:02}", (7999, 243)
+        yield f"x5/{env}/create/{n:02}", Scenario(7999, 243, 242)
     for start in ("baseline", "variant"):
         for session in range(244, 249):
-            yield f"x5/{env}/resume/{start}/{session}", (7999, session)
+            yield f"x5/{env}/resume/{start}/{session}", Scenario(7999, session, 243)
+    initial = {7997: 523, 8000: 1214}
     for i, offset in enumerate((50, 100, 25, 0)):
-        for db, first in zip(DBS, (525, 1216)):
-            yield f"move/{env}/{offset}/{db}", (db, first + i)
+        for db, common in initial.items():
+            yield f"move/{env}/{offset}/{db}", Scenario(db, common + 2 + i, common)
     for end in ("head", "tail"):
-        for db, session in zip(DBS, (525, 1216)):
-            yield f"reconnect/{env}/{end}-offset/{db}", (db, session)
+        for db, common in initial.items():
+            yield f"reconnect/{env}/{end}-offset/{db}", Scenario(db, common + 2, common)
         for i, step in enumerate(("create", "turn", "return")):
-            for db, first in zip(DBS, (524, 1215)):
-                yield f"reorient/{env}/{end}/{step}/{db}", (db, first + i)
+            for db, common in initial.items():
+                yield f"reorient/{env}/{end}/{step}/{db}", Scenario(db, common + 1 + i, common)
     # Change fixtures may start after a fresh, separately recorded setup.
     for action in ACTIONS:
         for mode in ("copy", "isolated-in-place"):
             for db in DBS:
-                yield f"change/{env}/{action}/{mode}/{db}", (db, None)
+                yield f"change/{env}/{action}/{mode}/{db}", Scenario(db, None, None)
 
 
 def policy(env):
@@ -218,7 +227,7 @@ def check_rows(folder, env, doc, token, captures, comparisons, operations, pins)
             continue
         require(token is not None, "business result without read-only preflight")
         key = row["case"]
-        dbno, session = expected[key]
+        dbno, session, base = expected[key]
         require(type(row.get("dbno")) is int and row["dbno"] == dbno, f"wrong DBNO {key}")
         if session is None:
             group = key.rsplit("/", 1)[0]
@@ -232,6 +241,7 @@ def check_rows(folder, env, doc, token, captures, comparisons, operations, pins)
             require(starts.setdefault((key.split("/")[2], dbno), prior) == prior,
                     f"different copy and in-place bases {key}")
             session = prior + 1
+            base = prior
         require(row["session"] == session, f"wrong business session {key}")
         require("runtime_log" in row and "pid_file" in row, f"missing runtime evidence {key}")
         launch = check_runtime(pinned_file(folder, row["runtime_log"]),
@@ -241,6 +251,8 @@ def check_rows(folder, env, doc, token, captures, comparisons, operations, pins)
         run = key if "/create/" in key and key.startswith("x5/") else key.rsplit("/", 1)[0]
         require(launches.setdefault(launch, run) == run, f"reused runtime trace {key}")
         comparison = load(pinned_file(folder, row["comparison"]))
+        actual = comparison["content"].get("base_session")
+        require(type(actual) is int and actual == base, f"wrong base session {key}")
         paths = input_pair(comparison, key)
         require(all(PureWindowsPath(p).name.lower() == f"ams{dbno}_0001" for p in paths),
                 f"wrong physical database {key}")

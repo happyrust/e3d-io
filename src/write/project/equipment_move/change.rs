@@ -738,7 +738,8 @@ pub fn verify_project_change(root: &Path, journal: &Path, schema: &Path) -> Resu
     // file_id is stable when a staged directory is renamed on the same
     // volume. A byte-equivalent database in another project is not evidence.
     let original_root = Path::new(string(begin, "root")?);
-    let finalised = recovery::phases(&records, &wanted, copy)?;
+    let progress = recovery::phases(&records, &wanted, copy)?;
+    let finalised = progress.finalised;
     let expected_root = if copy && finalised {
         Path::new(string(begin, "destination")?)
     } else {
@@ -757,8 +758,8 @@ pub fn verify_project_change(root: &Path, journal: &Path, schema: &Path) -> Resu
     }
     let mut files = Vec::new();
     let publication =
-        recovery::participants(&root, &journal, &records, &plan, &wanted, &mut files)?;
-    if records.len() >= 2 {
+        recovery::participants(&root, &journal, &progress, &plan, &wanted, &mut files)?;
+    if progress.backed_up {
         let pack = SchemaPack::open(&schema)?;
         ensure(
             pack.version().id == "e3d31",

@@ -150,7 +150,7 @@ foreach ($case in $samples){
         }
         $native="$parent\native\$leaf\$relDb"
         $io="$parent\writer\$leaf\$relDb"
-        & $descriptor session-diff --input-a $native --session-a $expect --input-b $io --session-b $expect --page0 --content --exempt-file "$PSScriptRoot/parity_exempt.tsv" > "$parent\diff-$expect.json"
+        & $descriptor session-diff --input-a $native --session-a $expect --input-b $io --session-b $expect --page0 --content --base 243 --exempt-file "$PSScriptRoot/parity_exempt.tsv" > "$parent\diff-$expect.json"
         $exitCode=$LASTEXITCODE
         $diff=Read-V2Json "$parent\diff-$expect.json"
         Assert-ProjectParityInputs $diff $native $io $expect

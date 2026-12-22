@@ -72,7 +72,7 @@ class G1(unittest.TestCase):
 
     def record(self, folder, key, *, db=None, session=None, capture=None, op=None, prior=100):
         doc = g.load(folder / "manifest.json")
-        number, expected = dict(g.scenarios(folder.name))[key]
+        number, expected, _ = dict(g.scenarios(folder.name))[key]
         session = session or expected or prior + 1
         db = db or number
         capture = capture or key
@@ -80,6 +80,12 @@ class G1(unittest.TestCase):
         scopes["base"]["base_writer_claim"] = 0
         raw = {k: dict(diff_count=0, unexempted_count=0, diffs=[]) for k in SCOPES}
         raw["base"].update(base_writer_claim=0, writer_claims=[], first_unexempted_pages=[])
+        if key.startswith("change/"):
+            raw["base_session"] = prior
+        elif key.startswith("x5/"):
+            raw["base_session"] = 243 if "/resume/" in key else 242
+        else:
+            raw["base_session"] = {7997: 523, 8000: 1214}[number]
         for field in ("session", "page0", "page1"):
             raw[field]["unexempted"] = []
         raw["table"]["compared"] = [dict(table=t, entries_a=8, entries_b=8, diffs=0, unexempted=0)
@@ -135,6 +141,41 @@ class G1(unittest.TestCase):
         self.record(a, "x5/primary/create/01")
         with self.assertRaisesRegex(ValueError, "without read-only preflight"):
             self.check()
+
+    def test_base_session_is_independent_of_the_result_session(self):
+        a = self.make("primary")
+        self.make("secondary")
+        for key, base in (("x5/primary/create/01", 242),
+                          ("move/primary/50/7997", 523),
+                          ("move/primary/0/8000", 1214),
+                          ("x5/primary/resume/variant/248", 243),
+                          ("reconnect/primary/tail-offset/8000", 1214),
+                          ("reorient/primary/head/return/7997", 523),
+                          ("change/primary/delete-pipe/copy/8000", 100)):
+            self.record(a, key)
+            diff = a / (g.document_hash(key) + ".json")
+            row = a / "records" / diff.name
+            manifest = a / "manifest.json"
+            compare, record, doc = (g.load(p) for p in (diff, row, manifest))
+            item = next(x for x in doc["results"] if x["file"] == "records/" + diff.name)
+
+            def write_base(value):
+                if value is None:
+                    compare["content"].pop("base_session", None)
+                else:
+                    compare["content"]["base_session"] = value
+                diff.write_text(g.json.dumps(compare), encoding="utf8")
+                record["comparison"]["sha256"] = self.digest(diff)
+                row.write_text(g.json.dumps(record), encoding="utf8")
+                item["sha256"] = self.digest(row)
+                manifest.write_text(g.json.dumps(doc), encoding="utf8")
+
+            for bad in (None, base-1, 999999, True, float(base), str(base)):
+                write_base(bad)
+                with self.subTest(key=key, base=bad), self.assertRaisesRegex(ValueError, "base session"):
+                    self.check()
+            write_base(base)
+            self.assertEqual(self.check()["primary"]["counts"]["PASS"], len(doc["results"]))
 
     def test_wrong_session(self):
         a = self.make("primary")

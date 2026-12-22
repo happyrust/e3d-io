@@ -109,6 +109,10 @@ fn run_in(root: &Path, spec: &Value, args: &[&str], ok: bool, out: &Path) -> Val
         assert!(verified.status.success(), "{evidence:#}");
         assert_eq!(evidence["replay_allowed"], false);
         assert_eq!(evidence["status"], "verified");
+        if spec["kind"] == "reconnect_nozzle" {
+            assert_eq!(evidence["reconnect_checks"]["references"], "matched");
+            assert_eq!(evidence["reconnect_checks"]["geometry"], "not_recorded");
+        }
     }
     data
 }
@@ -546,6 +550,15 @@ fn failed_pipe_publication_preserves_actual_owners_and_recovery_targets() {
             assert_eq!(recovery["unattempted_peers"].as_array().unwrap().len(), 1);
         }
         verify(root, &report, false);
+        if blocked == 7997 {
+            let mut stopped = report.clone();
+            let d = &mut stopped["recovery"];
+            d["unattempted_peers"] = json!([d["failed_peer"].take()]);
+            let reply = verify(root, &stopped, false);
+            assert_eq!(reply["primary"]["session_status"], "matched", "{reply}");
+            assert_eq!(reply["peers"][0]["phase"], "unattempted");
+            assert_eq!(reply["peers"][0]["targets"].as_array().unwrap().len(), 2);
+        }
         assert_eq!(after, state(root), "inspection is read-only");
     }
 }
@@ -802,7 +815,8 @@ fn existing_branch_reconnects_both_ways_and_rejects_stale_or_occupied_targets() 
         run(root, &bad, &["--target", branch], false);
         assert_eq!(start, state(root));
     }
-    let written = run(root, &spec, &["--target", branch], true);
+    let output = tempfile::tempdir().unwrap();
+    let written = run_in(root, &spec, &["--target", branch], true, output.path());
     assert_eq!(written["kind"], "reconnect_nozzle");
     assert_eq!(written["old_nozzle"], old);
     assert_eq!(written["new_nozzle"], new);
@@ -810,7 +824,26 @@ fn existing_branch_reconnects_both_ways_and_rejects_stale_or_occupied_targets() 
     assert_eq!(written["commit"]["written"]["sesno"], start[0].0 + 1);
     assert_eq!(written["peer_commits"][0]["written_sesno"], start[1].0 + 1);
     let after = state(root);
-    verify(root, &written, true);
+    let checked = verify(root, &written, true);
+    assert_eq!(checked["reconnect_checks"]["references"], "matched");
+    assert_eq!(checked["reconnect_checks"]["geometry"], "matched");
+    let rows = e3d_io::write::project::read_journal(
+        Path::new(written["journal"].as_str().unwrap()),
+    ).unwrap();
+    let logged = check_journal_rows(root, rows.clone(), true);
+    assert_eq!(logged["reconnect_checks"]["references"], "matched");
+    assert_eq!(logged["reconnect_checks"]["geometry"], "not_recorded");
+    for (id, replacement) in [(old, json!(branch)), (new, Value::Null)] {
+        let mut damaged = rows.clone();
+        let link = damaged[1]["data"]["references"].as_array_mut().unwrap().iter_mut()
+            .find(|link| link["attribute"] == "CREF" && link["refno"] == id).unwrap();
+        link["target"] = replacement;
+        check_journal_rows(root, damaged, false);
+    }
+    let mut bad_pose = written.clone();
+    bad_pose["member_position_mm"] = json!([1, 2, 3]);
+    let refused = verify(root, &bad_pose, false);
+    assert_ne!(refused["reconnect_checks"]["geometry"], "matched");
     for (field, bad) in [
         ("old_nozzle", json!(head)),
         ("new_nozzle", json!(old)),
@@ -934,6 +967,16 @@ fn reconnect_failure_identifies_which_database_must_be_checked() {
         }
         let actual = verify(root, &report, false);
         assert_eq!(actual["operation"], "reconnect_nozzle");
+        if blocked == 7997 {
+            let mut stopped = report.clone();
+            let data = &mut stopped["recovery"];
+            data["unattempted_peers"] = json!([data["failed_peer"].take()]);
+            let diagnosed = verify(root, &stopped, false);
+            assert_eq!(diagnosed["operation"], "reconnect_nozzle", "{diagnosed}");
+            assert_eq!(diagnosed["peers"][0]["phase"], "unattempted");
+            assert_eq!(diagnosed["peers"][0]["session_status"], "behind");
+            assert_eq!(diagnosed["primary"]["session_status"], "matched");
+        }
         assert_eq!(
             actual["primary"]["session_status"],
             if blocked == 8000 { "behind" } else { "matched" }

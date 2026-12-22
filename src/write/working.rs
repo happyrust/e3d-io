@@ -719,15 +719,7 @@ impl WorkingSession {
         let (mut t, d) = self.resources()?;
         let mut tx = self.build(&self.entries[..self.cursor], &mut t, &d)?;
         let working = pending(&mut tx)?;
-        let (mut stage, reminted) = match tx.stage_reporting(request) {
-            Ok(pair) => pair,
-            Err(e) => {
-                self.uncertain = uncertain_transaction(&e);
-                return Err(e.into());
-            }
-        };
-        // Always roll back, including when a view cannot be decoded.
-        let result = (|| {
+        Self::with_preview_stage(tx, request, &mut self.uncertain, |stage, reminted| {
             let mut saved =
                 crate::ReadOnlyEngine::open_at(&self.path, self.base).map_err(invalid)?;
             let mut current = crate::ReadOnlyEngine::open(&self.path).map_err(invalid)?;
@@ -766,9 +758,27 @@ impl WorkingSession {
                 new: read(&mut current, &next, &reminted)?,
                 reminted,
             })
-        })();
+        })
+    }
+
+    // Both previews own the same rollback obligation, including a failed
+    // projection. A failed rollback takes precedence over the read result.
+    fn with_preview_stage<T>(
+        tx: Transaction<'_>,
+        request: &SessionRequest<'_>,
+        uncertain: &mut bool,
+        inspect: impl FnOnce(&mut super::StagedSession, Vec<(RefNo, RefNo)>) -> Result<T, WorkError>,
+    ) -> Result<T, WorkError> {
+        let (mut stage, reminted) = match tx.stage_reporting(request) {
+            Ok(pair) => pair,
+            Err(e) => {
+                *uncertain = uncertain_transaction(&e);
+                return Err(e.into());
+            }
+        };
+        let result = inspect(&mut stage, reminted);
         if let Err(e) = stage.rollback() {
-            self.uncertain = true;
+            *uncertain = true;
             return Err(invalid(e));
         }
         result
@@ -782,19 +792,9 @@ impl WorkingSession {
         }
         let (mut t, d) = self.resources()?;
         let tx = self.build(&self.entries[..self.cursor], &mut t, &d)?;
-        let staged = match tx.stage(request) {
-            Ok(staged) => staged,
-            Err(e) => {
-                self.uncertain = uncertain_transaction(&e);
-                return Err(e.into());
-            }
-        };
-        let next = staged.staged().sesno;
-        if let Err(e) = staged.rollback() {
-            self.uncertain = true;
-            return Err(invalid(e));
-        }
-        Ok(next)
+        Self::with_preview_stage(tx, request, &mut self.uncertain, |stage, _| {
+            Ok(stage.staged().sesno)
+        })
     }
 
     /// Use the ordinary Transaction merge policy. A failed call cannot be
@@ -837,4 +837,58 @@ fn uncertain_transaction(error: &super::transaction::TransactionError) -> bool {
 
 fn invalid(reason: impl std::fmt::Display) -> WorkError {
     WorkError::Invalid(reason.to_string())
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    #[test]
+    fn projection_failure_rolls_back_and_failed_cleanup_blocks_the_next_save() {
+        let src = crate::sample_roots::AMS000_DIR;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("ams8000_0001");
+        std::fs::copy(Path::new(src).join("ams8000_0001"), &path).unwrap();
+        let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/e3d31");
+        let mut work = WorkingSession::open(&path, &schema).unwrap();
+        work.append(r#"{"ops":[{"op":"set","refno":"24384/24776","attrs":{"DESC":"preview"}}]}"#)
+            .unwrap();
+        let request = SessionRequest {
+            user: "test",
+            comment: "failed projection",
+            clock: None,
+        };
+        let original = super::super::equipment::storage::hash(&path).unwrap();
+        let base = work.base_session();
+        for fail_cleanup in [false, true] {
+            let (mut t, d) = work.resources().unwrap();
+            let tx = work
+                .build(&work.entries[..work.cursor], &mut t, &d)
+                .unwrap();
+            let value: Result<(), WorkError> = WorkingSession::with_preview_stage(
+                tx,
+                &request,
+                &mut work.uncertain,
+                |stage, _| {
+                    stage.file.fail_next_sync = fail_cleanup;
+                    Err(invalid("failed projection"))
+                },
+            );
+            let err = value.unwrap_err();
+            assert_eq!(work.pending(), 1);
+            assert_eq!(work.base_session(), base);
+            assert_eq!(
+                super::super::equipment::storage::hash(&path).unwrap(),
+                original
+            );
+            if fail_cleanup {
+                assert!(err.to_string().contains("injected sync failure"));
+                assert!(matches!(work.save(&request), Err(WorkError::Uncertain)));
+                assert!(matches!(work.preview(&request), Err(WorkError::Uncertain)));
+            } else {
+                assert!(err.to_string().contains("failed projection"));
+                assert_eq!(work.preview(&request).unwrap(), base + 1);
+            }
+        }
+    }
 }

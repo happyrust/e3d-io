@@ -100,10 +100,27 @@ pub(super) fn confirm_identity(dbno: u32, prior: &Value, actual: &Value) -> Resu
     )
 }
 
-/// Validate the complete prefix. A durable "publishing" record is required
-/// before a changed page 1 or a newly published head can be attributed to it.
-pub(super) fn phases(records: &[Value], order: &[u32], copy: bool) -> Result<bool> {
-    let begin = &records[0]["data"];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PerDatabase {
+    NotAttempted,
+    Publishing,
+    Published,
+}
+
+pub(super) struct Progress<'a> {
+    begin: &'a Value,
+    pub(super) backed_up: bool,
+    expected: Option<&'a [Value]>,
+    steps: Vec<PerDatabase>,
+    pub(super) finalised: bool,
+}
+
+/// Validate only complete records, allowing the log to end at any phase.
+/// A durable publishing record precedes either page 1 or page 0 changing.
+pub(super) fn phases<'a>(records: &'a [Value], order: &[u32], copy: bool) -> Result<Progress<'a>> {
+    let mut records = records.iter();
+    let first = records.next().ok_or_else(|| bad("empty project journal"))?;
+    let begin = &first["data"];
     let names = match string(begin, "format")? {
         "project/4" => [
             "project_prepared",
@@ -119,47 +136,70 @@ pub(super) fn phases(records: &[Value], order: &[u32], copy: bool) -> Result<boo
         ],
         _ => return Err(bad("unrecognized project journal")),
     };
-    let n = order.len();
-    let last = 3 + 2 * n;
-    let total = last + 1 + usize::from(copy);
     ensure(
-        n > 0 && records.len() <= total,
-        "extra or empty journal phases",
+        !order.is_empty() && first["phase"] == names[0],
+        "invalid preparation",
     )?;
-    for (i, row) in records.iter().enumerate() {
-        let data = &row["data"];
-        let phase = if i < 3 {
-            names[i]
-        } else if i < last {
+    let mut progress = Progress {
+        begin,
+        backed_up: false,
+        expected: None,
+        steps: vec![PerDatabase::NotAttempted; order.len()],
+        finalised: false,
+    };
+    let Some(backup) = records.next() else {
+        return Ok(progress);
+    };
+    ensure(
+        backup["phase"] == names[1] && backup["data"]["count"] == order.len(),
+        "invalid backup confirmation",
+    )?;
+    progress.backed_up = true;
+    let Some(stage) = records.next() else {
+        return Ok(progress);
+    };
+    let expected = stage["data"]["expected"]
+        .as_array()
+        .ok_or_else(|| bad("missing staged databases"))?;
+    ensure(
+        stage["phase"] == names[2] && expected.len() == order.len(),
+        "invalid stage records",
+    )?;
+    progress.expected = Some(expected);
+    for (index, &dbno) in order.iter().enumerate() {
+        for (name, step) in [
+            ("publishing", PerDatabase::Publishing),
+            ("published", PerDatabase::Published),
+        ] {
+            let Some(row) = records.next() else {
+                return Ok(progress);
+            };
             ensure(
-                data["dbno"] == order[(i - 3) / 2],
+                row["phase"] == name && row["data"]["dbno"] == dbno,
                 "publication order mismatch",
             )?;
-            if (i - 3) % 2 == 0 {
-                "publishing"
-            } else {
-                "published"
-            }
-        } else if i == last {
-            names[3]
-        } else {
-            ensure(
-                copy && data["output"] == begin["destination"],
-                "invalid copy publication record",
-            )?;
-            "copy_published"
-        };
-        ensure(row["phase"] == phase, "invalid publication order")?;
-        if i == 1 || i == last {
-            ensure(data["count"] == n, "wrong participant count")?;
-        } else if i == 2 {
-            ensure(
-                data["expected"].as_array().map(Vec::len) == Some(n),
-                "invalid stage records",
-            )?;
+            progress.steps[index] = step;
         }
     }
-    Ok(records.len() == total)
+    let Some(checked) = records.next() else {
+        return Ok(progress);
+    };
+    ensure(
+        checked["phase"] == names[3] && checked["data"]["count"] == order.len(),
+        "invalid final publication confirmation",
+    )?;
+    if copy {
+        let Some(row) = records.next() else {
+            return Ok(progress);
+        };
+        ensure(
+            row["phase"] == "copy_published" && row["data"]["output"] == begin["destination"],
+            "invalid copy publication record",
+        )?;
+    }
+    ensure(records.next().is_none(), "extra journal phases")?;
+    progress.finalised = true;
+    Ok(progress)
 }
 
 /// The preview fixes each original, its path and the size of its planned
@@ -167,16 +207,16 @@ pub(super) fn phases(records: &[Value], order: &[u32], copy: bool) -> Result<boo
 pub(super) fn participants<'a>(
     root: &Path,
     journal: &'a Path,
-    records: &'a [Value],
+    progress: &Progress<'a>,
     receipt: &Value,
     order: &[u32],
     guards: &mut Vec<File>,
 ) -> Result<Publication<'a>> {
-    let begin = &records[0]["data"];
+    let begin = progress.begin;
     let source_root = Path::new(string(begin, "root")?);
     let copy = begin["copy"] == true;
     let mut paths = BTreeSet::new();
-    let mut publication = Publication::new(journal, begin, records.len());
+    let mut publication = Publication::new(journal, begin, progress.backed_up);
     for (i, &dbno) in order.iter().enumerate() {
         let entry = &begin["databases"][i];
         let prior = &entry["source"];
@@ -207,14 +247,14 @@ pub(super) fn participants<'a>(
         let actual = storage::fingerprint(&path, &guard).map_err(bad)?;
         guards.push(guard);
         confirm_identity(dbno, prior, &actual)?;
-        if records.len() >= 2 {
+        if progress.backed_up {
             let backup = checked(&journal.with_file_name(format!("backup-{dbno}.db")))?;
             let handle = storage::reader(&backup).map_err(bad)?;
             let checked_backup = storage::fingerprint(&backup, &handle).map_err(bad)?;
             storage::matches_copy(prior, &checked_backup).map_err(bad)?;
             guards.push(handle);
         }
-        let projected = records.get(2).map(|r| &r["data"]["expected"][i]);
+        let projected = progress.expected.map(|expected| &expected[i]);
         if let Some(expected) = projected {
             valid_staged(prior, expected)?;
             ensure(
@@ -224,7 +264,7 @@ pub(super) fn participants<'a>(
                 "wrong publication session or size",
             )?;
         }
-        publication.inspect(&path, prior, &actual, projected, guards)?;
+        publication.inspect(&path, prior, &actual, projected, progress.steps[i], guards)?;
     }
     Ok(publication)
 }
@@ -234,7 +274,7 @@ pub(super) fn participants<'a>(
 pub(super) struct Publication<'a> {
     journal: &'a Path,
     begin: &'a Value,
-    records: usize,
+    backed_up: bool,
     published: usize,
     uncertain: bool,
     pending: bool,
@@ -242,11 +282,11 @@ pub(super) struct Publication<'a> {
 }
 
 impl<'a> Publication<'a> {
-    pub(super) fn new(journal: &'a Path, begin: &'a Value, records: usize) -> Self {
+    pub(super) fn new(journal: &'a Path, begin: &'a Value, backed_up: bool) -> Self {
         Self {
             journal,
             begin,
-            records,
+            backed_up,
             published: 0,
             uncertain: false,
             pending: false,
@@ -260,11 +300,12 @@ impl<'a> Publication<'a> {
         prior: &Value,
         actual: &Value,
         expected: Option<&Value>,
+        step: PerDatabase,
         guards: &mut Vec<File>,
     ) -> Result<()> {
         let i = self.databases.len();
-        let attempted = self.records > 3 + 2 * i;
-        let confirmed = self.records > 4 + 2 * i;
+        let attempted = step != PerDatabase::NotAttempted;
+        let confirmed = step == PerDatabase::Published;
         let marker =
             storage::pending_marker(path, self.journal, string(self.begin, "operation_id")?)
                 .map_err(bad)?;
@@ -322,7 +363,7 @@ impl<'a> Publication<'a> {
             // Before the staged record is durable there is no trustworthy
             // append digest. Preserve the visible head without attesting data.
             ensure(
-                self.records == 2 && old_head && !bucket_changed && pending,
+                self.backed_up && old_head && !bucket_changed && pending,
                 "changed unattempted database",
             )?;
             self.uncertain = true;
@@ -485,7 +526,8 @@ pub(super) fn verify(root: &Path, journal: &Path, schema: Option<&Path>) -> Resu
         "wrong participant count",
     )?;
     verify_intent(begin, &plan, &order)?;
-    let finalised = phases(&records, &order, copy)?;
+    let progress = phases(&records, &order, copy)?;
+    let finalised = progress.finalised;
     let intended_root = string(begin, "root")?;
     ensure(
         if copy {
@@ -521,7 +563,7 @@ pub(super) fn verify(root: &Path, journal: &Path, schema: Option<&Path>) -> Resu
     )?;
     check_digest(begin, "dependencies_sha256")?;
     let mut guards = Vec::new();
-    let publication = participants(&root, &journal, &records, &receipt, &order, &mut guards)?;
+    let publication = participants(&root, &journal, &progress, &receipt, &order, &mut guards)?;
     let incomplete = publication.incomplete(finalised);
     let status = if let Some((state, _)) = incomplete {
         state
@@ -673,4 +715,52 @@ pub(super) fn verify_intent(begin: &Value, plan: &Value, order: &[u32]) -> Resul
         nozzles.values().flatten().count() == branches.len(),
         "missing linked branch",
     )
+}
+
+#[cfg(test)]
+mod phase_tests {
+    use super::*;
+
+    #[test]
+    fn two_participant_prefixes_keep_attempts_and_confirmation_distinct() {
+        use PerDatabase::{NotAttempted as N, Published as D, Publishing as P};
+        let mut rows = vec![
+            json!({"phase":"move_prepared","data":{"format":"move-equipment/1","destination":"final"}}),
+            json!({"phase":"move_backed_up","data":{"count":2}}),
+            json!({"phase":"move_staged","data":{"expected":[{},{}]}}),
+            json!({"phase":"publishing","data":{"dbno":8000}}),
+            json!({"phase":"published","data":{"dbno":8000}}),
+            json!({"phase":"publishing","data":{"dbno":7997}}),
+            json!({"phase":"published","data":{"dbno":7997}}),
+            json!({"phase":"move_verified","data":{"count":2}}),
+            json!({"phase":"copy_published","data":{"output":"final"}}),
+        ];
+        let order = [8000, 7997];
+        let expected = [
+            [N, N],
+            [N, N],
+            [N, N],
+            [P, N],
+            [D, N],
+            [D, P],
+            [D, D],
+            [D, D],
+            [D, D],
+        ];
+        for (i, states) in expected.into_iter().enumerate() {
+            let stage = phases(&rows[..=i], &order, true).unwrap();
+            assert_eq!(stage.steps, states);
+            assert_eq!(stage.finalised, i == 8);
+            assert_eq!(stage.backed_up, i > 0);
+            assert_eq!(stage.expected.is_some(), i >= 2);
+        }
+        assert!(phases(&[], &order, true).is_err());
+        assert!(phases(&rows[..8], &order, false).unwrap().finalised);
+        assert!(phases(&rows, &order, false).is_err());
+        assert!(phases(&rows, &[7997, 8000], true).is_err());
+        rows[8]["data"]["output"] = json!("other");
+        assert!(phases(&rows, &order, true).is_err());
+        rows.swap(3, 4);
+        assert!(phases(&rows[..5], &order, true).is_err());
+    }
 }

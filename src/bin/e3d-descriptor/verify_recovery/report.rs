@@ -174,6 +174,42 @@ pub(super) fn pipe_members(data: &Value, dbno: u32) -> Result<Vec<(RefNo, &str)>
     }).collect()
 }
 
+/// Journal IO between two commits can fail before the next peer is attempted.
+/// Only a failed peer commit supplies an actual failed database.
+pub(super) fn recovery_peers<'a>(
+    recovery: &'a Value,
+    peers: &mut Vec<Peer<'a>>,
+) -> Result<&'static str, String> {
+    let committed = list(recovery, "committed_peers")?;
+    let unattempted = list(recovery, "unattempted_peers")?;
+    let failed = recovery.get("failed_peer").ok_or("missing failed_peer")?;
+    let kind = match string(recovery, "kind")? {
+        "partial_commit" if recovery["primary_status"] == "committed" => {
+            if failed.is_null() && unattempted.is_empty() {
+                return Err("partial commit has no failed or unattempted peer".into());
+            }
+            "partial_commit"
+        }
+        "primary_commit_uncertain" if recovery["primary_status"] == "verify" => {
+            if !committed.is_empty() || !failed.is_null() {
+                return Err("primary commit uncertainty precludes attempted peers".into());
+            }
+            "primary_commit_uncertain"
+        }
+        other => return Err(format!("unsupported recovery or primary status for {other}")),
+    };
+    for item in committed {
+        peers.push(peer(item, "committed")?);
+    }
+    if !failed.is_null() {
+        peers.push(peer(failed, "failed")?);
+    }
+    for item in unattempted {
+        peers.push(peer(item, "unattempted")?);
+    }
+    Ok(kind)
+}
+
 pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
     if report["dry_run"] != false {
         return Err("a dry run does not publish a branch".into());
@@ -183,28 +219,7 @@ pub fn branch(report: &Value) -> Result<Branch<'_>, String> {
         if !report["error"]["message"].is_string() || !report["commit"].is_null() {
             return Err("recovery needs the original error and no successful commit".into());
         }
-        let kind = match string(recovery, "kind")? {
-            "partial_commit" if recovery["primary_status"] == "committed" => "partial_commit",
-            "primary_commit_uncertain" if recovery["primary_status"] == "verify" => {
-                "primary_commit_uncertain"
-            }
-            other => {
-                return Err(format!(
-                    "unsupported recovery or primary status for {other}"
-                ))
-            }
-        };
-        for item in list(recovery, "committed_peers")? {
-            peers.push(peer(item, "committed")?);
-        }
-        if kind == "partial_commit" {
-            peers.push(peer(&recovery["failed_peer"], "failed")?);
-        } else if !peers.is_empty() || !recovery["failed_peer"].is_null() {
-            return Err("primary commit uncertainty precludes attempted peers".into());
-        }
-        for item in list(recovery, "unattempted_peers")? {
-            peers.push(peer(item, "unattempted")?);
-        }
+        let kind = recovery_peers(recovery, &mut peers)?;
         (recovery, kind, number(recovery, "primary_sesno")?)
     } else {
         if report.get("error") != Some(&Value::Null) || report["branch"].is_null() {

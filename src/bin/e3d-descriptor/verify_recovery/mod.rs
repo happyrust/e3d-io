@@ -15,11 +15,13 @@ use files::CopyFiles;
 use report::{Branch, Database, Peer};
 
 pub(super) fn command(options: &HashMap<String, String>) -> Result<(), String> {
-    let result = inspect(options).unwrap_or_else(|reason| {
+    let mut result = inspect(options).unwrap_or_else(|reason| {
         json!({
             "status":"indeterminate", "reason":reason, "replay_allowed":false
         })
     });
+    // Successful inspection never authorizes replay, including partial reports.
+    result["replay_allowed"] = json!(false);
     println!("{result:#}");
     if result["status"] == "verified" {
         Ok(())

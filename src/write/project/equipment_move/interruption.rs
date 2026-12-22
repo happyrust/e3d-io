@@ -328,8 +328,14 @@ fn interrupted_project_publication() {
                 assert_eq!(row["dbno"], source["dbno"]);
                 assert_eq!(row["sha256"], *digest);
                 assert_eq!(row["pending_marker"], marker.is_some());
-                assert_eq!(row["publication_attempted"], before.len() > 3 + 2 * i);
-                assert_eq!(row["publication_confirmed"], before.len() > 4 + 2 * i);
+                for (flag, phase) in [
+                    ("publication_attempted", "publishing"),
+                    ("publication_confirmed", "published"),
+                ] {
+                    assert_eq!(row[flag], before.iter().any(|entry| {
+                        entry["phase"] == phase && entry["data"]["dbno"] == row["dbno"]
+                    }));
+                }
                 let db = recovery::entry_path(&root, &participants[i]).unwrap();
                 let observed = ReadOnlyEngine::open(&db).unwrap().session().sesno;
                 assert_eq!(row["session"], observed);

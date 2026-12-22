@@ -45,13 +45,69 @@ struct Rotation {
     old_ori: [f64; 3],
     new_ori: [f64; 3],
 }
-struct Change {
-    branch: RefNo,
-    pipe: RefNo,
+/// The changed end, the original nozzle and its replacement have the same
+/// meaning in both recovery formats. Only a report carries pose evidence.
+pub(super) struct Roles {
     head: bool,
     old: RefNo,
     new: RefNo,
     other: Option<RefNo>,
+}
+
+impl Roles {
+    fn new(head: bool, old: RefNo, new: RefNo, other: Option<RefNo>) -> Result<Self, String> {
+        if old == new || other == Some(old) || other == Some(new) {
+            return Err("invalid nozzle identities".into());
+        }
+        Ok(Self {
+            head,
+            old,
+            new,
+            other,
+        })
+    }
+
+    pub(super) fn from_links(
+        branch: RefNo,
+        href: Option<RefNo>,
+        tref: Option<RefNo>,
+        reverse: &std::collections::BTreeMap<RefNo, Option<RefNo>>,
+    ) -> Result<Self, String> {
+        if reverse.len() != 2 {
+            return Err("expected old and new nozzle CREFs".into());
+        }
+        let old = reverse
+            .iter()
+            .find_map(|(&id, t)| t.is_none().then_some(id))
+            .ok_or("missing old nozzle")?;
+        let new = reverse
+            .iter()
+            .find_map(|(&id, t)| (*t == Some(branch)).then_some(id))
+            .ok_or("missing new nozzle")?;
+        let head = href == Some(new);
+        if !head && tref != Some(new) {
+            return Err("new nozzle is not a branch endpoint".into());
+        }
+        Self::new(head, old, new, if head { tref } else { href })
+    }
+
+    pub(super) fn before(&self, key: &str) -> Option<RefNo> {
+        if (key == "HREF") == self.head {
+            Some(self.old)
+        } else {
+            self.other
+        }
+    }
+
+    pub(super) fn original_cref(&self, id: RefNo, branch: RefNo) -> Option<RefNo> {
+        (id == self.old).then_some(branch)
+    }
+}
+
+struct Change {
+    branch: RefNo,
+    pipe: RefNo,
+    roles: Roles,
     old_pos: [f64; 3],
     new_pos: [f64; 3],
     moved: Option<(RefNo, [f64; 3])>,
@@ -93,10 +149,8 @@ impl Change {
             }),
             _ => return Err("rotation requires terminal elbow".into()),
         };
-        if old == new
-            || other == Some(old)
-            || other == Some(new)
-            || pipe.dbno() != branch.dbno()
+        let roles = Roles::new(head, old, new, other)?;
+        if pipe.dbno() != branch.dbno()
             || branch.dbno() != number(d, "primary_dbno")?
         {
             return Err("invalid nozzle or branch identities".into());
@@ -104,10 +158,7 @@ impl Change {
         Ok(Self {
             branch,
             pipe,
-            old,
-            new,
-            head,
-            other,
+            roles,
             moved,
             adjacent,
             rotation,
@@ -150,7 +201,7 @@ impl Change {
         if info.dbno == self.branch.dbno() {
             let before = extract(&mut prior, self.branch)?;
             let after = extract(&mut db.engine, self.branch)?;
-            let (changed, other, pos) = if self.head {
+            let (changed, other, pos) = if self.roles.head {
                 ("HREF", "TREF", "HPOS")
             } else {
                 ("TREF", "HREF", "TPOS")
@@ -173,16 +224,16 @@ impl Change {
                 || before.owner != self.pipe
                 || after.owner != self.pipe
                 || db.written_in_session(self.branch)? != Some(true)
-                || reference(&before, changed)? != Some(self.old)
-                || reference(&after, changed)? != Some(self.new)
-                || reference(&before, other)? != self.other
-                || reference(&after, other)? != self.other
+                || reference(&before, changed)? != self.roles.before(changed)
+                || reference(&after, changed)? != Some(self.roles.new)
+                || reference(&before, other)? != self.roles.before(other)
+                || reference(&after, other)? != self.roles.other
                 || !matches_pos(actual_position(&before, pos)?, self.old_pos)
                 || !matches_pos(actual_position(&after, pos)?, self.new_pos)
             {
                 return Err("branch identity, membership or endpoint mismatch".into());
             }
-            let dir = if self.head { "HDIR" } else { "TDIR" };
+            let dir = if self.roles.head { "HDIR" } else { "TDIR" };
             let was = actual_position(&before, dir)?;
             let now = actual_position(&after, dir)?;
             if let Some(r) = &self.rotation {
@@ -196,7 +247,7 @@ impl Change {
                 return Err("unreported nozzle direction change".into());
             }
             for (n, movement) in [self.moved, self.adjacent].into_iter().enumerate() {
-                let actual = if self.head {
+                let actual = if self.roles.head {
                     b.members.get(n)
                 } else {
                     b.members.iter().rev().nth(n)
@@ -268,7 +319,7 @@ impl Change {
                 if n == 0 {
                     // A change in the length of the terminal tube can only
                     // contribute displacement along the branch end direction.
-                    let axis = actual_position(&before, if self.head { "HDIR" } else { "TDIR" })?;
+                    let axis = actual_position(&before, if self.roles.head { "HDIR" } else { "TDIR" })?;
                     let residual: [f64; 3] = std::array::from_fn(|i| {
                         self.new_pos[i] - self.old_pos[i] - (expected[i] - origin[i])
                     });
@@ -285,7 +336,7 @@ impl Change {
             row["written_in_session"] = json!(true);
         }
         let mut targets = vec![];
-        for nozzle in [self.old, self.new]
+        for nozzle in [self.roles.old, self.roles.new]
             .into_iter()
             .filter(|r| r.dbno() == info.dbno)
         {
@@ -293,11 +344,11 @@ impl Change {
             let current = extract(&mut db.engine, nozzle)?;
             let was = reference(&previous, "CREF")?;
             let now = reference(&current, "CREF")?;
-            let expected = (nozzle == self.new).then_some(self.branch);
+            let expected = (nozzle == self.roles.new).then_some(self.branch);
             if previous.noun_hash != db1_hash("NOZZ")
                 || current.noun_hash != previous.noun_hash
                 || current.owner != previous.owner
-                || was != (nozzle == self.old).then_some(self.branch)
+                || was != self.roles.original_cref(nozzle, self.branch)
                 || now != expected
                 || db.written_in_session(nozzle)? != Some(true)
             {
@@ -329,23 +380,8 @@ pub(super) fn inspect(
         {
             return Err("inconsistent reconnect recovery report".into());
         }
-        for item in list(d, "committed_peers")? {
-            peers.push(report::peer(item, "committed")?);
-        }
-        match string(d, "kind")? {
-            "partial_commit" if d["primary_status"] == "committed" => {
-                peers.push(report::peer(&d["failed_peer"], "failed")?)
-            }
-            "primary_commit_uncertain"
-                if d["primary_status"] == "verify"
-                    && d["failed_peer"].is_null()
-                    && peers.is_empty() => {}
-            _ => return Err("invalid recovery status".into()),
-        }
-        for item in list(d, "unattempted_peers")? {
-            peers.push(report::peer(item, "unattempted")?);
-        }
-        (d, string(d, "kind")?, number(d, "primary_sesno")?, None)
+        let kind = report::recovery_peers(d, &mut peers)?;
+        (d, kind, number(d, "primary_sesno")?, None)
     } else {
         if report.get("error") != Some(&Value::Null) {
             return Err("error without recovery".into());
@@ -372,7 +408,7 @@ pub(super) fn inspect(
         previous_sesno: None,
         appended_sha256: report::digest(data, "primary_appended_sha256")?,
     };
-    let mut required: BTreeSet<_> = [change.old, change.new]
+    let mut required: BTreeSet<_> = [change.roles.old, change.roles.new]
         .into_iter()
         .filter(|r| r.dbno() != primary.dbno)
         .collect();
@@ -412,7 +448,11 @@ pub(super) fn inspect(
             .all(|p| p["status"] == "matched" && p["phase"] != "unattempted");
     Ok(
         json!({"status":if ok{"verified"}else{"indeterminate"},"kind":kind,"operation":"reconnect_nozzle",
-        "branch":change.branch.to_string(),"primary":primary,"peers":rows,"rollback_failures":failures}),
+        "branch":change.branch.to_string(),"primary":primary,"peers":rows,"rollback_failures":failures,
+        "replay_allowed":false, "reconnect_checks":{
+            "references":if ok {"matched"} else {"unconfirmed"},
+            "geometry":if primary["status"] == "matched" {"matched"} else {"unconfirmed"}
+        }}),
     )
 }
 

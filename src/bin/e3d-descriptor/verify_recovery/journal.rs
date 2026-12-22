@@ -433,20 +433,12 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
             return Err("missing planned reverse reference".into());
         }
         if reconnect {
-            let old = reverse
-                .iter()
-                .find_map(|(&id, t)| t.is_none().then_some(id))
-                .ok_or("missing old nozzle")?;
-            let new = reverse
-                .iter()
-                .find_map(|(&id, t)| (*t == Some(branch)).then_some(id))
-                .ok_or("missing new nozzle")?;
-            if reverse.len() != 2
-                || endpoints.values().any(|t| *t == Some(old))
-                || endpoints.values().filter(|t| **t == Some(new)).count() != 1
-            {
-                return Err("inconsistent nozzle change".into());
-            }
+            let roles = super::reconnect::Roles::from_links(
+                branch,
+                endpoints[&(branch, "HREF")],
+                endpoints[&(branch, "TREF")],
+                &reverse,
+            )?;
             if count > 0 {
                 let original = planned[&branch.dbno()];
                 let path = files.locate(report::string(original, "path")?)?;
@@ -456,16 +448,11 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
                 let previous = prior
                     .extract_element_with_descriptors(branch, &attlib, &mut templates)
                     .map_err(|e| e.to_string())?;
-                for (&(_, key), &target) in &endpoints {
-                    let before = if target == Some(new) {
-                        Some(old)
-                    } else {
-                        target
-                    };
-                    matched &= reference(&previous, key)? == before;
+                for &(_, key) in endpoints.keys() {
+                    matched &= reference(&previous, key)? == roles.before(key);
                 }
             }
-            for (&id, after) in &reverse {
+            for &id in reverse.keys() {
                 let row = planned[&id.dbno()];
                 let path = files.locate(report::string(row, "path")?)?;
                 let mut prior = ReadOnlyEngine::open_at(path, report::number(row, "previous")?)
@@ -474,7 +461,7 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
                     .extract_element_with_descriptors(id, &attlib, &mut templates)
                     .map_err(|e| e.to_string())?;
                 matched &= previous.noun_hash == db1_hash("NOZZ")
-                    && reference(&previous, "CREF")? == after.is_none().then_some(branch);
+                    && reference(&previous, "CREF")? == roles.original_cref(id, branch);
             }
         } else {
             for (&target, &(owner, write)) in &requested {
@@ -576,6 +563,15 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
         }
     }
     drop(locks);
-    Ok(json!({"status":if !matched {"indeterminate"}else{status},
-     "operation_id":first["operation_id"],"journal_format":first["format"],"hierarchy":hierarchy,"one_way":omitted,"databases":rows,"connections":connections,"replay_allowed":false}))
+    let mut result = json!({"status":if !matched {"indeterminate"}else{status},
+     "operation_id":first["operation_id"],"journal_format":first["format"],"hierarchy":hierarchy,"one_way":omitted,"databases":rows,"connections":connections,"replay_allowed":false});
+    if first["kind"] == "reconnect_nozzle"
+        || staged.is_some_and(|s| s["kind"] == "reconnect_nozzle")
+    {
+        result["reconnect_checks"] = json!({
+            "references":if result["status"] == "verified" {"matched"} else {"unconfirmed"},
+            "geometry":"not_recorded",
+        });
+    }
+    Ok(result)
 }

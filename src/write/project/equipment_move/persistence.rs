@@ -651,12 +651,17 @@ mod tests {
             let actual = storage::fingerprint(&db, &guard).unwrap();
             let inspect = |attempted: bool, expected: &Value| -> Result<Value> {
                 let mut publication =
-                    recovery::Publication::new(&journal, &data, if attempted { 4 } else { 3 });
+                    recovery::Publication::new(&journal, &data, true);
                 publication.inspect(
                     &db,
                     &data["source"],
                     &actual,
                     Some(expected),
+                    if attempted {
+                        recovery::PerDatabase::Publishing
+                    } else {
+                        recovery::PerDatabase::NotAttempted
+                    },
                     &mut Vec::new(),
                 )?;
                 Ok(publication.databases.remove(0))
