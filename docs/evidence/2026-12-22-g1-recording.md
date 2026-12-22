@@ -40,6 +40,10 @@ python -s -B tools/mission/check_write_g1.py collect-x5 --folder $folder --expec
 
 复核时只允许核对过的整批记录复用工作路径，并按各自原始标记区分。仍可使用逐轮独立路径的采集。两种来源不得在同一套环境混用。旧版采集没有本次预检或加载记录时仍可单独复算，无法补作本次 20 轮证据。
 
+### 在正式采集前冻结两个续写起点
+
+先阅读[起点与出口复验](2026-12-23-x5-start-and-spamap.md)。准备批次同时保留第一个严格匹配样本和第一个差异样本。下方的 prepare 命令加 --baseline 得到普通样本回执，写入共用输入清单的 x5_baseline。未加该参数时生成新版变体回执，写入 x5_variant。两组缺失的输入不得登记为通过。
+
 ### 在正式采集前固定非 1 变体
 
 在独立、空闲且已通过只读预检的授权环境执行一次准备批次。`repeat_x5_v2.ps1` 使用 `-PrepareVariant -Repeat 20 -Preflight $preparePreflight` 和全新 `-Scratch $preparation`。保存第一次不一致时的原厂工程及运行记录。准备批次不占用正式新建轮次。返回 1 时保留全部原始差异。专用校验器会核对所有轮次，要求首次差异为可核验的原厂显式非 1 缓存，写出侧为 1，数据库会话为 243。
@@ -54,7 +58,7 @@ python -s -B tools/e3d/write_x5_seed.py prepare --source $preparation --prefligh
 
 ### X5 续写的原始证据
 
-只在独立授权、空闲且所有输出已隔离的环境采集。运行 `tools/e3d/verify_cache_edits.ps1` 时同时传入 `-Preflight` 和 `-PreflightProject`，后者为预检使用的初始工程。采集器在每次调用原厂前后核对预检与进程，保存 `preflight-sha256.json`。旧资料可以按原入口诊断，缺少标识不能用于新 G1。
+只在独立授权、空闲且所有输出已隔离的环境采集。运行 `tools/e3d/verify_cache_edits.ps1` 时同时传入 `-Preflight` 和 `-PreflightProject`，后者为预检使用的初始工程。普通组另传 -BaselinePin 并将 -Source 指向准备批次根目录，变体组另传 -VariantSource 和 -VariantPin。采集器在每次调用原厂前后核对预检与进程，保存 `preflight-sha256.json`。旧资料可以按原入口诊断，缺少标识不能用于新 G1。
 
 在非系统盘的私有候选目录中分别导入两组完整的续写采集。`$edits` 为采集输出的根目录，`$id` 为独立保留的候选编号。`baseline` 对应 `first-0`，`variant` 对应 `first-1`。分别采集时按组传入各自的根目录。默认动作在 246 插入弯头前同步修改 TPOS 和 TDIR，247 删除后恢复原管尾。246 的正常状态有两个对象、三条空间记录，分别是支管键 1、弯头本体键 0 和出口管段键 1。在 245、247、248 核对弯头空间键已清空。`-OriginalGeometry` 用于重现原断连，不可作为正式 G1 正例。缺少变体时保留未执行状态，不得复制基准组凑数。
 

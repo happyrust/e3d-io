@@ -28,6 +28,7 @@ class G1(unittest.TestCase):
         self.bases = {act: {str(db): 100 for db in DBS} for act in ACTIONS}
         self.write(self.inputs, {"sample": "control", "change_bases": self.bases,
                                  "x5_variant": fixture.variant_pin(),
+                                 "x5_baseline": fixture.initial(1),
                                  "move_source_sha256": movement.move.source_identity(movement.inputs())})
         self.runs = []
         mock = patch.object(g.candidate, "source_state", return_value=("a" * 40, "b" * 64))
@@ -666,6 +667,108 @@ class G1(unittest.TestCase):
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     g.candidate.record(folder, dict(row, x5_sha256=fixture.pin(base)))
                 self.assertEqual((folder / "manifest.json").read_bytes(), manifest)
+                self.assertFalse(list((folder / "records").iterdir()))
+            finally:
+                path.write_bytes(saved)
+        self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
+
+    def test_three_matching_x5_receipts_cannot_override_frozen_input(self):
+        for env, sample, group in (("primary", "baseline", "first-0"), ("secondary", "variant", "first-1")):
+            folder = self.make(env)
+            key = f"x5/{env}/resume/{sample}/246"
+            row = self.prepare_row(folder, key)
+            base = folder / "x5" / sample
+            original = (folder / "manifest.json").read_bytes()
+            paths = [base / group / sub / "source-243.json" for sub in ("", "native/243", "writer/243")]
+            for path in paths:
+                record = g.load(path)
+                record["database"] = "e" * 64
+                path.write_text(g.json.dumps(record), encoding="utf8")
+            with self.subTest(sample=sample), self.assertRaises(ValueError):
+                g.candidate.record(folder, dict(row, x5_sha256=fixture.pin(base)))
+            self.assertEqual((folder / "manifest.json").read_bytes(), original)
+            self.assertFalse(list((folder / "records").iterdir()))
+
+    def test_missing_x5_baseline_does_not_consume_a_result(self):
+        doc = g.load(self.inputs)
+        doc.pop("x5_baseline")
+        self.inputs.write_text(g.json.dumps(doc), encoding="utf8")
+        folder = self.make("primary")
+        row = self.prepare_row(folder, "x5/primary/resume/baseline/244")
+        before = (folder / "manifest.json").read_bytes()
+        with self.assertRaisesRegex(ValueError, "baseline"):
+            g.candidate.record(folder, row)
+        self.assertEqual((folder / "manifest.json").read_bytes(), before)
+        self.assertFalse(list((folder / "records").iterdir()))
+
+    def test_malformed_baseline_or_legacy_variant_cannot_be_frozen(self):
+        original = g.load(self.inputs)
+        for name, field, wrong in (
+                ("x5_baseline", "cache", 2), ("x5_baseline", "cache", True),
+                ("x5_baseline", "database", "bad"), ("x5_baseline", "reason", 15),
+                ("x5_variant", "format", "x5-native-seed/1"),
+                ("x5_variant", "start_sha256", "bad")):
+            data = g.json.loads(g.json.dumps(original))
+            data[name][field] = wrong
+            self.inputs.write_text(g.json.dumps(data), encoding="utf8")
+            with self.subTest(name=name, field=field), self.assertRaises(ValueError):
+                g.freeze(self.root / "unused", "primary", self.root, self.writer, self.reader,
+                         self.schema, self.inputs, self.root)
+            self.assertFalse((self.root / "unused").exists())
+
+    def test_matching_rehashed_x5_starts_cannot_replace_the_source(self):
+        import json
+
+        for sample, group in (("variant", "first-1"), ("baseline", "first-0")):
+            env = "primary" if sample == "variant" else "secondary"
+            folder = self.make(env)
+            key = f"x5/{env}/resume/{sample}/246"
+            row = self.prepare_row(folder, key)
+            base = folder / "x5" / sample
+            capture = base / group
+            before = (folder / "manifest.json").read_bytes()
+            for name, value in (("previous_page", 123), ("end_page", 2434), ("index_root", 20)):
+                paths = [capture / side / "243/session.json" for side in ("native", "writer")]
+                saved = [p.read_bytes() for p in paths]
+                try:
+                    for path in paths:
+                        data = g.load(path)
+                        data[name] = value
+                        path.write_text(json.dumps(data), encoding="utf8")
+                    with self.subTest(sample=sample, field=name), self.assertRaises(ValueError):
+                        g.candidate.record(folder, dict(row, x5_sha256=fixture.pin(base)))
+                    self.assertEqual((folder / "manifest.json").read_bytes(), before)
+                    self.assertFalse(list((folder / "records").iterdir()))
+                finally:
+                    for path, raw in zip(paths, saved):
+                        path.write_bytes(raw)
+            self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
+
+    def test_x5_requires_unedited_description_raw_refno_and_stored_tube(self):
+        import json
+
+        folder = self.make("primary")
+        key = "x5/primary/resume/variant/246"
+        row = self.prepare_row(folder, key)
+        base = folder / "x5/variant"
+        before = (folder / "manifest.json").read_bytes()
+        for name, change in (
+                ("native/243/BRAN.json", lambda v: next(x for x in v["attributes"] if x["name"] == "DESC").update(value="foreign")),
+                ("writer/245/BRAN.json", lambda v: v["refno"].update(word0=24381)),
+                ("writer/246/BRAN.json", lambda v: v["refno"].update(word1=123)),
+                ("native/248/BRAN.json", lambda v: v.update(noun_hash=1)),
+                ("writer/246/elbow-map.json", lambda v: v["entries"][1].__setitem__(5, 0)),
+                ("native/246/elbow-map.json", lambda v: v["entries"][1].__setitem__(8, 130000)),
+                ("writer/246/elbow-map.json", lambda v: v["entries"][1].__setitem__(7, 107000))):
+            path = base / "first-1" / name
+            saved = path.read_bytes()
+            try:
+                data = g.load(path)
+                change(data)
+                path.write_text(json.dumps(data), encoding="utf8")
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    g.candidate.record(folder, dict(row, x5_sha256=fixture.pin(base)))
+                self.assertEqual((folder / "manifest.json").read_bytes(), before)
                 self.assertFalse(list((folder / "records").iterdir()))
             finally:
                 path.write_bytes(saved)

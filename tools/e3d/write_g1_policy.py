@@ -232,7 +232,8 @@ def check_rows(folder, env, claims, checked, paired):
         if key.startswith(f"x5/{env}/resume/"):
             from write_g1_x5 import check_step
             detail = check_step(folder, row, samples, *x5_inputs(folder, checked.g1, pins),
-                                variant=checked.inputs.get("x5_variant"))
+                                variant=checked.inputs.get("x5_variant"),
+                                baseline=checked.inputs.get("x5_baseline"))
             if detail:
                 checked.diagnostics[key] = detail
 
@@ -259,6 +260,8 @@ def check_manifest(folder, doc, claims, *, paired=None):
     env = check_scope(doc)
     pins = {k: info["sha256"] for k, info in doc["pins"].items()}
     inputs = load(pinned_file(folder, doc["pins"]["inputs"]))
+    from write_x5_seed import validate_inputs
+    validate_inputs(inputs)
     g1 = inputs.pop("g1")
     require(re.fullmatch("[0-9a-f]{64}", g1["inputs"]), "invalid input identity")
     require(g1["environment"] == env and g1["verifier"] == verifier_hash(),

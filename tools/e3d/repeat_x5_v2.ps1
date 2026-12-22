@@ -106,12 +106,12 @@ for ($i=1; $i -le $Repeat; $i++) {
                 }
             }
         }
-        if($PrepareVariant -and $code -eq 1){
-            $pin=& python -s -B "$PSScriptRoot/write_x5_seed.py" capture --project "$Scratch\first-1\e3d\AvevaMarineSample"
+        if($PrepareVariant){
+            $pin=& python -s -B "$PSScriptRoot/write_x5_seed.py" capture --project "$Scratch\first-$code\e3d\AvevaMarineSample"
             if($LASTEXITCODE){throw 'Cannot bind independent X5 preparation'}
             $material=($pin -join [Environment]::NewLine) | ConvertFrom-Json
             [ordered]@{round=$i;token=$row.token;project=$material.project;database=$material.database} |
-                ConvertTo-Json | Set-Content "$Scratch\first-1\native-seed.json" -Encoding utf8NoBOM
+                ConvertTo-Json | Set-Content "$Scratch\first-$code\native-seed.json" -Encoding utf8NoBOM
         }
         $kept[$code]=$i
     }

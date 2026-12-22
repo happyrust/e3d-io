@@ -67,6 +67,11 @@ def check_branch(path, branch, row, n, *, aligned=False):
             and type(branch["selected_session_number"]) is int
             and branch["selected_session_number"] == n and branch["noun_name"] == "BRAN"
             and branch["refno"]["display"] == BRANCH, f"wrong X5 identity at {n}")
+    ref = branch["refno"]
+    require(all(type(ref.get(k)) is int and ref[k] == nword
+                for k, nword in (("word0", 24383), ("word1", 101743)))
+            and type(branch.get("noun_hash")) is int and branch["noun_hash"] == 808220,
+            "wrong X5 raw branch identity")
     fields = {}
     for field in branch["attributes"]:
         key = field["name"]
@@ -159,6 +164,15 @@ def check_leave(branch, member, owner, spatial, *, aligned=False):
     require(keys in ([0], [0, 1]), "missing elbow body, duplicate or unexpected spatial key")
     if keys == [0]:
         issues.append("X5 SPAMAP missing elbow outlet tube (key 1)")
+    elif aligned:
+        # The catalogue gives this DN65 tube a 73 mm outside diameter.
+        # Coordinates are signed tenths of a millimetre stored as u32.
+        tube = next(row for row in entries if row[3] == 1)
+        bounds = [v if v < 2**31 else v - 2**32 for v in tube[4:10]]
+        port, tail = points[1]["position_mm"], branch["TPOS"]
+        expected = [round(10 * (port[0] - 36.5)), round(10 * port[1]), round(10 * (port[2] - 36.5)),
+                    round(10 * (port[0] + 36.5)), round(10 * tail[1]), round(10 * (port[2] + 36.5))]
+        require(bounds == expected, "wrong X5 outlet tube bounds")
     return issues
 
 

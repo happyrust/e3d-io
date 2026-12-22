@@ -84,8 +84,15 @@ def pin(base):
                           for p in base.rglob("*") if p.is_file()})
 
 
+def initial(cache):
+    return dict(format="x5-start/1", database=("a" if cache == 1 else "b") * 64, cache=cache,
+                head=dict(sesno=243, page=2430, previous_page=2420, end_page=2431, index_root=2429),
+                base_sesno=242, reason=0)
+
+
 def variant_pin():
-    return dict(format="x5-native-seed/1",branch="24383/101743",session=243,dbno=7999,
+    return dict(format="x5-native-seed/2",branch="24383/101743",session=243,dbno=7999,
+                start_sha256=document_hash(initial(1055)),
                 cache=1055,round=3,token="d"*32,
                 **{k:"b"*64 for k in ("batch","database","project","preflight","core","reader")})
 
@@ -103,6 +110,7 @@ def capture(test, folder, start, comparison):
         dict(Path="D:/tools/parity_exempt.tsv", Hash=test.digest(folder / "pins/exemptions"))])
     test.write(base / "preflight-sha256.json", {p.name: test.digest(p) for p in preflight.iterdir()})
     cache = 1 if start == "baseline" else 1055
+    test.write(root / "source-243.json", initial(cache))
     if start == "variant":
         test.write(root / "seed.json", variant_pin())
     for side in ("native", "writer"):
@@ -110,8 +118,11 @@ def capture(test, folder, start, comparison):
             p = root / side / str(n)
             p.mkdir(parents=True)
             test.write(p / "session.json", dict(
-                sesno=n, page=n*10, previous_page=n*10-10, end_page=n*10+1, tail=dict(base_sesno=n-1, reason=0)))
-            desc = "V2-REOPENED" if n == 248 else "V2-EQUAL-INPUT"
+                sesno=n, page=n*10, previous_page=n*10-10, end_page=n*10+1, index_root=n*10-1,
+                tail=dict(base_sesno=n-1, reason=0)))
+            if n == 243:
+                test.write(p / "source-243.json", initial(cache))
+            desc = {"kind": "unset"} if n == 243 else ("V2-REOPENED" if n == 248 else "V2-EQUAL-INPUT")
             value = cache + (n >= 246) + (n >= 247)
             count = 3 if n == 246 else 1
             elements = 2 if n == 246 else 1
@@ -120,8 +131,8 @@ def capture(test, folder, start, comparison):
                      107050 if n == 246 else 120000 if n < 245 else 130000, 93778, 4294927613, 2]]
             test.write(p / "record.json", dict(side=side, session=n, initial=sample, explicit="decoded_explicit",
                        description=desc, cache=value, keys=keys, entries=count, spatial=spatial))
-            test.write(p / "BRAN.json", dict(noun_name="BRAN", selected_session_number=n,
-                       refno=dict(display="24383/101743"), attributes=[
+            test.write(p / "BRAN.json", dict(noun_name="BRAN", noun_hash=808220, selected_session_number=n,
+                       refno=dict(display="24383/101743", word0=24383, word1=101743), attributes=[
                            dict(name="NAME", value="/E3DIO-X5-V2-BRAN"), dict(name="DESC", value=desc),
                            dict(name="TPOS", value=[10800, 11541.29, -4004.8] if n == 246 else [12000 if n < 245 else 13000, 9341.29, -4004.8]),
                            dict(name="TDIR", value=[0, -1, 0] if n == 246 else [-1, 0, 0]), dict(name="HDIR", value=[1, 0, 0]),
@@ -147,8 +158,9 @@ def capture(test, folder, start, comparison):
                         dict(entry="head", refno="24383/101743", holds=True, ends_mm=[p1, head]),
                         dict(entry="tube", refno="24383/101744", holds=True, ends_mm=[tail, p2])]))
                 test.write(p / "elbow-map.json", dict(
-                    refno="24383/101744", sesno=246, entries=[[1399959587, 24383, 101744, k,
-                    107050, 93048, 4294926883, 108950, 93778, 4294927613, 2] for k in (0, 1)]))
+                    refno="24383/101744", sesno=246, entries=[
+                        [1399959587, 24383, 101744, 0, 107050, 93048, 4294926883, 108365, 94363, 4294927613, 2],
+                        [1399959587, 24383, 101744, 1, 107635, 94363, 4294926883, 108365, 115413, 4294927613, 2]]))
             if side == "writer" and 244 <= n < 248:
                 args = dict(project="AMS", mdb="/ALL", primary_dbno=7999, error=None,
                             ops=WRITER[n]["output"])

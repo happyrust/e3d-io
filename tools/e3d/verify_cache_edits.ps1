@@ -10,6 +10,7 @@ param(
     [string]$PreflightProject,
     [switch]$CompressedCopies,
     [switch]$OriginalGeometry,
+    [string]$BaselinePin,
     [string]$VariantSource,
     [string]$VariantPin,
     [ValidateSet('first-0','first-1','both')][string]$Sample='both',
@@ -32,6 +33,13 @@ $samples=if ($Sample -eq 'both') { 'first-1','first-0' } else { $Sample }
 foreach ($path in $Source,$pairRoot,$InstallDir,$Runner,$rel) {Assert-X5Environment $path}
 if([bool]$VariantSource -ne [bool]$VariantPin){throw 'Supply both -VariantSource and -VariantPin'}
 if($Preflight -and $samples -contains 'first-1' -and !$VariantSource){throw 'Missing independently frozen X5 variant'}
+if($Preflight -and $samples -contains 'first-0' -and !$BaselinePin){throw 'Missing independently frozen X5 baseline'}
+if($BaselinePin){
+    $BaselinePin=(Resolve-Path -LiteralPath $BaselinePin).ProviderPath
+    Assert-X5Environment $BaselinePin
+    if(Test-PathOverlap $pairRoot $BaselinePin){throw 'Overlapping X5 baseline and output'}
+    $baselineHash=(Get-FileHash -LiteralPath $BaselinePin).Hash
+}
 $variantProof=$null
 if($VariantSource){
     $VariantSource=(Resolve-Path -LiteralPath $VariantSource).ProviderPath
@@ -136,9 +144,20 @@ foreach ($case in $samples){
     Assert-ProjectParityLiveEvars $baseProject (Split-Path $baseProject -Parent) AMS
     $digest=(Get-FileHash "$baseProject\$relDb").Hash
     $parent="$pairRoot\$case"
+    $null=New-Item -ItemType Directory -Path $parent
+    $seedArgs=@()
+    if($case -eq 'first-0' -and $BaselinePin){
+        if((Get-FileHash -LiteralPath $BaselinePin).Hash -cne $baselineHash){throw 'Changed X5 baseline pin'}
+        $seedArgs=@('--pin',$BaselinePin)
+    }
     if($case -eq 'first-1' -and $VariantSource){
-        $null=New-Item -ItemType Directory -Path $parent
+        $seedArgs=@('--pin',$VariantPin)
         $variantProof | Set-Content "$parent\seed.json" -Encoding utf8NoBOM
+    }
+    if($checkedRuntime -or $seedArgs.Count){
+        & python -s -B "$PSScriptRoot/write_x5_seed.py" snapshot --project $baseProject @seedArgs > "$parent\source-243.json"
+        if($LASTEXITCODE){throw 'Invalid X5 initial source'}
+        $sourceHash=(Get-FileHash -LiteralPath "$parent\source-243.json").Hash
     }
     foreach($side in 'native','writer'){
         $sandbox="$parent\$side"
@@ -160,10 +179,18 @@ foreach ($case in $samples){
             if($LASTEXITCODE){throw 'X5 variant copy mismatch'}
         }
         $null=New-Item -ItemType Directory -Path "$sandbox\243"
+        if($checkedRuntime -or $seedArgs.Count){
+            & python -s -B "$PSScriptRoot/write_x5_seed.py" snapshot --project $copy @seedArgs > "$sandbox\243\source-243.json"
+            if($LASTEXITCODE -or (Get-FileHash -LiteralPath "$sandbox\243\source-243.json").Hash -cne $sourceHash){
+                throw 'The X5 copy does not match the starting database'
+            }
+        }
         Read-EditedBranch "$sandbox\243" 243
+        if((Get-FileHash -LiteralPath $db).Hash -cne $digest){throw 'X5 starting database changed during readback'}
         $cache=(Read-V2Json "$sandbox\243\record.json").cache
         if (($case -eq 'first-0') -ne ($cache -eq 1)) {throw "Incorrect sample class $case"}
     }
+    if($case -eq 'first-0' -and $BaselinePin -and (Get-FileHash -LiteralPath $BaselinePin).Hash -cne $baselineHash){throw 'Changed X5 baseline pin'}
     $edits=@(
        @{mac="DESC 'V2-EQUAL-INPUT'";op=@{op='set';refno=$branch;attrs=@{DESC='V2-EQUAL-INPUT'}}},
        @{mac="TPOS E 13000 N 9341.29 D 4004.8";op=@{op='set';refno=$branch;attrs=@{TPOS='13000 9341.29 -4004.8'}}},

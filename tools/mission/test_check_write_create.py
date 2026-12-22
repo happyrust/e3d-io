@@ -290,6 +290,48 @@ class RepeatedCreation(unittest.TestCase):
                                              project=seed.project_identity(project)))
         self.assertEqual(g.candidate.inspect(self.folder)["status"],"BLOCKED")
 
+    def test_prepare_baseline_binds_the_first_matching_original(self):
+        import struct
+        import write_x5_seed as seed
+        from test_write_first_save import PhysicalEvidence
+        from write_session_pages import PAGE
+
+        data = g.load(self.batch / "inputs.json")
+        data["prepare_variant"] = True
+        (self.batch / "inputs.json").write_text(json.dumps(data), encoding="utf8")
+        for n in self.rows:
+            p = self.batch / f"round-{n}.json"
+            record = g.load(p)
+            record["inputs_sha256"] = self.sha(self.batch / "inputs.json").upper()
+            p.write_text(json.dumps(record), encoding="utf8")
+        project = self.batch / "first-0/e3d/AvevaMarineSample"
+        (project / "ams000").mkdir(parents=True)
+        for name in ("ams000/amssys", "ams000/amscom", "evarsAvevaMarineSample.bat"):
+            (project / name).write_bytes(name.encode())
+        db = project / "ams000/ams7999_0001"
+        raw, _, _ = PhysicalEvidence().x5()
+        for page, n in ((10, 243), (4, 242)):
+            struct.pack_into(">I", raw, page*PAGE+12, n)
+        struct.pack_into(">2I", raw, 10*PAGE+0x7F0, 242, 0)
+        db.write_bytes(raw)
+        binding = self.batch / "first-0/native-seed.json"
+        meta = dict(round=1, token=f"{5001:032x}", database=self.sha(db),
+                    project=seed.project_identity(project))
+        self.write(binding, meta)
+        proof = self.folder / "preflight"
+        self.assertEqual(seed.prepare(self.batch, proof, baseline=True), seed.snapshot(project))
+        for key, value in (("round", 2), ("token", "e"*32), ("database", "a"*64), ("project", "b"*64)):
+            binding.write_text(json.dumps(dict(meta, **{key: value})), encoding="utf8")
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                seed.prepare(self.batch, proof, baseline=True)
+        binding.write_text(json.dumps(meta), encoding="utf8")
+        marker = db.with_name(".ams7999_0001.e3dio-pending")
+        marker.touch()
+        with self.assertRaisesRegex(ValueError, "unresolved"):
+            seed.snapshot(project)
+        marker.unlink()
+        self.assertEqual(seed.prepare(self.batch, proof, baseline=True)["cache"], 1)
+
     def test_mismatching_cache_is_retained_as_a_real_failure(self):
         path = self.locations[2]
         def change(name, fn):
