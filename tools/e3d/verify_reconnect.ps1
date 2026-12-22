@@ -96,6 +96,7 @@ foreach($folder in $source.Values){
 $volume=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($Root))
 if($CompressCatalogues -and $volume.DriveFormat -ne 'NTFS'){throw 'Catalogue compression requires NTFS'}
 $null=New-Item -ItemType Directory -Path $Root
+Save-DemoPreflightHashes $checkedRuntime $Root
 $original|ConvertTo-Json|Set-Content "$Root\source.json" -Encoding utf8NoBOM
 function Copy-ReconnectProject([string]$From,[string]$To,[long]$Bytes){
     Assert-NoReparse $From

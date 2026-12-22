@@ -130,6 +130,16 @@ def collect_move(folder, source, archive, first_save_sha256, expected_id):
         return collect(folder, source, archive, first_save_sha256, checked)
 
 
+def collect_route(folder, source, kind, end, expected_id):
+    from write_g1_routes import collect
+
+    folder, source = candidate.local(folder), candidate.local(source)
+    with candidate.update_lock(folder):
+        result, checked = candidate.inspect_with_policy(folder)
+        require(checked and result["candidate"] == expected_id, "wrong frozen candidate")
+        return collect(folder, source, kind, end, checked)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -148,6 +158,12 @@ def main():
         move.add_argument("--" + key, type=Path, required=True)
     move.add_argument("--first-save-sha256", required=True)
     move.add_argument("--expected-id", required=True)
+    route = sub.add_parser("collect-route")
+    for key in ("folder", "source"):
+        route.add_argument("--" + key, type=Path, required=True)
+    route.add_argument("--kind", choices=("reconnect", "reorient"), required=True)
+    route.add_argument("--end", choices=("head", "tail", "head-offset", "tail-offset"), required=True)
+    route.add_argument("--expected-id", required=True)
     identify = sub.add_parser("move-source")
     identify.add_argument("--source", type=Path, required=True)
     audit = sub.add_parser("verify")
@@ -167,6 +183,9 @@ def main():
                 if path.is_file():
                     files.append({"Path": str(path), "Hash": candidate.digest(regular(path))})
             print(json.dumps({"move_source_sha256": source_identity(files), "files": len(files)}))
+            return 0
+        if action == "collect-route":
+            print(json.dumps(collect_route(**args), ensure_ascii=False, indent=2))
             return 0
         if action == "collect-move":
             result = collect_move(**args)

@@ -30,6 +30,11 @@ def verifier_hash():
         "write_history_pages.py", "write_session_pages.py", "verify_pipe_evidence.py",
         "compare_equipment.py", "compare_extended.py", "copy_project_compressed.py", "equipment_export.mac"))
     paths += tuple(tools / "e3d/parity_cases/project/x5-v2" / n for n in ("project.json", "e3d.pml", "dbs.txt"))
+    paths += tuple(tools / "e3d" / name for name in (
+        "write_g1_routes.py", "compare_turn.py", "compare_rotate.py", "compare_reconnect.py",
+        "pipe_equipment.json", "equipment_reconnect_head_offset.mac", "equipment_reconnect_offset.mac",
+        "reconnect_head_offset.json", "reconnect_equipment_offset.json",
+        "rotate_export.mac", "demo_runtime.ps1", "verify_reconnect.ps1", "verify_turn.ps1"))
     return document_hash({p.name: file_hash(p) for p in paths})
 
 
@@ -154,6 +159,7 @@ def check_rows(folder, env, claims, checked, paired):
     batch = None
     create_mode = None
     move = None
+    routes = {}
     for row, comparison in claims:
         require(checked.token is not None, "business result without read-only preflight")
         key = row["case"]
@@ -212,6 +218,9 @@ def check_rows(folder, env, claims, checked, paired):
         require(captures.isdisjoint(sides) and fingerprint not in comparisons, f"reused comparison {key}")
         captures.update(sides)
         comparisons.add(fingerprint)
+        if key.startswith(("reconnect/", "reorient/")):
+            from write_g1_routes import check_step as check_route
+            check_route(folder, row, checked, routes)
         if key.startswith(f"move/{env}/"):
             from write_g1_move import check_step as check_move
             move = check_move(folder, row, checked, move)

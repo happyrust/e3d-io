@@ -39,6 +39,16 @@ function Assert-DemoRuntimeCheck($Check, [string]$Install, [string]$Launcher, [s
     if ($Output) { Assert-X5RuntimeTrace $Output $Check.Core $Check.Core3D 'run.mac' 'tty.pid' }
 }
 
+function Save-DemoPreflightHashes($Check, [string]$Folder) {
+    if (!$Check) { return }
+    $proof = [ordered]@{}
+    foreach ($file in $Check.Files) {
+        $proof[[IO.Path]::GetFileName($file)] = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    if (($proof.Values -join ',') -ine $Check.Hashes) { throw 'Preflight changed before capture' }
+    $proof | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Folder 'preflight-sha256.json') -Encoding utf8NoBOM
+}
+
 function Invoke-DemoPipeMacro([string]$Sandbox, [string]$Step, [string]$Marker, [string]$template, $CheckedRuntime = $null) {
     Wait-ProjectDesignIdle $WaitForIdleSeconds
     if ($CheckedRuntime) { Assert-DemoRuntimeCheck $CheckedRuntime $InstallDir $Runner }

@@ -79,6 +79,7 @@ foreach($side in $native,$io){
     Assert-EqualHashes $original @(Get-TurnHashes $side)
     Assert-TurnSessions $side 0
 }
+Save-DemoPreflightHashes $checkedRuntime $Root
 & python.exe -B "$PSScriptRoot/compare_turn.py" $Root --end $End --prepare
 if($LASTEXITCODE){throw 'Failed to prepare inputs'}
 $catalogues=@()

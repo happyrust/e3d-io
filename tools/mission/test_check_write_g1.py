@@ -8,6 +8,7 @@ from unittest.mock import patch
 import check_write_g1 as g
 import g1_x5_fixture as fixture
 import g1_move_fixture as movement
+import g1_route_fixture as routing
 from write_g1_policy import ACTIONS, DBS, check_runtime, scenarios
 from write_evidence import SCOPES
 
@@ -34,6 +35,16 @@ class G1(unittest.TestCase):
         mock = patch.object(g.candidate, "source_state", return_value=("a" * 40, "b" * 64))
         mock.start()
         self.addCleanup(mock.stop)
+        # Matrix controls exercise file binding. Specialist geometry is separately
+        # checked without these stubs by the negative capture test.
+        self.route_checks = {}
+        self.route_patchers = {}
+        for kind, module in (("reconnect", routing.routes.compare_reconnect),
+                             ("reorient", routing.routes.compare_turn)):
+            checker = patch.object(module, "check", return_value={})
+            self.route_patchers[kind] = checker
+            self.route_checks[kind] = checker.start()
+            self.addCleanup(checker.stop)
 
     def make(self, env, token=None, *, preflight=True, change=None):
         folder = self.root / env
@@ -110,8 +121,11 @@ class G1(unittest.TestCase):
             role = "peer" if number == 7997 else "design"
             compare = g.load(ref / f"{role}-{move_index}.json")
             compare["session_a"] = compare["session_b"] = session
-        self.write(path, compare)
         pins = {k: v["sha256"] for k, v in doc["pins"].items()}
+        if key.startswith(("reconnect/", "reorient/")):
+            _, pair, route_run, route_hash = routing.capture(self, folder, key, compare, pins)
+            compare = g.load(pair)
+        self.write(path, compare)
         result = dict(case=key, status="PASS", origin="current", commit=doc["commit"],
                       candidate=doc["candidate"], pins=pins, dbno=db, session=session, rust=True,
                       native_read=True, native_resume=True, engineering=True,
@@ -131,6 +145,10 @@ class G1(unittest.TestCase):
             trace.write_bytes((native / "runtime.jsonl").read_bytes())
             pid.write_bytes((native / "tty.pid").read_bytes())
             result.update(move_sha256=move_hash, first_save_sha256=receipt)
+        if key.startswith(("reconnect/", "reorient/")):
+            trace.write_bytes((route_run / "runtime.jsonl").read_bytes())
+            pid.write_bytes((route_run / "tty.pid").read_bytes())
+            result["route_sha256"] = route_hash
         result.update(runtime_log=dict(file=trace.name, sha256=self.digest(trace)),
                       pid_file=dict(file=pid.name, sha256=self.digest(pid)))
         if expected is None:
@@ -491,6 +509,158 @@ class G1(unittest.TestCase):
         self.record(a, "reorient/primary/head/create/7997", db=8000)
         with self.assertRaisesRegex(ValueError, "DBNO"):
             self.check()
+
+    def test_collect_route_requires_real_comparator_and_rechecks_after_copy(self):
+        import write_g1_routes as routes
+        folder = self.make("primary")
+        key = "reorient/primary/head/turn/8000"
+        row = self.prepare_row(folder, key)
+        capture = folder / "routes/reorient/head"
+        external = self.root / "original"
+        capture.rename(external)
+        before = (folder / "manifest.json").read_bytes()
+        args = folder, external, "reorient", "head", row["candidate"]
+        with patch.object(routes.compare_turn, "check", side_effect=ValueError("invalid native RVM")):
+            with self.assertRaisesRegex(ValueError, "invalid native RVM"):
+                g.collect_route(*args)
+        self.assertFalse(capture.exists())
+        self.assertFalse((folder / ".record.lock").exists())
+        self.assertEqual(before, (folder / "manifest.json").read_bytes())
+        check = self.route_checks["reorient"]
+        check.reset_mock()
+        out = g.collect_route(*args)
+        self.assertEqual(out["runs"], 9)
+        self.assertEqual(len(out["rows"]), 6)
+        self.assertEqual(out["route_sha256"], row["route_sha256"])
+        check.assert_called_once()
+        self.assertEqual(check.call_args.args[1], "head")
+        with self.assertRaisesRegex(ValueError, "already present"):
+            g.collect_route(*args)
+        for field in ("comparison", "pid_file", "runtime_log"):
+            row[field] = out["rows"][key][field]
+        self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
+        moved = self.root / "relocated"
+        shutil.copytree(folder, moved)
+        shutil.rmtree(external)
+        self.assertEqual(g.candidate.inspect(moved)["cases"][key], "PASS")
+        (moved / "routes/reorient/head/writer/return/pipe.rvm").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "route evidence digest"):
+            g.candidate.inspect(moved)
+        self.assertEqual(g.candidate.inspect(folder)["cases"][key], "PASS")
+
+    def test_route_capture_rejects_rehashed_mismatch_without_taking_slot(self):
+        import write_g1_routes as routes
+        folder = self.make("primary")
+        key = "reconnect/primary/tail-offset/7997"
+        row = self.prepare_row(folder, key)
+        capture = folder / "routes/reconnect/tail-offset"
+        before = (folder / "manifest.json").read_bytes()
+        for name, value in [
+            ("preflight-sha256.json", b"{}"),
+            ("native/change/run.mac", b"FINISH"),
+            ("writer/export/run.mac", (capture / "native/export/run.mac").read_bytes()),
+            ("writer/export/runtime.jsonl", b"{}"),
+            ("native/export/tty.pid", b"42"),
+            ("design.json", (capture / "peer.json").read_bytes()),
+            ("peer.json", (capture / "design.json").read_bytes()),
+        ]:
+            with self.subTest(file=name):
+                file = capture / name
+                original = file.read_bytes()
+                try:
+                    file.write_bytes(value)
+                    changed = dict(row, route_sha256=g.document_hash(routes.snapshot(capture, "reconnect", "tail-offset")))
+                    with self.assertRaises(ValueError):
+                        g.candidate.record(folder, changed)
+                    self.assertEqual((folder / "manifest.json").read_bytes(), before)
+                    self.assertFalse(list((folder / "records").iterdir()))
+                    self.assertFalse((folder / ".next.json").exists())
+                finally:
+                    file.write_bytes(original)
+        self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
+
+    def test_synthetic_route_without_geometry_cannot_pass_real_audit(self):
+        folder = self.make("primary")
+        other = self.make("secondary")
+        for dest, key in ((folder, "reconnect/primary/head-offset/8000"),
+                          (other, "reorient/secondary/tail/create/7997")):
+            self.record(dest, key)
+            self.assertEqual(g.candidate.inspect(dest)["cases"][key], "PASS")
+            self.route_patchers[key.split("/")[0]].stop()
+            with self.assertRaises((ValueError, TypeError, KeyError)):
+                g.candidate.inspect(dest)
+        with self.assertRaises((ValueError, TypeError, KeyError)):
+            self.check()
+
+    def test_route_rejects_runtime_from_another_step_and_unrelated_comparison(self):
+        folder = self.make("primary")
+        key = "reorient/primary/tail/create/8000"
+        row = self.prepare_row(folder, key)
+        wrong = self.prepare_row(folder, "reorient/primary/tail/turn/8000")
+        before = (folder / "manifest.json").read_bytes()
+        with self.assertRaisesRegex(ValueError, "route capture"):
+            g.candidate.record(folder, dict(row, runtime_log=wrong["runtime_log"], pid_file=wrong["pid_file"]))
+        path = folder / row["comparison"]["file"]
+        doc = g.load(path)
+        doc["ignored_metadata"] = "not in the original export"
+        path.write_text(g.json.dumps(doc), encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "route capture"):
+            g.candidate.record(folder, dict(row, comparison=dict(row["comparison"], sha256=self.digest(path))))
+        self.assertEqual(before, (folder / "manifest.json").read_bytes())
+        self.assertFalse(list((folder / "records").iterdir()))
+
+    def test_route_collector_cli_refuses_missing_exports_before_publication(self):
+        import subprocess
+        import sys
+
+        folder = self.make("primary")
+        key = "reconnect/primary/head-offset/7997"
+        row = self.prepare_row(folder, key)
+        external = self.root / "incomplete"
+        target = folder / "routes/reconnect/head-offset"
+        target.rename(external)
+        (external / "writer/export/pipe.rvm").unlink()
+        before = (folder / "manifest.json").read_bytes()
+        command = [sys.executable, "-B", g.__file__, "collect-route", "--kind", "reconnect",
+                   "--end", "head-offset", "--expected-id", row["candidate"],
+                   "--folder", str(folder), "--source", str(external)]
+        result = subprocess.run(command, cwd=self.root, capture_output=True)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(b"BLOCKED", result.stderr)
+        self.assertNotIn(b"Traceback", result.stderr)
+        self.assertFalse(target.exists())
+        self.assertFalse(list(folder.glob(".collect-route-*")))
+        self.assertFalse((folder / ".record.lock").exists())
+        self.assertEqual((folder / "manifest.json").read_bytes(), before)
+
+    def test_route_capture_cannot_reuse_an_export_launch(self):
+        import write_g1_routes as routes
+
+        folder = self.make("primary")
+        key = "reconnect/primary/head-offset/8000"
+        row = self.prepare_row(folder, key)
+        capture = folder / "routes/reconnect/head-offset"
+        for filename in ("tty.pid", "runtime.jsonl"):
+            shutil.copyfile(capture / "native/change" / filename, capture / "writer/export" / filename)
+        row["route_sha256"] = g.document_hash(routes.snapshot(capture, "reconnect", "head-offset"))
+        with self.assertRaisesRegex(ValueError, "reused route process"):
+            g.candidate.record(folder, row)
+        self.assertFalse(list((folder / "records").iterdir()))
+
+    def test_route_receipts_require_the_original_capture(self):
+        for kind, step in (("reconnect", "head-offset"), ("reorient", "tail/return")):
+            with self.subTest(kind=kind):
+                folder = self.make("primary" if kind == "reconnect" else "secondary")
+                key = f"{kind}/{folder.name}/{step}/8000"
+                row = self.prepare_row(folder, key)
+                row.pop("route_sha256", None)
+                before = (folder / "manifest.json").read_bytes()
+                with self.assertRaisesRegex(ValueError, "route originals"):
+                    g.candidate.record(folder, row)
+                self.assertEqual(before, (folder / "manifest.json").read_bytes())
+                self.assertFalse(list((folder / "records").iterdir()))
+                self.assertFalse((folder / ".next.json").exists())
+                self.assertFalse((folder / ".record.lock").exists())
 
     def test_move_originals_required_even_if_acceptance_flags_are_true(self):
         folder = self.make("primary")
