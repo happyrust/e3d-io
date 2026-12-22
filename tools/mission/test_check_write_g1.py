@@ -837,6 +837,37 @@ class G1(unittest.TestCase):
                 path.write_bytes(saved)
         self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
 
+    def test_rehashed_spatial_rows_must_fit_the_actual_x5_route(self):
+        folder = self.make("primary")
+        key = "x5/primary/resume/baseline/246"
+        row = self.prepare_row(folder, key)
+        base = folder / "x5/baseline"
+        before = (folder / "manifest.json").read_bytes()
+        for side, session, name, index in (
+                ("native", 246, "elbow-map.json", 4),
+                ("writer", 246, "elbow-map.json", 10),
+                ("writer", 246, "map.json", 7),
+                ("native", 245, "map.json", 8),
+                ("writer", 247, "map.json", 0)):
+            path = base / "first-0" / side / str(session) / name
+            original = {path: path.read_bytes()}
+            if name == "map.json":
+                record = path.with_name("record.json")
+                original[record] = record.read_bytes()
+            try:
+                for file in original:
+                    data = g.load(file)
+                    data["keys" if file.name == "record.json" else "entries"][0][index] += 1
+                    file.write_text(g.json.dumps(data), encoding="utf8")
+                with self.subTest(side=side, session=session, name=name), self.assertRaises(ValueError):
+                    g.candidate.record(folder, dict(row, x5_sha256=fixture.pin(base)))
+                self.assertEqual((folder / "manifest.json").read_bytes(), before)
+                self.assertFalse(list((folder / "records").iterdir()))
+            finally:
+                for file, contents in original.items():
+                    file.write_bytes(contents)
+        self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
+
     def test_aligned_elbow_and_removed_spatial_entries_are_required(self):
         folder = self.make("primary")
         key = "x5/primary/resume/variant/246"

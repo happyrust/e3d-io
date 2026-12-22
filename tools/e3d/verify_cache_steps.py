@@ -4,7 +4,7 @@ from pathlib import PureWindowsPath
 import re
 
 from write_evidence import document_hash, load, require, strict_result
-from write_x5_geometry import BRANCH, ELBOW, elbow_keys, measure_legs
+from write_x5_geometry import BRANCH, ELBOW, check_head, elbow_keys, measure_legs
 
 
 def expected_writer_op(session):
@@ -93,15 +93,10 @@ def check_branch(path, branch, row, n, *, aligned=False):
                 f"wrong X5 {key} at {n}")
     require(fields["HSTU"]["value"]["display"] == "13245/838807", "wrong X5 tube specification")
     spatial = load(path / "map.json")
-    entries = spatial["entries"]
-    require(type(spatial["sesno"]) is int and spatial["sesno"] == n and spatial["refno"] == BRANCH
-            and type(entries) is list and entries
-            and all(type(item) is list and len(item) == 11 and item[1:3] == [24383, 101743]
-                    and all(type(word) is int and 0 <= word < 2**32 for word in item) for item in entries)
-            and len({item[3] for item in entries}) == len(entries)
-            and document_hash(entries) == document_hash(row["keys"]), f"invalid X5 spatial record at {n}")
+    check_head(spatial, n)
+    require(document_hash(spatial["entries"]) == document_hash(row["keys"]),
+            f"invalid X5 spatial record at {n}")
     return {key: field["value"] for key, field in fields.items()}
-
 
 
 def check_leave(branch, member, owner, spatial, *, aligned=False):

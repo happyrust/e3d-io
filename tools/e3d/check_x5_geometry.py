@@ -13,7 +13,8 @@ from write_evidence import load, obj, require
 from write_session_pages import check_row, descriptor, session
 from write_history_pages import check_geometry_history
 from write_x5_geometry import (
-    ALIGNED_TAIL, BRANCH, DIRECTION_TOL, ELBOW, HEAD, ORIGINAL_TAIL, POSITION_TOL, elbow_keys, measure_legs,
+    ALIGNED_TAIL, BRANCH, DIRECTION_TOL, ELBOW, HEAD, ORIGINAL_TAIL, POSITION_TOL,
+    check_head, elbow_keys, measure_legs,
 )
 
 
@@ -137,6 +138,9 @@ def run(binary, source, output):
         spatial_reports = {}
         for step in steps:
             n = step["session"]
+            head = query(f"{name}-{n}-head-spatial", ["spamap", "--db", db, "--refno", BRANCH,
+                                                      "--session", n])
+            check_head(head, n)
             if n >= 245:
                 spatial = query(f"{name}-{n}-spatial", ["spamap", "--db", db, "--refno", ELBOW,
                                                        "--session", n])

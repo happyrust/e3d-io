@@ -48,6 +48,17 @@ class LeaveGeometry(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check_leave(self.attrs, self.elbow, self.branch, spatial, aligned=True)
 
+    def test_body_and_outlet_identify_the_actual_spatial_objects(self):
+        for entry, indices in ((0, (0, 4, 5, 6, 7, 8, 9, 10)), (1, (0, 10))):
+            for index in indices:
+                with self.subTest(entry=entry, index=index):
+                    altered = copy.deepcopy(self.spatial)
+                    altered["entries"][entry][index] += 1
+                    with self.assertRaises(ValueError):
+                        check_index(altered, 246, True)
+                    with self.assertRaises(ValueError):
+                        check_leave(self.attrs, self.elbow, self.branch, altered, aligned=True)
+
     def test_disconnected_tube_is_diagnosed_even_without_a_tty_error(self):
         self.tail[:] = [13000, 9341.29, -4004.8]
         self.attrs["TDIR"] = [-1, 0, 0]

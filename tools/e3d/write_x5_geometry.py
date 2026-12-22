@@ -12,6 +12,7 @@ INLET = [10705, 9341.29, -4004.8]
 OUTLET = [10800, 9436.29, -4004.8]
 ALIGNED_TAIL = [10800, 11541.29, -4004.8]
 ORIGINAL_TAIL = [13000, 9341.29, -4004.8]
+RADIUS = 73 / 2  # Outside diameter of the X5 DN65 catalogue tube, in mm.
 POSITION_TOL = 1e-5
 DIRECTION_TOL = 1e-9
 
@@ -77,6 +78,23 @@ def measure_legs(attrs, member, owner, *, catalogue):
     return legs
 
 
+def check_spatial_row(row, expected, label):
+    require(row[0] == 1399959587 and row[10] == 2, f"wrong X5 {label} spatial identity")
+    bounds = [v if v < 2**31 else v - 2**32 for v in row[4:10]]
+    require(bounds == [round(10 * v) for v in expected], f"wrong X5 {label} bounds")
+
+
+def check_head(spatial, session):
+    entries = spatial["entries"]
+    require(type(spatial.get("sesno")) is int and spatial["sesno"] == session and spatial.get("refno") == BRANCH
+            and type(entries) is list and len(entries) == 1 and type(entries[0]) is list
+            and len(entries[0]) == 11 and entries[0][1:4] == [24383, 101743, 1]
+            and all(type(x) is int and 0 <= x < 2**32 for x in entries[0]), "wrong X5 branch SPAMAP")
+    x, y, z = HEAD
+    end = INLET[0] if session == 246 else 12000 if session < 245 else ORIGINAL_TAIL[0]
+    check_spatial_row(entries[0], (x, y - RADIUS, z - RADIUS, end, y + RADIUS, z + RADIUS), "head tube")
+
+
 def elbow_keys(spatial, session, *, aligned):
     entries = spatial["entries"]
     require(type(spatial.get("sesno")) is int and spatial["sesno"] == session and spatial.get("refno") == ELBOW
@@ -88,11 +106,12 @@ def elbow_keys(spatial, session, *, aligned):
         require(not keys, f"unexpected X5 elbow record at {session}")
         return keys
     require(keys in ([0], [0, 1]), "missing elbow body, duplicate or unexpected spatial key")
+    x, y, z = OUTLET
+    body = next(row for row in entries if row[3] == 0)
+    check_spatial_row(body, (INLET[0], INLET[1] - RADIUS, z - RADIUS,
+                             x + RADIUS, y, z + RADIUS), "elbow body")
     if aligned and keys == [0, 1]:
         tube = next(row for row in entries if row[3] == 1)
-        bounds = [v if v < 2**31 else v - 2**32 for v in tube[4:10]]
-        # This catalogue's DN65 outside diameter is 73 mm. Coordinates are signed tenths of a millimetre.
-        x, y, z = OUTLET
-        expected = [round(10 * v) for v in (x - 36.5, y, z - 36.5, x + 36.5, ALIGNED_TAIL[1], z + 36.5)]
-        require(bounds == expected, "wrong X5 outlet tube bounds")
+        check_spatial_row(tube, (x - RADIUS, y, z - RADIUS,
+                                 x + RADIUS, ALIGNED_TAIL[1], z + RADIUS), "outlet tube")
     return keys
