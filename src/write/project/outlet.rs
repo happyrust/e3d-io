@@ -8,6 +8,7 @@ impl ProjectContext {
     pub(super) fn check_incoming_endpoints(
         &self,
         targets: impl IntoIterator<Item = RefNo>,
+        allowed_branch: Option<RefNo>,
     ) -> Result<(), ProjectWriteError> {
         use std::collections::BTreeSet;
         let targets: BTreeSet<_> = targets.into_iter().collect();
@@ -26,6 +27,7 @@ impl ProjectContext {
                 &mut templates,
                 &targets,
                 &branches,
+                allowed_branch,
             )?;
         }
         Ok(())

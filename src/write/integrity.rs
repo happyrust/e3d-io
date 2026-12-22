@@ -31,6 +31,7 @@ pub(super) fn check_incoming_connections(
     templates: &mut TemplateProvider,
     targets: &BTreeSet<RefNo>,
     branches: &BTreeSet<RefNo>,
+    allowed_branch: Option<RefNo>,
 ) -> Result<(), TransactionError> {
     use crate::engine::ScanTier;
     let mut candidates = Vec::new();
@@ -38,7 +39,9 @@ pub(super) fn check_incoming_connections(
         let h = entry?;
         let branch = h.noun_hash == db1_hash("BRAN");
         let peer = h.noun_hash == db1_hash("NOZZ") || h.noun_hash == db1_hash("TEE");
-        if (branch && !targets.is_empty()) || (peer && !branches.is_empty()) {
+        if (branch && !targets.is_empty() && Some(h.refno) != allowed_branch)
+            || (peer && !branches.is_empty())
+        {
             candidates.push((h.refno, branch));
         }
     }
@@ -385,7 +388,7 @@ impl BatchChecks {
             if targets.is_empty() && branches.is_empty() {
                 return Ok(());
             }
-            check_incoming_connections(db, templates, &targets, &branches)
+            check_incoming_connections(db, templates, &targets, &branches, None)
         };
         let own = current.descriptor().db_mark;
         check(current, true)?;

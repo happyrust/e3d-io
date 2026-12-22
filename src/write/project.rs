@@ -992,7 +992,7 @@ impl ProjectContext {
             .keys()
             .copied()
             .filter(|target| !pending_tees.values().any(|pending| pending == target));
-        self.check_incoming_endpoints(targets)?;
+        self.check_incoming_endpoints(targets, None)?;
         let base_sesno = primary_tx.base_sesno();
         let journal = ProjectJournal::begin(
             self.journal_path.as_deref(),

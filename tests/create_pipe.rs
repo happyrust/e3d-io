@@ -588,6 +588,60 @@ fn a_previous_one_way_reference_keeps_its_nozzle_reserved() {
 }
 
 #[test]
+fn reconnect_requires_exclusive_existing_endpoints() {
+    for (end, old, new) in [
+        ("head", "24381/57710", "24381/57711"),
+        ("tail", "24381/57801", "24381/57802"),
+    ] {
+        for (shared, field) in [("head", "HREF"), ("tail", "TREF")] {
+            let sandbox = fixture::legacy_sandbox().unwrap();
+            let root = sandbox.path();
+            let pipe: Value =
+                serde_json::from_str(include_str!("../tools/e3d/pipe_equipment.json")).unwrap();
+            let original = run(root, &pipe, &[], true);
+            let target = original["branch"].as_str().unwrap();
+            let request = reconnect_manifest(end, old, new);
+            run(root, &request, &["--target", target, "--dry-run"], true);
+            let point = &original[format!("{shared}_connection")];
+            let pos: [f64; 3] = serde_json::from_value(point["world_pos_mm"].clone()).unwrap();
+            let dir: [f64; 3] = serde_json::from_value(point["world_dir"].clone()).unwrap();
+            let free: [f64; 3] = std::array::from_fn(|i| pos[i] + dir[i] * 2000.0);
+            let explicit = json!({"mode":"explicit","pos":free,"dir":dir.map(|v| -v),
+                                  "bore":point["bore_mm"],"con":point["connection"]});
+            let mut other = json!({"kind":"create_branch","name":"/IO-SHARED/B2",
+                                   "head":explicit,"tail":explicit,"members":[]});
+            other[shared] = json!({"mode":"connect_to","target":point["target"],"ppoint":1,
+                                   "write_peer_cref":false});
+            let prior = state(root);
+            let second = run(root, &other, &["--target", "/IO-EQUIP-065"], true);
+            let before = state(root);
+            assert_eq!(before[1], prior[1]);
+            assert_eq!(before[0].0, prior[0].0 + 1);
+            assert_eq!(second["peer_commits"], json!([]));
+            for args in [
+                vec!["--target", target, "--dry-run"],
+                vec!["--target", target],
+            ] {
+                let out = tempfile::tempdir().unwrap();
+                let refusal = run_in(root, &request, &args, false, out.path());
+                let message = refusal["error"]["message"].as_str().unwrap();
+                assert!(
+                    message.contains(field)
+                        && message.contains(second["branch"].as_str().unwrap())
+                        && message.contains(point["target"].as_str().unwrap()),
+                    "{message}"
+                );
+                assert!(refusal["commit"].is_null());
+                if let Some(path) = refusal["journal"].as_str() {
+                    assert!(!Path::new(path).exists());
+                }
+                assert_eq!(state(root), before);
+            }
+        }
+    }
+}
+
+#[test]
 fn reconnect_cannot_take_a_nozzle_reserved_by_a_one_way_branch() {
     let sandbox = fixture::legacy_sandbox().unwrap();
     let root = sandbox.path();

@@ -313,7 +313,10 @@ impl ProjectContext {
                 .1
                 .push(id);
         }
-        self.check_incoming_endpoints([new_id])?;
+        self.check_incoming_endpoints(
+            [Some(old_id), Some(new_id), other_end].into_iter().flatten(),
+            Some(branch),
+        )?;
         let template = self.schema.template("DESI")?;
         let mut provider = TemplateProvider::open(&template, None)?;
         let mut tx = self.open_transaction(
