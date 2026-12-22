@@ -1,3 +1,5 @@
+mod spatial;
+
 use super::*;
 use report::{list, number, string};
 use std::collections::BTreeSet;
@@ -172,7 +174,7 @@ impl Change {
         reader: &mut Reader,
         info: &Database<'_>,
         row: &mut Value,
-        commit: Option<&Value>,
+        report: Option<&Value>,
     ) -> Result<(), String> {
         if info.appended_sha256.is_none() {
             return Err("missing staged digest".into());
@@ -182,8 +184,8 @@ impl Change {
             return Err("expected session and appended data not confirmed".into());
         }
         let previous = db.previous.as_ref().ok_or("missing prior session")?;
-        if let Some(c) = commit {
-            report::check_history(c, db.engine.session(), previous)?;
+        if let Some(report) = report {
+            report::check_history(&report["commit"], db.engine.session(), previous)?;
         }
         let mut prior = ReadOnlyEngine::open_at(
             string(row, "path")?,
@@ -334,6 +336,17 @@ impl Change {
                 }
             }
             row["written_in_session"] = json!(true);
+            if let Some(report) = report {
+                let count = spatial::verify(
+                    report,
+                    string(row, "path")?,
+                    prior.session(),
+                    db.engine.session(),
+                    self.branch,
+                    &b.members,
+                )?;
+                row["spatial_changes"] = json!(count);
+            }
         }
         let mut targets = vec![];
         for nozzle in [self.roles.old, self.roles.new]
@@ -373,7 +386,7 @@ pub(super) fn inspect(
         return Err("expected a reciprocal reconnect report".into());
     }
     let mut peers = vec![];
-    let (data, kind, sesno, commit) = if let Some(d) = report.get("recovery") {
+    let (data, kind, sesno, complete) = if let Some(d) = report.get("recovery") {
         if d["operation"] != "reconnect_nozzle"
             || !report["error"]["message"].is_string()
             || !report["commit"].is_null()
@@ -394,7 +407,7 @@ pub(super) fn inspect(
             report,
             "reconnect_nozzle",
             number(&c["written"], "sesno")?,
-            Some(c),
+            Some(report),
         )
     };
     if !list(data, "one_way_notices")?.is_empty() {
@@ -436,7 +449,7 @@ pub(super) fn inspect(
         }
         row
     };
-    let primary = inspect(&primary, "primary", commit);
+    let primary = inspect(&primary, "primary", complete);
     let rows: Vec<_> = peers
         .iter()
         .map(|p| inspect(&p.database, p.phase, None))
@@ -451,7 +464,9 @@ pub(super) fn inspect(
         "branch":change.branch.to_string(),"primary":primary,"peers":rows,"rollback_failures":failures,
         "replay_allowed":false, "reconnect_checks":{
             "references":if ok {"matched"} else {"unconfirmed"},
-            "geometry":if primary["status"] == "matched" {"matched"} else {"unconfirmed"}
+            "geometry":if primary["status"] == "matched" {"matched"} else {"unconfirmed"},
+            "spatial":if complete.is_none() {"not_recorded"}
+                else if primary["status"] == "matched" {"matched"} else {"unconfirmed"}
         }}),
     )
 }

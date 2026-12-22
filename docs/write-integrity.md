@@ -211,3 +211,9 @@ e3d-write project-restore-copy --full-project --root $copy --journal $journal --
 `write_candidate.py freeze` 接受场景列表，或带 `expected`、`required_tables`、`not_applicable` 的对象。每项必测表必须有扫描明细。设备平移必须包含 CLAIM 和 SPAMAP。比较器核对双侧条目数、只在一侧的记录、值变化数量和表级汇总。缺输入用 BLOCKED 或 NOT_RUN。NOT_APPLICABLE 的依据须在冻结时登记，并和当前记录完全一致。
 
 `write_candidate.py verify` 和 `write_evidence.py --manifest` 共用候选身份校验。候选记录声称 PASS 时还要提供候选、提交、全部输入和构建摘要以及实际加载的 core、core3d 摘要。磁盘上的程序哈希只能固定预期版本。原厂进程实际加载证据由专项核验。历史报告和未固定候选的兼容清单不能替代本次 G1。
+
+## 管嘴改接的空间记录复核
+
+完整改接回执执行 `verify-recovery --root $copy --report $report --schema $schema` 时，工具分别读取支管和成员在前后会话中的 SPAMAP。它按对象、增删方向、四字键与七字值核对 `branch_entries` 和 `spatial.elements`。两份明细同时改错也无法通过。键 0 可以表示本体，键 1 可以表示管段。
+
+`reconnect_checks.spatial` 为 `matched` 时，`primary.spatial_changes` 表示从该支管及成员实际读回的增删条数。缺失或矛盾的完整回执返回 `indeterminate`，退出码为 2。部分提交回执和工程日志没有完整空间变更明细，标记为 `not_recorded`。任何结果都不授权自动重放。该检查不证明目录库文件内容或原厂几何验收已经通过。

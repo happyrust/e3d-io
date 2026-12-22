@@ -571,6 +571,7 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
         result["reconnect_checks"] = json!({
             "references":if result["status"] == "verified" {"matched"} else {"unconfirmed"},
             "geometry":"not_recorded",
+            "spatial":"not_recorded",
         });
     }
     Ok(result)

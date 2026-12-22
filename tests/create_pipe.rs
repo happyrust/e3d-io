@@ -827,12 +827,15 @@ fn existing_branch_reconnects_both_ways_and_rejects_stale_or_occupied_targets() 
     let checked = verify(root, &written, true);
     assert_eq!(checked["reconnect_checks"]["references"], "matched");
     assert_eq!(checked["reconnect_checks"]["geometry"], "matched");
+    assert_eq!(checked["reconnect_checks"]["spatial"], "matched");
+    assert!(checked["primary"]["spatial_changes"].as_u64().unwrap() > 0);
     let rows = e3d_io::write::project::read_journal(
         Path::new(written["journal"].as_str().unwrap()),
     ).unwrap();
     let logged = check_journal_rows(root, rows.clone(), true);
     assert_eq!(logged["reconnect_checks"]["references"], "matched");
     assert_eq!(logged["reconnect_checks"]["geometry"], "not_recorded");
+    assert_eq!(logged["reconnect_checks"]["spatial"], "not_recorded");
     for (id, replacement) in [(old, json!(branch)), (new, Value::Null)] {
         let mut damaged = rows.clone();
         let link = damaged[1]["data"]["references"].as_array_mut().unwrap().iter_mut()
@@ -967,6 +970,7 @@ fn reconnect_failure_identifies_which_database_must_be_checked() {
         }
         let actual = verify(root, &report, false);
         assert_eq!(actual["operation"], "reconnect_nozzle");
+        assert_eq!(actual["reconnect_checks"]["spatial"], "not_recorded");
         if blocked == 7997 {
             let mut stopped = report.clone();
             let data = &mut stopped["recovery"];
@@ -1052,6 +1056,37 @@ fn reconnect_offset_moves_two_elbows_and_preserves_the_other_end() {
             expected[1]
         );
         verify(root, &commit, true);
+        let saved = state(root);
+        let first = &commit["branch_entries"][0];
+        let owner = first["refno"].as_str().unwrap();
+        let item = &first["entries"][0];
+        let bucket = if item["action"] == "remove" { "removed" } else { "registered" };
+        let index = commit["spatial"]["elements"][owner][bucket]
+            .as_array().unwrap().iter().position(|e| e["key"] == item["key"]).unwrap();
+        for case in ["missing", "off", "bounds", "both", "duplicate", "key", "omitted", "summary"] {
+            let mut bad = commit.clone();
+            match case {
+                "missing" => { bad.as_object_mut().unwrap().remove("branch_entries"); }
+                "off" => bad["spatial_policy"] = json!("off"),
+                "bounds" => bad["branch_entries"][0]["entries"][0]["value"][0] = json!(42),
+                "both" => {
+                    bad["branch_entries"][0]["entries"][0]["value"][0] = json!(42);
+                    bad["spatial"]["elements"][owner][bucket][index]["value"][0] = json!(42);
+                }
+                "duplicate" => bad["branch_entries"].as_array_mut().unwrap().push(first.clone()),
+                "key" => bad["branch_entries"][0]["entries"][0]["k"] = json!(22),
+                "omitted" => {
+                    bad["branch_entries"].as_array_mut().unwrap().remove(0);
+                    bad["spatial"]["elements"].as_object_mut().unwrap().remove(owner);
+                }
+                "summary" => bad["spatial"]["elements"][owner][bucket] = json!([]),
+                _ => unreachable!(),
+            }
+            let result = verify(root, &bad, false);
+            assert_eq!(result["replay_allowed"], false, "{case}");
+            assert_eq!(result["reconnect_checks"]["spatial"], "unconfirmed", "{case}");
+        }
+        assert_eq!(state(root), saved);
         let mut forged = commit.clone();
         forged["member_position_mm"][0] = json!(7529.0);
         verify(root, &forged, false);
