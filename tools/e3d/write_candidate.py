@@ -13,7 +13,8 @@ import subprocess
 import sys
 
 from write_evidence import (
-    PINS, RULES, RULES_SHA256, case_policy, check_native, document_hash, identity, load, report, require,
+    PINS, RULES, RULES_SHA256, audit_manifest, case_policy, check_native, document_hash, identity,
+    load, report, require,
 )
 
 
@@ -104,10 +105,14 @@ def freeze(output, inputs, expected, commit, source_hash, *, preflight=None):
 
 
 def inspect(folder):
+    return inspect_with_policy(folder)[0]
+
+
+def inspect_with_policy(folder, *, paired=None):
     folder = local(folder)
     manifest = folder / "manifest.json"
     require(manifest.resolve() == manifest, "unexpected manifest path")
-    return report(manifest, require_candidate=True)
+    return audit_manifest(manifest, require_candidate=True, paired=paired)
 
 
 @contextmanager

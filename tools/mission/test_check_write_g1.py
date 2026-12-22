@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import patch
 
 import check_write_g1 as g
-from write_g1_policy import DBS, check_runtime, scenarios
+import g1_x5_fixture as fixture
+from write_g1_policy import ACTIONS, DBS, check_runtime, scenarios
 from write_evidence import SCOPES
 
 
@@ -23,7 +24,8 @@ class G1(unittest.TestCase):
         self.inputs = self.root / "inputs"
         for p in (self.writer, self.reader, self.schema):
             p.write_bytes(p.name.encode())
-        self.write(self.inputs, {"sample": "control"})
+        self.bases = {act: {str(db): 100 for db in DBS} for act in ACTIONS}
+        self.write(self.inputs, {"sample": "control", "change_bases": self.bases})
         self.runs = []
         mock = patch.object(g.candidate, "source_state", return_value=("a" * 40, "b" * 64))
         mock.start()
@@ -95,6 +97,9 @@ class G1(unittest.TestCase):
                    "session_a": session, "session_b": session, "session": raw.pop("session"),
                    "page0": raw.pop("page0"), "content": raw, "summary": {"scopes": scopes, "pass": True}}
         path = folder / (g.document_hash(key) + ".json")
+        if "/resume/" in key:
+            group = fixture.capture(self, folder, key.split("/")[3], compare)
+            compare = g.load(group / f"diff-{session}.json")
         self.write(path, compare)
         pins = {k: v["sha256"] for k, v in doc["pins"].items()}
         result = dict(case=key, status="PASS", origin="current", commit=doc["commit"],
@@ -106,6 +111,11 @@ class G1(unittest.TestCase):
         pid = path.with_suffix(".pid")
         pid.write_text(str(1000 + len(doc["results"])), encoding="ascii")
         self.runtime(trace, "run.mac", int(pid.read_text()), pins["core"], pins["core3d"])
+        if "/resume/" in key:
+            step = group / "native" / str(session)
+            trace.write_bytes((step / "runtime.jsonl").read_bytes())
+            pid.write_bytes((step / "tty.pid").read_bytes())
+            result["x5_sha256"] = fixture.pin(group.parent)
         result.update(runtime_log=dict(file=trace.name, sha256=self.digest(trace)),
                       pid_file=dict(file=pid.name, sha256=self.digest(pid)))
         if expected is None:
@@ -366,6 +376,7 @@ class G1(unittest.TestCase):
             row = a / "records" / diff.name
             manifest = a / "manifest.json"
             compare, record, doc = (g.load(p) for p in (diff, row, manifest))
+            original = diff.read_bytes()
             item = next(x for x in doc["results"] if x["file"] == "records/" + diff.name)
 
             def write_base(value):
@@ -373,7 +384,10 @@ class G1(unittest.TestCase):
                     compare["content"].pop("base_session", None)
                 else:
                     compare["content"]["base_session"] = value
-                diff.write_text(g.json.dumps(compare), encoding="utf8")
+                if type(value) is int and value == base:
+                    diff.write_bytes(original)
+                else:
+                    diff.write_text(g.json.dumps(compare), encoding="utf8")
                 record["comparison"]["sha256"] = self.digest(diff)
                 row.write_text(g.json.dumps(record), encoding="utf8")
                 item["sha256"] = self.digest(row)
@@ -415,6 +429,210 @@ class G1(unittest.TestCase):
         self.record(a, "change/primary/delete-branch/isolated-in-place/8000", prior=101)
         with self.assertRaisesRegex(ValueError, "bases"):
             self.check()
+
+    def test_early_geometry_failure_survives_a_clean_final_export(self):
+        folder = self.make("primary")
+        self.make("secondary")
+        key = "x5/primary/resume/baseline/246"
+        row = self.prepare_row(folder, key)
+        base = folder / "x5/baseline"
+        path = base / "first-0/native/246/attributes.log"
+        original = path.read_text(encoding="utf-8-sig")
+        self.assertIn("\nEND\n", original)
+        path.write_text(original.replace("\nEND\n", "\nE710 BAD LEAVE GEOMETRY\nEND\n"),
+                        encoding="utf-8-sig")
+        row["x5_sha256"] = fixture.pin(base)
+        result = g.candidate.record(folder, row)
+        for item in (result, g.candidate.inspect(folder), self.check()["primary"]):
+            self.assertEqual(item["cases"][key], "FAIL")
+            self.assertIn("E710 BAD LEAVE GEOMETRY", item["diagnostics"][key]["native"])
+        self.assertEqual(self.check()["status"], "FAIL")
+        from write_evidence import render
+        output = self.root / "rendered"
+        render(result, output)
+        for path in ("summary.html", "summary.md", "results.json"):
+            report = (output / path).read_text(encoding="utf8")
+            self.assertIn("E710 BAD LEAVE GEOMETRY", report)
+            self.assertIn(key, report)
+
+    def test_operator_can_record_a_failed_x5_check_without_claiming_engineering_pass(self):
+        folder = self.make("primary")
+        key = "x5/primary/resume/baseline/246"
+        row = self.prepare_row(folder, key)
+        source = self.root / "scratch"
+        (folder / "x5/baseline").rename(source)
+        log = source / "first-0/native/246/attributes.log"
+        original = log.read_text(encoding="utf-8-sig")
+        self.assertIn("\nEND\n", original)
+        log.write_text(original.replace("\nEND\n", "\nE710 BAD LEAVE GEOMETRY\nEND\n"), encoding="utf-8-sig")
+        output = g.collect_x5(folder, source, "baseline", row["candidate"])
+        self.assertFalse(output["steps"][2]["geometry"])
+        row.update(output["files"]["246"], status="FAIL", engineering=False, x5_sha256=output["x5_sha256"])
+        result = g.candidate.record(folder, row)
+        self.assertEqual(result["cases"][key], "FAIL")
+        self.assertIn("E710 BAD LEAVE GEOMETRY", result["diagnostics"][key]["native"])
+        log = folder / "x5/baseline/first-0/native/246/attributes.log"
+        log.write_text(original, encoding="utf-8-sig")
+        with self.assertRaisesRegex(ValueError, "X5"):
+            g.candidate.inspect(folder)
+
+    def test_missing_mixed_or_changed_x5_capture_does_not_take_a_slot(self):
+        folder = self.make("primary")
+        key = "x5/primary/resume/variant/245"
+        row = self.prepare_row(folder, key)
+        base = folder / "x5/variant"
+        before = (folder / "manifest.json").read_bytes()
+        for label, record in [("missing", {k: v for k, v in row.items() if k != "x5_sha256"}),
+                              ("wrong", dict(row, x5_sha256="e"*64))]:
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, "X5"):
+                g.candidate.record(folder, record)
+        for file, old, new in (
+                ("first-1/native/245/BRAN.json", "1055", "1056"),
+                ("first-1/native/246/session.json", "2450", "2452"),
+                ("first-1/native/246/attributes.log", "246", "247"),
+                ("first-1/writer/248/attributes.log", "CREATE-DONE", "incomplete"),
+                ("first-1/writer/248/tty.pid", "5120", "9001"),
+                ("first-1/native/245/tty.pid", "5100", "6000"),
+                ("inputs.json", self.digest(folder / "pins/writer"), "a"*64),
+                ("preflight-sha256.json", self.digest(folder / "preflight/read.log"), "d"*64),
+                ("first-1/diff-245.json", "primary", "foreign")):
+            path = base / file
+            original = path.read_bytes()
+            self.assertIn(old.encode(), original)
+            path.write_bytes(original.replace(old.encode(), new.encode()))
+            try:
+                with self.subTest(file=file), self.assertRaises(ValueError):
+                    g.candidate.record(folder, dict(row, x5_sha256=fixture.pin(base)))
+                self.assertEqual((folder / "manifest.json").read_bytes(), before)
+                self.assertFalse(list((folder / "records").iterdir()))
+            finally:
+                path.write_bytes(original)
+        self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
+        (base / "first-1/native/246/attributes.log").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "X5"):
+            g.candidate.inspect(folder)
+
+    def test_collect_x5_uses_only_expected_files_and_survives_relocation(self):
+        import subprocess
+        import sys
+
+        folder = self.make("primary")
+        key = "x5/primary/resume/baseline/246"
+        row = self.prepare_row(folder, key)
+        base = folder / "x5/baseline"
+        source = self.root / "scratch"
+        base.rename(source)
+        (source / "first-0/native/246/runner.txt").write_text("private", encoding="ascii")
+        self.assertFalse(base.exists())
+
+        def collect(wanted):
+            return subprocess.run([sys.executable, "-B", g.__file__, "collect-x5",
+                                   "--folder", str(folder), "--expected-id", wanted,
+                                   "--source", str(source), "--start", "baseline"],
+                                  cwd=self.root, capture_output=True)
+        self.assertEqual(collect("a"*64).returncode, 2)
+        self.assertFalse(base.exists())
+        log = source / "first-0/native/246/attributes.log"
+        original = log.read_bytes()
+        log.write_bytes(b"bad")
+        self.assertEqual(collect(row["candidate"]).returncode, 2)
+        self.assertFalse(base.exists())
+        log.write_bytes(original)
+        result = collect(row["candidate"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = g.json.loads(result.stdout)
+        self.assertEqual(output["x5_sha256"], row["x5_sha256"])
+        self.assertEqual(set(output["files"]), set(map(str, range(244, 249))))
+        row.update(output["files"]["246"])
+        self.assertEqual(collect(row["candidate"]).returncode, 2)
+        self.assertFalse(list(base.rglob("runner.txt")))
+        self.assertEqual(g.candidate.inspect(folder)["cases"][key], "NOT_RUN")
+        g.candidate.record(folder, row)
+        relocated = self.root / "relocated"
+        shutil.copytree(folder, relocated)
+        self.assertEqual(g.candidate.inspect(relocated)["cases"][key], "PASS")
+
+    def test_copying_x5_does_not_hide_a_shared_source_file(self):
+        folder = self.make("primary")
+        row = self.prepare_row(folder, "x5/primary/resume/baseline/244")
+        base = folder / "x5/baseline"
+        source = self.root / "shared"
+        base.rename(source)
+        target = source / "first-0/writer/244/map.json"
+        target.unlink()
+        target.hardlink_to(source / "first-0/native/244/map.json")
+        with self.assertRaisesRegex(ValueError, "linked"):
+            g.collect_x5(folder, source, "baseline", row["candidate"])
+        self.assertFalse(base.exists())
+
+    def test_x5_local_audit_cannot_substitute_different_business_process(self):
+        folder = self.make("primary")
+        key = "x5/primary/resume/baseline/245"
+        row = self.prepare_row(folder, key)
+        base = folder / "x5/baseline"
+        trace = base / "first-0/native/245/runtime.jsonl"
+        pid = trace.with_name("tty.pid")
+        self.runtime(trace, "run.mac", 9139, row["pins"]["core"], row["pins"]["core3d"])
+        pid.write_text("9139", encoding="ascii")
+        with self.assertRaisesRegex(ValueError, "wrong X5 business runtime"):
+            g.candidate.record(folder, dict(row, x5_sha256=fixture.pin(base)))
+        self.assertFalse(list((folder / "records").iterdir()))
+
+    def test_matching_but_wrong_change_base_is_not_evidence(self):
+        a = self.make("primary")
+        self.make("secondary")
+        key = "change/primary/delete-branch/copy/8000"
+        self.record(a, key, prior=101)
+        for audit in (lambda: g.candidate.inspect(a), self.check):
+            with self.assertRaisesRegex(ValueError, "change bases"):
+                audit()
+
+    def test_bases_cannot_drift_between_environments(self):
+        for index, env in enumerate(g.ENVIRONMENTS):
+            folder = self.make(env)
+            for mode in ("copy", "isolated-in-place"):
+                self.record(folder, f"change/{env}/delete-branch/{mode}/8000", prior=100+index)
+        with self.assertRaisesRegex(ValueError, "change bases"):
+            self.check()
+
+    def test_change_requires_frozen_start_before_using_slot(self):
+        self.inputs.write_text('{"sample": "legacy"}', encoding="utf8")
+        folder = self.make("primary")
+        key = "change/primary/delete-pipe/copy/7997"
+        row = self.prepare_row(folder, key)
+        before = (folder / "manifest.json").read_bytes()
+        with self.assertRaisesRegex(ValueError, "change bases"):
+            g.candidate.record(folder, row)
+        self.assertEqual((folder / "manifest.json").read_bytes(), before)
+        self.assertFalse(list((folder / "records").iterdir()))
+        self.assertEqual(g.candidate.inspect(folder)["status"], "BLOCKED")
+
+    def test_change_bases_are_specific_to_action_and_db(self):
+        self.bases["delete-pipe"]["8000"] = 108
+        self.inputs.write_text(g.json.dumps({"change_bases": self.bases}), encoding="utf8")
+        for env in g.ENVIRONMENTS:
+            folder = self.make(env)
+            for action in ("delete-pipe", "move-multi"):
+                for db in DBS:
+                    key = f"change/{env}/{action}/copy/{db}"
+                    self.record(folder, key, prior=self.bases[action][str(db)])
+        self.assertEqual(self.check()["primary"]["counts"]["PASS"], 4)
+
+    def test_incomplete_or_ambiguous_change_bases_cannot_be_frozen(self):
+        for bad in ({}, {"move-multi": {"7997": 523}}, None, [], True, 1.0, -1, 0, "100"):
+            with self.subTest(value=bad), tempfile.TemporaryDirectory() as tmp:
+                fixture = dict(self.bases, **{"delete-pipe": {"7997": bad, "8000": 1214}})
+                values = bad if isinstance(bad, (dict, list)) or bad is None else fixture
+                self.inputs.write_text(g.json.dumps({"change_bases": values}), encoding="utf8")
+                folder = Path(tmp) / "new"
+                runtime = Path(tmp) / "install"
+                runtime.mkdir()
+                for name in ("des.exe", "core.dll", "Core3D.dll"):
+                    (runtime / name).write_bytes(name.encode())
+                with self.assertRaisesRegex(ValueError, "change bases"):
+                    g.freeze(folder, "primary", self.root, self.writer, self.reader,
+                             self.schema, self.inputs, runtime)
+                self.assertFalse(folder.exists())
 
     def test_reuse_across_environments(self):
         for env in g.ENVIRONMENTS:

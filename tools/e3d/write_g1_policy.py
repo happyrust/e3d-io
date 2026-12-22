@@ -14,11 +14,17 @@ ACTIONS = ("disconnect-head", "disconnect-tail", "delete-branch", "delete-pipe",
 PREFLIGHT = ("preflight.json", "inputs.json", "read.log", "runtime.jsonl", "runner.pid")
 
 
+def file_hash(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def verifier_hash():
     tools = Path(__file__).resolve().parents[1]
     paths = (tools / "mission/check_write_g1.py", Path(__file__).resolve(),
-             tools / "e3d/write_candidate.py", tools / "e3d/write_evidence.py")
-    return document_hash({p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in paths})
+             *(tools / "e3d" / name for name in (
+                 "write_candidate.py", "write_evidence.py", "write_g1_x5.py", "compare_edits.py",
+                 "verify_cache_steps.py", "compare_demo_pipe.py")))
+    return document_hash({p.name: file_hash(p) for p in paths})
 
 
 # The common history is the session before the two copies diverge, not
@@ -128,16 +134,35 @@ def check_preflight(files, pins, des, *, selected=None):
     return token, hashes[6:]
 
 
-def check_rows(folder, env, doc, token, captures, comparisons, operations, pins):
+def change_bases(inputs):
+    """A prepared change can have its own history. Pin it before collecting results."""
+    if "change_bases" not in inputs:
+        return {}
+    bases = inputs["change_bases"]
+    require(isinstance(bases, dict) and set(bases) == set(ACTIONS)
+            and all(isinstance(pair, dict) and set(pair) == {str(db) for db in DBS}
+                    and all(type(n) is int and 0 < n < 0xffffffff for n in pair.values())
+                    for pair in bases.values()), "invalid frozen change bases")
+    return bases
+
+
+def x5_inputs(folder, g1, pins):
+    preflight = g1["preflight"]
+    require(preflight is not None, "X5 requires a read-only preflight")
+    originals = load(pinned_file(folder, preflight["inputs.json"]))
+    return preflight, check_runtime, pins, originals
+
+
+def check_rows(folder, env, claims, checked, paired):
     expected = dict(scenarios(env))
+    captures, comparisons, operations = paired if paired is not None else (set(), set(), {})
+    bases = change_bases(checked.inputs)
+    pins = checked.pins
     changes = {}
-    starts = {}
     launches = {}
-    for item in doc["results"]:
-        row = load(pinned_file(folder, item))
-        if row["status"] != "PASS":
-            continue
-        require(token is not None, "business result without read-only preflight")
+    samples = {}
+    for row, comparison in claims:
+        require(checked.token is not None, "business result without read-only preflight")
         key = row["case"]
         dbno, session, base = expected[key]
         require(type(row.get("dbno")) is int and row["dbno"] == dbno, f"wrong DBNO {key}")
@@ -150,8 +175,8 @@ def check_rows(folder, env, doc, token, captures, comparisons, operations, pins)
             require(op == op.strip() and changes.setdefault(group, op) == op
                     and operations.setdefault(op, group) == group,
                     f"mixed or repeated change operation {key}")
-            require(starts.setdefault((key.split("/")[2], dbno), prior) == prior,
-                    f"different copy and in-place bases {key}")
+            require(bases and bases[key.split("/")[2]][str(dbno)] == prior,
+                    f"missing or different frozen change bases {key}")
             session = prior + 1
             base = prior
         require(row["session"] == session, f"wrong business session {key}")
@@ -162,7 +187,6 @@ def check_rows(folder, env, doc, token, captures, comparisons, operations, pins)
         # Each fresh creation requires its own process even at session 243.
         run = key if "/create/" in key and key.startswith("x5/") else key.rsplit("/", 1)[0]
         require(launches.setdefault(launch, run) == run, f"reused runtime trace {key}")
-        comparison = load(pinned_file(folder, row["comparison"]))
         actual = comparison["content"].get("base_session")
         require(type(actual) is int and actual == base, f"wrong base session {key}")
         paths = input_pair(comparison, key)
@@ -175,6 +199,11 @@ def check_rows(folder, env, doc, token, captures, comparisons, operations, pins)
         require(captures.isdisjoint(sides) and fingerprint not in comparisons, f"reused comparison {key}")
         captures.update(sides)
         comparisons.add(fingerprint)
+        if key.startswith(f"x5/{env}/resume/"):
+            from write_g1_x5 import check_step
+            detail = check_step(folder, row, samples, *x5_inputs(folder, checked.g1, pins))
+            if detail:
+                checked.diagnostics[key] = detail
 
 
 def check_scope(doc):
@@ -184,7 +213,16 @@ def check_scope(doc):
     return env
 
 
-def check_manifest(folder, doc, *, paired=None):
+class Checked(NamedTuple):
+    inputs: dict
+    g1: dict
+    pins: dict
+    token: str | None
+    project: list | None
+    diagnostics: dict
+
+
+def check_manifest(folder, doc, claims, *, paired=None):
     """Apply the same G1 rules before recording a result and during later audits."""
     env = check_scope(doc)
     pins = {k: info["sha256"] for k, info in doc["pins"].items()}
@@ -200,6 +238,6 @@ def check_manifest(folder, doc, *, paired=None):
         require(set(g1["preflight"]) == set(PREFLIGHT), "incomplete preflight")
         files = {n: pinned_file(folder, g1["preflight"][n]) for n in PREFLIGHT}
         token, project = check_preflight(files, pins, g1["des"])
-    captures, comparisons, operations = paired if paired is not None else (set(), set(), {})
-    check_rows(folder, env, doc, token, captures, comparisons, operations, pins)
-    return inputs, g1, pins, token, project
+    checked = Checked(inputs, g1, pins, token, project, {})
+    check_rows(folder, env, claims, checked, paired)
+    return checked

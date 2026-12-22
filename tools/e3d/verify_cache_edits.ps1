@@ -6,6 +6,8 @@ param(
     [Parameter(Mandatory)][string]$Bin,
     [Parameter(Mandatory)][string]$Runner,
     [Parameter(Mandatory)][string]$InstallDir,
+    [string]$Preflight,
+    [string]$PreflightProject,
     [switch]$CompressedCopies,
     [ValidateSet('first-0','first-1','both')][string]$Sample='both',
     [ValidateRange(0,3600)][int]$WaitForIdleSeconds=120
@@ -41,6 +43,10 @@ if ([IO.DriveInfo]::new($pairRoot.Substring(0,3)).AvailableFreeSpace -lt $needed
 if((Test-Path -LiteralPath $pairRoot) -or (Test-PathOverlap $Source $pairRoot) -or
     (Test-PathOverlap "$PSScriptRoot/../.." $pairRoot) -or $pairRoot -notmatch '^[A-Za-z]:\\[a-zA-Z0-9 _\\.-]+$') {throw 'Use a fresh independent scratch root'}
 Assert-ProjectWriteRuntime $InstallDir
+$checkedRuntime = $null
+if ($Preflight -or $PreflightProject) {
+    $checkedRuntime = New-DemoRuntimeCheck $Preflight $PreflightProject $InstallDir $Runner $rel
+}
 Wait-ProjectDesignIdle $WaitForIdleSeconds
 $databases=@{design='AvevaMarineSample\ams000\ams7999_0001'}
 $descriptor="$rel\e3d-descriptor.exe"
@@ -81,6 +87,13 @@ $pins=@("$InstallDir\des.exe","$InstallDir\core.dll","$InstallDir\Core3D.dll",$R
 foreach ($file in $pins) {Assert-NoReparse $file}
 $hashes=Get-FileHash -LiteralPath $pins
 $hashes | Select-Object Path,Hash | ConvertTo-Json | Set-Content "$pairRoot\inputs.json" -Encoding utf8NoBOM
+if ($checkedRuntime) {
+    $identity = [ordered]@{}
+    foreach ($file in $checkedRuntime.Files) {
+        $identity[[IO.Path]::GetFileName($file)] = (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()
+    }
+    $identity | ConvertTo-Json | Set-Content "$pairRoot/preflight-sha256.json" -Encoding utf8NoBOM
+}
 $strict=@()
 foreach ($case in $samples){
     $baseProject="$Source\$case\e3d\$leaf"
@@ -126,7 +139,7 @@ foreach ($case in $samples){
             if((Get-ProjectLatestSession $descriptor $db) -ne ($expect-1)){throw "unconfirmed $db"}
             if($side -eq 'native' -or $expect -eq 248){
                 $lines=@('ALPHA LOG "@DIR@/attributes.log" OVER',$branchName,$edits[$i].mac,$branchName,'SAVEWORK','Q REFNO','Q DESC','Q TPOS','Q MEM',('$P X5-CE-BEGIN '+"$case $side $expect"),'CHECK CE',('$P X5-CE-END '+"$case $side $expect"),'$P CREATE-DONE','ALPHA LOG END','FINISH')
-                Invoke-DemoPipeMacro $sandbox "$expect" CREATE-DONE (($lines -join [char]10).Replace('__NL__',[string][char]10))
+                Invoke-DemoPipeMacro $sandbox "$expect" CREATE-DONE (($lines -join [char]10).Replace('__NL__',[string][char]10)) $checkedRuntime
             }else{
                 $null=New-Item -ItemType Directory -Path $out
                 @{ops=@($edits[$i].op)}|ConvertTo-Json -Depth 9|Set-Content "$out\ops.json" -Encoding utf8NoBOM
@@ -162,7 +175,7 @@ foreach ($case in $samples){
     foreach($side in 'native','writer'){
         $sandbox="$parent\$side";$copy="$sandbox\$leaf";$db="$copy\$relDb"
         $lines=@('ALPHA LOG "@DIR@/attributes.log" OVER','$P BRAN-BEGIN',$branchName,'Q ATT','Q MEM',('$P X5-CE-BEGIN '+"$case $side export"),'CHECK CE',('$P X5-CE-END '+"$case $side export"),'$P GEOMETRY-START','REPRE INSU OFF','REPRE OBST OFF','REPRE TUBE ON','EXPORT IMPLIED TUBE INTO SEPARATE CONTAINERS','EXPORT SYSTEM /expdri.so','EXPORT FILE "@DIR@/pipe.rvm"',"EXPORT FILENOTE 'IO V2 post-edit tube'",'EXPORT HOLES ON','EXPORT AUTOCOLOUR DISPLAYEXPORT ON','EXPORT REPR ON',"EXPORT $branchName",'EXPORT FINISH','$P PIPE-EXPORTED','ALPHA LOG END','FINISH')
-        Invoke-DemoPipeMacro $sandbox export PIPE-EXPORTED ($lines -join [char]10)
+        Invoke-DemoPipeMacro $sandbox export PIPE-EXPORTED ($lines -join [char]10) $checkedRuntime
         Read-EditedBranch "$sandbox\export" 248
     }
 }
@@ -170,6 +183,7 @@ foreach ($case in $samples){
 
 
 if (((Get-FileHash -LiteralPath $pins).Hash -join ',') -cne ($hashes.Hash -join ',')) {throw 'Input changed'}
+if ($checkedRuntime) { Assert-DemoRuntimeCheck $checkedRuntime $InstallDir $Runner }
 $result=& python -B "$PSScriptRoot/compare_edits.py" $pairRoot --sample $Sample --pinned
 $verdict=$LASTEXITCODE
 if($verdict -notin 0,1 -or !$result){throw 'Incomplete or inconsistent edit evidence'}

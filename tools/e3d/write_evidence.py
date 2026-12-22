@@ -302,8 +302,15 @@ def identity(doc):
     return document_hash(fixed)
 
 
+def has_comparison(row, doc):
+    # Keep a legitimate failed capture auditable without claiming its geometry passed.
+    return row.get("status") == "PASS" or (
+        row.get("status") == "FAIL" and "x5_sha256" in row and "g1_environment" in doc
+        and row["case"].startswith(f"x5/{doc['g1_environment']}/resume/"))
+
+
 def check_native(row, doc):
-    if row.get("status") == "PASS":
+    if has_comparison(row, doc):
         require(row.get("origin") == "current" and row.get("runtime") == {
             n: doc["pins"][n]["sha256"] for n in ("core", "core3d")
         }, "loaded runtime does not match the candidate")
@@ -333,6 +340,11 @@ def case_policy(doc):
 
 
 def report(manifest, *, require_candidate=False):
+    return audit_manifest(manifest, require_candidate=require_candidate)[0]
+
+
+def audit_manifest(manifest, *, require_candidate=False, paired=None):
+    """Use the same verified rows for the generic report and the scenario checks."""
     root = manifest.resolve(strict=True).parent
     doc = load(manifest)
     require(isinstance(doc, dict) and isinstance(doc.get("results"), list), "invalid manifest")
@@ -351,6 +363,7 @@ def report(manifest, *, require_candidate=False):
     comparison_paths = set()
     captures = set()
     seen = set()
+    claims = []
     for spec in doc["results"]:
         path = pinned_file(root, spec)
         require(path not in seen, "repeated result file")
@@ -372,16 +385,20 @@ def report(manifest, *, require_candidate=False):
             require(record["origin"] == "current" and key in exclusions
                     and record.get("basis") == exclusions[key],
                     f"missing or unapproved inapplicability justification {key}")
-        if status == "PASS":
+        if has_comparison(record, doc):
             require(record["origin"] == "current", f"historical result cannot pass {key}")
             require(type(record["session"]) is int and record["session"] > 0, f"missing session {key}")
-            require(all(record[k] is True for k in ("rust", "native_read", "native_resume", "engineering")), f"incomplete acceptance {key}")
+            if status == "PASS":
+                require(all(record[k] is True for k in ("rust", "native_read", "native_resume", "engineering")),
+                        f"incomplete acceptance {key}")
             comparison = pinned_file(root, record["comparison"])
             require(comparison not in comparison_paths, f"comparison reused by {key}")
             comparison_paths.add(comparison)
             require(doc["pins"]["exemptions"]["sha256"].lower() == RULES_SHA256,
                     f"wrong exemption table {key}")
             evidence = load(comparison)
+            if "g1_environment" in doc:
+                claims.append((record, evidence))
             capture = (record["session"], input_pair(evidence, key))
             require(capture not in captures, f"comparison reused by {key}")
             captures.add(capture)
@@ -390,10 +407,13 @@ def report(manifest, *, require_candidate=False):
         cases[key] = status
     # A G1 result must be admissible before the append-only recorder can
     # consume its slot. The paired audit adds checks across environments.
+    checked = None
     if "g1_environment" in doc:
         require(candidate, "G1 requires a frozen candidate")
         from write_g1_policy import check_manifest
-        check_manifest(root, doc)
+        checked = check_manifest(root, doc, claims, paired=paired)
+        for key in checked.diagnostics:
+            cases[key] = "FAIL"
     elif any(status == "PASS" and re.match(
             r"^(?:x5|move|reconnect|reorient|change)/(?:primary|secondary)/", key)
             for key, status in cases.items()):
@@ -405,9 +425,11 @@ def report(manifest, *, require_candidate=False):
     status = "FAIL" if "FAIL" in cases.values() else (
         "BLOCKED" if "PASS" not in cases.values() or set(cases.values()) - {"PASS", "NOT_APPLICABLE"} else "PASS")
     result = {"commit": doc["commit"], "status": status, "cases": cases}
+    if checked and checked.diagnostics:
+        result["diagnostics"] = checked.diagnostics
     if candidate:
         result.update(candidate=doc["candidate"], source_sha256=doc["source_sha256"])
-    return result
+    return result, checked
 
 
 def render(doc, out):
@@ -421,7 +443,13 @@ def render(doc, out):
     for key, status in doc["cases"].items():
         label = key.replace("\n", " ").replace("\r", " ")
         lines.append("- " + status + " " + html.escape(label))
-        cells.append("<tr><th>" + html.escape(label) + "</th><td>" + status + "</td></tr>")
+        details = []
+        for side, messages in doc.get("diagnostics", {}).get(key, {}).items():
+            for message in messages:
+                note = html.escape(f"{side} · {message}")
+                lines.append("  - " + note)
+                details.append("<br>" + note)
+        cells.append("<tr><th>" + html.escape(label) + "</th><td>" + status + "".join(details) + "</td></tr>")
     (out / "results.json").write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
     (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     (out / "summary.html").write_text(

@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "e3d"))
 import write_candidate as candidate
 from write_evidence import document_hash, load, require
 from write_g1_policy import (
-    ENVIRONMENTS, PREFLIGHT, check_manifest, check_preflight, policy, verifier_hash,
+    ENVIRONMENTS, PREFLIGHT, change_bases, check_preflight, policy, verifier_hash, x5_inputs,
 )
 
 
@@ -38,6 +38,7 @@ def freeze(folder, env, repo, writer, reader, schema, inputs, install, preflight
     input_hash = candidate.digest(inputs)
     meta = load(inputs)
     require(isinstance(meta, dict) and meta and "g1" not in meta, "expected original input manifest")
+    change_bases(meta)
     des_path = candidate.local(install / "des.exe")
     des = candidate.digest(des_path)
     require(meta.get("runtime_des", des) == des, "unexpected des.exe")
@@ -69,19 +70,17 @@ def verify_one(folder, env, expected_id, captures, comparisons, operations):
     folder = candidate.local(folder)
     manifest = candidate.local(folder / "manifest.json")
     before = candidate.digest(manifest)
-    result = candidate.inspect(folder)
-    doc = load(manifest)
-    require(result["candidate"] == expected_id == candidate.identity(doc), "wrong frozen candidate")
-    require(doc.get("g1_environment") == env, "wrong environment or verifier")
-    inputs, g1, pins, token, project = check_manifest(
-        folder, doc, paired=(captures, comparisons, operations))
+    result, checked = candidate.inspect_with_policy(folder, paired=(captures, comparisons, operations))
+    require(result["candidate"] == expected_id, "wrong frozen candidate")
+    require(checked and checked.g1["environment"] == env, "wrong environment or verifier")
+    pins, token = checked.pins, checked.token
     require(candidate.digest(manifest) == before and candidate.inspect(folder) == result
             and candidate.digest(manifest) == before, "candidate changed during audit")
-    shared = Shared(result["commit"], result["source_sha256"], g1["inputs"], document_hash(inputs),
+    shared = Shared(result["commit"], result["source_sha256"], checked.g1["inputs"], document_hash(checked.inputs),
                     *(pins[k] for k in ("writer", "reader", "schema", "exemptions")))
     result.update(preflight="PASS" if token else "BLOCKED", counts=dict(Counter(result["cases"].values())),
                   core=pins["core"], core3d=pins["core3d"])
-    return result, shared, token, project
+    return result, shared, token, checked.project
 
 
 def verify(primary, secondary, primary_id, secondary_id):
@@ -100,6 +99,16 @@ def verify(primary, secondary, primary_id, secondary_id):
             "inputs": shared.inputs, "exemptions": shared.exemptions}
 
 
+def collect_x5(folder, source, start, expected_id):
+    from write_g1_x5 import collect
+
+    folder, source = candidate.local(folder), candidate.local(source)
+    with candidate.update_lock(folder):
+        result, checked = candidate.inspect_with_policy(folder)
+        require(checked and result["candidate"] == expected_id, "wrong frozen candidate")
+        return collect(folder, source, start, *x5_inputs(folder, checked.g1, checked.pins))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -108,6 +117,11 @@ def main():
     make.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[2])
     for key in ("folder", "writer", "reader", "schema", "inputs", "install", "preflight"):
         make.add_argument("--" + key, type=Path, required=key != "preflight")
+    collect = sub.add_parser("collect-x5")
+    collect.add_argument("--folder", type=Path, required=True)
+    collect.add_argument("--source", type=Path, required=True)
+    collect.add_argument("--start", choices=("baseline", "variant"), required=True)
+    collect.add_argument("--expected-id", required=True)
     audit = sub.add_parser("verify")
     for key in ENVIRONMENTS:
         audit.add_argument("--" + key, type=Path, required=True)
@@ -115,10 +129,14 @@ def main():
     args = vars(parser.parse_args())
     try:
         action = args.pop("action")
+        if action == "collect-x5":
+            result = collect_x5(**args)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return int(any(not step["strict"] or not step["geometry"] for step in result["steps"]))
         result = freeze(**args) if action == "freeze" else verify(**args)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if action == "freeze" else {"PASS": 0, "FAIL": 1, "BLOCKED": 2}[result["status"]]
-    except (OSError, KeyError, ValueError, TypeError, AttributeError, RuntimeError,
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, RuntimeError, ImportError,
             subprocess.CalledProcessError) as exc:
         print(f"BLOCKED {exc}", file=sys.stderr)
         return 2
