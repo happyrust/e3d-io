@@ -112,6 +112,21 @@ pub(super) fn require_wide(
     Ok(())
 }
 
+impl ResolvedEndAttrs {
+    fn matches_port(&self, frame: &WorldFrame, point: &ResolvedConnectionPoint) -> bool {
+        self.href_or_tref == Some(point.target)
+            && close(frame.point(self.pos_mm), point.world_pos_mm, 0.01)
+            && close(self.dir, frame.inverse_dir(point.world_dir), 1e-6)
+            && point.bore_mm > 0.0
+            && (self.bore_mm - point.bore_mm).abs() <= 0.001
+            && point
+                .connection
+                .as_ref()
+                .is_some_and(|s| !s.trim().is_empty())
+            && self.connection == point.connection
+    }
+}
+
 impl ProjectContext {
     // Subtracting two large world positions can lose significant bits. For
     // sibling nozzles with the same P1 offset, rotate the local displacement
@@ -190,18 +205,39 @@ impl ProjectContext {
         id: RefNo,
     ) -> Result<ResolvedConnectionPoint, ProjectWriteError> {
         let point = self.evaluate_connection_point(&DesignTarget::RefNo(id), Some(1))?;
-        let matches = point.noun == "NOZZ"
-            && end.href_or_tref == Some(id)
-            && close(frame.point(end.pos_mm), point.world_pos_mm, 0.01)
-            && close(end.dir, frame.inverse_dir(point.world_dir), 1e-6)
-            && point.bore_mm > 0.0
-            && (end.bore_mm - point.bore_mm).abs() <= 0.001
-            && point.connection.as_ref().is_some_and(|s| !s.trim().is_empty())
-            && end.connection == point.connection;
-        if !matches {
+        if point.noun != "NOZZ" || !end.matches_port(frame, &point) {
             return Err(invalid(format!("incompatible endpoint on nozzle {id}")));
         }
         Ok(point)
+    }
+
+    fn check_fixed_endpoint(
+        &self,
+        branch: RefNo,
+        frame: &WorldFrame,
+        end: &ResolvedEndAttrs,
+    ) -> Result<(), ProjectWriteError> {
+        let Some(id) = end.href_or_tref else {
+            return Ok(());
+        };
+        let fixed = self.db_set.element(id);
+        let noun = fixed.element_type()?;
+        if !fixed.has_attribute("CREF")? || fixed.get_ref("CREF")? != Some(branch) {
+            return Err(invalid(format!(
+                "unchanged {noun} {id} has unexpected CREF for branch {branch}"
+            )));
+        }
+        if noun == "NOZZ" {
+            self.checked_nozzle_endpoint(frame, end, id)?;
+            return Ok(());
+        }
+        let ports = self.fitting_outlets(id, Some(branch))?;
+        // HREF and TREF identify the fitting without recording its point number.
+        let mut matches = ports.iter().filter(|port| end.matches_port(frame, port));
+        if matches.next().is_none() || matches.next().is_some() {
+            return Err(invalid(format!("expected one matching outlet on {id}")));
+        }
+        Ok(())
     }
 
     /// Reconnect a BRAN end without changing bore or connection type.
@@ -277,6 +313,7 @@ impl ProjectContext {
                 .1
                 .push(id);
         }
+        self.check_incoming_endpoints([new_id])?;
         let template = self.schema.template("DESI")?;
         let mut provider = TemplateProvider::open(&template, None)?;
         let mut tx = self.open_transaction(
@@ -309,17 +346,7 @@ impl ProjectContext {
                 _ => return Err(invalid("could not resolve PIPE world frame")),
             }
         };
-        if let Some(id) = other_end {
-            let fixed = self.db_set.element(id);
-            if fixed.element_type()? == "NOZZ" {
-                if !fixed.has_attribute("CREF")? || fixed.get_ref("CREF")? != Some(branch) {
-                    return Err(invalid(format!(
-                        "unchanged NOZZ {id} has unexpected CREF for branch {branch}"
-                    )));
-                }
-                self.checked_nozzle_endpoint(&frame, &ends[1 - index], id)?;
-            }
-        }
+        self.check_fixed_endpoint(branch, &frame, &ends[1 - index])?;
         let original = &ends[index];
         let from = self.checked_nozzle_endpoint(&frame, original, old_id)?;
         let to = self.evaluate_connection_point(&DesignTarget::RefNo(new_id), Some(1))?;

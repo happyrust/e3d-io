@@ -25,6 +25,58 @@ pub(super) struct BatchChecks {
     gaps: BTreeSet<String>,
 }
 
+// A one-way connection may exist without a CREF or a reverse index.
+pub(super) fn check_incoming_connections(
+    db: &mut ReadOnlyEngine,
+    templates: &mut TemplateProvider,
+    targets: &BTreeSet<RefNo>,
+    branches: &BTreeSet<RefNo>,
+) -> Result<(), TransactionError> {
+    use crate::engine::ScanTier;
+    let mut candidates = Vec::new();
+    for entry in db.scan_elements(ScanTier::Header)? {
+        let h = entry?;
+        let branch = h.noun_hash == db1_hash("BRAN");
+        let peer = h.noun_hash == db1_hash("NOZZ") || h.noun_hash == db1_hash("TEE");
+        if (branch && !targets.is_empty()) || (peer && !branches.is_empty()) {
+            candidates.push((h.refno, branch));
+        }
+    }
+    for (source, is_branch) in candidates {
+        let v = db
+            .find_element(source)?
+            .ok_or(TransactionError::NotFound { refno: source })?;
+        let parsed =
+            crate::record::element::ParsedElement::parse_as(&v.raw_bytes, db.text_format())
+                .map_err(|detail| TransactionError::Parse {
+                    refno: source,
+                    detail,
+                })?;
+        let template = templates.template_for(parsed.noun_hash)?.ok_or(
+            TransactionError::NoTemplate {
+                noun: parsed.noun_hash,
+            },
+        )?;
+        let (keys, watched): (&[&str], _) = if is_branch {
+            (&["HREF", "TREF"], targets)
+        } else {
+            (&["CREF"], branches)
+        };
+        for key in keys {
+            let link = super::attr::checked_reference(&parsed, template, db1_hash(key))
+                .map_err(|e| {
+                    violation(format!(
+                        "cannot verify connected object {source}.{key}: {e}"
+                    ))
+                })?;
+            if let Some(id) = link.filter(|r| watched.contains(r)) {
+                return Err(violation(format!("connected object {id} has an incoming {source}.{key}; use an explicit project change")));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn violation(detail: impl Into<String>) -> TransactionError {
     TransactionError::Integrity {
         detail: detail.into(),
@@ -275,7 +327,6 @@ impl BatchChecks {
         templates: &mut TemplateProvider,
         edits: &[ElementWrite],
     ) -> Result<Vec<std::fs::File>, TransactionError> {
-        use crate::engine::ScanTier;
         if !self.managed {
             return Ok(Vec::new());
         }
@@ -334,48 +385,7 @@ impl BatchChecks {
             if targets.is_empty() && branches.is_empty() {
                 return Ok(());
             }
-            let mut candidates = Vec::new();
-            for entry in db.scan_elements(ScanTier::Header)? {
-                let h = entry?;
-                let branch = h.noun_hash == db1_hash("BRAN");
-                let peer = h.noun_hash == db1_hash("NOZZ") || h.noun_hash == db1_hash("TEE");
-                if (branch && !targets.is_empty()) || (peer && !branches.is_empty()) {
-                    candidates.push((h.refno, branch));
-                }
-            }
-            for (source, is_branch) in candidates {
-                let v = db
-                    .find_element(source)?
-                    .ok_or(TransactionError::NotFound { refno: source })?;
-                let parsed =
-                    crate::record::element::ParsedElement::parse_as(&v.raw_bytes, db.text_format())
-                        .map_err(|detail| TransactionError::Parse {
-                            refno: source,
-                            detail,
-                        })?;
-                let template = templates.template_for(parsed.noun_hash)?.ok_or(
-                    TransactionError::NoTemplate {
-                        noun: parsed.noun_hash,
-                    },
-                )?;
-                let (keys, watched): (&[&str], _) = if is_branch {
-                    (&["HREF", "TREF"], &targets)
-                } else {
-                    (&["CREF"], &branches)
-                };
-                for key in keys {
-                    let link = super::attr::checked_reference(&parsed, template, db1_hash(key))
-                        .map_err(|e| {
-                            violation(format!(
-                                "cannot verify connected object {source}.{key}: {e}"
-                            ))
-                        })?;
-                    if let Some(id) = link.filter(|r| watched.contains(r)) {
-                        return Err(violation(format!("connected object {id} has an incoming {source}.{key}; use an explicit project change")));
-                    }
-                }
-            }
-            Ok(())
+            check_incoming_connections(db, templates, &targets, &branches)
         };
         let own = current.descriptor().db_mark;
         check(current, true)?;

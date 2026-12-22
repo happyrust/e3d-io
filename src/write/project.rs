@@ -5,6 +5,7 @@
 mod pipe;
 mod equipment_move;
 pub use equipment_move::{EquipmentMovePlan, ProjectChange, restore_project_backups, restore_project_copy, verify_equipment_move, verify_project_change};
+mod outlet;
 mod reconnect;
 pub use reconnect::{ElbowRotation, NozzleEnd, ProjectReconnectReport, ReconnectChange, ReconnectSpec};
 mod staged;
@@ -710,17 +711,27 @@ impl ProjectContext {
         let composer = ChainComposer::new(rules);
         let reader = BranchGeometry::new(rules, &self.catalogue, &composer)
             .with_templates(state.templates());
+        self.connection_point_in(&reader, &state, resolved.refno, ppoint_number)
+    }
+
+    fn connection_point_in(
+        &self,
+        reader: &BranchGeometry<'_>,
+        state: &ReadState,
+        id: RefNo,
+        ppoint_number: i32,
+    ) -> Result<ResolvedConnectionPoint, ProjectWriteError> {
         let ep: ElementPPoint = reader
-            .element_p_point(&state, resolved.refno, ppoint_number)
+            .element_p_point(state, id, ppoint_number)
             .map_err(|e| ProjectWriteError::ConnectionPoint {
-                target: resolved.refno,
+                target: id,
                 ppoint: ppoint_number,
                 detail: e.to_string(),
             })?;
-        let noun = self.db_set.element(resolved.refno).element_type()?;
+        let noun = self.db_set.element(id).element_type()?;
         Ok(ResolvedConnectionPoint {
-            target: resolved.refno,
-            dbno: resolved.db.declared.dbno,
+            target: id,
+            dbno: id.dbno(),
             noun,
             ppoint_number,
             world_pos_mm: ep.point.position_mm,
@@ -977,6 +988,11 @@ impl ProjectContext {
             notices: mut one_way_notices,
             pending_tees,
         } = connections;
+        let targets = owners
+            .keys()
+            .copied()
+            .filter(|target| !pending_tees.values().any(|pending| pending == target));
+        self.check_incoming_endpoints(targets)?;
         let base_sesno = primary_tx.base_sesno();
         let journal = ProjectJournal::begin(
             self.journal_path.as_deref(),
@@ -1358,12 +1374,29 @@ impl ProjectContext {
                 primary_tx.set_value(*id, "LSTU", &DescriptorValue::RefNo(selected))?;
             }
         }
-        for (target, dbno, path) in peer_requests {
-            if connections.owners.insert(target, bran_refno).is_some() {
+        let write_cref = [&spec.head, &spec.tail].map(|e| {
+            matches!(
+                e,
+                BranchEndSpec::ConnectTo {
+                    write_peer_cref: true,
+                    ..
+                }
+            )
+        });
+        for (point, reciprocal) in [head_conn.as_ref(), tail_conn.as_ref()].into_iter().zip(write_cref) {
+            // Standalone create_branch permits a deliberate one-way reference.
+            let Some(point) = point.filter(|_| parent.new_pipe || reciprocal) else {
+                continue;
+            };
+            let owner = connections.owners.entry(point.target).or_insert(bran_refno);
+            if *owner != bran_refno {
                 return Err(ProjectWriteError::InvalidPipe(format!(
-                    "multiple BRANs request CREF on {target}"
+                    "multiple BRANs connect to {}",
+                    point.target
                 )));
             }
+        }
+        for (target, dbno, path) in peer_requests {
             if connections.pending_tees.values().any(|id| *id == target) {
                 primary_tx.set_value(target, "CREF", &DescriptorValue::RefNo(bran_refno))?;
             } else if dbno == primary_tx.dbno() {
@@ -1429,15 +1462,6 @@ impl ProjectContext {
                 }
             }
         }
-        let write_cref = [&spec.head, &spec.tail].map(|e| {
-            matches!(
-                e,
-                BranchEndSpec::ConnectTo {
-                    write_peer_cref: true,
-                    ..
-                }
-            )
-        });
         Ok(PipeBranchReport {
             branch: bran_refno,
             members: created_members,
@@ -1502,7 +1526,7 @@ impl ProjectContext {
                 });
             }
         }
-        self.resolve_end_values(end, &parent.frame, parent.policy)
+        self.resolve_end_values(end, parent)
     }
 
     /// Execute a declarative [`BatchSpec`] against a single writable `DESI` DB
@@ -1713,8 +1737,7 @@ impl ProjectContext {
     fn resolve_end_values(
         &self,
         end: &BranchEndSpec,
-        parent_frame: &WorldFrame,
-        peer_policy: PeerWritePolicy,
+        parent: &BranchParent<'_>,
     ) -> Result<ResolvedEndOutcome, ProjectWriteError> {
         match end {
             BranchEndSpec::Unset => Ok(ResolvedEndOutcome::default()),
@@ -1738,29 +1761,33 @@ impl ProjectContext {
                 ppoint,
                 write_peer_cref,
             } => {
-                let cp = self.evaluate_connection_point(target, *ppoint)?;
-                let local_pos = parent_frame.inverse_point(cp.world_pos_mm);
-                let local_dir = parent_frame.inverse_dir(cp.world_dir);
+                let cp = self.branch_connection(target, ppoint.unwrap_or(1))?;
+                let local_pos = parent.frame.inverse_point(cp.world_pos_mm);
+                let local_dir = parent.frame.inverse_dir(cp.world_dir);
                 let mut peer_request = None;
                 let mut one_way_notice = None;
-                if *write_peer_cref {
-                    let peer_bound = self
-                        .binding
-                        .bound_db(cp.dbno)
-                        .ok_or(TargetResolveError::DbNotInMdb {
-                            refno: cp.target,
-                            dbno: cp.dbno,
-                        })?;
+                let peer_bound = self
+                    .binding
+                    .bound_db(cp.dbno)
+                    .ok_or(TargetResolveError::DbNotInMdb {
+                        refno: cp.target,
+                        dbno: cp.dbno,
+                    })?;
+                if *write_peer_cref
+                    || (parent.new_pipe && self.db_set.element(cp.target).has_attribute("CREF")?)
+                {
                     let path = peer_bound.path.as_deref().ok_or_else(|| ProjectWriteError::DbUnbound {
                         dbno: cp.dbno,
                         name: peer_bound.declared.name.clone(),
                     })?;
                     self.check_peer_vacancy(path, &[cp.target])?;
+                }
+                if *write_peer_cref {
                     match self.validate_writable_single_extent(peer_bound) {
                         Ok(peer_path) => {
                             peer_request = Some((cp.target, cp.dbno, peer_path));
                         }
-                        Err(err) => match peer_policy {
+                        Err(err) => match parent.policy {
                             PeerWritePolicy::RequireBoth => {
                                 return Err(ProjectWriteError::PeerNotWritable {
                                     target: cp.target,

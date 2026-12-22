@@ -446,6 +446,215 @@ fn reducer_selects_the_actual_outlet_and_tee_connects_in_one_session() {
 }
 
 #[test]
+fn existing_tee_rejects_run_ports_and_accepts_the_outlet() {
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let tee: Value = serde_json::from_str(include_str!("../tools/e3d/pipe_tee.json")).unwrap();
+    let trunk = json!({"kind":"create_pipe","name":"/IO-TEE-65","pspe":"/UAC1","branch":tee["branches"][0]});
+    let created = run(root, &trunk, &[], true);
+    let outlet = &created["members"][0]["refno"];
+    let mut pipe =
+        json!({"kind":"create_pipe","name":"/IO-SPUR","pspe":"/UAC1","branch":tee["branches"][1]});
+    pipe["branch"]["name"] = json!("/IO-SPUR/B1");
+    let before = state(root);
+    for (number, x, dx) in [(1, 9500, 1), (2, 14500, -1)] {
+        for reciprocal in [true, false] {
+            let mut occupied = pipe.clone();
+            let b = &mut occupied["branch"];
+            b["head"]["ppoint"] = json!(number);
+            b["head"]["write_peer_cref"] = json!(reciprocal);
+            if !reciprocal {
+                b["head"]["target"] = outlet.clone();
+            }
+            b["tail"]["pos"] = json!([x, 10000, 10000]);
+            b["tail"]["dir"] = json!([dx, 0, 0]);
+            for opts in [&["--dry-run"][..], &[][..]] {
+                let refusal = run(root, &occupied, opts, false);
+                let reason = refusal["error"]["message"].as_str().unwrap();
+                assert!(
+                    reason.contains(&format!("P{number}"))
+                        && reason.contains(outlet.as_str().unwrap()),
+                    "{reason}"
+                );
+                assert!(refusal["commit"].is_null());
+                assert_eq!(state(root), before);
+            }
+        }
+    }
+    let preview = run(root, &pipe, &["--dry-run"], true);
+    assert_eq!(state(root), before);
+    assert_eq!(preview["head_connection"]["ppoint"], 3);
+    pipe["branch"]["head"]["target"] = outlet.clone();
+    let saved = run(root, &pipe, &[], true);
+    assert_eq!(saved["head_connection"]["target"], *outlet);
+    verify(root, &saved, true);
+    let connected = state(root);
+    pipe["name"] = json!("/IO-DUPLICATE");
+    pipe["branch"]["name"] = json!("/IO-DUPLICATE/B1");
+    pipe["branch"]["head"]["write_peer_cref"] = json!(false);
+    for opts in [&["--dry-run"][..], &[][..]] {
+        let refused = run(root, &pipe, opts, false);
+        assert!(refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("CREF"));
+        assert_eq!(state(root), connected);
+    }
+}
+
+#[test]
+fn one_way_connections_cannot_share_a_nozzle_between_branches() {
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let source: Value =
+        serde_json::from_str(include_str!("../tools/e3d/pipe_equipment.json")).unwrap();
+    let mut pipe = json!({"kind":"create_pipe","name":"/IO-DUAL","pspe":"/UAC1","branches":[source["branch"],source["branch"]]});
+    for (i, branch) in pipe["branches"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        branch["name"] = json!(format!("/IO-DUAL/B{}", i + 1));
+        for member in branch["members"].as_array_mut().unwrap() {
+            member.as_object_mut().unwrap().remove("name");
+        }
+        branch["tail"] = json!({"mode":"explicit","pos":[3114.392535356683,-13150.270902140908,-3966.8],
+                                "dir":[0.9980267284282716,0.0627905195293134,0.0],"bore":65,"con":"FBD"});
+    }
+    let before = state(root);
+    for first in [false, true] {
+        for second in [false, true] {
+            pipe["branches"][0]["head"]["write_peer_cref"] = json!(first);
+            pipe["branches"][1]["head"]["write_peer_cref"] = json!(second);
+            for opts in [&["--dry-run"][..], &[][..]] {
+                let refused = run(root, &pipe, opts, false);
+                let reason = refused["error"]["message"].as_str().unwrap();
+                assert!(
+                    reason.contains("24381/57710") && reason.contains("multiple BRAN"),
+                    "{reason}"
+                );
+                assert_eq!(state(root), before);
+            }
+        }
+    }
+    pipe["branches"].as_array_mut().unwrap().pop();
+    pipe["branches"][0]["head"]["write_peer_cref"] = json!(false);
+    let preview = run(root, &pipe, &["--dry-run"], true);
+    assert_eq!(preview["head_connection"]["write_peer_cref"], false);
+    assert_eq!(state(root), before);
+}
+
+#[test]
+fn a_previous_one_way_reference_keeps_its_nozzle_reserved() {
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let mut pipe: Value =
+        serde_json::from_str(include_str!("../tools/e3d/pipe_equipment.json")).unwrap();
+    for end in ["head", "tail"] {
+        pipe["branch"][end]["write_peer_cref"] = json!(false);
+    }
+    let original = state(root);
+    let first = run(root, &pipe, &[], true);
+    let before = state(root);
+    assert_eq!(before[1], original[1]);
+    assert_eq!(before[0].0, original[0].0 + 1);
+    assert!(first["peer_commits"].as_array().unwrap().is_empty());
+    verify(root, &first, true);
+    pipe["name"] = json!("/IO-SECOND");
+    pipe["branch"]["name"] = json!("/IO-SECOND/B1");
+    for member in pipe["branch"]["members"].as_array_mut().unwrap() {
+        member.as_object_mut().unwrap().remove("name");
+    }
+    for (fixed, free, key) in [("head", "tail", "HREF"), ("tail", "head", "TREF")] {
+        let mut second = pipe.clone();
+        let port = &first[format!("{free}_connection")];
+        second["branch"][free] = json!({"mode":"explicit","pos":port["world_pos_mm"],
+            "dir":port["world_dir"],"bore":port["bore_mm"],"con":port["connection"]});
+        for reciprocal in [false, true] {
+            second["branch"][fixed]["write_peer_cref"] = json!(reciprocal);
+            for opts in [&["--dry-run"][..], &[][..]] {
+                let refused = run(root, &second, opts, false);
+                let reason = refused["error"]["message"].as_str().unwrap();
+                assert!(
+                    reason.contains(key) && reason.contains(first["branch"].as_str().unwrap()),
+                    "{reason}"
+                );
+                assert!(refused["commit"].is_null());
+                assert_eq!(state(root), before);
+            }
+        }
+    }
+}
+
+#[test]
+fn reconnect_cannot_take_a_nozzle_reserved_by_a_one_way_branch() {
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let create: Value =
+        serde_json::from_str(include_str!("../tools/e3d/pipe_equipment.json")).unwrap();
+    let first = run(root, &create, &[], true);
+    let target = first["branch"].as_str().unwrap();
+    let request = reconnect_manifest("tail", "24381/57801", "24381/57802");
+    let preview = run(root, &request, &["--target", target, "--dry-run"], true);
+    let mut other = create;
+    other["name"] = json!("/IO-RESERVED");
+    let b = &mut other["branch"];
+    b["name"] = json!("/IO-RESERVED/B1");
+    let head = &first["head_connection"];
+    b["head"] = json!({"mode":"explicit","pos":head["world_pos_mm"],"dir":head["world_dir"],
+                       "bore":head["bore_mm"],"con":head["connection"]});
+    b["tail"]["target"] = request["new"].clone();
+    b["tail"]["write_peer_cref"] = json!(false);
+    for member in b["members"].as_array_mut().unwrap() {
+        member.as_object_mut().unwrap().remove("name");
+    }
+    b["members"][3]["pos"] = preview["member_position_mm"].clone();
+    b["members"][2]["pos"] = preview["adjacent_move"]["position_mm"].clone();
+    let occupied = run(root, &other, &[], true);
+    let before = state(root);
+    for opts in [
+        vec!["--target", target, "--dry-run"],
+        vec!["--target", target],
+    ] {
+        let refused = run(root, &request, &opts, false);
+        let reason = refused["error"]["message"].as_str().unwrap();
+        assert!(
+            reason.contains("TREF") && reason.contains(occupied["branch"].as_str().unwrap()),
+            "{reason}"
+        );
+        assert_eq!(state(root), before);
+    }
+}
+
+#[test]
+fn one_way_connections_cannot_claim_an_occupied_nozzle() {
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let mut spec: Value =
+        serde_json::from_str(include_str!("../tools/e3d/pipe_equipment.json")).unwrap();
+    run(root, &spec, &[], true);
+    let before = state(root);
+    spec["name"] = json!("/IO-REPEAT");
+    let b = &mut spec["branch"];
+    b["name"] = json!("/IO-REPEAT/B1");
+    for m in b["members"].as_array_mut().unwrap() {
+        m.as_object_mut().unwrap().remove("name");
+    }
+    b["head"]["write_peer_cref"] = json!(false);
+    b["tail"]["write_peer_cref"] = json!(false);
+    for opts in [&["--dry-run"][..], &[][..]] {
+        let refused = run(root, &spec, opts, false);
+        let reason = refused["error"]["message"].as_str().unwrap();
+        assert!(
+            reason.contains("24381/57710") && reason.contains("CREF"),
+            "{reason}"
+        );
+        assert_eq!(state(root), before);
+    }
+}
+
+#[test]
 fn pipe_rejects_conflicting_spec_and_endpoint_details_without_publishing() {
     let sandbox = fixture::legacy_sandbox().unwrap();
     let root = sandbox.path();
@@ -783,24 +992,73 @@ fn reconnect_manifest(end: &str, old: &str, new: &str) -> Value {
     json!({"kind":"reconnect_nozzle","end":end,"expected_old":old,"new":new})
 }
 
-#[test]
-fn reconnect_refuses_damaged_fixed_nozzles_before_preview_or_save() {
+fn refuse_fixed_damage(
+    root: &Path,
+    request: &Value,
+    target: &str,
+    dbno: u32,
+    object: RefNo,
+    attr: &str,
+    value: &str,
+) {
     use e3d_io::record::template::TemplateProvider;
     use e3d_io::spatial::SpatialPolicy;
     use e3d_io::write::{SessionRequest, Transaction};
 
+    let path = db(root, dbno);
+    let original = fs::read(&path).unwrap();
+    let mut provider = TemplateProvider::open("schema/e3d31/binaries/desvir.dat", None).unwrap();
+    let mut tx = Transaction::open(&path, &mut provider)
+        .unwrap()
+        .with_spatial(SpatialPolicy::Off);
+    tx.set(object, attr, value).unwrap();
+    tx.commit(&SessionRequest {
+        user: "test",
+        comment: "damaged fixed endpoint",
+        clock: None,
+    })
+    .unwrap();
+    let before = state(root);
+    for opts in [
+        vec!["--target", target, "--dry-run"],
+        vec!["--target", target],
+    ] {
+        let out = tempfile::tempdir().unwrap();
+        let refused = run_in(root, request, &opts, false, out.path());
+        let reason = refused["error"]["message"].as_str().unwrap();
+        assert!(!reason.is_empty(), "{attr}");
+        if attr == "CREF" {
+            assert!(
+                reason.contains("CREF") && reason.contains(&object.to_string()),
+                "{reason}"
+            );
+        }
+        assert!(refused["commit"].is_null());
+        if let Some(path) = refused["journal"].as_str() {
+            assert!(!Path::new(path).exists(), "{attr} created a journal");
+        }
+        assert!(!fs::read_dir(out.path()).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".journal.jsonl")
+        }));
+        assert_eq!(state(root), before, "{object} {attr} {value}");
+    }
+    fs::write(path, original).unwrap();
+}
+
+#[test]
+fn reconnect_refuses_damaged_fixed_nozzles_before_preview_or_save() {
     let sandbox = fixture::legacy_sandbox().unwrap();
     let root = sandbox.path();
     let create: Value =
         serde_json::from_str(include_str!("../tools/e3d/pipe_equipment.json")).unwrap();
     let created = run(root, &create, &[], true);
     let target = created["branch"].as_str().unwrap();
-    let mut provider = TemplateProvider::open("schema/e3d31/binaries/desvir.dat", None).unwrap();
     let branch = RefNo::new(24384, target.split('/').nth(1).unwrap().parse().unwrap());
-    let peer = db(root, 7997);
-    let design = db(root, 8000);
-    let original_peer = fs::read(&peer).unwrap();
-    let original_design = fs::read(&design).unwrap();
+    let elbow = created["members"][0]["refno"].as_str().unwrap();
     for (end, old, new, fixed, prefix) in [
         ("tail", "24381/57801", "24381/57802", 57710, "H"),
         ("head", "24381/57710", "24381/57711", 57801, "T"),
@@ -814,6 +1072,8 @@ fn reconnect_refuses_damaged_fixed_nozzles_before_preview_or_save() {
         };
         run(root, &request, &["--target", target, "--dry-run"], true);
         for (object, key, value) in [
+            (branch, "REF", "=24384/47"),
+            (branch, "REF", &format!("={elbow}")),
             (branch, "POS", shifted),
             (branch, "BOR", "80"),
             (branch, "CON", "BWD"),
@@ -822,48 +1082,95 @@ fn reconnect_refuses_damaged_fixed_nozzles_before_preview_or_save() {
             (nozzle, "CREF", "UNSET"),
             (nozzle, "CREF", "=24384/47"),
         ] {
-            let (path, attr, original) = if object == branch {
-                (&design, format!("{prefix}{key}"), &original_design)
+            let (dbno, attr) = if object == branch {
+                (8000, format!("{prefix}{key}"))
             } else {
-                (&peer, key.to_owned(), &original_peer)
+                (7997, key.to_owned())
             };
-            let mut tx = Transaction::open(path, &mut provider)
-                .unwrap()
-                .with_spatial(SpatialPolicy::Off);
-            tx.set(object, &attr, value).unwrap();
-            tx.commit(&SessionRequest {
-                user: "test",
-                comment: "damaged fixed endpoint",
-                clock: None,
-            })
-            .unwrap();
-            let before = state(root);
-            for opts in [
-                vec!["--target", target, "--dry-run"],
-                vec!["--target", target],
-            ] {
-                let out = tempfile::tempdir().unwrap();
-                let refused = run_in(root, &request, &opts, false, out.path());
-                let reason = refused["error"]["message"].as_str().unwrap();
-                assert!(!reason.is_empty(), "{attr}");
-                if key == "CREF" {
-                    assert!(
-                        reason.contains("CREF") && reason.contains(&nozzle.to_string()),
-                        "{reason}"
-                    );
-                }
-                assert!(refused["commit"].is_null());
-                if let Some(path) = refused["journal"].as_str() {
-                    assert!(!Path::new(path).exists(), "{attr} created a journal");
-                }
-                assert!(!fs::read_dir(out.path()).unwrap().any(|entry| {
-                    entry.unwrap().file_name().to_string_lossy().ends_with(".journal.jsonl")
-                }));
-                assert_eq!(state(root), before);
-            }
-            fs::write(path, original).unwrap();
+            refuse_fixed_damage(root, &request, target, dbno, object, &attr, value);
         }
     }
+}
+
+fn tee_to_nozzle() -> Value {
+    let mut tee: Value = serde_json::from_str(include_str!("../tools/e3d/pipe_tee.json")).unwrap();
+    let equipment: Value =
+        serde_json::from_str(include_str!("../tools/e3d/pipe_equipment.json")).unwrap();
+    let route = &equipment["branch"];
+    let pos = &route["members"][0]["pos"];
+    let x = pos[0].as_f64().unwrap();
+    let trunk = &mut tee["branches"][0];
+    trunk["members"][0]["pos"] = pos.clone();
+    trunk["head"]["pos"] = json!([x - 2000.0, pos[1], pos[2]]);
+    trunk["tail"]["pos"] = json!([x + 2000.0, pos[1], pos[2]]);
+    let spur = &mut tee["branches"][1];
+    spur["members"] = json!(&route["members"].as_array().unwrap()[1..]);
+    spur["tail"] = route["tail"].clone();
+    tee
+}
+
+#[test]
+fn reconnect_checks_the_fixed_tee_outlet_before_preview_or_save() {
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let created = run(root, &tee_to_nozzle(), &[], true);
+    let spur = &created["branches"][1];
+    let target = spur["branch"].as_str().unwrap();
+    let fixed = &spur["head_connection"];
+    assert_eq!(fixed["ppoint"], 3);
+    let lookup = |name| {
+        ReadOnlyEngine::open(db(root, 8000))
+            .unwrap()
+            .find_by_name(name)
+            .unwrap()
+            .unwrap()
+    };
+    let tee = lookup("/IO-TEE-65/B1/T1");
+    let branch = lookup("/IO-TEE-65/B2");
+    assert_eq!(fixed["target"], tee.to_string());
+    let request = reconnect_manifest("tail", "24381/57801", "24381/57802");
+    let before = state(root);
+    run(root, &request, &["--target", target, "--dry-run"], true);
+    assert_eq!(state(root), before);
+    for (object, attr, value) in [
+        (tee, "CREF", "UNSET"),
+        (tee, "CREF", "=24384/47"),
+        (tee, "ARRI", "3"),
+        (tee, "LEAV", "3"),
+        (branch, "HCON", "FBD"),
+        (branch, "HPOS", "7528.578337 12657.440598 -3903.8"),
+    ] {
+        refuse_fixed_damage(root, &request, target, 8000, object, attr, value);
+    }
+    assert_eq!(state(root), before);
+    let saved = run(root, &request, &["--target", target], true);
+    assert_eq!(saved["other_end"], fixed["target"]);
+    verify(root, &saved, true);
+    let restored = run(
+        root,
+        &reconnect_manifest("tail", "24381/57802", "24381/57801"),
+        &["--target", target],
+        true,
+    );
+    verify(root, &restored, true);
+}
+
+#[test]
+fn reconnect_preserves_an_explicit_free_end() {
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let mut pipe = tee_to_nozzle();
+    let spur = &mut pipe["branches"][1];
+    spur["head"] = json!({"mode":"explicit","pos":[7528.578337,12657.440598,-4004.8],"dir":[0,0,1],"bore":65,"con":"FBD"});
+    let created = run(root, &pipe, &[], true);
+    let target = created["branches"][1]["branch"].as_str().unwrap();
+    let request = reconnect_manifest("tail", "24381/57801", "24381/57802");
+    let before = state(root);
+    run(root, &request, &["--target", target, "--dry-run"], true);
+    assert_eq!(state(root), before);
+    let saved = run(root, &request, &["--target", target], true);
+    assert!(saved["other_end"].is_null());
+    verify(root, &saved, true);
 }
 
 #[test]
