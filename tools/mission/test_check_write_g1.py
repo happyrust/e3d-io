@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import check_write_g1 as g
 import g1_x5_fixture as fixture
+import g1_move_fixture as movement
 from write_g1_policy import ACTIONS, DBS, check_runtime, scenarios
 from write_evidence import SCOPES
 
@@ -25,7 +26,8 @@ class G1(unittest.TestCase):
         for p in (self.writer, self.reader, self.schema):
             p.write_bytes(p.name.encode())
         self.bases = {act: {str(db): 100 for db in DBS} for act in ACTIONS}
-        self.write(self.inputs, {"sample": "control", "change_bases": self.bases})
+        self.write(self.inputs, {"sample": "control", "change_bases": self.bases,
+                                 "move_source_sha256": movement.move.source_identity(movement.inputs())})
         self.runs = []
         mock = patch.object(g.candidate, "source_state", return_value=("a" * 40, "b" * 64))
         mock.start()
@@ -100,6 +102,12 @@ class G1(unittest.TestCase):
         if "/resume/" in key:
             group = fixture.capture(self, folder, key.split("/")[3], compare)
             compare = g.load(group / f"diff-{session}.json")
+        if key.startswith("move/"):
+            ref, move_hash, receipt = movement.capture(self, folder, compare)
+            move_index = (50, 100, 25, 0).index(int(key.split("/")[2]))
+            role = "peer" if number == 7997 else "design"
+            compare = g.load(ref / f"{role}-{move_index}.json")
+            compare["session_a"] = compare["session_b"] = session
         self.write(path, compare)
         pins = {k: v["sha256"] for k, v in doc["pins"].items()}
         result = dict(case=key, status="PASS", origin="current", commit=doc["commit"],
@@ -116,6 +124,11 @@ class G1(unittest.TestCase):
             trace.write_bytes((step / "runtime.jsonl").read_bytes())
             pid.write_bytes((step / "tty.pid").read_bytes())
             result["x5_sha256"] = fixture.pin(group.parent)
+        if key.startswith("move/"):
+            native = ref / "native" / f"move-{move_index}"
+            trace.write_bytes((native / "runtime.jsonl").read_bytes())
+            pid.write_bytes((native / "tty.pid").read_bytes())
+            result.update(move_sha256=move_hash, first_save_sha256=receipt)
         result.update(runtime_log=dict(file=trace.name, sha256=self.digest(trace)),
                       pid_file=dict(file=pid.name, sha256=self.digest(pid)))
         if expected is None:
@@ -413,6 +426,183 @@ class G1(unittest.TestCase):
         self.record(a, "reorient/primary/head/create/7997", db=8000)
         with self.assertRaisesRegex(ValueError, "DBNO"):
             self.check()
+
+    def test_move_originals_required_even_if_acceptance_flags_are_true(self):
+        folder = self.make("primary")
+        key = "move/primary/50/7997"
+        row = self.prepare_row(folder, key)
+        before = (folder / "manifest.json").read_bytes()
+        for field in ("move_sha256", "first_save_sha256"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                g.candidate.record(folder, {k: v for k, v in row.items() if k != field})
+        self.assertEqual(before, (folder / "manifest.json").read_bytes())
+        self.assertFalse(list((folder / "records").iterdir()))
+        self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
+
+    def test_collect_move_is_private_relocatable_and_checks_archived_originals(self):
+        folder = self.make("primary")
+        self.make("secondary")
+        key = "move/primary/50/8000"
+        row = self.prepare_row(folder, key)
+        source = self.root / "capture"
+        (folder / "move").rename(source)
+        archive = self.root / "originals"
+        (source / "first-save").rename(archive)
+        original = archive / movement.first.relative(8000)
+        saved = original.read_bytes()
+
+        def collect(first=row["first_save_sha256"]):
+            return g.collect_move(folder, source, archive, first, row["candidate"])
+
+        with self.assertRaises(ValueError):
+            collect("0"*64)
+        for bad in (saved[:-1], movement.sample(8000, 1217), movement.sample(7997, 525)):
+            original.write_bytes(bad)
+            with self.assertRaises(ValueError):
+                collect()
+            self.assertFalse((folder / "move").exists())
+        original.write_bytes(saved)
+        for rel in ("preflight-sha256.json", "events.json", "native/move-1/runtime.jsonl",
+                    "state/equipment-abc-10-0/journal.jsonl", "peer-3.json", "writer/export-0/check.log"):
+            file = source / rel
+            content = file.read_bytes()
+            file.unlink()
+            try:
+                with self.subTest(rel=rel), self.assertRaises((OSError, ValueError)):
+                    collect()
+                self.assertFalse((folder / "move").exists())
+            finally:
+                file.write_bytes(content)
+        result = collect()
+        self.assertEqual(result["strict"], 8)
+        self.assertEqual(len(result["rows"]), 8)
+        self.assertFalse((folder / "move/native/AvevaMarineSample").exists())
+        self.assertEqual(g.candidate.inspect(folder)["cases"][key], "NOT_RUN")
+        with self.assertRaises(ValueError):
+            collect()
+        row.update(result["rows"][key])
+        g.candidate.record(folder, row)
+        new = self.root / "relocated"
+        folder.rename(new)
+        self.runs[0] = new, row["candidate"]
+        self.assertEqual(self.check()["primary"]["cases"][key], "PASS")
+        original = new / "move/first-save" / movement.first.relative(7997)
+        original.write_bytes(b"changed")
+        for reader in (self.check, lambda: g.candidate.inspect(new)):
+            with self.assertRaises(ValueError):
+                reader()
+
+    def test_move_cli_reopens_all_exports_and_refuses_changed_geometry(self):
+        import subprocess
+        import sys
+
+        folder = self.make("primary")
+        key = "move/primary/50/7997"
+        row = self.prepare_row(folder, key)
+        source = self.root / "capture"
+        (folder / "move").rename(source)
+        command = [sys.executable, "-s", "-B", g.__file__, "collect-move", "--folder", folder,
+                   "--source", source, "--archive", source / "first-save", "--expected-id",
+                   row["candidate"], "--first-save-sha256", row["first_save_sha256"]]
+        before = (folder / "manifest.json").read_bytes()
+        for file, old, bad in (
+                ("native/export-2/pipe.rvm", b"PRIM", b"truncated"),
+                ("writer/export-3/attributes.log", b"Cref /IO-EQUIP-065/B1", b"Cref Nulref"),
+                ("writer/export-1/check.log", b"NO DATA INCONSISTENCIES", b"D400 SHORT TUBE"),
+                ("native/export-1/historical-57737.json", b"596.16", b"596.17"),
+                ("writer/export-2/spatial.json", b'"agree": 5', b'"agree": 3')):
+            path = source / file
+            saved = path.read_bytes()
+            try:
+                path.write_bytes(saved[:24] if file.endswith(".rvm") else saved.replace(old, bad))
+                self.assertNotEqual(saved, path.read_bytes())
+                result = subprocess.run(command, cwd=self.root, capture_output=True)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertNotIn(b"Traceback", result.stderr)
+                self.assertEqual(before, (folder / "manifest.json").read_bytes())
+                self.assertFalse((folder / "move").exists())
+            finally:
+                path.write_bytes(saved)
+        result = subprocess.run(command, cwd=self.root, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        batch = g.json.loads(result.stdout)
+        self.assertEqual((batch["runs"], batch["history"], batch["strict"]), (15, 24, 8))
+        self.assertEqual(before, (folder / "manifest.json").read_bytes())
+        row.update(batch["rows"][key])
+        self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
+
+    def test_move_failed_comparison_keeps_real_previous_pages(self):
+        folder = self.make("primary")
+        self.make("secondary")
+        key = "move/primary/100/7997"
+        row = self.prepare_row(folder, key)
+        ref = folder / "move"
+        events = g.load(ref / "events.json")
+        events[0]["writer"].update(page=9, end_page=9)
+        events[2]["writer"].update(previous_page=9)
+        events[2]["strict"] = 1
+        (ref / "events.json").write_text(g.json.dumps(events))
+        first = g.load(ref / "peer-0.json")
+        first["session_page_b"] = 9
+        (ref / "peer-0.json").write_text(g.json.dumps(first))
+        journal = next((ref / "state").glob("*/journal.jsonl"))
+        previous = ""
+        lines = []
+        for raw in journal.read_bytes().splitlines():
+            body = g.json.loads(raw)
+            item = body["item"]
+            if item["phase"] == "move_staged":
+                item["data"]["expected"][0].update(page=9, end=9)
+            item["previous"] = previous
+            payload = g.json.dumps(item, separators=(",", ":")).encode()
+            previous = movement.hashlib.sha256(payload).hexdigest()
+            lines.append(b'{"digest":"' + previous.encode() + b'","item":' + payload + b'}\n')
+        journal.write_bytes(b"".join(lines))
+        diff = g.load(ref / "peer-1.json")
+        diff["summary"]["pass"] = False
+        diff["summary"]["scopes"]["session"] = dict(diffs=1, unexempted=1)
+        diff["session"] = dict(diffs=[dict(word=1, a=10, b=9)], unexempted=[1])
+        (ref / "peer-1.json").write_text(g.json.dumps(diff))
+        source = self.root / "captured"
+        ref.rename(source)
+        out = g.collect_move(folder, source, source / "first-save", row["first_save_sha256"], row["candidate"])
+        self.assertEqual(out["strict"], 7)
+        row.update(out["rows"][key], status="FAIL", engineering=False)
+        result = g.candidate.record(folder, row)
+        for report in (result, g.candidate.inspect(folder), self.check()["primary"]):
+            self.assertEqual(report["cases"][key], "FAIL")
+            self.assertIn("native 10, writer 9", report["diagnostics"][key]["PREVSP"][0])
+
+    def test_invalid_move_evidence_does_not_publish(self):
+        folder = self.make("primary")
+        key = "move/primary/25/8000"
+        row = self.prepare_row(folder, key)
+        baseline = (folder / "manifest.json").read_bytes()
+        ref = folder / "move"
+        for name, op in (
+                ("pins.json", lambda x: x[2].update(Hash="a"*64)),
+                ("inputs.json", lambda x: x[1].update(Hash="b"*64)),
+                ("preflight-sha256.json", lambda x: x.update({"read.log": "c"*64})),
+                ("events.json", lambda x: x[6]["native"].update(previous_page=888)),
+                ("events.json", lambda x: x[7].update(lift=1)),
+                ("events.json", lambda x: x[4].update(db="design")),
+                ("events.json", lambda x: x.pop()),
+                ("design-0.json", lambda x: x.update(input_b=x["input_a"])),
+                ("design-2.json", lambda x: x["content"].update(base_session=1215))):
+            path = ref / name
+            original = path.read_bytes()
+            try:
+                item = g.load(path)
+                op(item)
+                path.write_text(g.json.dumps(item), encoding="utf8")
+                digest = g.document_hash(movement.move.snapshot(ref, ref / "first-save"))
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    g.candidate.record(folder, dict(row, move_sha256=digest))
+                self.assertEqual((folder / "manifest.json").read_bytes(), baseline)
+                self.assertFalse(list((folder / "records").iterdir()))
+            finally:
+                path.write_bytes(original)
+        self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
 
     def test_changes_must_be_one_operation(self):
         a = self.make("primary")

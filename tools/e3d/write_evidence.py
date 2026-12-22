@@ -306,8 +306,9 @@ def has_comparison(row, doc):
     # Keep a legitimate failed capture auditable without claiming its geometry passed.
     return row.get("status") == "PASS" or (
         row.get("status") == "FAIL" and "g1_environment" in doc
-        and any(field in row and row["case"].startswith(f"x5/{doc['g1_environment']}/{kind}/")
-                for field, kind in (("x5_sha256", "resume"), ("x5_create_sha256", "create"))))
+        and (("move_sha256" in row and row["case"].startswith(f"move/{doc['g1_environment']}/"))
+             or any(field in row and row["case"].startswith(f"x5/{doc['g1_environment']}/{kind}/")
+                    for field, kind in (("x5_sha256", "resume"), ("x5_create_sha256", "create")))))
 
 
 def check_native(row, doc):

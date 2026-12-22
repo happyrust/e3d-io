@@ -39,6 +39,10 @@ def freeze(folder, env, repo, writer, reader, schema, inputs, install, preflight
     meta = load(inputs)
     require(isinstance(meta, dict) and meta and "g1" not in meta, "expected original input manifest")
     change_bases(meta)
+    if "move_source_sha256" in meta:
+        from write_evidence import SHA
+        require(isinstance(meta["move_source_sha256"], str) and SHA.fullmatch(meta["move_source_sha256"])
+                and meta["move_source_sha256"] == meta["move_source_sha256"].lower(), "invalid move source")
     des_path = candidate.local(install / "des.exe")
     des = candidate.digest(des_path)
     require(meta.get("runtime_des", des) == des, "unexpected des.exe")
@@ -113,6 +117,16 @@ def collect_x5(folder, source, start, expected_id):
         return collect(folder, source, start, *context)
 
 
+def collect_move(folder, source, archive, first_save_sha256, expected_id):
+    from write_g1_move import collect
+
+    folder, source, archive = map(candidate.local, (folder, source, archive))
+    with candidate.update_lock(folder):
+        result, checked = candidate.inspect_with_policy(folder)
+        require(checked and result["candidate"] == expected_id, "wrong frozen candidate")
+        return collect(folder, source, archive, first_save_sha256, checked)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -126,6 +140,13 @@ def main():
     collect.add_argument("--source", type=Path, required=True)
     collect.add_argument("--start", choices=("baseline", "variant", "create"), required=True)
     collect.add_argument("--expected-id", required=True)
+    move = sub.add_parser("collect-move")
+    for key in ("folder", "source", "archive"):
+        move.add_argument("--" + key, type=Path, required=True)
+    move.add_argument("--first-save-sha256", required=True)
+    move.add_argument("--expected-id", required=True)
+    identify = sub.add_parser("move-source")
+    identify.add_argument("--source", type=Path, required=True)
     audit = sub.add_parser("verify")
     for key in ENVIRONMENTS:
         audit.add_argument("--" + key, type=Path, required=True)
@@ -133,6 +154,21 @@ def main():
     args = vars(parser.parse_args())
     try:
         action = args.pop("action")
+        if action == "move-source":
+            from write_g1_move import source_identity
+            source = candidate.local(args["source"])
+            from write_g1_move import regular
+            files = []
+            for path in source.rglob("*"):
+                candidate.local(path)
+                if path.is_file():
+                    files.append({"Path": str(path), "Hash": candidate.digest(regular(path))})
+            print(json.dumps({"move_source_sha256": source_identity(files), "files": len(files)}))
+            return 0
+        if action == "collect-move":
+            result = collect_move(**args)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return int(result["strict"] != 8)
         if action == "collect-x5":
             result = collect_x5(**args)
             print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -24,6 +24,10 @@ def verifier_hash():
              *(tools / "e3d" / name for name in (
                  "write_candidate.py", "write_evidence.py", "write_g1_x5.py", "write_g1_create.py",
                  "compare_edits.py", "verify_cache_steps.py", "compare_demo_pipe.py")))
+    paths += tuple(tools / "e3d" / name for name in (
+        "write_g1_move.py", "verify_equipment_move_evidence.py", "move_first_save.py",
+        "write_history_pages.py", "write_session_pages.py", "verify_pipe_evidence.py",
+        "compare_equipment.py", "compare_extended.py", "copy_project_compressed.py", "equipment_export.mac"))
     paths += tuple(tools / "e3d/parity_cases/project/x5-v2" / n for n in ("project.json", "e3d.pml", "dbs.txt"))
     return document_hash({p.name: file_hash(p) for p in paths})
 
@@ -164,6 +168,7 @@ def check_rows(folder, env, claims, checked, paired):
     samples = {}
     batch = None
     create_mode = None
+    move = None
     for row, comparison in claims:
         require(checked.token is not None, "business result without read-only preflight")
         key = row["case"]
@@ -218,6 +223,9 @@ def check_rows(folder, env, claims, checked, paired):
         require(captures.isdisjoint(sides) and fingerprint not in comparisons, f"reused comparison {key}")
         captures.update(sides)
         comparisons.add(fingerprint)
+        if key.startswith(f"move/{env}/"):
+            from write_g1_move import check_step as check_move
+            move = check_move(folder, row, checked, move)
         if key.startswith(f"x5/{env}/resume/"):
             from write_g1_x5 import check_step
             detail = check_step(folder, row, samples, *x5_inputs(folder, checked.g1, pins))
@@ -239,6 +247,7 @@ class Checked(NamedTuple):
     token: str | None
     project: list | None
     diagnostics: dict
+    originals: list
 
 
 def check_manifest(folder, doc, claims, *, paired=None):
@@ -257,6 +266,7 @@ def check_manifest(folder, doc, claims, *, paired=None):
         require(set(g1["preflight"]) == set(PREFLIGHT), "incomplete preflight")
         files = {n: pinned_file(folder, g1["preflight"][n]) for n in PREFLIGHT}
         token, project = check_preflight(files, pins, g1["des"])
-    checked = Checked(inputs, g1, pins, token, project, {})
+    originals = load(files["inputs.json"]) if token else []
+    checked = Checked(inputs, g1, pins, token, project, {}, originals)
     check_rows(folder, env, claims, checked, paired)
     return checked

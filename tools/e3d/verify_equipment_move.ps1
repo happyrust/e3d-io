@@ -70,6 +70,19 @@ if($FinishReadback){
  Wait-ProjectDesignIdle $WaitForIdleSeconds
  $null=New-Item -ItemType Directory -Path $Root
 }
+$preflightPins=[ordered]@{}
+foreach($file in $checkedRuntime.Files){
+ $preflightPins[[IO.Path]::GetFileName($file)]=(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()
+}
+if($FinishReadback){
+ $savedPreflight=Read-X5PreflightJson "$Root\preflight-sha256.json"
+ if(@($savedPreflight.PSObject.Properties).Count -ne $preflightPins.Count){throw 'Incomplete move preflight'}
+ foreach($name in $preflightPins.Keys){
+  if($savedPreflight.$name -cne $preflightPins[$name]){throw 'Changed move preflight'}
+ }
+}else{
+ $preflightPins|ConvertTo-Json|Set-Content "$Root\preflight-sha256.json" -Encoding utf8NoBOM
+}
 $hashes=Get-FileHash -LiteralPath $all.FullName
 $fixed=@($writer,$desc,$Runner,"$InstallDir\des.exe","$InstallDir\core.dll","$InstallDir\Core3D.dll","$PSScriptRoot\parity_exempt.tsv","$PSScriptRoot\equipment_export.mac")
 $pins=Get-FileHash -LiteralPath $fixed

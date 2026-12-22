@@ -14,6 +14,20 @@
 
 缺少整个对象时可以冻结待采集清单，但不能登记工程变更通过。部分填写或格式错误会在创建候选目录前被拒绝。若新证据需要增补起点，使用全新目录重新冻结。
 
+### 设备平移的双库原件
+
+从准备完成的工程根目录（内含 `AvevaMarineSample`）运行 `python -s -B tools/mission/check_write_g1.py move-source --source $prepared`。先将输出的 `move_source_sha256` 放入两套 `--inputs` 共用的 JSON，再冻结候选。它按完整相对路径和文件摘要固定输入。原厂比较要求准备后 7997/524、8000/1215。重建库 7997/532 仅用于软件回归。
+
+每套分别使用本次预检运行 `verify_equipment_move.ps1`。第一次保存后，在任何导出前独立保存脚本输出的 SHA-256。完成全部四轮采集后执行以下命令。`$reference` 是原始输出目录，`$archive` 是同批次的 first-save 目录，可独立存放。不能从待验收记录自行取值替代外部摘要。
+
+```powershell
+python -s -B tools/mission/check_write_g1.py collect-move --folder $folder --expected-id $id --source $reference --archive $archive --first-save-sha256 $sha
+```
+
+结果的 `rows` 以场景名为键。将相应字段并入每条登记请求，保留 `move_sha256`、`first_save_sha256` 和各轮比较与进程证明。完整八项按同一批次复核，逐项登记。导入不替操作者声明通过。0 表示八项专项均通过，1 表示保留已确认的严格差异，2 表示资料不齐或矛盾。未成功导入不占用登记位置。已确认的 PREVSP 差异在报告中分侧列出。没有独立原件的旧报告仍可用原版脚本诊断。
+
+候选的 `move/first-save` 内含私有数据库。只允许在授权的非系统盘目录内保存或迁移，禁止加入 Git、公开报告或分发包。复验只读取清单指定的证据，不调用其中的任何程序。
+
 ### X5 新建的 20 轮
 
 在通过原厂预检的隔离环境用 `repeat_x5_v2.ps1 -Repeat 20 -Preflight $preflight` 采集。其余参数按专项脚本指定。每轮开始前脚本会复原同一对工作路径，输出各轮独立的 `e3d.mac`、`e3d.log`、`runtime.jsonl`、`runner-<本轮标记>.pid`、操作、提交回执、双侧 BRAN 和七域比较。`$scratch` 是包含 `inputs.json`、`round-1.json` 至 `round-20.json` 和 `live` 的根目录。
