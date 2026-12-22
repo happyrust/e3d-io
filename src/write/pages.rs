@@ -37,7 +37,7 @@ pub struct PageFile {
     #[cfg(test)]
     pub(super) fail_next_sync: bool,
     #[cfg(test)]
-    short_write_at: Option<u32>,
+    pub(super) short_write_at: Option<u32>,
 }
 
 /// Before-images for the part of a staged write that was already on disk.

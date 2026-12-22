@@ -152,5 +152,86 @@ class PublicationLog(unittest.TestCase):
                 check.verify(text.replace(line, key + json.dumps(data)))
 
 
+
+def fault_log():
+    result = []
+    for mode, (_, field, version, dbs) in check.MODES.items():
+        for event in ("append-sync", "descriptor-sync", "descriptor-short"):
+            for slot, role in enumerate(("primary", "peer")):
+                cut = f"io-{event}-{role}"
+                key = f"{mode}/{cut}"
+                published = 0 if event == "append-sync" else slot + 1
+                originals = [dict(dbno=n, session=n, sha256="a"*64) for n in dbs]
+                records = []
+                for i, n in enumerate(dbs):
+                    changed = i < published
+                    state = "published" if changed else "original" if mode == "change" else "not_published"
+                    records.append(dict(dbno=n, session=n+int(changed), bytes=8 if changed else 4,
+                                        state=state, old_head_visible=not changed, page1_changed=False,
+                                        publication_attempted=changed, publication_confirmed=i+1 < published,
+                                        pending_marker=True, append_verified=changed,
+                                        sha256=("b" if changed else "a")*64))
+                failure = dict(fault=cut, dbno=dbs[slot], status="indeterminate",
+                               reason="page 0: write zero" if "short" in event else "injected sync failure",
+                               journal_sha256=check.hashlib.sha256(key.encode()).hexdigest())
+                report = dict(operation_id=key, finalised=False, replay_allowed=False, databases=records,
+                              status=("not_committed", "partial", "indeterminate")[published])
+                report[field] = version
+                result.append("storage-fault " + key + ": " + json.dumps(dict(
+                    fault=failure, readback=report, originals=originals, restored=published!=2)))
+    result.extend(["test write::project::equipment_move::interruption::publication_storage_faults ... ok",
+                   "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out"])
+    return "\n".join(result)
+
+
+class StorageLog(unittest.TestCase):
+    def test_separate_fault_matrix_is_bound_to_the_same_origins(self):
+        raw = fault_log()
+        normal = check.verify(exercise(), storage_log=raw)
+        self.assertEqual(normal["cuts"], 40)
+        self.assertNotIn("storage_faults", check.verify(exercise()))
+        result = normal["storage_faults"]
+        self.assertEqual(result["cases"], 12)
+        self.assertEqual(result["restored_pairs"], 8)
+        self.assertEqual(result["outcomes"], dict(not_committed=4, partial=4, indeterminate=4))
+        name = "test write::project::equipment_move::interruption::publication_storage_faults ... "
+        serial = name + raw.replace(name + "ok\n", "ok\n")
+        self.assertEqual(check.verify(exercise(), storage_log=serial), normal)
+        for bad in ("", raw + "\n" + raw, raw.split("\n", 1)[1], raw.replace(" ... ok", " ... FAILED"),
+                    raw.replace("storage-fault move/", "storage-fault change/", 1),
+                    raw.replace('"fault": {', '"fault": null, "fault": {', 1),
+                    raw.replace("injected sync failure", "wrong path", 1),
+                    raw.replace('write zero', 'injected sync failure', 1)):
+            with self.subTest(sample=bad[:90]), self.assertRaises(ValueError):
+                check.verify(exercise(), storage_log=bad)
+
+    def test_wrong_participant_state_origin_or_replay_is_rejected(self):
+        lines = fault_log().splitlines()
+        label, data = lines[3].split(": ", 1)
+        other = json.loads(lines[0].split(": ", 1)[1])
+        for fields, value in [
+            (["fault", "dbno"], 8000), (["fault", "fault"], "io-append-sync-peer"),
+            (["fault", "journal_sha256"], other["fault"]["journal_sha256"]),
+            (["readback", "operation_id"], "move/marked"), (["readback", "replay_allowed"], True),
+            (["readback", "finalised"], True), (["readback", "status"], "verified"),
+            (["readback", "databases", 0, "pending_marker"], False),
+            (["readback", "databases", 1, "publication_confirmed"], True),
+            (["readback", "databases", 1, "append_verified"], False),
+            (["readback", "databases", 1, "page1_changed"], True),
+            (["readback", "databases", 1, "old_head_visible"], True),
+            (["readback", "databases", 1, "bytes"], 4),
+            (["originals", 0, "sha256"], "c"*64), (["originals", 1, "session"], 3),
+            (["restored"], True), (["restored"], 0),
+        ]:
+            obj = dest = json.loads(data)
+            for key in fields[:-1]:
+                dest = dest[key]
+            dest[fields[-1]] = value
+            bad = lines.copy()
+            bad[3] = label + ": " + json.dumps(obj)
+            with self.subTest(field=fields), self.assertRaises(ValueError):
+                check.verify(exercise(), storage_log="\n".join(bad))
+
+
 if __name__ == "__main__":
     unittest.main()

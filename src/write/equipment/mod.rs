@@ -165,7 +165,7 @@ fn read_plan(path: &Path) -> Result<Value> {
         path.file_name() == Some(name.as_ref()),
         "plan was modified or renamed",
     )?;
-    let plan: Value = serde_json::from_slice(&bytes)?;
+    let plan: Value = crate::write::parse_recovery_json(&bytes)?;
     require(
         plan["format"] == "equipment/1"
             && plan["operation_id"].as_str()

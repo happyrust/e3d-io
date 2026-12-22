@@ -6,6 +6,33 @@ use std::process::Command;
 const CHILD: &str = "E3DIO_TEST_PUBLICATION_STOP";
 const CODE: i32 = 86;
 
+#[derive(Clone, Copy)]
+enum Fault {
+    AppendSync,
+    DescriptorShort,
+    DescriptorSync,
+}
+
+std::thread_local! {
+    static FAULT: std::cell::Cell<Option<(u32, Fault)>> = const { std::cell::Cell::new(None) };
+}
+
+// Only the child running the selected operation can arm this one-shot fault.
+pub(super) fn inject(mut file: PageFile, dbno: u32, publishing: bool) -> PageFile {
+    FAULT.with(|slot| {
+        if let Some((n, fault)) = slot.get() {
+            if n == dbno && publishing != matches!(fault, Fault::AppendSync) {
+                slot.set(None);
+                match fault {
+                    Fault::DescriptorShort => file.short_write_at = Some(0),
+                    Fault::AppendSync | Fault::DescriptorSync => file.fail_next_sync = true,
+                }
+            }
+        }
+    });
+    file
+}
+
 fn run_child(source: &Path, home: &Path, schema: &Path, mode: &str, cut: &str) -> ! {
     let source = checked(source).unwrap();
     let home = checked(home).unwrap();
@@ -40,6 +67,22 @@ fn run_child(source: &Path, home: &Path, schema: &Path, mode: &str, cut: &str) -
     };
     assert_eq!(order.len(), 2);
     fs::write(home.join("receipt"), plan.to_str().unwrap()).unwrap();
+    let injection = cut.strip_prefix("io-").map(|spec| {
+        let (event, role) = spec.rsplit_once('-').unwrap();
+        let n = order[match role {
+            "primary" => 0,
+            "peer" => 1,
+            _ => panic!("unknown fault participant"),
+        }];
+        let fault = match event {
+            "append-sync" => Fault::AppendSync,
+            "descriptor-short" => Fault::DescriptorShort,
+            "descriptor-sync" => Fault::DescriptorSync,
+            _ => panic!("unknown fault"),
+        };
+        FAULT.with(|slot| slot.set(Some((n, fault))));
+        n
+    });
     let stop = cut.to_owned();
     storage::on_sync_for_test(move |phase, dbno| {
         let name = match dbno {
@@ -57,6 +100,31 @@ fn run_child(source: &Path, home: &Path, schema: &Path, mode: &str, cut: &str) -
     } else {
         ProjectContext::commit_project_change(&project, &plan)
     };
+    if let Some(n) = injection {
+        assert!(FAULT.with(|slot| slot.get().is_none()));
+        let Err(ProjectWriteError::MoveUncertain { journal, reason }) = result else {
+            panic!("expected uncertain result after {cut}: {result:?}");
+        };
+        assert_eq!(journal, plan.parent().unwrap().join("journal.jsonl"));
+        assert!(
+            reason.contains(if cut.contains("short") {
+                "write zero"
+            } else {
+                "injected sync failure"
+            }) || (cut.contains("short") && reason.contains("failed to write whole buffer")),
+            "unexpected cause for {cut}: {reason}"
+        );
+        fs::write(
+            home.join("fault.json"),
+            serde_json::to_vec(&json!({
+                "fault":cut, "dbno":n, "status":"indeterminate","reason":reason,
+                "journal_sha256":hash(&journal).unwrap()
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::process::exit(87);
+    }
     panic!("did not stop at {cut}: {result:?}");
 }
 
@@ -599,6 +667,165 @@ fn interrupted_project_publication() {
                 drop(file);
                 assert_eq!(verify().unwrap()["status"], "partial");
                 assert_eq!(capture(), original);
+            }
+        }
+    }
+}
+
+/// Exercise the cleanup that runs when IO returns an error, in contrast with
+/// the abrupt exits in interrupted_project_publication.
+#[test]
+#[ignore = "requires isolated AMS, ACP and SCB, a matching descriptor and writable scratch"]
+fn publication_storage_faults() {
+    let source = PathBuf::from(std::env::var_os("E3DIO_EQUIPMENT_MOVE_ROOT").unwrap());
+    let schema = checked(&Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/e3d31")).unwrap();
+    if let Ok(args) = std::env::var(CHILD) {
+        let (mode, cut) = args.split_once('/').unwrap();
+        run_child(
+            &source,
+            &std::env::current_dir().unwrap(),
+            &schema,
+            mode,
+            cut,
+        );
+    }
+    let cli = std::env::var_os("E3DIO_TEST_RECOVERY_CLI").unwrap();
+    for mode in ["change", "move"] {
+        for event in ["descriptor-short", "descriptor-sync", "append-sync"] {
+            for role in ["primary", "peer"] {
+                let cut = format!("io-{event}-{role}");
+                let label = format!("{mode}/{cut}");
+                let tmp = tempfile::tempdir().unwrap();
+                let base = checked(tmp.path()).unwrap();
+                let child = Command::new(std::env::current_exe().unwrap())
+                    .current_dir(&base)
+                    .env(CHILD, &label)
+                    .args([
+                        "--ignored",
+                        "--exact",
+                        std::thread::current().name().unwrap(),
+                        "--nocapture",
+                    ])
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    child.status.code(),
+                    Some(87),
+                    "{label}: {}",
+                    String::from_utf8_lossy(&child.stderr)
+                );
+                let fault: Value =
+                    serde_json::from_slice(&fs::read(base.join("fault.json")).unwrap()).unwrap();
+                let plan = PathBuf::from(fs::read_to_string(base.join("receipt")).unwrap());
+                assert!(plan.starts_with(&base));
+                let journal = plan.parent().unwrap().join("journal.jsonl");
+                let root = base.join("copy");
+                let records = storage::read_log(&journal).unwrap();
+                let participants = records[0]["data"]["databases"].as_array().unwrap();
+                assert_eq!(participants.len(), 2);
+                assert_eq!(
+                    fault["dbno"],
+                    participants[usize::from(role == "peer")]["dbno"]
+                );
+                assert_eq!(fault["fault"], cut);
+                let snapshot = || {
+                    participants
+                        .iter()
+                        .map(|row| {
+                            let path = recovery::entry_path(&root, row).unwrap();
+                            let marker = storage::pending(&path).unwrap();
+                            let backup =
+                                journal.with_file_name(format!("backup-{}.db", row["dbno"]));
+                            (
+                                hash(&path).unwrap(),
+                                fs::read(marker).unwrap(),
+                                hash(&backup).unwrap(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let original = snapshot();
+                let out = Command::new(&cli)
+                    .arg("verify-recovery")
+                    .arg("--root")
+                    .arg(&root)
+                    .arg("--schema")
+                    .arg(&schema)
+                    .arg("--journal")
+                    .arg(&journal)
+                    .output()
+                    .unwrap();
+                let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+                let append = event == "append-sync";
+                let published = if append {
+                    0
+                } else if role == "primary" {
+                    1
+                } else {
+                    2
+                };
+                let expected = ["not_committed", "partial", "indeterminate"][published];
+                assert_eq!(out.status.code(), Some(2));
+                assert_eq!(report["status"], expected, "{label}: {report}");
+                assert_eq!(report["operation_id"], records[0]["data"]["operation_id"]);
+                assert_eq!(records.len(), [2, 4, 6][published]);
+                assert_eq!(report["replay_allowed"], false);
+                assert_eq!(report["finalised"], false);
+                let rows = report["databases"].as_array().unwrap();
+                assert_eq!(rows.len(), 2);
+                for (i, row) in rows.iter().enumerate() {
+                    let prior = &participants[i]["source"];
+                    let path = recovery::entry_path(&root, &participants[i]).unwrap();
+                    let visible = ReadOnlyEngine::open(&path).unwrap().session().sesno;
+                    let old = number(prior, "session").unwrap();
+                    assert_eq!(visible, old + u32::from(i < published));
+                    assert_eq!(
+                        ReadOnlyEngine::open_at(&path, old).unwrap().session().sesno,
+                        old
+                    );
+                    assert_eq!(row["session"], visible);
+                    assert_eq!(row["old_head_visible"], i >= published);
+                    assert_eq!(row["publication_attempted"], i < published);
+                    assert_eq!(row["publication_confirmed"], i + 1 < published);
+                    assert_eq!(row["pending_marker"], true);
+                    assert_eq!(row["page1_changed"], false);
+                    assert_eq!(row["sha256"], original[i].0);
+                    assert_eq!(original[i].2, prior["sha256"]);
+                    if i < published {
+                        assert_eq!(row["sha256"], records[2]["data"]["expected"][i]["sha256"]);
+                    } else {
+                        assert_eq!(row["sha256"], prior["sha256"]);
+                    }
+                }
+                let retry = if mode == "change" {
+                    ProjectContext::commit_project_change(&root, &plan)
+                } else {
+                    ProjectContext::commit_equipment_move_across_databases(&root, &plan)
+                };
+                assert!(retry.is_err());
+                let output = base.join("prior");
+                let restore = restore_project_backups(&root, &journal, &schema, &output);
+                if published == 2 {
+                    assert!(restore.is_err() && !output.exists());
+                } else {
+                    let receipt = restore.unwrap();
+                    assert_eq!(receipt["operation_id"], report["operation_id"]);
+                    assert_eq!(receipt["replay_allowed"], false);
+                    for row in participants {
+                        let old = output.join(format!("db-{}.db", row["dbno"]));
+                        assert_eq!(hash(&old).unwrap(), row["source"]["sha256"]);
+                        assert_eq!(
+                            ReadOnlyEngine::open(old).unwrap().session().sesno,
+                            number(&row["source"], "session").unwrap()
+                        );
+                    }
+                }
+                assert_eq!(snapshot(), original);
+                assert_eq!(hash(&journal).unwrap(), fault["journal_sha256"]);
+                let record = json!({"fault":fault,"readback":report,"restored":published!=2,
+                    "originals":participants.iter().map(|row| json!({"dbno":row["dbno"],
+                    "session":row["source"]["session"],"sha256":row["source"]["sha256"]})).collect::<Vec<_>>()});
+                eprintln!("storage-fault {label}: {record}");
             }
         }
     }

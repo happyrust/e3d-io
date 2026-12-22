@@ -45,7 +45,7 @@ fn inspect(options: &HashMap<String, String>) -> Result<Value, String> {
     let root = Path::new(required(options, "root")?);
     let path = required(options, "report")?;
     let text = fs::read_to_string(path).map_err(|e| format!("read report: {e}"))?;
-    let report: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+    let report: Value = e3d_io::write::parse_recovery_json(text.trim_start_matches('\u{feff}').as_bytes())
         .map_err(|e| format!("invalid report: {e}"))?;
     let files = CopyFiles::scan(root)?;
     let mut failures = Vec::new();

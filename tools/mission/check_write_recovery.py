@@ -60,18 +60,27 @@ def distinct(pairs):
     return obj
 
 
-def read_events(text):
-    events = {name: {} for name in ("cli", "cut", "restored", "recovery", "full-project",
-                                    "full-proof", "replacement")}
+def normalize_completion(text, name, first):
     # In a single-threaded run libtest may write the test name before the
     # first event and the final "ok" on a separate line.
-    prefix = r"^test [\w:]+::interrupted_project_publication \.\.\. "
+    prefix = rf"^test [\w:]+::{name} \.\.\. "
     starts = re.findall(prefix, text, re.MULTILINE)
     require(len(starts) == 1, "missing or mixed publication test")
-    if re.search(prefix + r"(?=cli )", text, re.MULTILINE):
+    if re.search(prefix + rf"(?={first} )", text, re.MULTILINE):
         require(len(re.findall(r"(?m)^ok\r?$", text)) == 1, "missing or mixed serial completion")
         text = re.sub(prefix, "", text, count=1, flags=re.MULTILINE)
         text = re.sub(r"(?m)^ok(?=\r?$)", starts[0] + "ok", text, count=1)
+    require(len(re.findall(r"(?m)^test result:", text)) == 1 and
+            re.search(r"(?m)^test result: ok\. 1 passed; 0 failed; 0 ignored;", text) and
+            re.search(prefix + r"ok\r?$", text, re.MULTILINE),
+            "missing or mixed test completion")
+    return text
+
+
+def read_events(text):
+    events = {name: {} for name in ("cli", "cut", "restored", "recovery", "full-project",
+                                    "full-proof", "replacement")}
+    text = normalize_completion(text, "interrupted_project_publication", "cli")
     for line in text.splitlines():
         kind = line.partition(" ")[0]
         if kind not in events:
@@ -81,10 +90,6 @@ def read_events(text):
         key, data = match.groups()
         require(key not in events[kind], f"duplicate {kind} {key}")
         events[kind][key] = json.loads(data, object_pairs_hook=distinct) if kind in ("cli", "full-proof") else data
-    require(len(re.findall(r"(?m)^test result:", text)) == 1 and
-            re.search(r"(?m)^test result: ok\. 1 passed; 0 failed; 0 ignored;", text) and
-            re.search(r"(?m)^test .*::interrupted_project_publication \.\.\. ok\r?$", text),
-            "missing or mixed test completion")
     require(set(events["recovery"]) == MODES.keys() and
             all(v == "verified original backup set, damaged and overlapping copies refused"
                 for v in events["recovery"].values()), "missing refusal evidence")
@@ -165,7 +170,73 @@ def check_restorations(events, origins, counts, manifest_sha256):
     return manifest_sha256
 
 
-def verify(text, *, project_files=None, manifest_sha256=None):
+
+def verify_storage(text, origins, operations):
+    """Check returned IO failures separately from process exits on the same files."""
+    name = "publication_storage_faults"
+    text = normalize_completion(text, name, "storage-fault")
+    events = {}
+    for line in text.splitlines():
+        if not line.startswith("storage-fault"):
+            continue
+        match = re.fullmatch(r"storage-fault ([a-z/-]+): (.+)", line)
+        require(match, "malformed storage fault")
+        key, record = match.groups()
+        require(key not in events, f"duplicate storage fault {key}")
+        events[key] = json.loads(record, object_pairs_hook=distinct)
+    outcomes = Counter()
+    restored = 0
+    journals = set()
+    for mode, (_, field, version, dbnos) in MODES.items():
+        for event in ("append-sync", "descriptor-short", "descriptor-sync"):
+            for slot, role in enumerate(("primary", "peer")):
+                cut = f"io-{event}-{role}"
+                key = f"{mode}/{cut}"
+                obj = events.pop(key, None)
+                require(type(obj) is dict, f"missing storage fault {key}")
+                fault, report = obj.get("fault"), obj.get("readback")
+                require(type(fault) is dict and fault.get("fault") == cut
+                        and type(fault.get("dbno")) is int and fault["dbno"] == dbnos[slot]
+                        and fault.get("status") == "indeterminate", f"wrong failure {key}")
+                reason, journal = fault.get("reason"), fault.get("journal_sha256")
+                require(type(reason) is str and is_digest(journal) and journal not in journals,
+                        f"missing or repeated journal {key}")
+                journals.add(journal)
+                if event == "descriptor-short":
+                    require("write zero" in reason or "failed to write whole buffer" in reason,
+                            f"missing short write {key}")
+                else:
+                    require("injected sync failure" in reason, f"missing sync error {key}")
+                # The two pinned operations update the session pointer in the
+                # first half of page zero. A half write can expose the new head.
+                published = 0 if event == "append-sync" else slot + 1
+                status = ("not_committed", "partial", "indeterminate")[published]
+                require(type(report) is dict and report.get(field) == version
+                        and report.get("status") == status and report.get("finalised") is False
+                        and report.get("replay_allowed") is False and obj.get("restored") is (published != 2),
+                        f"wrong recovery decision {key}")
+                operation = report.get("operation_id")
+                require(type(operation) is str and operation.strip() and operation not in operations,
+                        f"missing or reused operation {key}")
+                operations.add(operation)
+                rows, prior = report.get("databases"), obj.get("originals")
+                require(type(rows) is list and type(prior) is list and len(rows) == len(prior) == 2,
+                        f"wrong storage participants {key}")
+                for i, dbno in enumerate(dbnos):
+                    session, _, digest = origins[dbno]
+                    require(prior[i] == dict(dbno=dbno, session=session, sha256=digest)
+                            and type(prior[i]["dbno"]) is int and type(prior[i]["session"]) is int,
+                            f"wrong storage preimage {key}")
+                    flags = "1111" if i + 1 < published else "1110" if i < published else "1000"
+                    check_row(rows[i], dbno, flags, f"committed-{role}", mode, i == 0, origins)
+                    require(rows[i]["page1_changed"] is False, f"unexpected bucket update {key}")
+                outcomes[status] += 1
+                restored += int(obj["restored"])
+    require(not events, "unexpected storage fault")
+    return {"cases": sum(outcomes.values()), "outcomes": dict(outcomes), "restored_pairs": restored}
+
+
+def verify(text, *, project_files=None, manifest_sha256=None, storage_log=None):
     events = read_events(text)
     expected = {}
     for mode, (prefix, _, _, _) in MODES.items():
@@ -202,6 +273,8 @@ def verify(text, *, project_files=None, manifest_sha256=None):
     report = {"format": "e3d-write-interruption/1", "status": "PASS", "cuts": len(cases),
               "outcomes": dict(Counter(r["status"] for r in cases.values())),
               "restored_pairs": len(events["restored"]), "replay_allowed": False, "cases": cases}
+    if storage_log is not None:
+        report["storage_faults"] = verify_storage(storage_log, origins, operations)
     full = events["full-project"]
     strict = (project_files is not None or manifest_sha256 is not None
               or events["full-proof"] or events["replacement"])
@@ -233,6 +306,8 @@ def main():
                         help="require full recovery for both operations with this file count")
     parser.add_argument("--project-manifest", type=Path,
                         help="pin the pre-operation map of relative paths to file SHA-256 digests")
+    parser.add_argument("--storage-log", type=Path,
+                        help="require the separate 12-case returned IO failure test on the same preimages")
     args = parser.parse_args()
     try:
         data = args.log.read_bytes()
@@ -246,7 +321,11 @@ def main():
             count = len(pins)
             canonical = json.dumps(pins, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             digest = hashlib.sha256(canonical.encode()).hexdigest()
-        report = verify(data.decode("utf-8-sig"), project_files=count, manifest_sha256=digest)
+        faults = args.storage_log.read_bytes() if args.storage_log else None
+        report = verify(data.decode("utf-8-sig"), project_files=count, manifest_sha256=digest,
+                        storage_log=faults.decode("utf-8-sig") if faults is not None else None)
+        if faults is not None:
+            report["storage_faults"]["log_sha256"] = hashlib.sha256(faults).hexdigest()
         report["log_sha256"] = hashlib.sha256(data).hexdigest()
         print(json.dumps(report, indent=2))
     except (OSError, TypeError, ValueError) as exc:

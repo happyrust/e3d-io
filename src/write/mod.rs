@@ -62,6 +62,8 @@ pub mod equipment;
 pub mod pages;
 pub mod project;
 pub mod record;
+mod recovery_json;
+pub use recovery_json::parse_recovery_json;
 pub mod reverse;
 pub mod session_page;
 pub(crate) mod spamap;

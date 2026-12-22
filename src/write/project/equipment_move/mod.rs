@@ -196,7 +196,7 @@ fn load_plan(path: &Path) -> Result<Value> {
         path.file_name() == Some(name.as_ref()),
         "plan renamed or changed",
     )?;
-    let data: Value = serde_json::from_slice(&bytes).map_err(bad)?;
+    let data: Value = crate::write::parse_recovery_json(&bytes).map_err(bad)?;
     ensure(
         data["format"] == "move-equipment/1"
             && path

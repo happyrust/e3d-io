@@ -184,6 +184,8 @@ fn guarded_publish(
         let ready = (|| -> Result<()> {
             for (i, &n) in order.iter().enumerate() {
                 let file = snap.writer(n)?;
+                #[cfg(all(test, windows))]
+                let file = super::interruption::inject(file, n, false);
                 let (pending, row) = match &operation {
                     Publication::Move(impact, delta) => {
                         stage(&ctx, cfg, impact, *delta, file, &plan["session"])?
@@ -235,6 +237,12 @@ fn guarded_publish(
                 return Err(release(pending.collect(), bad(e)));
             }
             let current = pending.next().ok_or_else(|| bad("missing stage"))?;
+            #[cfg(all(test, windows))]
+            let current = {
+                let mut stage = current;
+                stage.file = super::interruption::inject(stage.file, dbno, true);
+                stage
+            };
             let published = (|| -> Result<()> {
                 let (result, guard) = current.publish_locked(Some(&markers[i]))?;
                 #[cfg(all(test, windows))]

@@ -705,7 +705,7 @@ pub(crate) fn read_log(path: &Path) -> Result<Vec<Value>> {
     input.rewind()?;
     let mut rows = Vec::new();
     for line in io::BufReader::new(input).split(b'\n') {
-        let row: Value = serde_json::from_slice(&line?)?;
+        let row = crate::write::parse_recovery_json(&line?)?;
         let item = &row["item"];
         let digest = hex(&serde_json::to_vec(item)?);
         require(
@@ -722,6 +722,35 @@ pub(crate) fn read_log(path: &Path) -> Result<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_checksummed_journal_must_not_have_two_interpretations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.jsonl");
+        let mut writer = Journal::create(&path).unwrap();
+        writer.record("prepared", json!({"operation_id":"ours",
+            "databases":[{"dbno":7997,"session":532}]})).unwrap();
+        drop(writer);
+        let original = fs::read_to_string(&path).unwrap();
+        let good = read_log(&path).unwrap();
+        for (key, wrong) in [
+            ("item", "{}"),
+            ("digest", r#""unrelated""#),
+            ("sequence", "7"),
+            ("operation_id", r#""other""#),
+            ("dbno", "8000"),
+            ("session", "531"),
+        ] {
+            let field = format!("\"{key}\":");
+            let ambiguous = original.replacen(&field, &format!("{field}{wrong},{field}"), 1);
+            assert_ne!(ambiguous, original);
+            fs::write(&path, &ambiguous).unwrap();
+            assert!(read_log(&path).is_err(), "accepted duplicate {key}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), ambiguous);
+        }
+        fs::write(&path, original.replace('{', "{ ")).unwrap();
+        assert_eq!(read_log(&path).unwrap(), good);
+    }
 
     #[test]
     fn pending_marker_is_bound_to_its_database_and_kept_on_failure() {
