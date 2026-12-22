@@ -37,17 +37,35 @@ def check_row(row, physical):
             "reported session differs from physical page")
 
 
-def allocation(data, prior_page, current_page):
-    require(1 < prior_page < current_page < len(data) // PAGE, "invalid allocation interval")
+def page_counts(data, start, stop, *, origin=0):
+    """Count absolute physical pages in [start, stop), also for a retained tail."""
+    require(all(type(v) is int for v in (origin, start, stop))
+            and 0 <= origin <= start <= stop <= origin + len(data) // PAGE, "bad page interval")
     counts = Counter()
-    leading = 0
-    for n in range(prior_page + 1, current_page):
-        kind, table = struct.unpack_from(">2I", data, n * PAGE)
+    prefix = 0
+    for page in range(start, stop):
+        kind, table = struct.unpack_from(">2I", data, (page - origin) * PAGE)
         label = TABLES.get(table, "other") if kind == 5 else "DATA" if kind == 7 else "other"
         counts[label] += 1
-        if label == "CLAIM" and n == prior_page + 1 + leading:
-            leading += 1
-    return {"leading_claim_pages": leading, "between_sessions": dict(counts)}
+        if label == "CLAIM" and page == start + prefix:
+            prefix += 1
+    return dict(counts), prefix
+
+
+def split_allocation(data, prior_page, prior_end, current_page, *, origin=0):
+    """Never assign the previous session's extended tail to the new write."""
+    require(all(word(n) for n in (prior_page, prior_end, current_page))
+            and prior_page <= prior_end < current_page, "invalid prior end")
+    tail, leading = page_counts(data, prior_page + 1, prior_end + 1, origin=origin)
+    appended, prefix = page_counts(data, prior_end + 1, current_page, origin=origin)
+    return dict(previous_end_page=prior_end, previous_tail=tail, appended=appended,
+                previous_leading_claim=leading, appended_leading_claim=prefix)
+
+
+def allocation(data, prior_page, current_page):
+    require(1 < prior_page < current_page < len(data) // PAGE, "invalid allocation interval")
+    counts, leading = page_counts(data, prior_page + 1, current_page)
+    return {"leading_claim_pages": leading, "between_sessions": counts}
 
 
 def x5_record(data, root, low, high):
@@ -64,18 +82,24 @@ def x5_record(data, root, low, high):
                 and (parent_level is None or level + 1 == parent_level)
                 and 11 <= used <= 512 and (used - 7) % 4 == 0, "invalid X5 index page")
         entries = [node[i:i+4] for i in range(7, used, 4)]
+        keys = [entry[:2] for entry in entries]
+        if level and keys[0] == (0x80000001, 0x80000001):
+            keys[0] = (-1, -1)
+        require(all(a < b for a, b in zip(keys, keys[1:])), "unordered X5 ELEMENT index")
         if not level:
             matches = [e for e in entries if e[:2] == target]
             require(len(matches) == 1, "missing or duplicate indexed X5 branch")
             _, _, page, packed = matches[0]
             break
         # The first child may use the special start marker instead of a lower bound.
+        require(keys[0] <= target and len({e[2] for e in entries}) == len(entries)
+                and all(e[3] == 1 and 1 < e[2] < high for e in entries),
+                "invalid X5 child or target range")
         child = entries[0]
         for entry in entries[1:]:
             if entry[:2] > target:
                 break
             child = entry
-        require(child[3] == 1, "wrong index child extent")
         page, parent_level = child[2], level
 
     offset = packed >> 13
@@ -107,15 +131,14 @@ def explicit_words(data, address, low, high):
     return words
 
 
-def cache_in_session(data, row, previous, value):
+def indexed_cache(data, row, previous):
     number = row["sesno"]
     actual = session(data, row["page"], number)
     check_row(row, actual)
     prior = session(data, actual["previous_page"], number - 1)
     check_row(previous, prior)
     low, high = prior["end_page"] + 1, actual["page"]
-    require(low < high and type(value) is int and 0 <= value < 2**32,
-            "invalid cache session bounds or value")
+    require(low < high, "invalid cache session bounds")
     address = x5_record(data, actual["index_root"], low, high)
     fields = explicit_words(data, address, low, high)
     pos, values = 0, []
@@ -128,4 +151,10 @@ def cache_in_session(data, row, previous, value):
             require(shape == 0x0C000001, "wrong raw cache field type")
             values.append(fields[pos+2])
         pos = end
-    require(values == [value], "raw cache absent, ambiguous or different on indexed X5 branch")
+    require(len(values) == 1, "raw cache absent or ambiguous on indexed X5 branch")
+    return values[0]
+
+
+def cache_in_session(data, row, previous, value):
+    require(type(value) is int and 0 <= value < 2**32 and indexed_cache(data, row, previous) == value,
+            "raw cache different on indexed X5 branch")

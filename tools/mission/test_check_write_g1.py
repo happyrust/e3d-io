@@ -430,6 +430,113 @@ class G1(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bases"):
             self.check()
 
+    def test_recomputed_digest_does_not_hide_wrong_x5_inputs(self):
+        import json
+        folder = self.make("primary")
+        key = "x5/primary/resume/baseline/246"
+        row = self.prepare_row(folder, key)
+        base = folder / "x5/baseline"
+        group = base / "first-0"
+        manifest = (folder / "manifest.json").read_bytes()
+
+        def field(data, key):
+            return next(f for f in data["attributes"] if f["name"] == key)
+
+        cases = [
+            ("writer/246/BRAN.json", lambda d: field(d, "TDIR").update(value=[0, -1, 0])),
+            ("writer/245/BRAN.json", lambda d: d["attributes"].insert(0, dict(name="TPOS", value=[0, 0, 0]))),
+            ("native/244/BRAN.json", lambda d: field(d, "CACHID")["storage"].update(storage_words=True)),
+            ("writer/246/ops.json", lambda d: d["ops"][0].update(op="delete", refno="24383/101744")),
+            ("writer/244/ops.json", lambda d: d.update(ops=[])),
+            ("writer/244/preview.json", lambda d: d.update(primary_dbno=8000)),
+            ("writer/245/preview.json", lambda d: d["ops"][0].update(attrs=["DESC"])),
+            ("writer/246/commit.json", lambda d: d["ops"][0].update(owner="24383/101742")),
+            ("writer/247/commit.json", lambda d: d.update(error="unverified")),
+            ("writer/247/ops.json", lambda d: d["ops"][0].update(refno="24383/101743")),
+            ("native/247/map.json", lambda d: d.update(sesno=246)),
+            ("writer/244/map.json", lambda d: d.update(refno="24383/101744")),
+            ("native/247/record.json", lambda d: d.update(session=247.0)),
+            ("writer/245/commit.json", lambda d: d["commit"]["previous"].update(sesno=244.0)),
+            ("writer/246/commit.json", lambda d: d["ops"][0].update(refno="24383/101745")),
+            ("native/243/BRAN.json", lambda d: field(d, "HPOS").update(value=[1, 2, 3])),
+            ("writer/245/BRAN.json", lambda d: field(d, "HDIR").update(value=[True, 0, 0])),
+            ("native/248/BRAN.json", lambda d: field(d, "HSTU").update(value={"display": "1/2"})),
+            ("native/246/check.json", lambda d: d["databases"][0].update(sesno=246.0)),
+            ("writer/247/check.json", lambda d: d["databases"][0].update(entries=True)),
+        ]
+        for name, mutate in cases:
+            path = group / name
+            saved = path.read_bytes()
+            try:
+                data = json.loads(saved)
+                mutate(data)
+                self.assertNotEqual(json.dumps(data), json.dumps(json.loads(saved)))
+                path.write_text(json.dumps(data), encoding="utf8")
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    g.candidate.record(folder, dict(row, x5_sha256=fixture.pin(base)))
+                self.assertEqual((folder / "manifest.json").read_bytes(), manifest)
+                self.assertFalse(list((folder / "records").iterdir()))
+            finally:
+                path.write_bytes(saved)
+        self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
+
+    def test_writer_only_bad_leave_fails_without_tty_warning(self):
+        import json
+
+        folder = self.make("primary")
+        self.make("secondary")
+        key = "x5/primary/resume/baseline/246"
+        row = self.prepare_row(folder, key)
+        base = folder / "x5/baseline"
+        step = base / "first-0/writer/246"
+        member = step / "elbow-geometry.json"
+        report = g.load(member)
+        report["p_points"][1].update(position_mm=[10800, 9436.29, -4004.8], direction=[0, 1, 0])
+        member.write_text(json.dumps(report))
+        branch = step / "branch-geometry.json"
+        report = g.load(branch)
+        report["segments"][1]["ends_mm"][1] = [10800, 9436.29, -4004.8]
+        # A stale 'holds' flag cannot overrule disconnected endpoints.
+        branch.write_text(json.dumps(report))
+        spatial = step / "elbow-map.json"
+        report = g.load(spatial)
+        report["entries"].pop()
+        spatial.write_text(json.dumps(report))
+        row["x5_sha256"] = fixture.pin(base)
+        for result in (g.candidate.record(folder, row), g.candidate.inspect(folder), self.check()["primary"]):
+            self.assertEqual(result["cases"][key], "FAIL")
+            notes = " ".join(result["diagnostics"][key]["writer"])
+            self.assertIn("2200.000000", notes)
+            self.assertIn("key 1", notes)
+        self.assertEqual(self.check()["status"], "FAIL")
+
+    def test_x5_ports_are_bound_to_both_sides_and_session(self):
+        import json
+
+        folder = self.make("primary")
+        key = "x5/primary/resume/variant/246"
+        row = self.prepare_row(folder, key)
+        base = folder / "x5/variant"
+        original = (folder / "manifest.json").read_bytes()
+        for side in ("native", "writer"):
+            for filename in ("elbow-map.json", "elbow-geometry.json", "branch-geometry.json"):
+                path = base / "first-1" / side / "246" / filename
+                saved = path.read_bytes()
+                try:
+                    altered = json.loads(saved)
+                    altered["sesno"] = 247
+                    path.write_text(json.dumps(altered))
+                    with self.assertRaises(ValueError):
+                        g.candidate.record(folder, dict(row, x5_sha256=fixture.pin(base)))
+                    path.unlink()
+                    with self.assertRaises((OSError, ValueError)):
+                        g.candidate.record(folder, dict(row, x5_sha256=fixture.pin(base)))
+                    self.assertEqual((folder / "manifest.json").read_bytes(), original)
+                    self.assertFalse(list((folder / "records").iterdir()))
+                finally:
+                    path.write_bytes(saved)
+        self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
+
     def test_early_geometry_failure_survives_a_clean_final_export(self):
         folder = self.make("primary")
         self.make("secondary")

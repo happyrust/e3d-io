@@ -11,10 +11,10 @@ from pathlib import Path
 
 from compare_demo_pipe import primitive, require
 from write_evidence import load
-from verify_cache_steps import check_steps
+from verify_cache_steps import check_branch, check_edit, check_ports, check_steps
 
 
-def compare_group(base, group, pinned):
+def compare_group(base, group, pinned, *, require_ports=False):
     root = base / group
     pair = []
     files = ["export/attributes.log", "export/pipe.rvm"] + [
@@ -102,26 +102,19 @@ def compare_group(base, group, pinned):
             )
             branch = load(path / "BRAN.json")
             if pinned:
-                require(branch["noun_name"] == "BRAN", "Wrong branch type")
-                fields = [f for f in branch["attributes"] if f["name"] == "CACHID"]
-                require(len(fields) == 1 and fields[0]["status"]["kind"] == "decoded_explicit"
-                        and fields[0]["storage_type_code"] == 3 and fields[0]["hash"] == 0x03bf50d7
-                        and fields[0]["storage"]["storage_words"] == 1 and type(row["cache"]) is int
-                        and type(fields[0]["value"]) is int and 0 <= row["cache"] < 2**32,
-                        "Wrong CACHID shape")
-            if pinned or "selected_session_number" in branch:
-                require(branch["selected_session_number"] == j, "Extract from wrong session")
-            attributes = {d["name"]: d["value"] for d in branch["attributes"]}
+                attributes = check_branch(path, branch, row, j)
+            else:
+                if "selected_session_number" in branch:
+                    require(branch["selected_session_number"] == j, "Extract from wrong session")
+                attributes = {d["name"]: d["value"] for d in branch["attributes"]}
             require(
                 branch["refno"]["display"] == "24383/101743"
                 and attributes["NAME"] == "/E3DIO-X5-V2-BRAN"
                 and row["cache"] == attributes["CACHID"],
                 "Wrong branch or cache value",
             )
-            require(
-                row["keys"] == load(path / "map.json")["entries"],
-                "Inconsistent spatial keys",
-            )
+            if not pinned:
+                require(row["keys"] == load(path / "map.json")["entries"], "Inconsistent spatial keys")
             if j > 243:
                 require(
                     row["description"] == ("V2-REOPENED" if j == 248 else "V2-EQUAL-INPUT"), "Description"
@@ -129,11 +122,14 @@ def compare_group(base, group, pinned):
                 diff = load(root / f"diff-{j}.json")
                 require(diff["session_a"] == diff["session_b"] == j, "Wrong edit diff")
                 if pinned:
-                    require(attributes["DESC"] == row["description"] and
-                            attributes["TPOS"] == [12000 if j == 244 else 13000, 9341.29, -4004.8],
-                            "Wrong edit inputs or results")
+                    require(attributes["DESC"] == row["description"], "Wrong edit description")
             check = load(path / "check.json")
             (db,) = check["databases"]
+            if pinned:
+                require(all(type(v) is int for v in (db["sesno"], db["entries"], row["entries"],
+                            db["coverage"]["agree"], db["coverage"]["total"],
+                            row["spatial"]["agree"], row["spatial"]["total"]))
+                        and db["coverage"]["total"] > 0, "Invalid X5 coverage counts")
             require(
                 check["errors"] == []
                 and db["sesno"] == j
@@ -146,15 +142,14 @@ def compare_group(base, group, pinned):
             )
             if j > 243 and side == "writer" and j < 248:
                 if pinned:
-                    ops = load(path / "ops.json")["ops"]
-                    if j == 246:
-                        require(ops[0]["attrs"]["DELDSG"] == "FALS", "ELBO input differs from native token")
                     require(not set(diff["session"]["unexempted"]).intersection([30,31,32,*range(40,47)]),
                             "Session metadata differs")
                 before, after = [
                     load(path / (n + ".json"))
                     for n in ("preview", "commit")
                 ]
+                if pinned:
+                    check_edit(path, j, before, after)
                 require(
                     before["dry_run"] is True
                     and before["commit"] is None
@@ -185,6 +180,7 @@ def compare_group(base, group, pinned):
     )
     if pinned:
         out["steps"] = check_steps(root, out["native_cache"], out["writer_cache"])
+        check_ports(root, out["steps"], required=require_ports)
     return out
 
 
@@ -193,13 +189,14 @@ def main():
     parser.add_argument("root", type=Path)
     parser.add_argument("--sample", choices=("first-0", "first-1", "both"), default="both")
     parser.add_argument("--pinned", action="store_true", help="Require session-pinned extracts and matched native session metadata")
+    parser.add_argument("--require-ports", action="store_true", help="require both session 246 port reports")
     args = parser.parse_args()
     base = args.root
     groups = ["first-1", "first-0"] if args.sample == "both" else [args.sample]
-    pinned = (args.pinned or any(base.glob("first-*/*/*/session.json"))
+    pinned = (args.require_ports or args.pinned or any(base.glob("first-*/*/*/session.json"))
               or any(b"X5-CE-" in (base / group / side / "export/attributes.log").read_bytes()
                      for group in groups for side in ("native", "writer")))
-    output = [compare_group(base, group, pinned) for group in groups]
+    output = [compare_group(base, group, pinned, require_ports=args.require_ports) for group in groups]
     require(
         len(output) == len(groups) and all(len({row[k] for row in output}) == 1 for k in ("att_sha256", "normalized_rvm_sha256")),
         "Missing or contradictory edit controls",

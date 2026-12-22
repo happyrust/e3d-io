@@ -2,6 +2,7 @@
 
 import argparse
 from write_evidence import strict_result
+from write_session_pages import PAGE, page_counts, split_allocation
 import hashlib
 import json
 import math
@@ -690,19 +691,17 @@ def page_layout(root, deltas):
                     require(header[:4] == (3, first, 1, row["sesno"]) and header[7] == row["index_root"]
                             and row["end_page"] <= header[5] < db["bytes"] // 2048,
                             "session page disagrees with capture")
-                    # Later logins can update word 5 and the current claim root in an older session.
-                    counts = {}
-                    prefix = 0
-                    for i in range(first + 1, page):
-                        kind, table = struct.unpack_from(">II", block, i * 2048 - offset)
-                        key = {7618377: "CLAIM", 13387743: "INDEX", 230902453: "SPAMAP"}.get(table)
-                        name_of_page = (key or "other") if kind == 5 else "DATA" if kind == 7 else "other"
-                        counts[name_of_page] = counts.get(name_of_page, 0) + 1
-                        if name_of_page == "CLAIM" and first + 1 + prefix == i:
-                            prefix += 1
+                    # Preserve the historical whole interval. Later logins can
+                    # extend word 5 on the previous header after its first save.
+                    origin = offset // PAGE
+                    counts, prefix = page_counts(block, first + 1, page, origin=origin)
+                    prior = struct.unpack_from(">7I", block, first * PAGE - offset)
+                    require(prior[0] == 3 and prior[2] == 1 and prior[3] == row["sesno"] - 1
+                            and prior[6] == 1, "wrong retained predecessor")
+                    split = split_allocation(block, first, prior[5], page, origin=origin)
                     result.append(dict(side=side, dbno=dbno, session=row["sesno"], page=page,
                                        previous_page=first, captured_end=row["end_page"], later_end=header[5],
-                                       leading_claim_pages=prefix, between_sessions=counts))
+                                       leading_claim_pages=prefix, between_sessions=counts, **split))
     return result
 
 

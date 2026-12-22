@@ -11,6 +11,7 @@ import tempfile
 from copy_project_compressed import check_path
 from write_evidence import document_hash, load, require
 from write_session_pages import allocation, descriptor, session, check_row
+from write_history_pages import transition
 
 
 PAIRS = ((7997, "peer", 525), (8000, "design", 1216))
@@ -33,12 +34,15 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def physical(path, dbno, number):
+def physical(path, dbno, number, *, detailed=True):
     data = regular(path).read_bytes()
     head = session(data, descriptor(data, dbno), number)
     previous = session(data, head["previous_page"], number - 1)
     require(previous["end_page"] < head["page"], "overlapping original session")
-    return dict(dbno=dbno, sha256=hashlib.sha256(data).hexdigest(), size=len(data),
+    details = transition(data, dbno, head, previous) if detailed else {}
+    if detailed:
+        require(details["claim"]["session"] == number, "stale first-save target CLAIM")
+    return dict(dbno=dbno, sha256=hashlib.sha256(data).hexdigest(), size=len(data), **details,
                 head=head, prior_page=previous["page"],
                 **allocation(data, previous["page"], head["page"]))
 
@@ -96,7 +100,7 @@ def capture(root):
             rows.append(row)
         require(before == context(root), "capture inputs changed")
         check_live_pair(root, rows)
-        record = dict(format="ams-first-save/1", side="native", lift_mm=50,
+        record = dict(format="ams-first-save/2", side="native", lift_mm=50,
                       context=before, databases=rows)
         with (stage / "capture.json").open("x", encoding="utf8", newline="\n") as f:
             json.dump(record, f, indent=2, ensure_ascii=False)
@@ -121,7 +125,7 @@ def receipt_rows(archive, reference, expected):
     pin = reference / "first-save-pin.json"
     if os.path.lexists(pin):
         require(load(regular(pin)) == {"sha256": expected}, "first-save pin disagrees")
-    require(record["format"] == "ams-first-save/1" and record["side"] == "native"
+    require(record["format"] in ("ams-first-save/1", "ams-first-save/2") and record["side"] == "native"
             and type(record["lift_mm"]) is int and record["lift_mm"] == 50
             and record["context"] == context(reference), "wrong first-save provenance")
     events = load(regular(reference / "events.json"))
@@ -129,6 +133,8 @@ def receipt_rows(archive, reference, expected):
     rows = record["databases"]
     require(type(rows) is list and len(rows) == len(PAIRS), "incomplete first-save pair")
     for row, (n, role, number) in zip(rows, PAIRS):
+        require(("claim" in row) == (record["format"] == "ams-first-save/2"),
+                "wrong first-save page evidence version")
         matches = [event for event in events if event["db"] == role and event["round"] == 0]
         require(len(matches) == 1, "missing or repeated first-save event")
         event = matches[0]
@@ -146,7 +152,8 @@ def receipt_rows(archive, reference, expected):
 
 def verify(archive, reference, expected):
     recorded = receipt_rows(archive, reference, expected)
-    actual = [physical(archive / relative(n), n, number) for n, _, number in PAIRS]
+    actual = [physical(archive / relative(n), n, number, detailed="claim" in row)
+              for row, (n, _, number) in zip(recorded, PAIRS, strict=True)]
     require(document_hash(recorded) == document_hash(actual)
             and digest(archive / "capture.json") == expected, "first-save bytes or page evidence changed")
     return actual

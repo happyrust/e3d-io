@@ -75,6 +75,16 @@ function Read-EditedBranch([string]$out,[int]$expected) {
     }
     & $descriptor spamap-check --input $db --schema $schema --refno $branch --rules confirmed @files > "$out\check.json"
     if($LASTEXITCODE){throw 'spatial inspection failed'}
+    if($expected -eq 246){
+        # Read both ports before the subsequent deletion can hide a bad outlet.
+        & $descriptor branch-geometry --db $db --schema $schema --refno $elbow @files > "$out\elbow-geometry.json"
+        if($LASTEXITCODE){throw 'missing X5 elbow geometry'}
+        & $descriptor branch-geometry --db $db --schema $schema --refno $branch @files > "$out\branch-geometry.json"
+        if($LASTEXITCODE){throw 'missing X5 branch geometry'}
+        & $descriptor spamap --db $db --refno $elbow --session 246 > "$out\elbow-map.json"
+        if($LASTEXITCODE){throw 'missing X5 elbow spatial entries'}
+        if((Get-ProjectLatestSession $descriptor $db) -ne 246){throw 'X5 session changed during inspection'}
+    }
     $map=Read-V2Json "$out\map.json"
     $stats=Read-V2Json "$out\check.json"
     $summary=[ordered]@{side=$side;initial=$case;session=$expected;cache=$v.value;explicit=$v.status.kind;description=($r.attributes|Where-Object name -eq DESC).value;keys=$map.entries;spatial=$stats.databases[0].coverage;entries=$stats.databases[0].entries}
@@ -184,7 +194,7 @@ foreach ($case in $samples){
 
 if (((Get-FileHash -LiteralPath $pins).Hash -join ',') -cne ($hashes.Hash -join ',')) {throw 'Input changed'}
 if ($checkedRuntime) { Assert-DemoRuntimeCheck $checkedRuntime $InstallDir $Runner }
-$result=& python -B "$PSScriptRoot/compare_edits.py" $pairRoot --sample $Sample --pinned
+$result=& python -B "$PSScriptRoot/compare_edits.py" $pairRoot --sample $Sample --pinned --require-ports
 $verdict=$LASTEXITCODE
 if($verdict -notin 0,1 -or !$result){throw 'Incomplete or inconsistent edit evidence'}
 $checked=($result -join [char]10) | ConvertFrom-Json -NoEnumerate

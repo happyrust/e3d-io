@@ -20,6 +20,10 @@ def sample(dbno, number):
     for i, kind, key in [(5, 5, 7618377), (6, 5, 7618377), (7, 7, 0),
                          (8, 5, 230902453), (9, 5, 13387743)]:
         struct.pack_into(">II", data, i*PAGE, kind, key)
+    if dbno in (7997, 8000):
+        target = (24381, 57737) if dbno == 7997 else (24384, 26732)
+        struct.pack_into(">2I", data, 10*PAGE + 36, 6, 1)
+        struct.pack_into(">11I", data, 6*PAGE, 5, 7618377, 0, 2, 2, 0, 501, *target, 0, number)
     return data
 
 
@@ -182,6 +186,42 @@ class FirstSave(unittest.TestCase):
         with self.assertRaises((ValueError, OSError)):
             first.capture(self.root)
         self.assertFalse(self.archive.exists())
+
+    def test_new_receipt_tracks_owner_and_splits_previous_tail(self):
+        identity = self.freeze()
+        rows = first.verify(self.archive, self.root, identity)
+        self.assertEqual([row["claim"]["refno"] for row in rows], ["24381/57737", "24384/26732"])
+        for row in rows:
+            self.assertEqual(row["previous_tail"], {"CLAIM": 1})
+            self.assertEqual(row["appended"]["CLAIM"], 1)
+            self.assertEqual(row["claim"]["session"], row["head"]["sesno"])
+
+    def test_stale_target_claim_never_publishes_a_new_receipt(self):
+        for n, _, number in first.PAIRS:
+            original = self.files[n].read_bytes()
+            data = bytearray(original)
+            struct.pack_into(">I", data, 6*PAGE+40, number - 1)
+            self.files[n].write_bytes(data)
+            with self.assertRaisesRegex(ValueError, "stale first-save"):
+                first.capture(self.root)
+            self.assertFalse(self.archive.exists())
+            self.files[n].write_bytes(original)
+
+    def test_old_receipt_retains_exact_hash_contract(self):
+        self.freeze()
+        p = self.archive / "capture.json"
+        receipt = json.loads(p.read_bytes())
+        receipt["format"] = "ams-first-save/1"
+        for row in receipt["databases"]:
+            for key in ("claim", "previous_tail", "previous_end_page", "appended",
+                        "previous_leading_claim", "appended_leading_claim"):
+                row.pop(key)
+        p.write_text(json.dumps(receipt), encoding="utf8")
+        digest = first.digest(p)
+        for event in self.rows:
+            event["first_save_sha256"] = digest
+        self.write("events.json", self.rows)
+        self.assertEqual(first.verify(self.archive, self.root, digest), receipt["databases"])
 
     def test_archive_verification_detects_mutations_and_cross_run_mix(self):
         identity = self.freeze()

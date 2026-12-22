@@ -11,6 +11,7 @@ from copy_project_compressed import check_path
 from test_equipment_move import manifest, safe_env, save, sha, space
 from write_evidence import load, obj, require
 from write_session_pages import check_row, descriptor, session
+from write_history_pages import check_geometry_history
 
 
 HERE = Path(__file__).resolve().parent
@@ -87,20 +88,16 @@ def check_index(report, n, connected):
 
 
 def operations(aligned):
-    elbow = dict(op="insert", owner=BRANCH, id="el", noun="ELBO", attrs={
-        "DELDSG": "FALS", "NAME": "/V2-VERIFY-ELBO", "POSI": "true", "ORIL": "true",
-        "SPRE": "=13245/838941", "LSTU": "=13245/838807", "ARRI": "1", "LEAV": "2",
-        "POS": "10800 9341.29 -4004.8", "ORI": "0 0 0"})
+    from verify_cache_steps import expected_writer_op
 
-    def change(**attrs):
-        return dict(op="set", refno=BRANCH, attrs=attrs)
-
-    insert, remove = [elbow], [dict(op="delete", refno=ELBOW)]
+    edits = [[expected_writer_op(n)] for n in range(244, 248)]
     if aligned:
-        insert.insert(0, change(TPOS="10800 11541.29 -4004.8", TDIR="0 -1 0"))
-        remove.append(change(TPOS="13000 9341.29 -4004.8", TDIR="-1 0 0"))
-    return [[change(DESC="V2-EQUAL-INPUT")], [change(TPOS="13000 9341.29 -4004.8")],
-            insert, remove, [change(DESC="V2-REOPENED")]]
+        edits[2].insert(0, dict(op="set", refno=BRANCH,
+                                attrs=dict(TPOS="10800 11541.29 -4004.8", TDIR="0 -1 0")))
+        edits[3].append(dict(op="set", refno=BRANCH,
+                             attrs=dict(TPOS="13000 9341.29 -4004.8", TDIR="-1 0 0")))
+    edits.append([dict(op="set", refno=BRANCH, attrs=dict(DESC="V2-REOPENED"))])
+    return edits
 
 
 def run(binary, source, output):
@@ -180,15 +177,18 @@ def run(binary, source, output):
                 require(values["TPOS"] == [13000, 9341.29, -4004.8] and values["TDIR"] == [-1, 0, 0],
                         "tail not restored after removing elbow")
             steps.append(step)
+        spatial_reports = {}
         for step in steps:
             n = step["session"]
             if n >= 245:
                 spatial = query(f"{name}-{n}-spatial", ["spamap", "--db", db, "--refno", ELBOW,
                                                        "--session", n])
                 step["elbow_spamap_keys"] = check_index(spatial, n, aligned)
+                spatial_reports[n] = spatial
             hist = query(f"{name}-historical-{n}", ["extract", "--db", db, "--schema", SCHEMA,
                                                     "--refno", BRANCH, "--session", n])
             require(hist == load(output / f"{name}-{n}-branch.stdout"), "historical branch changed")
+        check_geometry_history(data, history["sessions"], steps, spatial_reports)
         require(sha(db) == steps[-1]["sha256"], "readback changed the database")
         results.append(dict(control=name, steps=steps))
     require(all([s["cache"] for s in row["steps"]] == [1, 1, 1, 2, 3, 3] for row in results),

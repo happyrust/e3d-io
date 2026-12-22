@@ -20,6 +20,8 @@ def files(group):
     for n in STEPS:
         yield f"{group}/diff-{n}.json"
     for side, runs in LAUNCHES:
+        for name in ("elbow-geometry.json", "branch-geometry.json", "elbow-map.json"):
+            yield f"{group}/{side}/246/{name}"
         yield f"{group}/{side}/export/pipe.rvm"
         for step in runs:
             for name in ("attributes.log", "runtime.jsonl", "tty.pid"):
@@ -69,7 +71,7 @@ def audit(base, start, expected, preflight, check_runtime, pins, originals):
             _, macro = check_runtime(trace, pid, pins)
             require(macro == "run.mac", "wrong X5 runtime macro")
     try:
-        result = compare_group(base, group, pinned=True)
+        result = compare_group(base, group, pinned=True, require_ports=True)
     except (IndexError, OverflowError, struct.error) as exc:
         raise ValueError(f"invalid X5 report {start}") from exc
     require(digest(base, group) == expected, "X5 capture changed during inspection")

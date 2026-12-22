@@ -192,6 +192,7 @@ class PageLayout(unittest.TestCase):
         block = bytearray(6 * 2048)
         for page, kind, table in ((2, 5, 7618377), (3, 7, 0), (4, 5, 13387743)):
             struct.pack_into(">II", block, page * 2048, kind, table)
+        struct.pack_into(">7I", block, 2048, 3, 0, 1, 7, 0, 2, 1)
         struct.pack_into(">10I", block, 5 * 2048, 3, 1, 1, 8, 0, 5, 1, 4, 1, 2)
         digest = hashlib.sha256(block).hexdigest()
         manifest = dict(block_size=1024**2, baseline=files, files={
@@ -207,6 +208,9 @@ class PageLayout(unittest.TestCase):
         self.assertEqual(len(result), 4)
         self.assertEqual(result[0]["between_sessions"], dict(CLAIM=1, DATA=1, INDEX=1))
         self.assertEqual(result[0]["leading_claim_pages"], 1)
+        self.assertEqual(result[0]["previous_tail"], dict(CLAIM=1))
+        self.assertEqual(result[0]["appended"], dict(DATA=1, INDEX=1))
+        self.assertEqual(result[0]["appended_leading_claim"], 0)
         events[1]["writer"] = dict(row, previous_page=2)
         (root / "events.json").write_text(json.dumps(events))
         with self.assertRaisesRegex(ValueError, "session page disagrees"):

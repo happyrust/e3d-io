@@ -1,9 +1,166 @@
 """Validate the captured X5 continuation, independently of final RVM agreement."""
 
 from pathlib import PureWindowsPath
+import math
 import re
 
-from write_evidence import load, require, strict_result
+from write_evidence import document_hash, load, require, strict_result
+
+
+BRANCH = "24383/101743"
+ELBOW = "24383/101744"
+
+
+def expected_writer_op(session):
+    """The four edits before the native handoff, in the original X5 order."""
+    if session == 244:
+        return dict(op="set", refno=BRANCH, attrs={"DESC": "V2-EQUAL-INPUT"})
+    if session == 245:
+        return dict(op="set", refno=BRANCH, attrs={"TPOS": "13000 9341.29 -4004.8"})
+    if session == 246:
+        return dict(op="insert", owner=BRANCH, id="el", noun="ELBO", attrs={
+            "DELDSG": "FALS", "NAME": "/V2-VERIFY-ELBO", "POSI": "true", "ORIL": "true",
+            "SPRE": "=13245/838941", "LSTU": "=13245/838807", "ARRI": "1", "LEAV": "2",
+            "POS": "10800 9341.29 -4004.8", "ORI": "0 0 0"})
+    require(session == 247, "wrong X5 writer operation")
+    return dict(op="delete", refno=ELBOW)
+
+
+def check_edit(path, n, before, after):
+    operation = expected_writer_op(n)
+    require(load(path / "ops.json") == {"ops": [operation]}, f"wrong X5 edit at {n}")
+    require(type(after["commit"]["written"]["sesno"]) is int
+            and type(after["commit"]["previous"]["sesno"]) is int,
+            f"invalid X5 writer session at {n}")
+    target = ELBOW if n >= 246 else BRANCH
+    for report in (before, after):
+        ops = report["ops"]
+        require(report["project"] == "AMS" and report["mdb"] == "/ALL"
+                and type(report["primary_dbno"]) is int and report["primary_dbno"] == 7999
+                and report["error"] is None and isinstance(ops, list) and len(ops) == 1,
+                f"invalid X5 writer report at {n}")
+        result = ops[0]
+        require(result["op"] == operation["op"] and result["refno"] == target
+                and type(result["index"]) is int and result["index"] == 0,
+                f"wrong X5 operation result at {n}")
+        if "attrs" in operation:
+            require(sorted(result["attrs"]) == sorted(operation["attrs"]), "wrong X5 edit attributes")
+        if n == 246:
+            require(all(result[k] == operation[k] for k in ("owner", "noun", "id"))
+                    and result["given"] == ELBOW, "wrong X5 elbow insertion")
+    require(document_hash(before["ops"]) == document_hash(after["ops"]),
+            "X5 preview and commit differ")
+
+
+
+def check_branch(path, branch, row, n):
+    """Reconcile the original test inputs with the session-pinned extract and index."""
+    require(type(row["session"]) is int and row["session"] == n
+            and type(branch["selected_session_number"]) is int
+            and branch["selected_session_number"] == n and branch["noun_name"] == "BRAN"
+            and branch["refno"]["display"] == BRANCH, f"wrong X5 identity at {n}")
+    fields = {}
+    for field in branch["attributes"]:
+        key = field["name"]
+        if key in ("CACHID", "NAME", "DESC", "HPOS", "HDIR", "TPOS", "TDIR", "HSTU"):
+            require(key not in fields, f"duplicate X5 attribute {key}")
+            fields[key] = field
+    needed = {"CACHID", "NAME", "HPOS", "HDIR", "TPOS", "TDIR", "HSTU"}
+    require(needed <= fields.keys(), f"incomplete X5 branch at {n}")
+    cache = fields["CACHID"]
+    require(cache["status"]["kind"] == "decoded_explicit"
+            and type(cache["storage_type_code"]) is int and cache["storage_type_code"] == 3
+            and type(cache["hash"]) is int and cache["hash"] == 0x03bf50d7
+            and type(cache["storage"]["storage_words"]) is int and cache["storage"]["storage_words"] == 1
+            and type(row["cache"]) is int and type(cache["value"]) is int
+            and 0 <= row["cache"] < 2**32 and row["cache"] == cache["value"], "wrong X5 CACHID")
+    for key, expected in (("HPOS", [10000, 9341.29, -4004.8]), ("HDIR", [1, 0, 0]),
+                          ("TPOS", [12000 if n < 245 else 13000, 9341.29, -4004.8]),
+                          ("TDIR", [-1, 0, 0])):
+        v = fields[key]["value"]
+        require(type(v) is list and all(type(x) in (int, float) for x in v) and v == expected,
+                f"wrong X5 {key} at {n}")
+    require(fields["HSTU"]["value"]["display"] == "13245/838807", "wrong X5 tube specification")
+    spatial = load(path / "map.json")
+    entries = spatial["entries"]
+    require(type(spatial["sesno"]) is int and spatial["sesno"] == n and spatial["refno"] == BRANCH
+            and type(entries) is list and entries
+            and all(type(item) is list and len(item) == 11 and item[1:3] == [24383, 101743]
+                    and all(type(word) is int and 0 <= word < 2**32 for word in item) for item in entries)
+            and len({item[3] for item in entries}) == len(entries)
+            and document_hash(entries) == document_hash(row["keys"]), f"invalid X5 spatial record at {n}")
+    return {key: field["value"] for key, field in fields.items()}
+
+
+
+def check_leave(branch, member, owner, spatial):
+    """Compare the two measured ports and stored tube with both ends of the X5 branch."""
+    def vector(v):
+        require(type(v) is list and len(v) == 3
+                and all(type(x) in (int, float) and math.isfinite(x) for x in v), "invalid X5 vector")
+        return v
+
+    def direction(v):
+        require(abs(math.hypot(*vector(v)) - 1) < 1e-9, "invalid X5 direction")
+        return v
+
+    for report, refno, noun, role in ((member, ELBOW, "ELBO", "member"), (owner, BRANCH, "BRAN", "owner")):
+        require(report["refno"] == refno and type(report["sesno"]) is int and report["sesno"] == 246
+                and report["noun"] == noun and report["role"] == role and report["rules"] == "confirmed",
+                "wrong X5 geometry identity")
+    require(owner["needs_unconfirmed"] is None, "unresolved X5 geometry")
+    points = member["p_points"]
+    require(len(points) == 2 and all(type(p["number"]) is int and p["number"] == n and p["bore_mm"] == 65
+                                   for n, p in enumerate(points, 1)), "wrong X5 elbow ports")
+    segments = owner["segments"]
+    require(len(segments) == 2 and {s["entry"] for s in segments} == {"head", "tube"},
+            "missing X5 branch segments")
+    issues = []
+    for point, kind, target, position, axis in (
+            (points[0], "head", BRANCH, "HPOS", "HDIR"), (points[1], "tube", ELBOW, "TPOS", "TDIR")):
+        segment, = [s for s in segments if s["entry"] == kind]
+        expected = vector(branch[position])
+        port = vector(point["position_mm"])
+        forward, reverse = direction(point["direction"]), direction(branch[axis])
+        ends = segment["ends_mm"]
+        wanted = [port, expected] if kind == "head" else [expected, port]
+        require(segment["refno"] == target and type(segment["holds"]) is bool and len(ends) == 2
+                and all(math.dist(vector(actual), goal) < 1e-5 for actual, goal in zip(ends, wanted)),
+                "X5 reported segment does not match the port and branch")
+        delta = [x - y for x, y in zip(expected, port)]
+        along = sum(a*b for a, b in zip(delta, forward))
+        lateral = math.hypot(*(a - along*b for a, b in zip(delta, forward)))
+        facing = sum(a*b for a, b in zip(forward, reverse))
+        if not segment["holds"] or along <= 0 or lateral >= 1e-5 or abs(facing + 1) >= 1e-9:
+            issues.append(f"X5 {kind} disconnected (axial {along:.6f} mm, lateral {lateral:.6f} mm, dot {facing:.6f})")
+    entries = spatial["entries"]
+    require(type(spatial["sesno"]) is int and spatial["sesno"] == 246 and spatial["refno"] == ELBOW
+            and type(entries) is list and all(type(row) is list and len(row) == 11
+                and all(type(x) is int and 0 <= x < 2**32 for x in row)
+                and row[1:3] == [24383, 101744] for row in entries), "wrong X5 elbow SPAMAP")
+    keys = sorted(row[3] for row in entries)
+    require(keys in ([0], [0, 1]), "missing elbow body, duplicate or unexpected spatial key")
+    if keys == [0]:
+        issues.append("X5 SPAMAP missing elbow outlet tube (key 1)")
+    return issues
+
+
+def check_ports(root, steps, *, required):
+    """Keep legacy diagnostics readable. New G1 captures always include both sides."""
+    files = ("elbow-geometry.json", "branch-geometry.json", "elbow-map.json")
+    if not required and not any((root / side / "246" / name).exists()
+                                for side in ("native", "writer") for name in files):
+        return
+    step = steps[2]
+    require(step["session"] == 246, "wrong X5 port check session")
+    for side in ("native", "writer"):
+        path = root / side / "246"
+        branch = load(path / "BRAN.json")
+        attrs = {f["name"]: f["value"] for f in branch["attributes"]}
+        issues = check_leave(attrs, *(load(path / name) for name in files))
+        if issues:
+            step["diagnostics"].setdefault(side, []).extend(issues)
+            step["geometry"] = False
 
 
 def check_ce(root, side, step):

@@ -6,6 +6,45 @@ import struct
 from write_evidence import document_hash, load
 
 
+WRITER = {244: {'input': [{'op': 'set', 'refno': '24383/101743', 'attrs': {'DESC': 'V2-EQUAL-INPUT'}}],
+       'output': [{'attrs': ['DESC'], 'index': 0, 'op': 'set', 'refno': '24383/101743'}]},
+ 245: {'input': [{'op': 'set', 'refno': '24383/101743', 'attrs': {'TPOS': '13000 9341.29 -4004.8'}}],
+       'output': [{'attrs': ['TPOS'], 'index': 0, 'op': 'set', 'refno': '24383/101743'}]},
+ 246: {'input': [{'op': 'insert',
+                  'owner': '24383/101743',
+                  'id': 'el',
+                  'noun': 'ELBO',
+                  'attrs': {'DELDSG': 'FALS',
+                            'NAME': '/V2-VERIFY-ELBO',
+                            'POSI': 'true',
+                            'ORIL': 'true',
+                            'SPRE': '=13245/838941',
+                            'LSTU': '=13245/838807',
+                            'ARRI': '1',
+                            'LEAV': '2',
+                            'POS': '10800 9341.29 -4004.8',
+                            'ORI': '0 0 0'}}],
+       'output': [{'attrs': ['DELDSG',
+                             'NAME',
+                             'POSI',
+                             'ORIL',
+                             'SPRE',
+                             'LSTU',
+                             'ARRI',
+                             'LEAV',
+                             'POS',
+                             'ORI'],
+                   'given': '24383/101744',
+                   'id': 'el',
+                   'index': 0,
+                   'noun': 'ELBO',
+                   'op': 'insert',
+                   'owner': '24383/101743',
+                   'refno': '24383/101744'}]},
+ 247: {'input': [{'op': 'delete', 'refno': '24383/101744'}],
+       'output': [{'index': 0, 'op': 'delete', 'refno': '24383/101744'}]}}
+
+
 def tube():
     # One DN65 tube between the expected final endpoints, in an RVM container.
     out = bytearray()
@@ -60,21 +99,45 @@ def capture(test, folder, start, comparison):
             value = cache + (n >= 246) + (n >= 247)
             count = 2 if n == 246 else 1
             spatial = dict(agree=count, total=count)
+            keys = [[1399959587, 24383, 101743, 1, 100000, 93048, 4294926883,
+                     107050 if n == 246 else 120000 if n < 245 else 130000, 93778, 4294927613, 2]]
             test.write(p / "record.json", dict(side=side, session=n, initial=sample, explicit="decoded_explicit",
-                       description=desc, cache=value, keys=[0], entries=count, spatial=spatial))
+                       description=desc, cache=value, keys=keys, entries=count, spatial=spatial))
             test.write(p / "BRAN.json", dict(noun_name="BRAN", selected_session_number=n,
                        refno=dict(display="24383/101743"), attributes=[
                            dict(name="NAME", value="/E3DIO-X5-V2-BRAN"), dict(name="DESC", value=desc),
                            dict(name="TPOS", value=[12000 if n < 245 else 13000, 9341.29, -4004.8]),
+                           dict(name="TDIR", value=[-1, 0, 0]), dict(name="HDIR", value=[1, 0, 0]),
+                           dict(name="HPOS", value=[10000, 9341.29, -4004.8]),
+                           dict(name="HSTU", value={"display": "13245/838807"}),
                            dict(name="CACHID", value=value, status=dict(kind="decoded_explicit"),
                                 storage_type_code=3, hash=0x03bf50d7, storage=dict(storage_words=1))]))
-            test.write(p / "map.json", dict(entries=[0]))
+            test.write(p / "map.json", dict(entries=keys, sesno=n, refno="24383/101743"))
             test.write(p / "check.json", dict(errors=[], databases=[
                 dict(refno="24383/101743", sesno=n, entries=count, coverage=spatial)]))
+            if n == 246:
+                # Synthetic collinear ports keep the clean control independent
+                # of the real catalogue's deliberately disconnected 90-degree elbow.
+                head, tail = [10000, 9341.29, -4004.8], [13000, 9341.29, -4004.8]
+                p1, p2 = [10705, 9341.29, -4004.8], [10895, 9341.29, -4004.8]
+                test.write(p / "elbow-geometry.json", dict(
+                    refno="24383/101744", sesno=246, noun="ELBO", role="member", rules="confirmed",
+                    p_points=[dict(number=1, bore_mm=65, position_mm=p1, direction=[-1, 0, 0]),
+                              dict(number=2, bore_mm=65, position_mm=p2, direction=[1, 0, 0])]))
+                test.write(p / "branch-geometry.json", dict(
+                    refno="24383/101743", sesno=246, noun="BRAN", role="owner", rules="confirmed",
+                    needs_unconfirmed=None, segments=[
+                        dict(entry="head", refno="24383/101743", holds=True, ends_mm=[p1, head]),
+                        dict(entry="tube", refno="24383/101744", holds=True, ends_mm=[tail, p2])]))
+                test.write(p / "elbow-map.json", dict(
+                    refno="24383/101744", sesno=246, entries=[[1399959587, 24383, 101744, k,
+                    107050, 93048, 4294926883, 108950, 93778, 4294927613, 2] for k in (0, 1)]))
             if side == "writer" and 244 <= n < 248:
-                test.write(p / "ops.json", dict(ops=[dict(attrs=dict(DELDSG="FALS"))]))
-                test.write(p / "preview.json", dict(dry_run=True, commit=None))
-                test.write(p / "commit.json", dict(dry_run=False, commit=dict(
+                args = dict(project="AMS", mdb="/ALL", primary_dbno=7999, error=None,
+                            ops=WRITER[n]["output"])
+                test.write(p / "ops.json", dict(ops=WRITER[n]["input"]))
+                test.write(p / "preview.json", dict(**args, dry_run=True, commit=None))
+                test.write(p / "commit.json", dict(**args, dry_run=False, commit=dict(
                     written=dict(sesno=n), previous=dict(sesno=n-1))))
         for step in ([244, 245, 246, 247, 248, "export"] if side == "native" else [248, "export"]):
             p = root / side / str(step)
