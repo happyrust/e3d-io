@@ -654,11 +654,6 @@ struct SideTableWork {
     claims: Vec<claim_cow::ClaimEdit>,
 }
 
-/// How deep the claim owner-climb may go before giving up — more than any
-/// dabacon hierarchy is deep, so it bounds a cyclic chain without cutting a
-/// real one short.
-const CLAIM_MAX_CLIMB: usize = 256;
-
 /// Plan the keyed-table and claim-tree edits of `elements` against the file's
 /// newest session, reading the records an update or delete replaces. Every
 /// record's keys are derived by `reverse::side_keys` under its noun's
@@ -869,7 +864,7 @@ fn plan_side_tables(
                 }
             }
         };
-        claim::plan_claim_edits(&touched, new_sesno, is_primary, ancestor, CLAIM_MAX_CLIMB)
+        claim::plan_claim_edits(&touched, new_sesno, is_primary, ancestor)
     };
     if let Some(error) = climb_error {
         return Err(error);

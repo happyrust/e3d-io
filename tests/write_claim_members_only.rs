@@ -184,3 +184,25 @@ fn a_new_non_primary_bumps_the_primary_it_hangs_under() {
     assert_eq!(after.len(), before.len(), "a BOX is no claim key");
     assert_no_other_session_moved(&before, &after, &[equi]);
 }
+
+#[test]
+fn changing_a_deep_child_refreshes_the_containing_primary() {
+    let copy = DbCopy::of(AMS8000);
+    let mut provider = templates();
+    let primary = r(24_776);
+    let mut create = Transaction::open(&copy.path, &mut provider).unwrap().with_spatial(SpatialPolicy::Off);
+    let mut owner = primary;
+    for _ in 0..260 {
+        owner = create.insert(owner, db1_hash("BOX"), None, |_, _| Ok(())).unwrap();
+    }
+    let leaf = create.insert(owner, db1_hash("BOX"), None, |_, _| Ok(())).unwrap();
+    create.commit(&request("create deep path")).unwrap();
+    let before = claims(&copy.path);
+    assert_eq!(session_of(&before, primary), Some(sesno(&copy.path)));
+    let mut change = Transaction::open(&copy.path, &mut provider).unwrap().with_spatial(SpatialPolicy::Off);
+    change.set(leaf, "XLEN", "412").unwrap();
+    let saved = change.commit(&request("update deep child")).unwrap();
+    let after = claims(&copy.path);
+    assert_eq!(session_of(&after, primary), Some(saved.written.sesno));
+    assert_no_other_session_moved(&before, &after, &[primary]);
+}
