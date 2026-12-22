@@ -71,7 +71,7 @@ def claim_path(data, row, dbno):
         number = slots[i][-2]
 
 
-def spatial_entries(data, row):
+def spatial_entries(data, row, target=ELBOW):
     """Walk the reachable spatial leaves, including unchanged pages shared with older sessions."""
     header = struct.unpack_from(">512I", data, row["page"] * PAGE)
     count = header[199]
@@ -88,7 +88,7 @@ def spatial_entries(data, row):
         if level:
             stack.extend((slot[-2], level) for slot in slots)
         else:
-            rows.extend(list(v) for v in slots if v[1:3] == ELBOW)
+            rows.extend(list(v) for v in slots if v[1:3] == target)
     require(len(rows) == len({v[3] for v in rows}), "duplicate X5 spatial key")
     return dict(root_page=roots[0][0], pages=len(seen), entries=sorted(rows, key=lambda v: v[3]))
 
@@ -142,10 +142,11 @@ def inspect_history(path, expected, dbno, first, last):
     return dict(format="ams-history/1", dbno=dbno, sha256=expected.lower(), sessions=rows)
 
 
-def check_geometry_history(data, history, steps, spatial):
+def check_geometry_history(data, history, steps, spatial, heads):
     """Reopen the final X5 copy and bind all observations to the same physical chain."""
     require([s["session"] for s in steps] == list(range(243, 249))
-            and len(history) >= 7 and set(spatial) == set(range(245, 249)),
+            and len(history) >= 7 and set(spatial) == set(range(245, 249))
+            and set(heads) == set(range(243, 249)),
             "missing X5 geometry sessions")
     rows = window(data, 7999, 243, 248)
     for index, (row, step) in enumerate(zip(rows, steps, strict=True)):
@@ -161,16 +162,19 @@ def check_geometry_history(data, history, steps, spatial):
                 "X5 raw session tail differs")
         cache_in_session(data, row, prior, step["cache"])
         require(row["claim"]["session"] == n, "stale X5 CLAIM")
+        reports = [(TARGETS[7999], heads[n])]
         if n >= 245:
-            actual = spatial_entries(data, row)
-            reported = spatial[n]
-            require(type(reported["sesno"]) is int and reported["sesno"] == n
-                    and reported["refno"] == "24383/101744"
-                    and all(type(reported[k]) is int and reported[k] == actual[k]
-                            for k in ("root_page", "pages"))
-                    and document_hash(reported["entries"]) == document_hash(actual["entries"])
-                    and [entry[3] for entry in actual["entries"]] == step["elbow_spamap_keys"],
-                    "X5 stored spatial history differs")
+            reports.append((ELBOW, spatial[n]))
+        for target, report in reports:
+            actual = spatial_entries(data, row, target)
+            require(type(report["sesno"]) is int and report["sesno"] == n
+                    and report["refno"] == f"{target[0]}/{target[1]}"
+                    and all(type(report[k]) is int and report[k] == actual[k] for k in ("root_page", "pages"))
+                    and document_hash(report["entries"]) == document_hash(actual["entries"]),
+                    f"X5 stored spatial history differs for {target} at {n}")
+            if target == ELBOW:
+                require([entry[3] for entry in actual["entries"]] == step["elbow_spamap_keys"],
+                        "X5 stored elbow keys differ")
     return rows
 
 

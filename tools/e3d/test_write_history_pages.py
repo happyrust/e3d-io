@@ -80,6 +80,12 @@ class PhysicalHistory(unittest.TestCase):
         put(data, 8, 18, *other)
         put(data, 5, 0, 5, audit.SPAMAP, 0, 4, 7, 1, 494, *other)
         self.assertEqual(audit.spatial_entries(data, head), dict(root_page=9, pages=2, entries=[entry]))
+        branch = [entry[0], 24383, 101743, 1, *entry[4:]]
+        self.assertEqual(audit.spatial_entries(data, head, (24383, 101743))["entries"], [])
+        mixed = bytearray(data)
+        put(mixed, 8, 6, 512 - 7 - 22, *branch, *entry)
+        self.assertEqual(audit.spatial_entries(mixed, head, (24383, 101743))["entries"], [branch])
+        self.assertEqual(audit.spatial_entries(mixed, head)["entries"], [entry])
         put(data, 8, 6, 483)
         self.assertEqual(audit.spatial_entries(data, head)["entries"], [entry, other])
         for p, k, value in ((10, 199, 0), (10, 199, 200), (10, 202, 3), (9, 11, 9),

@@ -135,12 +135,13 @@ def run(binary, source, output):
                 require(values["TPOS"] == [13000, 9341.29, -4004.8] and values["TDIR"] == [-1, 0, 0],
                         "tail not restored after removing elbow")
             steps.append(step)
-        spatial_reports = {}
+        spatial_reports, heads = {}, {}
         for step in steps:
             n = step["session"]
             head = query(f"{name}-{n}-head-spatial", ["spamap", "--db", db, "--refno", BRANCH,
                                                       "--session", n])
             check_head(head, n)
+            heads[n] = head
             if n >= 245:
                 spatial = query(f"{name}-{n}-spatial", ["spamap", "--db", db, "--refno", ELBOW,
                                                        "--session", n])
@@ -149,7 +150,7 @@ def run(binary, source, output):
             hist = query(f"{name}-historical-{n}", ["extract", "--db", db, "--schema", SCHEMA,
                                                     "--refno", BRANCH, "--session", n])
             require(hist == load(output / f"{name}-{n}-branch.stdout"), "historical branch changed")
-        check_geometry_history(data, history["sessions"], steps, spatial_reports)
+        check_geometry_history(data, history["sessions"], steps, spatial_reports, heads)
         require(sha(db) == steps[-1]["sha256"], "readback changed the database")
         results.append(dict(control=name, steps=steps))
     require(all([s["cache"] for s in row["steps"]] == [1, 1, 1, 2, 3, 3] for row in results),
