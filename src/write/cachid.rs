@@ -51,7 +51,7 @@
 //! explain (§3.5), and the carriers the corpus shows contradicting each other
 //! when only a child carrier's `CACHID` moved (§3.4).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use e3d_attlib::db1_hash;
 
@@ -210,6 +210,7 @@ pub(crate) fn relocated_subtree_carriers(
     mut members: impl FnMut(RefNo) -> Option<(u32, Vec<RefNo>)>,
 ) -> Vec<RefNo> {
     let mut raised = BTreeMap::new();
+    let mut visited = HashSet::new();
     for t in touched {
         let relocated = matches!(t.change, Change::Updated { moved_from: Some(_), .. } | Change::Reordered);
         let redesigned = matches!(t.change, Change::Updated { design: true, .. });
@@ -220,11 +221,9 @@ pub(crate) fn relocated_subtree_carriers(
             raised.insert(key(t.refno), t.refno);
         }
         let mut stack = vec![t.refno];
-        let mut visited = 0usize;
         while let Some(at) = stack.pop() {
-            visited += 1;
-            if visited > MAX_CLIMB {
-                break;
+            if !visited.insert(at) {
+                continue;
             }
             let Some((noun, below)) = members(at) else { continue };
             if is_carrier(noun) {
@@ -341,6 +340,43 @@ mod tests {
 
     fn raised(touched: &[Touched]) -> Vec<RefNo> {
         carriers_to_raise(touched, hierarchy)
+    }
+
+    #[test]
+    fn moving_a_wide_structure_reaches_the_last_carrier() {
+        let root = r(1);
+        let moved = Touched {
+            refno: root,
+            noun_hash: db1_hash("STRU"),
+            owner: r(2),
+            change: Change::Reordered,
+        };
+        let raised = relocated_subtree_carriers(&[moved], |id| {
+            if id == root {
+                Some((db1_hash("STRU"), (10..=10_010).map(r).collect()))
+            } else {
+                Some((db1_hash("SCTN"), vec![]))
+            }
+        });
+        assert_eq!(raised.len(), 10_002);
+        assert!(raised.contains(&r(10_010)));
+    }
+
+    #[test]
+    fn overlapping_relocations_visit_each_carrier_once_even_with_a_cycle() {
+        let changes = [r(1), r(2)].map(|refno| Touched {
+            refno,
+            noun_hash: db1_hash("SCTN"),
+            owner: r(3),
+            change: Change::Reordered,
+        });
+        let mut visits = 0;
+        let raised = relocated_subtree_carriers(&changes, |id| {
+            visits += 1;
+            assert!(visits < 5, "cycle or repeated traversal");
+            Some((db1_hash("SCTN"), vec![if id == r(1) { r(2) } else { r(1) }]))
+        });
+        assert_eq!(raised, vec![r(1), r(2)]);
     }
 
     #[test]

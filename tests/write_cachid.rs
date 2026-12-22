@@ -249,3 +249,36 @@ fn the_carriers_own_dchc_4_attribute_raises_it() {
         assert_eq!(cachid(&copy.path, r(24_776)), Some(expected), "{name}");
     }
 }
+
+#[test]
+fn reordering_a_large_structure_updates_its_entire_subtree_on_disk() {
+    let copy = DbCopy::of(AMS8000);
+    let mut provider = templates();
+    let mut create = Transaction::open(&copy.path, &mut provider).unwrap().with_spatial(SpatialPolicy::Off);
+    let structure = create.insert(r(24_775), db1_hash("STRU"), None, |_, _| Ok(())).unwrap();
+    let mut sections = Vec::new();
+    for _ in 0..100 {
+        let frame = create.insert(structure, db1_hash("FRMW"), None, |_, _| Ok(())).unwrap();
+        for _ in 0..100 {
+            sections.push(create.insert(frame, db1_hash("SCTN"), None, |_, _| Ok(())).unwrap());
+        }
+    }
+    create.insert(r(24_775), db1_hash("STRU"), None, |_, _| Ok(())).unwrap();
+    let first = create.commit(&request()).unwrap();
+    let mut change = Transaction::open(&copy.path, &mut provider).unwrap().with_spatial(SpatialPolicy::Off);
+    change.reorder(structure, MemberPosition::First).unwrap();
+    let second = change.commit(&request()).unwrap();
+    assert_eq!(second.written.sesno, first.written.sesno + 1);
+    for (session, expected) in [(first.written.sesno, 1), (second.written.sesno, 2)] {
+        let mut db = ReadOnlyEngine::open_at(&copy.path, session).unwrap();
+        let mut wrong = Vec::new();
+        for &id in &sections {
+            let view = db.find_element(id).unwrap().unwrap();
+            let draft = RecordDraft::from_record_bytes(&view.raw_bytes).unwrap();
+            if draft.explicit_words(CACHID) != Some((0x0C00, vec![expected])) {
+                wrong.push(id);
+            }
+        }
+        assert_eq!(wrong.len(), 0, "session {session}, first mismatch {:?}", wrong.first());
+    }
+}
