@@ -79,9 +79,6 @@ const RAISED_BY_ITS_OWN_PLACE: [&str; 1] = ["STRU"];
 /// The carriers a new element of theirs is born raised on.
 const BORN_RAISED: [&str; 1] = ["SCTN"];
 
-/// Bounds the owner climb, so a cyclic owner chain on disk cannot loop it.
-const MAX_CLIMB: usize = 10_000;
-
 pub(crate) fn is_carrier(noun: u32) -> bool {
     static HASHES: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
     HASHES.get_or_init(|| CARRIER_NOUNS.iter().map(|name| db1_hash(name)).collect()).contains(&noun)
@@ -245,13 +242,16 @@ fn nearest_carrier(
     let mut climbed = Vec::new();
     let mut at = start;
     let mut found = None;
-    for _ in 0..MAX_CLIMB {
-        if !at.is_valid() {
-            break;
-        }
-        if let Some(answer) = memo.get(&key(at)) {
-            found = *answer;
-            break;
+    while at.is_valid() {
+        // A second visit before this walk resolves the entry is an owner cycle.
+        match memo.entry(key(at)) {
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                found = *entry.get();
+                break;
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(None);
+            }
         }
         climbed.push(key(at));
         let (noun, owner) = match known.get(&key(at)) {
@@ -340,6 +340,32 @@ mod tests {
 
     fn raised(touched: &[Touched]) -> Vec<RefNo> {
         carriers_to_raise(touched, hierarchy)
+    }
+
+    #[test]
+    fn a_deep_owner_path_does_not_cache_a_missing_carrier() {
+        let changes = [
+            new(r(20_000), "BOX", r(1)),
+            new(r(20_001), "BOX", r(10_000)),
+        ];
+        let raised = carriers_to_raise(&changes, |id| match id.word1 {
+            1..=10_000 => Some((db1_hash("FRMW"), r(id.word1 + 1))),
+            10_001 => Some((db1_hash("EQUI"), RefNo::new(0, 0))),
+            _ => None,
+        });
+        assert_eq!(raised, [r(10_001)]);
+    }
+
+    #[test]
+    fn an_owner_cycle_does_not_hide_an_unrelated_carrier() {
+        let changes = [new(r(5), "BOX", r(1)), new(r(6), "BOX", r(3))];
+        let raised = carriers_to_raise(&changes, |id| match id.word1 {
+            1 => Some((db1_hash("FRMW"), r(2))),
+            2 => Some((db1_hash("FRMW"), r(1))),
+            3 => Some((db1_hash("EQUI"), RefNo::new(0, 0))),
+            _ => None,
+        });
+        assert_eq!(raised, [r(3)]);
     }
 
     #[test]

@@ -2393,26 +2393,33 @@ impl<'a> Transaction<'a> {
         carriers: &[RefNo],
         widen: bool,
     ) -> Result<(), TransactionError> {
-        for &carrier in carriers {
-            let written = batch.iter_mut().find(|element| match element {
-                ElementWrite::Insert(draft) | ElementWrite::Update(draft) => draft.refno == carrier,
-                ElementWrite::Delete(refno) => *refno == carrier,
-            });
-            match written {
-                Some(ElementWrite::Insert(draft) | ElementWrite::Update(draft)) => {
-                    cachid::apply(draft, cachid::Trigger::CarrierChange);
-                }
-                Some(ElementWrite::Delete(_)) => {}
-                None => {
-                    let Some(view) = pinned.find_element(carrier)? else { continue };
-                    let mut draft = RecordDraft::from_record_bytes(&view.raw_bytes)?;
-                    if widen {
-                        Self::normalize_old_draft(&mut draft, templates)?;
+        if carriers.is_empty() {
+            return Ok(());
+        }
+        let mut pending: HashSet<_> = carriers.iter().copied().collect();
+        for write in batch.iter_mut() {
+            match write {
+                ElementWrite::Insert(draft) | ElementWrite::Update(draft) => {
+                    if pending.remove(&draft.refno) {
+                        cachid::apply(draft, cachid::Trigger::CarrierChange);
                     }
-                    cachid::apply(&mut draft, cachid::Trigger::CarrierChange);
-                    batch.push(ElementWrite::Update(draft));
+                }
+                ElementWrite::Delete(refno) => {
+                    pending.remove(refno);
                 }
             }
+        }
+        for &carrier in carriers {
+            if !pending.remove(&carrier) {
+                continue;
+            }
+            let Some(view) = pinned.find_element(carrier)? else { continue };
+            let mut draft = RecordDraft::from_record_bytes(&view.raw_bytes)?;
+            if widen {
+                Self::normalize_old_draft(&mut draft, templates)?;
+            }
+            cachid::apply(&mut draft, cachid::Trigger::CarrierChange);
+            batch.push(ElementWrite::Update(draft));
         }
         Ok(())
     }
