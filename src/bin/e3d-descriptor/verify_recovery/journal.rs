@@ -306,6 +306,7 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
     let mut connections = vec![];
     let mut ref_fields = BTreeSet::new();
     let mut matched = true;
+    let mut fixed_end = Value::Null;
     let mut hierarchy = json!({"status": "not_applicable"});
     if let Some(info) = staged {
         let pack = SchemaPack::open(
@@ -439,6 +440,8 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
                 endpoints[&(branch, "TREF")],
                 &reverse,
             )?;
+            let mut branch_ok = false;
+            let mut target_ok = None;
             if count > 0 {
                 let original = planned[&branch.dbno()];
                 let path = files.locate(report::string(original, "path")?)?;
@@ -451,7 +454,35 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
                 for &(_, key) in endpoints.keys() {
                     matched &= reference(&previous, key)? == roles.before(key);
                 }
+                let current = engines
+                    .get_mut(&branch.dbno())
+                    .ok_or("missing primary")?
+                    .engine
+                    .extract_element_with_descriptors(branch, &attlib, &mut templates)
+                    .map_err(|e| e.to_string())?;
+                branch_ok = roles.check_fixed_branch(&previous, &current).is_ok();
+                matched &= branch_ok;
             }
+            if let Some(id) = roles.fixed_target() {
+                if let Some(db) = engines.get_mut(&id.dbno()) {
+                    target_ok = Some(false);
+                    if let Some(prior) = &db.previous {
+                        let path = files.locate(report::string(planned[&id.dbno()], "path")?)?;
+                        let mut old = ReadOnlyEngine::open_at(path, prior.sesno)
+                            .map_err(|e| e.to_string())?;
+                        let before = old
+                            .extract_element_with_descriptors(id, &attlib, &mut templates)
+                            .map_err(|e| e.to_string())?;
+                        let after = db.engine
+                            .extract_element_with_descriptors(id, &attlib, &mut templates)
+                            .map_err(|e| e.to_string())?;
+                        let ok = roles.check_fixed_target(branch, &before, &after).is_ok();
+                        target_ok = Some(ok);
+                        matched &= ok;
+                    }
+                }
+            }
+            fixed_end = roles.fixed_evidence(branch_ok, target_ok);
             for &id in reverse.keys() {
                 let row = planned[&id.dbno()];
                 let path = files.locate(report::string(row, "path")?)?;
@@ -569,6 +600,7 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
         || staged.is_some_and(|s| s["kind"] == "reconnect_nozzle")
     {
         result["reconnect_checks"] = json!({
+            "fixed_end":fixed_end,
             "references":if result["status"] == "verified" {"matched"} else {"unconfirmed"},
             "geometry":"not_recorded",
             "spatial":"not_recorded",

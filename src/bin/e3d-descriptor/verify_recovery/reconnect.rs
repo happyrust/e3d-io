@@ -101,6 +101,64 @@ impl Roles {
         }
     }
 
+    pub(super) fn check_fixed_branch(
+        &self,
+        before: &ElementExtraction,
+        after: &ElementExtraction,
+    ) -> Result<(), String> {
+        let fields = if self.head {
+            ["TPOS", "TDIR", "TBOR", "TCON"]
+        } else {
+            ["HPOS", "HDIR", "HBOR", "HCON"]
+        };
+        for field in fields {
+            let old = before.find_attribute(field).and_then(|a| a.value.as_ref());
+            let new = after.find_attribute(field).and_then(|a| a.value.as_ref());
+            if old != new || (old.is_none() && !field.ends_with("CON")) {
+                return Err(format!("fixed branch endpoint changed or missing {field}"));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn fixed_target(&self) -> Option<RefNo> {
+        self.other
+    }
+
+    pub(super) fn check_fixed_target(
+        &self,
+        branch: RefNo,
+        before: &ElementExtraction,
+        after: &ElementExtraction,
+    ) -> Result<(), String> {
+        if Some(before.refno) != self.other
+            || before.refno != after.refno
+            || before.noun_hash != after.noun_hash
+            || before.owner != after.owner
+            || reference(before, "CREF")? != Some(branch)
+            || reference(after, "CREF")? != Some(branch)
+        {
+            return Err(format!("incorrect fixed endpoint CREF for {}", before.refno));
+        }
+        Ok(())
+    }
+
+    pub(super) fn fixed_evidence(&self, branch_ok: bool, target_ok: Option<bool>) -> Value {
+        let reverse = match (self.other, target_ok) {
+            (None, _) => "not_applicable",
+            (Some(_), None) => "not_recorded",
+            (Some(_), Some(true)) => "matched",
+            (Some(_), Some(false)) => "unconfirmed",
+        };
+        json!({
+            "end": if self.head { "tail" } else { "head" },
+            "target": self.other.map(|id| id.to_string()),
+            "branch_attributes": if branch_ok { "unchanged" } else { "unconfirmed" },
+            "reverse_reference": reverse,
+            "port_geometry": if self.other.is_some() { "not_recorded" } else { "not_applicable" }
+        })
+    }
+
     pub(super) fn original_cref(&self, id: RefNo, branch: RefNo) -> Option<RefNo> {
         (id == self.old).then_some(branch)
     }
@@ -235,6 +293,7 @@ impl Change {
             {
                 return Err("branch identity, membership or endpoint mismatch".into());
             }
+            self.roles.check_fixed_branch(&before, &after)?;
             let dir = if self.roles.head { "HDIR" } else { "TDIR" };
             let was = actual_position(&before, dir)?;
             let now = actual_position(&after, dir)?;
@@ -348,6 +407,11 @@ impl Change {
                 row["spatial_changes"] = json!(count);
             }
         }
+        if let Some(id) = self.roles.other.filter(|id| id.dbno() == info.dbno) {
+            let before = extract(&mut prior, id)?;
+            let after = extract(&mut db.engine, id)?;
+            self.roles.check_fixed_target(self.branch, &before, &after)?;
+        }
         let mut targets = vec![];
         for nozzle in [self.roles.old, self.roles.new]
             .into_iter()
@@ -459,10 +523,18 @@ pub(super) fn inspect(
         && rows
             .iter()
             .all(|p| p["status"] == "matched" && p["phase"] != "unattempted");
+    let target_ok = change.roles.fixed_target().and_then(|id| {
+        std::iter::once(&primary)
+            .chain(rows.iter())
+            .find(|row| row["dbno"] == id.dbno())
+            .map(|row| row["status"] == "matched")
+    });
+    let fixed = change.roles.fixed_evidence(primary["status"] == "matched", target_ok);
     Ok(
         json!({"status":if ok{"verified"}else{"indeterminate"},"kind":kind,"operation":"reconnect_nozzle",
         "branch":change.branch.to_string(),"primary":primary,"peers":rows,"rollback_failures":failures,
         "replay_allowed":false, "reconnect_checks":{
+            "fixed_end":fixed,
             "references":if ok {"matched"} else {"unconfirmed"},
             "geometry":if primary["status"] == "matched" {"matched"} else {"unconfirmed"},
             "spatial":if complete.is_none() {"not_recorded"}
