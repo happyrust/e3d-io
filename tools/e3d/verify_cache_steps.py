@@ -1,14 +1,10 @@
 """Validate the captured X5 continuation, independently of final RVM agreement."""
 
 from pathlib import PureWindowsPath
-import math
 import re
 
 from write_evidence import document_hash, load, require, strict_result
-
-
-BRANCH = "24383/101743"
-ELBOW = "24383/101744"
+from write_x5_geometry import BRANCH, ELBOW, elbow_keys, measure_legs
 
 
 def expected_writer_op(session):
@@ -109,70 +105,14 @@ def check_branch(path, branch, row, n, *, aligned=False):
 
 
 def check_leave(branch, member, owner, spatial, *, aligned=False):
-    """Compare the two measured ports and stored tube with both ends of the X5 branch."""
-    def vector(v):
-        require(type(v) is list and len(v) == 3
-                and all(type(x) in (int, float) and math.isfinite(x) for x in v), "invalid X5 vector")
-        return v
-
-    def direction(v):
-        require(abs(math.hypot(*vector(v)) - 1) < 1e-9, "invalid X5 direction")
-        return v
-
-    for report, refno, noun, role in ((member, ELBOW, "ELBO", "member"), (owner, BRANCH, "BRAN", "owner")):
-        require(report["refno"] == refno and type(report["sesno"]) is int and report["sesno"] == 246
-                and report["noun"] == noun and report["role"] == role and report["rules"] == "confirmed",
-                "wrong X5 geometry identity")
-    require(owner["needs_unconfirmed"] is None, "unresolved X5 geometry")
-    points = member["p_points"]
-    require(len(points) == 2 and all(type(p["number"]) is int and p["number"] == n and p["bore_mm"] == 65
-                                   for n, p in enumerate(points, 1)), "wrong X5 elbow ports")
-    if aligned:
-        for pt, location, direction_expected in (
-                (points[0], [10705, 9341.29, -4004.8], [-1, 0, 0]),
-                (points[1], [10800, 9436.29, -4004.8], [0, 1, 0])):
-            require(math.dist(vector(pt["position_mm"]), location) < 1e-5
-                    and math.dist(direction(pt["direction"]), direction_expected) < 1e-9,
-                    "wrong X5 catalogue tangent or port direction")
-    segments = owner["segments"]
-    require(len(segments) == 2 and {s["entry"] for s in segments} == {"head", "tube"},
-            "missing X5 branch segments")
+    legs = measure_legs(branch, member, owner, catalogue=aligned)
     issues = []
-    for point, kind, target, position, axis in (
-            (points[0], "head", BRANCH, "HPOS", "HDIR"), (points[1], "tube", ELBOW, "TPOS", "TDIR")):
-        segment, = [s for s in segments if s["entry"] == kind]
-        expected = vector(branch[position])
-        port = vector(point["position_mm"])
-        forward, reverse = direction(point["direction"]), direction(branch[axis])
-        ends = segment["ends_mm"]
-        wanted = [port, expected] if kind == "head" else [expected, port]
-        require(segment["refno"] == target and type(segment["holds"]) is bool and len(ends) == 2
-                and all(math.dist(vector(actual), goal) < 1e-5 for actual, goal in zip(ends, wanted)),
-                "X5 reported segment does not match the port and branch")
-        delta = [x - y for x, y in zip(expected, port)]
-        along = sum(a*b for a, b in zip(delta, forward))
-        lateral = math.hypot(*(a - along*b for a, b in zip(delta, forward)))
-        facing = sum(a*b for a, b in zip(forward, reverse))
-        if not segment["holds"] or along <= 0 or lateral >= 1e-5 or abs(facing + 1) >= 1e-9:
-            issues.append(f"X5 {kind} disconnected (axial {along:.6f} mm, lateral {lateral:.6f} mm, dot {facing:.6f})")
-    entries = spatial["entries"]
-    require(type(spatial["sesno"]) is int and spatial["sesno"] == 246 and spatial["refno"] == ELBOW
-            and type(entries) is list and all(type(row) is list and len(row) == 11
-                and all(type(x) is int and 0 <= x < 2**32 for x in row)
-                and row[1:3] == [24383, 101744] for row in entries), "wrong X5 elbow SPAMAP")
-    keys = sorted(row[3] for row in entries)
-    require(keys in ([0], [0, 1]), "missing elbow body, duplicate or unexpected spatial key")
-    if keys == [0]:
+    for kind, leg in legs.items():
+        if not leg.holds or not leg.connected:
+            issues.append(f"X5 {kind} disconnected (axial {leg.along_mm:.6f} mm, "
+                          f"lateral {leg.lateral_mm:.6f} mm, dot {leg.facing_dot:.6f})")
+    if elbow_keys(spatial, 246, aligned=aligned) == [0]:
         issues.append("X5 SPAMAP missing elbow outlet tube (key 1)")
-    elif aligned:
-        # The catalogue gives this DN65 tube a 73 mm outside diameter.
-        # Coordinates are signed tenths of a millimetre stored as u32.
-        tube = next(row for row in entries if row[3] == 1)
-        bounds = [v if v < 2**31 else v - 2**32 for v in tube[4:10]]
-        port, tail = points[1]["position_mm"], branch["TPOS"]
-        expected = [round(10 * (port[0] - 36.5)), round(10 * port[1]), round(10 * (port[2] - 36.5)),
-                    round(10 * (port[0] + 36.5)), round(10 * tail[1]), round(10 * (port[2] + 36.5))]
-        require(bounds == expected, "wrong X5 outlet tube bounds")
     return issues
 
 
@@ -198,8 +138,7 @@ def check_ports(root, steps, *, required, aligned=False):
                     "X5 spatial total disagrees with stored branch and elbow keys")
             for n in (245, 247, 248):
                 prior = load(root / side / str(n) / "elbow-map.json")
-                require(prior["refno"] == ELBOW and type(prior["sesno"]) is int and prior["sesno"] == n
-                        and prior["entries"] == [], f"unexpected X5 elbow record at {n}")
+                elbow_keys(prior, n, aligned=aligned)
         if issues:
             step["diagnostics"].setdefault(side, []).extend(issues)
             step["geometry"] = False

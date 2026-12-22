@@ -12,78 +12,39 @@ from test_equipment_move import manifest, safe_env, save, sha, space
 from write_evidence import load, obj, require
 from write_session_pages import check_row, descriptor, session
 from write_history_pages import check_geometry_history
+from write_x5_geometry import (
+    ALIGNED_TAIL, BRANCH, DIRECTION_TOL, ELBOW, HEAD, ORIGINAL_TAIL, POSITION_TOL, elbow_keys, measure_legs,
+)
 
 
 HERE = Path(__file__).resolve().parent
 SCHEMA = HERE.parents[1] / "schema/e3d31"
-BRANCH = "24383/101743"
-ELBOW = "24383/101744"
 DB = Path("AvevaMarineSample/ams000/ams7999_0001")
 CATALOGUES = (7000, 6890, 5052, 5053, 7351, 5054)
 
 
-def vector(x):
-    require(type(x) is list and len(x) == 3 and all(
-        type(v) in (int, float) and math.isfinite(v) for v in x), "invalid coordinates")
-    return x
-
-
-def measure(member, branch, tail, tail_direction):
-    """Check P2 against TPOS/TDIR independently of the branch segment verdict."""
-    for item, ref, noun in ((member, ELBOW, "ELBO"), (branch, BRANCH, "BRAN")):
-        require(item["refno"] == ref and item["noun"] == noun and type(item["sesno"]) is int
-                and item["sesno"] == 246 and item["rules"] == "confirmed", "wrong geometry source")
-    points = member["p_points"]
-    require(len(points) == 2 and all(type(v["number"]) is int for v in points)
-            and [v["number"] for v in points] == [1, 2]
-            and all(v["bore_mm"] == 65 for v in points), "wrong elbow ports")
-    inlet, leave = points
-    pos = vector(leave["position_mm"])
-    axis = vector(leave["direction"])
-    entry = vector(inlet["position_mm"])
-    require(math.dist(entry, [10705, 9341.29, -4004.8]) < 1e-5
-            and math.dist(vector(inlet["direction"]), [-1, 0, 0]) < 1e-9
-            and math.dist(pos, [10800, 9436.29, -4004.8]) < 1e-5
-            and math.dist(axis, [0, 1, 0]) < 1e-9, "unexpected X5 elbow ports")
-    delta = [a - b for a, b in zip(vector(tail), pos)]
-    direction = vector(tail_direction)
-    require(abs(math.hypot(*direction) - 1) < 1e-9 and abs(math.hypot(*axis) - 1) < 1e-9,
-            "non-unit port direction")
-    along = sum(a*b for a, b in zip(delta, axis))
-    lateral = math.hypot(*(a - along*b for a, b in zip(delta, axis)))
-    facing = sum(a*b for a, b in zip(direction, axis))
-    connected = along > 0 and lateral < 1e-5 and abs(facing + 1) < 1e-9
-    expected_tail = [10800, 11541.29, -4004.8] if connected else [13000, 9341.29, -4004.8]
-    require(math.dist(tail, expected_tail) < 1e-5
-            and math.dist(direction, [0, -1, 0] if connected else [-1, 0, 0]) < 1e-9,
+def measure(member, branch, tail, tail_direction, *, head=HEAD, head_direction=(1, 0, 0)):
+    attrs = dict(HPOS=head, HDIR=list(head_direction), TPOS=tail, TDIR=tail_direction)
+    legs = measure_legs(attrs, member, branch, catalogue=True)
+    require(math.dist(head, HEAD) < POSITION_TOL and math.dist(attrs["HDIR"], [1, 0, 0]) < DIRECTION_TOL
+            and legs["head"].connected and legs["head"].holds, "wrong X5 inlet")
+    tube = legs["tube"]
+    connected = tube.connected
+    require(tube.holds == connected, "port and segment disagree")
+    expected_tail = ALIGNED_TAIL if connected else ORIGINAL_TAIL
+    require(math.dist(tail, expected_tail) < POSITION_TOL
+            and math.dist(tail_direction, [0, -1, 0] if connected else [-1, 0, 0]) < DIRECTION_TOL,
             "unexpected X5 tail")
-    legs = branch["segments"]
-    require(len(legs) == 2 and branch["needs_unconfirmed"] is None, "incomplete branch geometry")
-    head, = [s for s in legs if s["entry"] == "head"]
-    tube, = [s for s in legs if s["entry"] == "tube"]
-    require(head["holds"] is True and head["refno"] == BRANCH and tube["refno"] == ELBOW
-            and tube["holds"] is connected, "port and segment disagree")
-    require(len(head["ends_mm"]) == len(tube["ends_mm"]) == 2
-            and math.dist(vector(head["ends_mm"][0]), entry) < 1e-5
-            and math.dist(vector(head["ends_mm"][1]), [10000, 9341.29, -4004.8]) < 1e-5,
-            "wrong X5 inlet endpoints")
-    require(math.dist(vector(tube["ends_mm"][0]), tail) < 1e-5
-            and math.dist(vector(tube["ends_mm"][1]), pos) < 1e-5, "wrong tube endpoints")
-    return dict(outlet_mm=pos, outlet_axis=axis, tail_mm=tail, tail_axis=direction,
-                along_mm=along, lateral_mm=lateral, facing_dot=facing, connected=connected)
+    leave = member["p_points"][1]
+    return dict(outlet_mm=leave["position_mm"], outlet_axis=leave["direction"], tail_mm=tail,
+                tail_axis=tail_direction, along_mm=tube.along_mm, lateral_mm=tube.lateral_mm,
+                facing_dot=tube.facing_dot, connected=connected)
 
 
 def check_index(report, n, connected):
-    """The temporary elbow has a body entry and, only for a valid leave, a tube."""
-    require(type(report.get("sesno")) is int and report["sesno"] == n
-            and report.get("refno") == ELBOW, "wrong spatial session or object")
-    expected = ([0, 1] if connected else [0]) if n == 246 else []
-    entries = report["entries"]
-    require(type(entries) is list and all(
-        type(row) is list and len(row) == 11 and all(type(word) is int for word in row)
-        and row[1:3] == [24383, 101744] for row in entries), "malformed elbow entries")
-    keys = sorted(row[3] for row in entries)
-    require(keys == expected, "unexpected elbow body or tube keys")
+    keys = elbow_keys(report, n, aligned=connected)
+    if n == 246:
+        require((1 in keys) == connected, "unexpected elbow body or tube keys")
     return keys
 
 
@@ -157,7 +118,7 @@ def run(binary, source, output):
                     and type(attrs["selected_session_number"]) is int
                     and attrs["selected_session_number"] == n, "wrong X5 branch extraction")
             values = obj((v["name"], v["value"]) for v in attrs["attributes"]
-                         if v["name"] in ("NAME", "CACHID", "TPOS", "TDIR"))
+                         if v["name"] in ("NAME", "CACHID", "HPOS", "HDIR", "TPOS", "TDIR"))
             require(values["NAME"] == "/E3DIO-X5-V2-BRAN" and type(values["CACHID"]) is int,
                     "wrong branch or missing CACHID")
             step = dict(session=n, page=current["page"], previous_page=current["previous_page"],
@@ -166,7 +127,8 @@ def run(binary, source, output):
                 def geometry(ref):
                     return query(tag + "-" + ref.split("/")[1], [
                         "branch-geometry", "--db", db, "--schema", SCHEMA, "--refno", ref, *cats])
-                step["geometry"] = measure(geometry(ELBOW), geometry(BRANCH), values["TPOS"], values["TDIR"])
+                step["geometry"] = measure(geometry(ELBOW), geometry(BRANCH), values["TPOS"], values["TDIR"],
+                                           head=values["HPOS"], head_direction=values["HDIR"])
                 require(step["geometry"]["connected"] is aligned, "unexpected leave geometry")
             if n >= 247:
                 require(values["TPOS"] == [13000, 9341.29, -4004.8] and values["TDIR"] == [-1, 0, 0],

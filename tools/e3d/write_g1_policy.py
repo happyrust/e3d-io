@@ -24,7 +24,7 @@ def verifier_hash():
              *(tools / "e3d" / name for name in (
                  "write_runtime_evidence.py", "x5_runtime.ps1",
                  "write_candidate.py", "write_evidence.py", "write_g1_x5.py", "write_g1_create.py", "write_x5_seed.py",
-                 "compare_edits.py", "verify_cache_steps.py", "compare_demo_pipe.py")))
+                 "compare_edits.py", "verify_cache_steps.py", "write_x5_geometry.py", "compare_demo_pipe.py")))
     paths += tuple(tools / "e3d" / name for name in (
         "write_g1_move.py", "verify_equipment_move_evidence.py", "move_first_save.py",
         "write_history_pages.py", "write_session_pages.py", "verify_pipe_evidence.py",
