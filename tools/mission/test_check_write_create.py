@@ -130,6 +130,8 @@ class RepeatedCreation(unittest.TestCase):
                 (self.locations[1] / "e3d-v2-branch.json", b"12000", b"10000"),
                 (self.locations[1] / "io-v2-branch.json", b"24383", b"24384"),
                 (self.locations[2] / "runtime.jsonl", b"7102", b"7101"),
+                (self.locations[2] / "runtime.jsonl", b"e3d.mac", b"run.mac"),
+                (self.locations[2] / "runtime.jsonl", b"e3d.mac", b"E3D.MAC"),
                 (self.batch / "round-2.json", b'"round": 2', b'"round": 1'),
                 (self.batch / "round-2.json", b'"exit": 0', b'"exit": 1'),
                 (self.batch / "inputs.json", b'"repeat": 20', b'"repeat": 19'),

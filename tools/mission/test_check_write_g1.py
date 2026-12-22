@@ -295,6 +295,69 @@ class G1(unittest.TestCase):
             self.assertEqual(response.returncode, 2)
             self.assertIn(b"digest mismatch", response.stderr)
 
+    def test_bad_runtime_cannot_consume_a_slot_or_pass_after_rehashing(self):
+        folder = self.make("primary")
+        self.make("secondary")
+        key = "reconnect/primary/head-offset/7997"
+        row = self.prepare_row(folder, key)
+        manifest = folder / "manifest.json"
+        before = manifest.read_bytes()
+        trace = folder / row["runtime_log"]["file"]
+        original = trace.read_bytes()
+        variants = (original.replace(b'"pid":', b'"PID": 0, "pid":'),
+                    original.replace(b'run.mac', b'RUN.MAC'),
+                    original.replace(b'run.mac', b'e3d.mac'))
+        for invalid in variants:
+            self.assertNotEqual(original, invalid)
+            trace.write_bytes(invalid)
+            row["runtime_log"]["sha256"] = self.digest(trace)
+            with self.assertRaises(ValueError):
+                g.candidate.record(folder, row)
+            self.assertEqual(manifest.read_bytes(), before)
+            self.assertEqual(list((folder / "records").iterdir()), [])
+            self.assertFalse((folder / ".next.json").exists())
+            self.assertFalse((folder / ".record.lock").exists())
+
+        trace.write_bytes(original)
+        row["runtime_log"]["sha256"] = self.digest(trace)
+        result = g.candidate.record(folder, row)
+        self.assertEqual(result["cases"][key], "PASS")
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertEqual(g.candidate.inspect(folder)["cases"][key], "PASS")
+
+        doc = g.load(manifest)
+        item = doc["results"][0]
+        entry = folder / item["file"]
+        stored = g.load(entry)
+        for invalid in variants:
+            trace.write_bytes(invalid)
+            stored["runtime_log"]["sha256"] = self.digest(trace)
+            self.write(entry, stored)
+            item["sha256"] = self.digest(entry)
+            self.write(manifest, doc)
+            frozen = manifest.read_bytes()
+            with self.assertRaises(ValueError):
+                g.candidate.inspect(folder)
+            with self.assertRaises(ValueError):
+                self.check()
+            self.assertEqual(manifest.read_bytes(), frozen)
+
+    def test_runtime_verifier_is_frozen_without_rewriting_old_candidate(self):
+        import write_g1_policy as policy
+        folder = self.make("primary")
+        manifest = folder / "manifest.json"
+        before = manifest.read_bytes()
+        file_hash = policy.file_hash
+
+        def changed(path):
+            return "0" * 64 if path.name == "write_runtime_evidence.py" else file_hash(path)
+
+        with patch.object(policy, "file_hash", side_effect=changed):
+            with self.assertRaisesRegex(ValueError, "verifier"):
+                g.candidate.inspect(folder)
+        self.assertEqual(manifest.read_bytes(), before)
+        self.assertEqual(g.candidate.inspect(folder)["status"], "BLOCKED")
+
     def test_invalid_runtime_object_is_not_a_python_traceback(self):
         import subprocess
         import sys
