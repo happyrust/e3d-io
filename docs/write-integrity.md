@@ -217,3 +217,9 @@ e3d-write project-restore-copy --full-project --root $copy --journal $journal --
 完整改接回执执行 `verify-recovery --root $copy --report $report --schema $schema` 时，工具分别读取支管和成员在前后会话中的 SPAMAP。它按对象、增删方向、四字键与七字值核对 `branch_entries` 和 `spatial.elements`。两份明细同时改错也无法通过。键 0 可以表示本体，键 1 可以表示管段。
 
 `reconnect_checks.spatial` 为 `matched` 时，`primary.spatial_changes` 表示从该支管及成员实际读回的增删条数。缺失或矛盾的完整回执返回 `indeterminate`，退出码为 2。部分提交回执和工程日志没有完整空间变更明细，标记为 `not_recorded`。任何结果都不授权自动重放。该检查不证明目录库文件内容或原厂几何验收已经通过。
+
+## 改接前的未动端
+
+改接一端时，写入器也会核对未动端的管嘴。如果 HREF 或 TREF 指向管嘴，则 CREF 必须指回当前支管。支管端点与管嘴的 P1 还要满足位置、方向、口径和连接码检查。仅沿轴移动端点可能保留直管共线性，仍会造成管嘴脱离。
+
+两端使用同一套端点几何检查。未动端的管嘴有误时，预演与保存均拒绝，两个库的会话号和内容不变。拒绝报告可能包含预先分配的日志路径，不能据此认定已发布。没有管嘴引用的显式端点继续按原路线规则处理。

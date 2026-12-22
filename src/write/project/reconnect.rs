@@ -183,6 +183,27 @@ impl ProjectContext {
         })
     }
 
+    pub(super) fn checked_nozzle_endpoint(
+        &self,
+        frame: &WorldFrame,
+        end: &ResolvedEndAttrs,
+        id: RefNo,
+    ) -> Result<ResolvedConnectionPoint, ProjectWriteError> {
+        let point = self.evaluate_connection_point(&DesignTarget::RefNo(id), Some(1))?;
+        let matches = point.noun == "NOZZ"
+            && end.href_or_tref == Some(id)
+            && close(frame.point(end.pos_mm), point.world_pos_mm, 0.01)
+            && close(end.dir, frame.inverse_dir(point.world_dir), 1e-6)
+            && point.bore_mm > 0.0
+            && (end.bore_mm - point.bore_mm).abs() <= 0.001
+            && point.connection.as_ref().is_some_and(|s| !s.trim().is_empty())
+            && end.connection == point.connection;
+        if !matches {
+            return Err(invalid(format!("incompatible endpoint on nozzle {id}")));
+        }
+        Ok(point)
+    }
+
     /// Reconnect a BRAN end without changing bore or connection type.
     /// Keep fittings fixed when possible. A changed direction rotates the
     /// terminal elbow about its inner port axis. Up to two free elbows may move.
@@ -288,16 +309,22 @@ impl ProjectContext {
                 _ => return Err(invalid("could not resolve PIPE world frame")),
             }
         };
-        let from = self.evaluate_connection_point(&DesignTarget::RefNo(old_id), Some(1))?;
-        let to = self.evaluate_connection_point(&DesignTarget::RefNo(new_id), Some(1))?;
+        if let Some(id) = other_end {
+            let fixed = self.db_set.element(id);
+            if fixed.element_type()? == "NOZZ" {
+                if !fixed.has_attribute("CREF")? || fixed.get_ref("CREF")? != Some(branch) {
+                    return Err(invalid(format!(
+                        "unchanged NOZZ {id} has unexpected CREF for branch {branch}"
+                    )));
+                }
+                self.checked_nozzle_endpoint(&frame, &ends[1 - index], id)?;
+            }
+        }
         let original = &ends[index];
-        if !close(frame.point(original.pos_mm), from.world_pos_mm, 0.01)
-            || !close(original.dir, frame.inverse_dir(from.world_dir), 1e-6)
-            || from.connection.is_none()
-            || from.connection != to.connection
-            || original.connection != from.connection
-            || !(from.bore_mm > 0.0
-                && (from.bore_mm - to.bore_mm).abs() < 0.001
+        let from = self.checked_nozzle_endpoint(&frame, original, old_id)?;
+        let to = self.evaluate_connection_point(&DesignTarget::RefNo(new_id), Some(1))?;
+        if from.connection != to.connection
+            || !((from.bore_mm - to.bore_mm).abs() < 0.001
                 && (original.bore_mm - from.bore_mm).abs() < 0.001)
         {
             return Err(invalid(

@@ -267,29 +267,6 @@ fn fixed_end(end: &ResolvedEndAttrs) -> Value {
         "connection":end.connection,"peer":end.href_or_tref.map(|k|k.to_string())})
 }
 
-fn check_endpoint(
-    ctx: &ProjectContext,
-    frame: &WorldFrame,
-    end: &ResolvedEndAttrs,
-    id: RefNo,
-) -> Result<ResolvedConnectionPoint> {
-    let p = ctx.evaluate_connection_point(&DesignTarget::RefNo(id), Some(1))?;
-    ensure(
-        p.noun == "NOZZ"
-            && end.href_or_tref == Some(id)
-            && close(frame.point(end.pos_mm), p.world_pos_mm, 0.01)
-            && close(end.dir, frame.inverse_dir(p.world_dir), 1e-6)
-            && p.bore_mm > 0.0
-            && (end.bore_mm - p.bore_mm).abs() <= 0.001
-            && p.connection
-                .as_ref()
-                .is_some_and(|code| !code.trim().is_empty())
-            && end.connection == p.connection,
-        format!("incompatible endpoint on nozzle {id}"),
-    )?;
-    Ok(p)
-}
-
 fn span_lengths(tubes: &[Option<pipe::Tube>]) -> Vec<Option<f64>> {
     tubes
         .iter()
@@ -317,7 +294,7 @@ fn branch_move(
     let frame = frame(ctx, pipe_id)?;
     let mut ends = [ctx.existing_end(id, true)?, ctx.existing_end(id, false)?];
     require_wide(tx, pipe_id, "pipe owner")?;
-    let point = check_endpoint(ctx, &frame, &ends[index], nozzle)?;
+    let point = ctx.checked_nozzle_endpoint(&frame, &ends[index], nozzle)?;
     let other = &ends[1 - index];
     if let Some(fixed) = other.href_or_tref {
         let obj = ctx.db_set.element(fixed);
@@ -325,7 +302,7 @@ fn branch_move(
             obj.element_type()? == "NOZZ" && obj.get_ref("CREF")? == Some(id),
             format!("unconfirmed fixed end {fixed}"),
         )?;
-        check_endpoint(ctx, &frame, other, fixed)?;
+        ctx.checked_nozzle_endpoint(&frame, other, fixed)?;
     }
     let ids = el.member_refnos()?;
     let mut ports = Vec::new();
@@ -561,7 +538,7 @@ pub(super) fn validate_published(ctx: &ProjectContext, plan: &Value) -> Result<(
             )?;
             let ends = [ctx.existing_end(id, true)?, ctx.existing_end(id, false)?];
             let frame = frame(ctx, owner)?;
-            let cp = check_endpoint(ctx, &frame, &ends[index], nozzle)?;
+            let cp = ctx.checked_nozzle_endpoint(&frame, &ends[index], nozzle)?;
             ensure(
                 close(ends[index].pos_mm, vector(row, "after_mm")?, 0.01)
                     && close(cp.world_pos_mm, vector(row, "world_after_mm")?, 0.01)
@@ -576,7 +553,7 @@ pub(super) fn validate_published(ctx: &ProjectContext, plan: &Value) -> Result<(
                 "fixed endpoint changed",
             )?;
             if let Some(id) = stationary.href_or_tref {
-                check_endpoint(ctx, &frame, stationary, id)?;
+                ctx.checked_nozzle_endpoint(&frame, stationary, id)?;
             }
             let members = branch.member_refnos()?;
             let mut moved = BTreeSet::new();

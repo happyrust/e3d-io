@@ -784,6 +784,89 @@ fn reconnect_manifest(end: &str, old: &str, new: &str) -> Value {
 }
 
 #[test]
+fn reconnect_refuses_damaged_fixed_nozzles_before_preview_or_save() {
+    use e3d_io::record::template::TemplateProvider;
+    use e3d_io::spatial::SpatialPolicy;
+    use e3d_io::write::{SessionRequest, Transaction};
+
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let create: Value =
+        serde_json::from_str(include_str!("../tools/e3d/pipe_equipment.json")).unwrap();
+    let created = run(root, &create, &[], true);
+    let target = created["branch"].as_str().unwrap();
+    let mut provider = TemplateProvider::open("schema/e3d31/binaries/desvir.dat", None).unwrap();
+    let branch = RefNo::new(24384, target.split('/').nth(1).unwrap().parse().unwrap());
+    let peer = db(root, 7997);
+    let design = db(root, 8000);
+    let original_peer = fs::read(&peer).unwrap();
+    let original_design = fs::read(&design).unwrap();
+    for (end, old, new, fixed, prefix) in [
+        ("tail", "24381/57801", "24381/57802", 57710, "H"),
+        ("head", "24381/57710", "24381/57711", 57801, "T"),
+    ] {
+        let request = reconnect_manifest(end, old, new);
+        let nozzle = RefNo::new(24381, fixed);
+        let shifted = if prefix == "H" {
+            "9751.37012783684 9362.016247349837 -4004.8"
+        } else {
+            "3139.3432035673895 -13148.701139152676 -3966.8"
+        };
+        run(root, &request, &["--target", target, "--dry-run"], true);
+        for (object, key, value) in [
+            (branch, "POS", shifted),
+            (branch, "BOR", "80"),
+            (branch, "CON", "BWD"),
+            (branch, "DIR", "0 0 1"),
+            (branch, "POS", "0 0 0"),
+            (nozzle, "CREF", "UNSET"),
+            (nozzle, "CREF", "=24384/47"),
+        ] {
+            let (path, attr, original) = if object == branch {
+                (&design, format!("{prefix}{key}"), &original_design)
+            } else {
+                (&peer, key.to_owned(), &original_peer)
+            };
+            let mut tx = Transaction::open(path, &mut provider)
+                .unwrap()
+                .with_spatial(SpatialPolicy::Off);
+            tx.set(object, &attr, value).unwrap();
+            tx.commit(&SessionRequest {
+                user: "test",
+                comment: "damaged fixed endpoint",
+                clock: None,
+            })
+            .unwrap();
+            let before = state(root);
+            for opts in [
+                vec!["--target", target, "--dry-run"],
+                vec!["--target", target],
+            ] {
+                let out = tempfile::tempdir().unwrap();
+                let refused = run_in(root, &request, &opts, false, out.path());
+                let reason = refused["error"]["message"].as_str().unwrap();
+                assert!(!reason.is_empty(), "{attr}");
+                if key == "CREF" {
+                    assert!(
+                        reason.contains("CREF") && reason.contains(&nozzle.to_string()),
+                        "{reason}"
+                    );
+                }
+                assert!(refused["commit"].is_null());
+                if let Some(path) = refused["journal"].as_str() {
+                    assert!(!Path::new(path).exists(), "{attr} created a journal");
+                }
+                assert!(!fs::read_dir(out.path()).unwrap().any(|entry| {
+                    entry.unwrap().file_name().to_string_lossy().ends_with(".journal.jsonl")
+                }));
+                assert_eq!(state(root), before);
+            }
+            fs::write(path, original).unwrap();
+        }
+    }
+}
+
+#[test]
 fn existing_branch_reconnects_both_ways_and_rejects_stale_or_occupied_targets() {
     let sandbox = fixture::legacy_sandbox().unwrap();
     let root = sandbox.path();
