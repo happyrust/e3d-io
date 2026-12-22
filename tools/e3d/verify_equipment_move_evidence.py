@@ -1,4 +1,4 @@
-"""Recheck the captured E3D 3.1 equipment-move evidence without opening any database."""
+"""Recheck the captured E3D 3.1 equipment-move evidence and optionally the two original databases."""
 
 import argparse
 from write_evidence import strict_result
@@ -61,19 +61,25 @@ def runtime(folder, pins, seen):
     records = [unique_json(line) for line in raw(folder / "runtime.jsonl").splitlines()]
     require(
         len(records) == 4
+        and all(type(row) is dict for row in records)
+        and type(records[-1].get("exit")) is int
         and records[-1] == {"exit": 0}
         and records[0]["macro"] == "run.mac",
         "incomplete runtime",
     )
     pid = records[0]["pid"]
     require(
-        type(pid) is int and pid > 0 and int(raw(folder / "tty.pid").strip()) == pid,
+        type(pid) is int and pid > 0 and raw(folder / "tty.pid").decode("utf-8-sig").strip() == str(pid),
         "wrong process id",
     )
     modules = {r["module"].lower(): r["sha256"].lower() for r in records[1:3]}
     require(modules == {"core.dll": pins[4], "core3d.dll": pins[5]}, "runtime mismatch")
-    require(folder not in seen, "duplicate capture")
-    seen.add(folder)
+    # Windows can recycle process IDs. The macro includes its original output
+    # directory, so matching both bytes and PID detects a replay without
+    # rejecting two genuine processes that happened to reuse the same ID.
+    launch = (pid, sha(raw(folder / "run.mac")))
+    require(launch not in seen, "duplicate capture process")
+    seen.add(launch)
     lines = raw(folder / "attributes.log").decode("utf-8-sig").splitlines()
     require(
         not any(re.search(r"^\s*\(\d+,\d+\)|PML-ERR", s) for s in lines), "TTY error"
@@ -509,7 +515,27 @@ def validate_history(event, diff, dbno, round_no, prior, initial):
     return None
 
 
-def audit(root):
+def audit_first_save(root, events, first_save_sha256, archive):
+    """Only a caller-supplied digest authorizes checking a detached pair."""
+    from move_first_save import receipt_rows, verify
+
+    pin = root / "first-save-pin.json"
+    local = root / "first-save"
+    if archive is not None:
+        require(first_save_sha256 is not None, "supply the independent first-save digest")
+    if (first_save_sha256 is None and not pin.exists() and not local.exists()
+            and not any("first_save_sha256" in event for event in events)):
+        return None
+    identity = read(pin)["sha256"]
+    if first_save_sha256 is None:
+        receipt_rows(local, root, identity)
+        return None
+    require(identity == first_save_sha256, "wrong independent first-save digest")
+    return verify(archive if archive is not None else local, root, identity)
+
+
+def audit(root, *, first_save_sha256=None, archive=None):
+    root = checked(root.absolute())
     initial = {}
     plan = journal(root, history=initial)
     pins = [r["Hash"].lower() for r in read(root / "pins.json")]
@@ -525,6 +551,7 @@ def audit(root):
     )
     events = read(root / "events.json")
     require(isinstance(events, list) and len(events) == 8, "missing events")
+    pair_evidence = audit_first_save(root, events, first_save_sha256, archive)
     seen = set()
     pairs = []
     history = {}
@@ -538,7 +565,8 @@ def audit(root):
             diff = read(file)
             pair = check_session(file, number)
             require(
-                diff["content"]["base_session"] == start - 2,
+                type(diff["content"].get("base_session")) is int
+                and diff["content"]["base_session"] == start - 2,
                 "unexpected common history",
             )
             check_strict_details(diff)
@@ -615,6 +643,7 @@ def audit(root):
     require(len(seen) == 15, "missing native runs")
     return {
         "strict": sum(r["pass"] for r in pairs),
+        "first_save_files": pair_evidence,
         "sessions": pairs,
         "previous_page_differences": page_differences,
         "rounds": results,
@@ -680,10 +709,13 @@ def page_layout(root, deltas):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
+    parser.add_argument("--first-save-sha256", help="also check the original files against this external pin")
+    parser.add_argument("--archive", type=Path, help="detached first-save folder, requires --first-save-sha256")
     parser.add_argument("--page-deltas", type=Path, help="Optional directory with both retained block archives and their digests")
     args = parser.parse_args()
     try:
-        result = audit(args.root)
+        result = audit(args.root.absolute(), first_save_sha256=args.first_save_sha256,
+                       archive=args.archive.absolute() if args.archive else None)
         if args.page_deltas:
             result["page_layout"] = page_layout(args.root, args.page_deltas)
     except (

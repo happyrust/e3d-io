@@ -11,8 +11,37 @@ function Get-DemoDatabaseState([string]$Path) {
     }
 }
 
-function Invoke-DemoPipeMacro([string]$Sandbox, [string]$Step, [string]$Marker, [string]$template) {
+function New-DemoRuntimeCheck([string]$Preflight, [string]$Project, [string]$Install, [string]$Launcher, [string]$Bin) {
+    if (!$Preflight -or !$Project) { throw 'Supply both -Preflight and -PreflightProject for a checked run' }
+    Assert-X5Outputs
+    Assert-X5Environment $Preflight
+    Assert-X5Environment $Project
+    $folder = (Resolve-Path -LiteralPath $Preflight).ProviderPath
+    $sample = (Resolve-Path -LiteralPath $Project).ProviderPath
+    Assert-X5Preflight $folder $Install $Launcher $sample $Bin
+    $files = @('inputs.json','preflight.json','runner.pid','runtime.jsonl','read.log') |
+        ForEach-Object { Join-Path $folder $_ }
+    $pins = @(Read-X5PreflightJson "$folder\inputs.json" | ForEach-Object { $_ })
+    return [pscustomobject]@{
+        Folder=$folder; Project=$sample; Install=$Install; Launcher=$Launcher; Bin=$Bin
+        Core=$pins[1].Hash; Core3D=$pins[2].Hash; Files=$files
+        Hashes=((Get-FileHash -LiteralPath $files).Hash -join ',')
+    }
+}
+
+function Assert-DemoRuntimeCheck($Check, [string]$Install, [string]$Launcher, [string]$Output) {
+    if ($Install -ine $Check.Install -or $Launcher -ine $Check.Launcher) { throw 'Unexpected TTY launcher or installation' }
+    Assert-X5Outputs
+    Assert-X5Preflight $Check.Folder $Install $Launcher $Check.Project $Check.Bin
+    if (((Get-FileHash -LiteralPath $Check.Files).Hash -join ',') -cne $Check.Hashes) {
+        throw 'Preflight changed during capture'
+    }
+    if ($Output) { Assert-X5RuntimeTrace $Output $Check.Core $Check.Core3D 'run.mac' 'tty.pid' }
+}
+
+function Invoke-DemoPipeMacro([string]$Sandbox, [string]$Step, [string]$Marker, [string]$template, $CheckedRuntime = $null) {
     Wait-ProjectDesignIdle $WaitForIdleSeconds
+    if ($CheckedRuntime) { Assert-DemoRuntimeCheck $CheckedRuntime $InstallDir $Runner }
     $copy = Join-Path $Sandbox 'AvevaMarineSample'
     Assert-ProjectParityLiveEvars $copy $Sandbox AMS
     foreach ($relative in $databases.Values) { Assert-NoReparse "$Sandbox\$relative" }
@@ -50,6 +79,7 @@ function Invoke-DemoPipeMacro([string]$Sandbox, [string]$Step, [string]$Marker, 
         foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key, $previous[$key]) }
         Pop-Location
     }
+    if ($CheckedRuntime) { Assert-DemoRuntimeCheck $CheckedRuntime $InstallDir $Runner $out }
     $lines = @(Get-Content -LiteralPath "$out\attributes.log")
     if (!$lines.Count -or $lines[-1] -cne $Marker -or @($lines -ceq $Marker).Count -ne 1 -or $lines -match '^\s*\(\d+,\d+\)|PML-ERR') {
         throw "Incomplete E3D $Step. Inspect $out before any further writes"

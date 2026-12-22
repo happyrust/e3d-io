@@ -6,6 +6,8 @@ param(
     [Parameter(Mandatory)][string]$Bin,
     [Parameter(Mandatory)][string]$Runner,
     [Parameter(Mandatory)][string]$InstallDir,
+    [string]$Preflight,
+    [string]$PreflightProject,
     [switch]$CompressCatalogues,
     [ValidateRange(0,3600)][int]$WaitForIdleSeconds=120
 )
@@ -13,6 +15,8 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot/project_runtime.ps1"
 . "$PSScriptRoot/project_parity_fixture.ps1"
 . "$PSScriptRoot/demo_runtime.ps1"
+. "$PSScriptRoot/v2_evidence.ps1"
+. "$PSScriptRoot/x5_runtime.ps1"
 $Demos=(Resolve-Path -LiteralPath $Demos).Path
 $Root=[IO.Path]::GetFullPath($Root)
 $Bin=(Resolve-Path -LiteralPath $Bin).Path
@@ -26,6 +30,10 @@ if((Test-Path -LiteralPath $Root) -or (Test-PathOverlap $Demos $Root) -or
     throw 'Expected a fresh isolated directory on a non-system volume'
 }
 Assert-ProjectWriteRuntime $InstallDir
+$checkedRuntime = $null
+if ($Preflight -or $PreflightProject) {
+    $checkedRuntime = New-DemoRuntimeCheck $Preflight $PreflightProject $InstallDir $Runner $Bin
+}
 Wait-ProjectDesignIdle $WaitForIdleSeconds
 $desc="$Bin\e3d-descriptor.exe"
 $writer="$Bin\e3d-write.exe"
@@ -138,7 +146,7 @@ $P DELETE-DONE
 ALPHA LOG END
 FINISH
 '@
-Invoke-DemoPipeMacro $native delete DELETE-DONE $remove
+Invoke-DemoPipeMacro $native delete DELETE-DONE $remove -CheckedRuntime $checkedRuntime
 $zone=@'
 ALPHA LOG "@DIR@/attributes.log" OVER
 $P ZONE-START
@@ -153,7 +161,7 @@ FINISH
 foreach($side in 'native','writer'){
     $dir="$Root\$side"
     $proof[$side].deleted=@(Get-PipeHashes $dir)
-    Invoke-DemoPipeMacro $dir zone ZONE-DONE $zone
+    Invoke-DemoPipeMacro $dir zone ZONE-DONE $zone -CheckedRuntime $checkedRuntime
     $proof[$side].reopened=@(Get-PipeHashes $dir)
     if(($proof[$side].deleted -join ',') -ne ($proof[$side].reopened -join ',')){throw 'Zone query changed DB'}
     Test-RemovedPipe $dir 1216
@@ -163,14 +171,14 @@ $proof|ConvertTo-Json -Depth 6|Set-Content "$Root\deleted.json" -Encoding utf8No
 Invoke-PipeChange rebuild '/1RX03-MSUP'
 & $desc verify-recovery --root $io --report "$io\rebuild-commit.json" --schema $schema > "$io\rebuild-recovery.json"
 if($LASTEXITCODE){throw 'Rebuilt pipe recovery failed'}
-Invoke-DemoPipeMacro $native rebuild CREATE-DONE (Get-Content "$PSScriptRoot\demo_elbow_create.mac" -Raw)
+Invoke-DemoPipeMacro $native rebuild CREATE-DONE (Get-Content "$PSScriptRoot\demo_elbow_create.mac" -Raw) -CheckedRuntime $checkedRuntime
 $created=Get-Content "$io\rebuild-commit.json" -Raw|ConvertFrom-Json
 foreach($side in 'native','writer'){
     $dir="$Root\$side"
     $db="$dir\$($databases.design)"
     Test-RemovedPipe $dir 1217
     $proof[$side].rebuilt=@(Get-PipeHashes $dir)
-    Invoke-DemoPipeMacro $dir export PIPE-EXPORTED (Get-Content "$PSScriptRoot\demo_elbow_export.mac" -Raw)
+    Invoke-DemoPipeMacro $dir export PIPE-EXPORTED (Get-Content "$PSScriptRoot\demo_elbow_export.mac" -Raw) -CheckedRuntime $checkedRuntime
     $proof[$side].exported=@(Get-PipeHashes $dir)
     if(($proof[$side].rebuilt -join ',') -ne ($proof[$side].exported -join ',')){throw 'Reopen changed DB'}
     $catalogues=@()

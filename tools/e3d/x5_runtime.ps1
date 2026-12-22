@@ -1,7 +1,9 @@
 # Reuse a checked TTY without launching against a live project.
 function Assert-X5Environment([string]$Path) {
     if ([string]::IsNullOrWhiteSpace($Path) -or $Path -notmatch '^[D-Z]:\\' -or
-        (Get-PSDrive -Name $Path[0]).DisplayRoot -or [IO.DriveInfo]::new($Path.Substring(0,3)).DriveType -ne 'Fixed') {
+        (Get-PSDrive -Name $Path[0]).DisplayRoot -or
+        (Get-PSDrive -Name $Path[0]).Root -ine $Path.Substring(0,3) -or
+        ((subst.exe) -match ('^' + $Path.Substring(0,2))) -or [IO.DriveInfo]::new($Path.Substring(0,3)).DriveType -ne 'Fixed') {
         throw "Use a non-system local drive for X5: $Path"
     }
     Assert-NoReparse $Path
@@ -32,9 +34,13 @@ function Test-X5ReadLog([string]$Text, [string]$Token) {
 }
 
 # The launcher records the process, both loaded DLLs and its exit in that order.
-function Assert-X5RuntimeTrace([string]$Path, [string]$Core, [string]$Core3D) {
+function Assert-X5RuntimeTrace(
+    [string]$Path, [string]$Core, [string]$Core3D,
+    [ValidateSet('read.mac','run.mac')][string]$Macro = 'read.mac',
+    [ValidateSet('runner.pid','tty.pid')][string]$PidFileName = 'runner.pid'
+) {
     $trace = Join-Path $Path 'runtime.jsonl'
-    $pidFile = Join-Path $Path 'runner.pid'
+    $pidFile = Join-Path $Path $PidFileName
     Assert-NoReparse $trace
     Assert-NoReparse $pidFile
     $lines = @(Get-Content -LiteralPath $trace -Encoding utf8 -ErrorAction Stop)
@@ -51,7 +57,7 @@ function Assert-X5RuntimeTrace([string]$Path, [string]$Core, [string]$Core3D) {
             $fields
         } finally { $record.Dispose() }
     }
-    if ($rows[0]['pid'].GetRawText() -cne $process -or $rows[0]['macro'].GetString() -cne 'read.mac' -or
+    if ($rows[0]['pid'].GetRawText() -cne $process -or $rows[0]['macro'].GetString() -cne $Macro -or
         $rows[3].Count -ne 1 -or $rows[3]['exit'].GetRawText() -cne '0') {
         throw 'Invalid X5 runtime process, macro or exit'
     }
@@ -65,10 +71,32 @@ function Assert-X5RuntimeTrace([string]$Path, [string]$Core, [string]$Core3D) {
     }
 }
 
+# Both input formats contain only flat objects. Check the decoded keys
+# before ConvertFrom-Json can collapse conflicting names.
+function Read-X5PreflightJson([string]$Path) {
+    Assert-NoReparse $Path
+    $raw = [IO.File]::ReadAllText($Path)
+    $doc = [Text.Json.JsonDocument]::Parse($raw)
+    try {
+        $entries = if ($doc.RootElement.ValueKind -eq 'Array') {
+            $doc.RootElement.EnumerateArray()
+        } else { $doc.RootElement }
+        foreach ($entry in $entries) {
+            $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($field in $entry.EnumerateObject()) {
+                if (!$names.Add($field.Name) -or $field.Value.ValueKind -in 'Object','Array') {
+                    throw "Ambiguous X5 field in $Path"
+                }
+            }
+        }
+    } finally { $doc.Dispose() }
+    $raw | ConvertFrom-Json -NoEnumerate -ErrorAction Stop
+}
+
 function Assert-X5Preflight([string]$Path,[string]$InstallDir,[string]$Runner,[string]$Project,[string]$Bin) {
     Assert-X5Environment $Path
-    $proof=Read-V2Json "$Path\preflight.json"
-    $pins=@(Read-V2Json "$Path\inputs.json" | ForEach-Object { $_ })
+    $proof=Read-X5PreflightJson "$Path\preflight.json"
+    $pins=@(Read-X5PreflightJson "$Path\inputs.json" | ForEach-Object { $_ })
     Assert-NoReparse "$Path\read.log"
     $lines=Get-Content -LiteralPath "$Path\read.log" -Raw
     if ($proof.ready -isnot [bool] -or !$proof.ready -or !(Test-ProjectCount $proof.session) -or

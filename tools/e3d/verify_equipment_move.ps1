@@ -11,6 +11,7 @@ param(
  [Parameter(Mandatory)][switch]$IsolatedCrashReporting,
  # Only after all eight comparisons, with the writer's last export still absent.
  [switch]$FinishReadback,
+ [ValidatePattern('^[0-9a-f]{64}$')][string]$FirstSaveSha256,
  [ValidateRange(0,3600)][int]$WaitForIdleSeconds=180
 )
 $ErrorActionPreference='Stop'
@@ -19,6 +20,9 @@ trap { [Console]::Error.WriteLine("UNJUDGED at line $($_.InvocationInfo.ScriptLi
 . "$PSScriptRoot/project_runtime.ps1"
 . "$PSScriptRoot/x5_runtime.ps1"
 . "$PSScriptRoot/demo_runtime.ps1"
+if([bool]$FinishReadback -ne [bool]$FirstSaveSha256){
+ throw 'For -FinishReadback supply the original independent -FirstSaveSha256, only on resume'
+}
 $Root=[IO.Path]::GetFullPath($Root)
 $source=(Resolve-Path -LiteralPath $Source).Path
 $schema=(Resolve-Path "$PSScriptRoot/../../schema/e3d31").Path
@@ -38,7 +42,7 @@ foreach($d in $Project,$source,$Bin,$Runner,$InstallDir,$Preflight,$schema){
 if(Test-PathOverlap $Root "$PSScriptRoot/../.."){throw 'scratch inside checkout'}
 Assert-X5Outputs
 Assert-X5Environment $Root
-Assert-X5Preflight $Preflight $InstallDir $Runner $Project $Bin
+$checkedRuntime=New-DemoRuntimeCheck $Preflight $Project $InstallDir $Runner $Bin
 Assert-ProjectParityLiveEvars "$source\AvevaMarineSample" $source AMS
 if(Get-ChildItem -LiteralPath $source -Force -Recurse -Attributes ReparsePoint |Select-Object -First 1){throw 'unexpected reparse point'}
 $all=@(Get-ChildItem -File -Recurse -Force -LiteralPath $source)
@@ -83,19 +87,10 @@ if($FinishReadback){
  $pins|Select-Object Path,Hash|ConvertTo-Json|Set-Content "$Root\pins.json" -Encoding utf8NoBOM
 }
 function Assert-MoveRuntime([string]$folder) {
- Assert-X5Outputs
- Assert-X5Preflight $Preflight $InstallDir $Runner $Project $Bin
  if(((Get-FileHash -LiteralPath $fixed).Hash -join ',') -cne ($pins.Hash -join ',')){throw 'runtime changed'}
- $rows=@(Get-Content "$folder\runtime.jsonl"|ForEach-Object {$_|ConvertFrom-Json})
- $mods=@{}
- foreach($module in $rows[1..2]){
-  if($module.module -notin 'core.dll','core3d.dll' -or $mods.ContainsKey($module.module)){throw "unexpected module $folder"}
-  $mods[$module.module]=$module.sha256
- }
- if($rows.Count -ne 4 -or $rows[0].pid -le 0 -or $rows[3].exit -ne 0 -or
-  $mods['core.dll'] -ine $pins[4].Hash -or $mods['core3d.dll'] -ine $pins[5].Hash){throw "runtime proof mismatch in $folder"}
+ Assert-DemoRuntimeCheck $checkedRuntime $InstallDir $Runner $folder
 }
-Assert-MoveRuntime $Preflight
+Assert-MoveRuntime
 function Get-MoveSession([string]$Path){
  $v=& $desc sessions --db $Path |ConvertFrom-Json
  if($LASTEXITCODE -or !$v.sessions -or $v.sessions[0].sesno -ne $v.newest){throw 'invalid session list'}
@@ -103,12 +98,11 @@ function Get-MoveSession([string]$Path){
 }
 function Invoke-MoveMacro([string]$side,[string]$label,[string[]]$commands){
  Test-MoveFree 128MB
- Assert-X5Preflight $Preflight $InstallDir $Runner $Project $Bin
  $marker='MOVE-'+[guid]::NewGuid().ToString('N')
  $macro=@('ONERROR CONTINUE','ALPHA LOG "@DIR@/attributes.log" OVER','PREC 6 DP')
  foreach($line in $commands){$macro+=@($line,'handle any','  $P PML-ERR $!!error.text','endhandle')}
  $macro+=@(('$P '+$marker),'ALPHA LOG END','FINISH')
- Invoke-DemoPipeMacro $side $label $marker ($macro -join [Environment]::NewLine)
+ Invoke-DemoPipeMacro $side $label $marker ($macro -join [Environment]::NewLine) -CheckedRuntime $checkedRuntime
  Assert-MoveRuntime "$side\$label"
 }
 function Get-MoveCommands([int]$lift,[string]$note){
@@ -128,7 +122,7 @@ function Save-MoveExport([string]$side,[int]$i){
  $peer="$side\$($databases.peer)"
  $start=@(Get-DemoDatabaseState $db;Get-DemoDatabaseState $peer)
  Test-MoveFree 128MB
- Invoke-DemoPipeMacro $side "export-$i" 'PIPE-EXPORTED' (Get-Content "$PSScriptRoot\equipment_export.mac" -Raw)
+ Invoke-DemoPipeMacro $side "export-$i" 'PIPE-EXPORTED' (Get-Content "$PSScriptRoot\equipment_export.mac" -Raw) -CheckedRuntime $checkedRuntime
  Assert-MoveRuntime $folder
  $after=@(Get-DemoDatabaseState $db;Get-DemoDatabaseState $peer)
  @{before=$start;after=$after}|ConvertTo-Json -Depth 6|Set-Content "$folder\states.json" -Encoding utf8NoBOM
@@ -157,6 +151,14 @@ $pre=@{design=1215;peer=524}
 foreach($key in $databases.Keys){
  $f="$source\$($databases[$key])"
  if((Get-ProjectLatestSession $desc $f) -ne $pre[$key]){throw "wrong base session $key"}
+}
+function Confirm-MoveFirstSave([string]$Digest, [switch]$BeforeExport) {
+ if($Digest -cnotmatch '^[0-9a-f]{64}$' -or
+     (Read-X5PreflightJson "$Root\first-save-pin.json").sha256 -cne $Digest){throw 'Missing or changed first-save digest'}
+ $extra = @()
+ if($BeforeExport){$extra += '--before-export'}
+ & python -s -B "$PSScriptRoot\move_first_save.py" verify $Root --sha256 $Digest @extra | Out-Null
+ if($LASTEXITCODE){throw 'Unverified first-save archive. Preserve both copies.'}
 }
 function Assert-MoveReadback {
  $events=Read-V2Json "$Root\events.json"
@@ -200,6 +202,8 @@ if($FinishReadback){
  Wait-ProjectDesignIdle $WaitForIdleSeconds
  Assert-MoveReadback
  $events=Read-V2Json "$Root\events.json"
+ $firstSaveHash=$FirstSaveSha256
+ Confirm-MoveFirstSave $firstSaveHash
  Save-MoveExport $io 3
  Write-Output 'Completed only the missing final export. No edit or SAVEWORK was issued.'
 }else{
@@ -210,7 +214,16 @@ if($FinishReadback){
  }
  Invoke-MoveMacro $native 'move-0' (Get-MoveCommands 50 '')
  $session=Get-MoveSession "$native\$($databases.peer)"
- if($session.sesno -ne 525){throw 'reference did not save'}
+ if($session.sesno -ne 525 -or (Get-MoveSession "$native\$($databases.design)").sesno -ne 1216){
+  throw 'Expected both original first SAVEWORK sessions'
+ }
+ # Capture before any other TTY can change EXPNG, the tail or CLAIM.
+ $firstSaveHash=& python -s -B "$PSScriptRoot\move_first_save.py" capture $Root
+ if($LASTEXITCODE -or $firstSaveHash -isnot [string] -or $firstSaveHash -cnotmatch '^[a-f0-9]{64}$'){
+  throw 'No verified original pair. Stop before export or continuation.'
+ }
+ [ordered]@{sha256=$firstSaveHash}|ConvertTo-Json|Set-Content "$Root\first-save-pin.json" -Encoding utf8NoBOM
+ Write-Output "Retain independently before continuing. First SAVEWORK SHA-256 $firstSaveHash"
  & $writer project-move-preview --root $source --project AMS --mdb /ALL --target 24381/57737 --delta-mm '0 0 50' --schema $schema --state-dir "$Root\state" --user $session.user --comment $session.comment > "$Root\preview.json"
  if($LASTEXITCODE){throw 'preview failed'}
  $p=Read-V2Json "$Root\preview.json"
@@ -225,6 +238,7 @@ if($FinishReadback){
  foreach($i in 0..3){
   $lift=@(50,100,25,0)[$i]
   if($i -gt 0){
+   Confirm-MoveFirstSave $firstSaveHash
    foreach($side in $native,$io){Invoke-MoveMacro $side "move-$i" (Get-MoveCommands $lift "MOVE-CONTINUE-$i")}
   }
   foreach($key in $databases.Keys){
@@ -240,10 +254,13 @@ if($FinishReadback){
    $d=Read-V2Json "$Root\$key-$i.json"
    Assert-ProjectParityInputs $d $a $b $ses
    $null=Get-ProjectParityScopes $d $rc
-   $events+=[ordered]@{round=$i;lift=$lift;db=$key;session=$ses;strict=$rc;native=$left;writer=$right}
+   $event=[ordered]@{round=$i;lift=$lift;db=$key;session=$ses;strict=$rc;native=$left;writer=$right}
+   if($i -eq 0){$event['first_save_sha256']=$firstSaveHash}
+   $events+=$event
    Write-Output "round=$i lift=$lift db=$key session=$ses strict=$rc"
   }
   $events|ConvertTo-Json -AsArray -Depth 10|Set-Content "$Root\events.json" -Encoding utf8NoBOM
+  if($i -eq 0){Confirm-MoveFirstSave $firstSaveHash -BeforeExport}
   foreach($side in $native,$io){Save-MoveExport $side $i}
  }
 }
@@ -257,6 +274,7 @@ foreach($side in $native,$io){
   }
  }
 }
+Confirm-MoveFirstSave $firstSaveHash
 $afterFiles=@(Get-ChildItem -File -Recurse -Force -LiteralPath $source)
 if($afterFiles.Count -ne $all.Count -or ((Get-FileHash -LiteralPath $all.FullName).Hash -join ',') -cne ($hashes.Hash -join ',')){throw 'source changed'}
 if($FinishReadback){

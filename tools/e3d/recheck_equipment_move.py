@@ -1,7 +1,8 @@
 """Compare a fresh Rust AMS move with archived native sessions. Never start E3D."""
 
 import argparse
-from write_evidence import strict_result
+from write_evidence import strict_result, obj
+from move_first_save import PAIRS, verify as verify_pair
 import json
 import re
 from pathlib import Path
@@ -29,7 +30,6 @@ from verify_pipe_evidence import check_session, check_strict_details
 
 SCHEMA = Path(__file__).resolve().parents[2] / "schema/e3d31"
 RULES = Path(__file__).with_name("parity_exempt.tsv")
-PAIRS = ((7997, "peer", 525), (8000, "design", 1216))
 
 
 def run(args, codes=(0,)):
@@ -38,7 +38,7 @@ def run(args, codes=(0,)):
         proc.returncode in codes,
         f"{args[1]} returned {proc.returncode}: {proc.stderr[-250:]!r} {proc.stdout[-350:]!r}",
     )
-    return proc.returncode, json.loads(proc.stdout)
+    return proc.returncode, json.loads(proc.stdout, object_pairs_hook=obj)
 
 
 def diff(descriptor, a, b, number):
@@ -81,16 +81,21 @@ def check_native_session(actual, expected, dbno):
     )
 
 
-def check_first_save_inputs(descriptor, source_files, archive, reference):
+def check_first_save_inputs(descriptor, source_files, archive, reference, *, first_save_sha256=None):
     """Reject a Rust output pair or a different project before copying a project."""
     events = read(reference / "events.json")
+    bound = any("first_save_sha256" in event for event in events)
+    if (bound or first_save_sha256 is not None or (archive / "capture.json").exists()
+            or (reference / "first-save-pin.json").exists()):
+        require(first_save_sha256 is not None, "supply the independent first-save digest")
+        verify_pair(archive, reference, first_save_sha256)
     first = {}
     for n, role, number in PAIRS:
         rows = [r["native"] for r in events if r["db"] == role and r["round"] == 0]
         require(len(rows) == 1, f"missing or ambiguous native first save for DB {n}")
         table = run([descriptor, "sessions", "--db", db(archive, n)])[1]
         sessions = [s for s in table["sessions"] if s["sesno"] == number]
-        require(table["newest"] == number and len(sessions) == 1,
+        require(type(table["newest"]) is int and table["newest"] == number and len(sessions) == 1,
                 f"DB {n} must end at the original first SAVEWORK")
         first[n] = sessions[0]
         check_native_session(first[n], rows[0], n)
@@ -108,9 +113,9 @@ def check_source_files(source_files, expected):
     require(not changed, f"wrong native input snapshot ({len(changed)} files): {changed[:3]}")
 
 
-def run_case(binary, source, archive, results, work, reference):
+def run_case(binary, source, archive, results, work, reference, first_save_sha256=None):
     safe_env()
-    for folder in (binary, source, archive, results, work, SCHEMA):
+    for folder in (binary, source, archive, results, work, reference, SCHEMA):
         check_path(folder)
     require(
         not results.exists()
@@ -119,7 +124,7 @@ def run_case(binary, source, archive, results, work, reference):
         and work.parent.is_dir(),
         "new output paths required",
     )
-    for path in (binary, source, archive, SCHEMA, Path(__file__).resolve().parents[2]):
+    for path in (binary, source, archive, reference, SCHEMA, Path(__file__).resolve().parents[2]):
         for out in (results, work):
             require(
                 not out.is_relative_to(path) and not path.is_relative_to(out),
@@ -140,7 +145,7 @@ def run_case(binary, source, archive, results, work, reference):
     descriptor = binary / "e3d-descriptor.exe"
     files = [writer, descriptor, RULES, *[db(archive, n) for n, _, _ in PAIRS]]
     original = [sha_file(p) for p in files]
-    first = check_first_save_inputs(descriptor, source_files, archive, reference)
+    first = check_first_save_inputs(descriptor, source_files, archive, reference, first_save_sha256=first_save_sha256)
     results.mkdir()
     _, plan = run(
         [
@@ -260,6 +265,9 @@ def run_case(binary, source, archive, results, work, reference):
         "descriptor": original[1],
         "rules": original[2],
     }
+    if first_save_sha256 is not None:
+        verify_pair(archive, reference, first_save_sha256)
+        meta["first_save_sha256"] = first_save_sha256
     save(results / "comparison.json", meta)
     return meta
 
@@ -273,9 +281,9 @@ def check_plan(preview, old_plan):
     )
 
 
-def verify(result, reference):
+def verify(result, reference, *, first_save_sha256=None, archive=None):
     """Cross-check the immutable captures without opening any recorded path."""
-    historical = audit(reference)
+    historical = audit(reference, first_save_sha256=first_save_sha256, archive=archive)
     meta = read(result / "comparison.json")
     require(
         meta["format"] == "equipment-archive-comparison/1"
@@ -290,6 +298,16 @@ def verify(result, reference):
         "wrong comparison provenance",
     )
     old = read(reference / "events.json")
+    bound = [event.get("first_save_sha256") for event in old if event["round"] == 0]
+    if (any("first_save_sha256" in event for event in old) or "first_save_sha256" in meta
+            or first_save_sha256 is not None or (reference / "first-save-pin.json").exists()):
+        require(isinstance(first_save_sha256, str) and re.fullmatch("[0-9a-f]{64}", first_save_sha256)
+                and bound == [first_save_sha256] * 2 and meta.get("first_save_sha256") == first_save_sha256,
+                "unbound or mismatched first-save receipt")
+        rows = historical["first_save_files"]
+        require(rows is not None, "first-save files were not verified")
+        require([item["native_sha256"] for item in meta["events"]] == [item["sha256"] for item in rows],
+                "native comparison inputs differ from the first-save originals")
     old_plan = read(reference / "preview.json")
     preview = read(result / "preview.json")
     check_plan(preview, old_plan)
@@ -328,7 +346,8 @@ def verify(result, reference):
             "mismatched session or input",
         )
         require(
-            report["content"]["base_session"] == number - 2
+            type(report["content"].get("base_session")) is int
+            and report["content"]["base_session"] == number - 2
             and all(d["word"] != 1 for d in report["session"]["diffs"]),
             "invalid common base or previous pointer",
         )
@@ -362,22 +381,30 @@ def main():
         "--reference", type=Path, required=True, help="original evidence folder"
     )
     parser.add_argument("--results", type=Path, required=True)
+    parser.add_argument("--first-save-sha256", help="original digest printed before the first export")
     for name in ("bin", "source", "archive", "work"):
         parser.add_argument("--" + name, type=Path)
     opts = parser.parse_args()
+    opts.reference = opts.reference.absolute()
     try:
-        check_args = (opts.bin, opts.source, opts.archive, opts.work)
-        if any(check_args):
-            require(
-                all(check_args), "supply all four input/output arguments for capture"
-            )
-            audit(opts.reference)
-            run_case(opts.bin, opts.source, opts.archive, opts.results, opts.work, opts.reference)
-        summary = verify(opts.results, opts.reference)
+        capture = any((opts.bin, opts.source, opts.work))
+        archive = opts.archive.absolute() if opts.archive else None
+        if capture:
+            require(all((opts.bin, opts.source, archive, opts.work)),
+                    "supply all four input/output arguments for capture")
+            # Older, unpinned captures still use the archive for the comparison only.
+            audit(opts.reference, first_save_sha256=opts.first_save_sha256,
+                  archive=archive if opts.first_save_sha256 is not None else None)
+            run_case(opts.bin, opts.source, archive, opts.results, opts.work, opts.reference, opts.first_save_sha256)
+        elif archive is not None:
+            require(opts.first_save_sha256 is not None, "detached verification needs --first-save-sha256")
+        summary = verify(opts.results, opts.reference, first_save_sha256=opts.first_save_sha256,
+                         archive=archive if opts.first_save_sha256 is not None else None)
         print(json.dumps(summary, indent=2))
         return 0 if summary["strict"] == 2 else 1
     except (
         ValueError,
+        AttributeError,
         KeyError,
         OSError,
         TypeError,

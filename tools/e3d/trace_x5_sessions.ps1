@@ -16,6 +16,8 @@ $ErrorActionPreference = 'Stop'
 trap { [Console]::Error.WriteLine("UNJUDGED: $($_.Exception.Message)"); exit 2 }
 . "$PSScriptRoot/v2_evidence.ps1"
 . "$PSScriptRoot/project_runtime.ps1"
+. "$PSScriptRoot/x5_runtime.ps1"
+Assert-X5Outputs
 
 function Assert-LocalDrive([string]$Path) {
     if ($Path -notmatch '^[A-Za-z]:\\[A-Za-z0-9 _.\\-]+$' -or $Path -match '^C:') { throw "Use a non-C local path: $Path" }
@@ -33,7 +35,7 @@ $InstallDir = (Resolve-Path -LiteralPath $InstallDir).ProviderPath
 $Runner = (Resolve-Path -LiteralPath $Runner).ProviderPath
 $descriptor = Join-Path $Bin 'e3d-descriptor.exe'
 $schema = Join-Path $repo 'schema\e3d31'
-foreach ($dir in $Archive,$Scratch,$InstallDir,$repo,$Bin,$env:TEMP,$env:TMP,$env:TMPDIR) { Assert-LocalDrive $dir }
+foreach ($dir in $Archive,$Scratch,$InstallDir,$repo,$Bin,$Runner,$env:TEMP,$env:TMP,$env:TMPDIR) { Assert-LocalDrive $dir }
 if ([IO.Path]::GetTempPath().TrimEnd('\') -ine $env:TEMP.TrimEnd('\') -or
     $env:TEMP -ine $env:TMP -or $env:TEMP -ine $env:TMPDIR) { throw 'Inconsistent temporary paths' }
 if ((Test-Path -LiteralPath $Scratch) -or (Test-PathOverlap $Scratch $Archive) -or
@@ -147,11 +149,15 @@ foreach ($trial in 1..$Repeat) {
     $env:L3_E3D_PID_FILE="$dir\runner.pid"
     Assert-ProjectParityLiveEvars $copy $root AMS
     Wait-ProjectDesignIdle $WaitForIdleSeconds
+    Assert-X5Outputs
+    Assert-Inputs
     Push-Location $dir
     try {
         & $Runner ("$dir\run.mac".Replace('\','/')) *> "$dir\runner.txt"
         if ($LASTEXITCODE) { throw "E3D failed in trial $trial, keep the isolated copy" }
     } finally { Pop-Location }
+    Assert-Inputs
+    Assert-X5RuntimeTrace $dir $hashes[6].Hash $hashes[7].Hash 'run.mac' 'runner.pid'
     $text = Get-Content -LiteralPath $log -Raw
     if (!(Test-ProjectParityMarkers $text $token) -or $text -match 'PML-ERR|(?m)^\s*\(\d+,\d+\)') {
         throw "Incomplete or failed trial $trial"
@@ -180,6 +186,8 @@ foreach ($trial in 1..$Repeat) {
     $entry = [pscustomobject][ordered]@{
         trial=$trial; token=$token; source_round=$first.round
         database_sha256=$hash; steps=$rows
+        runtime_sha256=(Get-FileHash -LiteralPath "$dir\runtime.jsonl").Hash
+        pid_sha256=(Get-FileHash -LiteralPath "$dir\runner.pid").Hash
     }
     $entry | ConvertTo-Json -Depth 5 | Set-Content "$dir\result.json" -Encoding utf8NoBOM
     $results += $entry

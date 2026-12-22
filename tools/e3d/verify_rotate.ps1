@@ -6,6 +6,8 @@ param(
     [Parameter(Mandatory)][string]$Bin,
     [Parameter(Mandatory)][string]$Runner,
     [Parameter(Mandatory)][string]$InstallDir,
+    [string]$Preflight,
+    [string]$PreflightProject,
     [switch]$CompressCopies,
     [ValidateRange(0,3600)][int]$WaitForIdleSeconds=120
 )
@@ -13,6 +15,8 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot/project_runtime.ps1"
 . "$PSScriptRoot/project_parity_fixture.ps1"
 . "$PSScriptRoot/demo_runtime.ps1"
+. "$PSScriptRoot/v2_evidence.ps1"
+. "$PSScriptRoot/x5_runtime.ps1"
 $OffsetRoot=(Resolve-Path -LiteralPath $OffsetRoot).Path
 $Root=[IO.Path]::GetFullPath($Root)
 $Bin=(Resolve-Path -LiteralPath $Bin).Path
@@ -29,6 +33,10 @@ $desc="$Bin\e3d-descriptor.exe"
 $exe="$Bin\e3d-write.exe"
 foreach($f in $desc,$exe,$Runner){if(!(Test-Path -LiteralPath $f -PathType Leaf)){throw "Missing $f"}}
 Assert-ProjectWriteRuntime $InstallDir
+$checkedRuntime = $null
+if ($Preflight -or $PreflightProject) {
+    $checkedRuntime = New-DemoRuntimeCheck $Preflight $PreflightProject $InstallDir $Runner $Bin
+}
 Wait-ProjectDesignIdle $WaitForIdleSeconds
 $io="$Root\writer"
 $native="$Root\native"
@@ -116,8 +124,8 @@ if($rc -ne 1 -or ($before -join ',') -ne ($after -join ',') -or (Get-Content "$R
 $shortProof=@{before=$before;after=$after;exit_code=$rc;source=$baseline}
 $macro=Get-Content "$PSScriptRoot/rotate_create.mac" -Raw
 $export=Get-Content "$PSScriptRoot/rotate_export.mac" -Raw
-Invoke-DemoPipeMacro $short change ROTATED ($macro.Replace('57802','57801'))
-Invoke-DemoPipeMacro $short export PIPE-EXPORTED ($export.Replace('57802','57801').Replace('57710','57711'))
+Invoke-DemoPipeMacro $short change ROTATED ($macro.Replace('57802','57801')) -CheckedRuntime $checkedRuntime
+Invoke-DemoPipeMacro $short export PIPE-EXPORTED ($export.Replace('57802','57801').Replace('57710','57711')) -CheckedRuntime $checkedRuntime
 Copy-Item "$short\export\check.log" "$Root\short-check.log"
 foreach($dir in $native,$io){Save-NozzleMaps $dir before}
 $params=$common+@('--root',$io,'--ops',"$PSScriptRoot\reconnect_rotate.json")
@@ -148,7 +156,7 @@ $repeat=@(Get-ReconnectHashes $io)
 if(!$rc -or (Get-Content "$Root\refused.json" -Raw) -notmatch 'stale, unchanged or shared endpoint' -or
    ($checks.after_commit -join ',') -ne ($repeat -join ',')){throw 'Replay protection failed'}
 @{before=$checks.after_commit;after=$repeat;exit_code=$rc}|ConvertTo-Json|Set-Content "$Root\repeat.json" -Encoding utf8NoBOM
-Invoke-DemoPipeMacro $native change ROTATED $macro
+Invoke-DemoPipeMacro $native change ROTATED $macro -CheckedRuntime $checkedRuntime
 $creation=Get-Content "$Root\commit.json" -Raw|ConvertFrom-Json
 foreach($side in $native,$io){
     $db="$side\$($databases.design)"
@@ -157,7 +165,7 @@ foreach($side in $native,$io){
         throw 'Unexpected sessions after reconnect'
     }
     $before=@(Get-DemoDatabaseState $db;Get-DemoDatabaseState $peer)
-    Invoke-DemoPipeMacro $side verified-export PIPE-EXPORTED $export
+    Invoke-DemoPipeMacro $side verified-export PIPE-EXPORTED $export -CheckedRuntime $checkedRuntime
     $after=@(Get-DemoDatabaseState $db;Get-DemoDatabaseState $peer)
     @{before=$before;after=$after}|ConvertTo-Json -Depth 5|Set-Content "$side\verified-export\states.json" -Encoding utf8NoBOM
     for($i=0;$i -lt 2;$i++){

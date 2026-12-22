@@ -19,7 +19,7 @@ def run(root):
         source = original(filename)
         changed = copy.deepcopy(source)
         edit(changed)
-        if changed == source:
+        if json.dumps(changed, sort_keys=True) == json.dumps(source, sort_keys=True):
             raise AssertionError(f"ineffective mutation {name}")
 
         def read(p):
@@ -39,14 +39,22 @@ def run(root):
     reject("wrong final session", trial / "sessions.json", lambda v: v.update(newest=260))
     reject("broken history", trial / "sessions.json", lambda v: v["sessions"][3].update(previous_page=0))
     reject("exit session", trial / "sessions.json", lambda v: v["sessions"][2]["tail"].update(reason=15))
+    reject("wrong index root", trial / "sessions.json", lambda v: v["sessions"][2].update(index_root=1))
+    reject("changed last page", trial / "sessions.json", lambda v: v["sessions"][2].update(end_page=123))
+    reject("unreported save reason", trial / "sessions.json",
+           lambda v: v["sessions"][2]["tail"].update(reason=v["sessions"][2]["tail"]["reason"] ^ 1))
+    reject("numeric session string", trial / "sessions.json", lambda v: v["sessions"][1].update(sesno="258"))
     branch = trial / "branch-245.json"
     reject("wrong extract", branch, lambda v: v.update(selected_session_number=243))
+    reject("floating-point session", branch, lambda v: v.update(selected_session_number=245.0))
     reject("wrong refno", branch, lambda v: v["refno"].update(display="24383/1"))
     reject("duplicate cache", branch, lambda v: v["attributes"].append(next(a for a in v["attributes"] if a["name"] == "CACHID")))
     reject("wrong cache", branch, lambda v: next(a for a in v["attributes"] if a["name"] == "CACHID").update(value=0))
     reject("wrong geometry", branch, lambda v: next(a for a in v["attributes"] if a["name"] == "TPOS").update(value=[0,0,0]))
     reject("wrong description", branch, lambda v: next(a for a in v["attributes"] if a["name"] == "DESC").update(value="stale"))
     reject("wrong storage", branch, lambda v: next(a for a in v["attributes"] if a["name"] == "CACHID")["storage"].update(storage_words=2))
+    reject("boolean storage length", branch, lambda v: next(a for a in v["attributes"] if a["name"] == "CACHID")["storage"].update(storage_words=True))
+    reject("floating type", branch, lambda v: next(a for a in v["attributes"] if a["name"] == "CACHID").update(storage_type_code=3.0))
     original_text = Path.read_text
     for name, filename, old, replacement in [
         ("macro output", "run.mac", "read.log", "different.log"),

@@ -37,6 +37,78 @@ $loaded = @(
 [IO.File]::WriteAllText($pidFile, "456")
 [IO.File]::WriteAllText($trace, $loaded)
 Assert-X5Preflight $root $install $runner $project $bin
+# The business macro must match its own PID file, even if preflight was valid.
+$ttyFile = Join-Path $root 'tty.pid'
+[IO.File]::WriteAllText($ttyFile, "457")
+$business = $loaded.Replace('read.mac','run.mac').Replace('"pid":456','"pid":457')
+[IO.File]::WriteAllText($trace, $business)
+Assert-X5RuntimeTrace $root $hashes[1].Hash $hashes[2].Hash 'run.mac' 'tty.pid'
+foreach ($case in @(@('read.mac','tty.pid'), @('run.mac','runner.pid'))) {
+    try { Assert-X5RuntimeTrace $root $hashes[1].Hash $hashes[2].Hash $case[0] $case[1] }
+    catch { if ($_.Exception.Message -like 'Invalid X5 runtime*') { continue }; throw }
+    throw 'Accepted a different macro or a different process'
+}
+[IO.File]::WriteAllText($trace, $loaded)
+. "$PSScriptRoot/demo_runtime.ps1"
+$names = 'AVEVA_DESIGN_USER','AVEVA_DESIGN_WORK','AVEVA_DESIGN_DFLTS','AVEVA_APPLICATION_DATA',
+    'AVEVA_DESIGN_ABA_LOG','AVEVA_DESIGN_LOG','PDMSUSER','PDMSWK','PDMSLOG'
+$prior = @{}
+foreach($var in $names) {
+    $prior[$var] = [Environment]::GetEnvironmentVariable($var)
+    [Environment]::SetEnvironmentVariable($var, $root, 'Process')
+}
+try {
+    $businessDir = Join-Path $root 'business'
+    $null = New-Item -ItemType Directory -Path $businessDir
+    [IO.File]::WriteAllText("$businessDir\tty.pid", '457')
+    [IO.File]::WriteAllText("$businessDir\runtime.jsonl", $business)
+    $checked = New-DemoRuntimeCheck $root $project $install $runner $bin
+    Assert-DemoRuntimeCheck $checked $install $runner $businessDir
+    foreach ($wrong in 'launcher','pid','module','preflight','partial') {
+        $saved = [IO.File]::ReadAllBytes("$root\preflight.json")
+        try {
+            $actual = $runner
+            switch ($wrong) {
+                'launcher' { $actual = "$runner.changed" }
+                'pid' { [IO.File]::WriteAllText("$businessDir\tty.pid", '999') }
+                'module' { [IO.File]::WriteAllText("$businessDir\runtime.jsonl", $business.Replace($hashes[2].Hash, $hashes[1].Hash)) }
+                'preflight' { [IO.File]::AppendAllText("$root\preflight.json", ' ') }
+                'partial' { $null = New-DemoRuntimeCheck $root '' $install $runner $bin }
+            }
+            Assert-DemoRuntimeCheck $checked $install $actual $businessDir
+        } catch {
+            if ($_.Exception.Message -notmatch 'Unexpected TTY|Invalid X5 runtime|Preflight changed|Supply both') { throw }
+            continue
+        } finally {
+            [IO.File]::WriteAllBytes("$root\preflight.json", $saved)
+            [IO.File]::WriteAllText("$businessDir\tty.pid", '457')
+            [IO.File]::WriteAllText("$businessDir\runtime.jsonl", $business)
+        }
+        throw "Checked runtime accepted $wrong"
+    }
+    Assert-DemoRuntimeCheck $checked $install $runner $businessDir
+    Write-Output 'PASS isolated business trace with five preflight and runtime refusals'
+} finally {
+    foreach($var in $names) { [Environment]::SetEnvironmentVariable($var, $prior[$var], 'Process') }
+}
+foreach ($name in 'preflight.json','inputs.json') {
+    $path = Join-Path $root $name
+    $original = [IO.File]::ReadAllText($path)
+    $change = if ($name -eq 'preflight.json') { '"ready":false,' } else { '"Hash":"wrong",' }
+    $pos = $original.IndexOf('{') + 1
+    try {
+        [IO.File]::WriteAllText($path, $original.Insert($pos, $change))
+        try { Assert-X5Preflight $root $install $runner $project $bin }
+        catch {
+            if ($_.Exception.Message -notlike 'Ambiguous X5 field*') { throw }
+            continue
+        }
+        throw "Accepted duplicate field in $name"
+    } finally {
+        [IO.File]::WriteAllText($path, $original)
+    }
+}
+Write-Output 'PASS preflight and input duplicate field controls'
 $wrongRuntime = @(
     $loaded.Replace('456', '0')
     $loaded.Replace('"pid":456', '"pid":1,"pid":456')

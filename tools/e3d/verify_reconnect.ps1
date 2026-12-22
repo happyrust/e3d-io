@@ -6,6 +6,8 @@ param(
     [Parameter(Mandatory)][string]$Bin,
     [Parameter(Mandatory)][string]$Runner,
     [Parameter(Mandatory)][string]$InstallDir,
+    [string]$Preflight,
+    [string]$PreflightProject,
     [ValidateSet('head','tail','head-offset','tail-offset')][string]$End='tail',
     [switch]$CompressCatalogues,
     [ValidateRange(0,3600)][int]$WaitForIdleSeconds=120
@@ -14,6 +16,8 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot/project_runtime.ps1"
 . "$PSScriptRoot/project_parity_fixture.ps1"
 . "$PSScriptRoot/demo_runtime.ps1"
+. "$PSScriptRoot/v2_evidence.ps1"
+. "$PSScriptRoot/x5_runtime.ps1"
 $Equipment=(Resolve-Path -LiteralPath $Equipment).Path
 $Root=[IO.Path]::GetFullPath($Root)
 $Bin=(Resolve-Path -LiteralPath $Bin).Path
@@ -30,6 +34,10 @@ $desc="$Bin\e3d-descriptor.exe"
 $exe="$Bin\e3d-write.exe"
 foreach($f in $desc,$exe,$Runner){if(!(Test-Path -LiteralPath $f -PathType Leaf)){throw "Missing $f"}}
 Assert-ProjectWriteRuntime $InstallDir
+$checkedRuntime = $null
+if ($Preflight -or $PreflightProject) {
+    $checkedRuntime = New-DemoRuntimeCheck $Preflight $PreflightProject $InstallDir $Runner $Bin
+}
 Wait-ProjectDesignIdle $WaitForIdleSeconds
 $io="$Root\writer"
 $native="$Root\native"
@@ -171,7 +179,7 @@ $repeat=@(Get-ReconnectHashes $io)
 if(!$rc -or (Get-Content "$Root\refused.json" -Raw) -notmatch 'stale, unchanged or shared endpoint' -or
    ($checks.after_commit -join ',') -ne ($repeat -join ',')){throw 'Replay protection failed'}
 @{before=$checks.after_commit;after=$repeat;exit_code=$rc}|ConvertTo-Json|Set-Content "$Root\repeat.json" -Encoding utf8NoBOM
-Invoke-DemoPipeMacro $native change RECONNECT-DONE (Get-Content "$PSScriptRoot\$changeMacro" -Raw)
+Invoke-DemoPipeMacro $native change RECONNECT-DONE (Get-Content "$PSScriptRoot\$changeMacro" -Raw) -CheckedRuntime $checkedRuntime
 $export=Get-Content "$PSScriptRoot\equipment_export.mac" -Raw
 $oldQuery=(('$P ELEMENT '+$oldRef),$oldRef,'Q REFNO','Q OWNER','Q ATT','$P GEOMETRY-START') -join [char]10
 $oldCheck=($oldRef,'CHECK CE','$P CHECK-DONE') -join [char]10
@@ -184,7 +192,7 @@ foreach($side in $native,$io){
         throw 'Unexpected sessions after reconnect'
     }
     $before=@(Get-DemoDatabaseState $db;Get-DemoDatabaseState $peer)
-    Invoke-DemoPipeMacro $side export PIPE-EXPORTED $export
+    Invoke-DemoPipeMacro $side export PIPE-EXPORTED $export -CheckedRuntime $checkedRuntime
     $after=@(Get-DemoDatabaseState $db;Get-DemoDatabaseState $peer)
     @{before=$before;after=$after}|ConvertTo-Json -Depth 5|Set-Content "$side\states.json" -Encoding utf8NoBOM
     for($i=0;$i -lt 2;$i++){

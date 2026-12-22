@@ -10,7 +10,7 @@ from unittest.mock import patch
 from verify_equipment_move_evidence import checked, read, require
 
 
-def check_preflight(result, reference):
+def check_preflight(result, reference, first_save_sha256=None, archive=None):
     events = read(result / "comparison.json")["events"]
     files = read(reference / "preview.json")["dependencies"]["files"]
     original = {k: v["sha256"] for k, v in files.items()}
@@ -18,7 +18,8 @@ def check_preflight(result, reference):
 
     def probe(inputs, candidates):
         with patch("recheck_equipment_move.run", side_effect=[(0, t) for t in candidates]):
-            return check_first_save_inputs(None, inputs, Path("archive"), reference)
+            return check_first_save_inputs(None, inputs, archive or reference / "first-save", reference,
+                                           first_save_sha256=first_save_sha256)
 
     require(probe(original, tables) == events[0]["native"], "first-save control failed")
     bad_files = dict(original)
@@ -43,9 +44,12 @@ def check_preflight(result, reference):
     print(f"PASS {rejected} invalid capture inputs rejected, control unchanged")
 
 
-def test(result, reference):
-    check_preflight(result, reference)
-    baseline = verify(result, reference)
+def test(result, reference, first_save_sha256=None, archive=None):
+    check_preflight(result, reference, first_save_sha256, archive)
+    def recheck(path):
+        return verify(path, reference, first_save_sha256=first_save_sha256, archive=archive)
+
+    baseline = recheck(result)
     require(
         baseline["strict"] == 2 and baseline["fresh_native"] is False,
         "expected a verified first-save control",
@@ -60,7 +64,7 @@ def test(result, reference):
             dest = copy / src.relative_to(result)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(checked(src), dest)
-        require(verify(copy, reference) == baseline, "copy mismatch")
+        require(recheck(copy) == baseline, "copy mismatch")
         rows = read(copy / "peer.json")["content"]["table"]["compared"]
         i = next(j for j, r in enumerate(rows) if r["table"] == "CLAIM")
         cases = [
@@ -93,14 +97,14 @@ def test(result, reference):
             dest[keys[-1]] = new
             path.write_text(json.dumps(data), encoding="utf-8")
             try:
-                verify(copy, reference)
+                recheck(copy)
             except (ValueError, KeyError, IndexError, TypeError, OSError):
                 count += 1
             else:
                 raise ValueError(f"accepted {name}: {keys}")
             finally:
                 path.write_bytes(raw)
-        require(verify(copy, reference) == baseline, "control changed")
+        require(recheck(copy) == baseline, "control changed")
     print(f"PASS {count} invalid first-save comparisons rejected, control unchanged")
 
 
@@ -108,5 +112,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--results", type=Path, required=True)
     parser.add_argument("--reference", type=Path, required=True)
+    parser.add_argument("--first-save-sha256")
+    parser.add_argument("--archive", type=Path)
     options = parser.parse_args()
-    test(options.results, options.reference)
+    test(options.results.absolute(), options.reference.absolute(), options.first_save_sha256,
+         options.archive.absolute() if options.archive else None)

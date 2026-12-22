@@ -6,6 +6,8 @@ param(
     [Parameter(Mandatory)][string]$Bin,
     [Parameter(Mandatory)][string]$Runner,
     [Parameter(Mandatory)][string]$InstallDir,
+    [string]$Preflight,
+    [string]$PreflightProject,
     [ValidateSet('head','tail')][string]$End='head',
     [ValidateRange(0,3600)][int]$WaitForIdleSeconds=120
 )
@@ -13,6 +15,8 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot/project_runtime.ps1"
 . "$PSScriptRoot/project_parity_fixture.ps1"
 . "$PSScriptRoot/demo_runtime.ps1"
+. "$PSScriptRoot/v2_evidence.ps1"
+. "$PSScriptRoot/x5_runtime.ps1"
 $Root=[IO.Path]::GetFullPath($Root)
 $Project=(Resolve-Path -LiteralPath $Project).Path
 $Bin=(Resolve-Path -LiteralPath $Bin).Path
@@ -33,6 +37,10 @@ foreach($p in $exe,$desc){
 $disk=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($Root))
 if($disk.DriveType -ne 'Fixed' -or (Get-ChildItem -LiteralPath $Project -Force -Recurse -Attributes ReparsePoint|Select-Object -First 1)){throw 'Unsafe project location'}
 Assert-ProjectWriteRuntime $InstallDir
+$checkedRuntime = $null
+if ($Preflight -or $PreflightProject) {
+    $checkedRuntime = New-DemoRuntimeCheck $Preflight $PreflightProject $InstallDir $Runner $Bin
+}
 Wait-ProjectDesignIdle $WaitForIdleSeconds
 $databases=[ordered]@{design='AvevaMarineSample\ams000\ams8000_0001';peer='AvevaMarineSample\ams000\ams7997_0001'}
 function Get-TurnHashes([string]$dir){
@@ -100,14 +108,14 @@ foreach($step in 'create','turn','return'){
         Assert-EqualHashes $written @(Get-TurnHashes $io)
     }
     @{before=$before;preview=$preview;written=$written;after=@(Get-TurnHashes $io)}|ConvertTo-Json|Set-Content "$folder\hashes.json" -Encoding utf8NoBOM
-    Invoke-DemoPipeMacro $native "$step-change" TURN-DONE (Get-Content "$folder\change.mac" -Raw)
+    Invoke-DemoPipeMacro $native "$step-change" TURN-DONE (Get-Content "$folder\change.mac" -Raw) -CheckedRuntime $checkedRuntime
     Assert-TurnSessions $native $number
     $catalogues=(Get-Content "$folder\commit.json" -Raw|ConvertFrom-Json).catalogues_mounted
     foreach($side in $native,$io){
         $db="$side\$($databases.design)"
         $peer="$side\$($databases.peer)"
         $start=@(Get-DemoDatabaseState $db;Get-DemoDatabaseState $peer)
-        Invoke-DemoPipeMacro $side $step PIPE-EXPORTED (Get-Content "$folder\export.mac" -Raw)
+        Invoke-DemoPipeMacro $side $step PIPE-EXPORTED (Get-Content "$folder\export.mac" -Raw) -CheckedRuntime $checkedRuntime
         $endState=@(Get-DemoDatabaseState $db;Get-DemoDatabaseState $peer)
         for($i=0;$i -lt 2;$i++){
             if($start[$i].sha256_except_expng -ne $endState[$i].sha256_except_expng -or $start[$i].expng -gt $endState[$i].expng){throw 'Reopen mutated project'}
