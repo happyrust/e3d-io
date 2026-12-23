@@ -4,6 +4,8 @@ use std::fs;
 use std::path::Path;
 use std::sync::mpsc;
 
+pub(in crate::write) mod interruption;
+
 type Pause = (&'static str, mpsc::Sender<()>, mpsc::Receiver<()>);
 
 thread_local! {
@@ -112,8 +114,20 @@ enum Operation {
 }
 
 fn attempt(root: &Path, operation: Operation, dry: bool) -> Result<(), ProjectWriteError> {
+    apply(root, operation, dry, None)
+}
+
+fn apply(
+    root: &Path,
+    operation: Operation,
+    dry: bool,
+    journal: Option<&Path>,
+) -> Result<(), ProjectWriteError> {
     let cfg = config(root);
-    let ctx = ProjectContext::open(&cfg)?;
+    let mut ctx = ProjectContext::open(&cfg)?;
+    if let Some(path) = journal {
+        ctx = ctx.with_journal(path);
+    }
     let req = SessionRequest {
         user: "test",
         comment: "protected branch",
@@ -376,5 +390,82 @@ fn moved_nozzle_invalidates_precomputed_geometry() {
             );
             assert_eq!([8000, 7997, 7999].map(|n| head(root, n)), before);
         }
+    }
+}
+
+#[test]
+#[ignore = "requires isolated AMS and prepared equipment"]
+fn unrelated_reverse_claim_on_the_branch_is_rejected() {
+    let dir = fixture();
+    let root = dir.path();
+    let cfg = config(root);
+    let ctx = ProjectContext::open(&cfg).unwrap();
+    let mut templates = TemplateProvider::open(ctx.schema.template("DESI").unwrap(), None).unwrap();
+    let mut tx = Transaction::open(db(root, 7997), &mut templates)
+        .unwrap()
+        .with_spatial(SpatialPolicy::Off);
+    let other = RefNo::new(24381, 57803);
+    tx.set_value(
+        other,
+        "CREF",
+        &DescriptorValue::RefNo(RefNo::new(24384, 26732)),
+    )
+    .unwrap();
+    tx.commit(&SessionRequest {
+        user: "test",
+        comment: "foreign reciprocal claim",
+        clock: None,
+    })
+    .unwrap();
+    let before = [8000, 7997, 7999].map(|n| head(root, n));
+    for dry in [true, false] {
+        let e = attempt(root, Operation::Reconnect, dry)
+            .expect_err("unrelated CREF was accepted")
+            .to_string();
+        assert!(e.contains("CREF") && e.contains("24381/57803"), "{e}");
+        assert_eq!([8000, 7997, 7999].map(|n| head(root, n)), before);
+    }
+}
+
+#[test]
+#[ignore = "requires isolated AMS and prepared equipment"]
+fn two_writers_share_only_one_nozzle_reservation() {
+    for operation in OPERATIONS {
+        let dir = fixture();
+        let root = dir.path();
+        let before = [8000, 7997, 7999].map(|n| head(root, n));
+        let (arrive, at) = mpsc::channel();
+        let (resume, go) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(move || {
+                PAUSE.with(|slot| *slot.borrow_mut() = Some(("checked", arrive, go)));
+                attempt(root, operation, false).map_err(|e| e.to_string())
+            });
+            at.recv_timeout(std::time::Duration::from_secs(120))
+                .unwrap();
+            let contested = incoming(root, RefNo::new(24381, 57802));
+            resume.send(()).unwrap();
+            worker.join().unwrap().unwrap();
+            assert!(
+                contested.is_err(),
+                "a second writer entered the protected third database"
+            );
+        });
+        let after = [8000, 7997, 7999].map(|n| head(root, n));
+        assert_eq!(after[0].0, before[0].0 + 1);
+        assert_eq!(after[1].0, before[1].0 + 1);
+        assert_eq!(after[2], before[2]);
+        let ctx = ProjectContext::open(&config(root)).unwrap();
+        let nozzle = RefNo::new(24381, 57802);
+        let branch = ctx.db_set.element(nozzle).get_ref("CREF").unwrap().unwrap();
+        let end = if matches!(operation, Operation::Reconnect) {
+            "TREF"
+        } else {
+            "HREF"
+        };
+        assert_eq!(
+            ctx.db_set.element(branch).get_ref(end).unwrap(),
+            Some(nozzle)
+        );
     }
 }

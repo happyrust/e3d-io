@@ -224,6 +224,8 @@ impl StagedBranch {
                     one_way_notices: notices.to_vec(),
                 })
             };
+        #[cfg(all(test, windows))]
+        let primary = super::connection_tests::interruption::arm(primary, primary_dbno);
         let primary_report = match primary.commit() {
             Ok(report) => report,
             Err(source @ WriteError::CommitUncertain { .. }) => {
@@ -242,6 +244,8 @@ impl StagedBranch {
 
         #[cfg(all(test, windows))]
         super::connection_tests::pause("primary");
+        #[cfg(all(test, windows))]
+        crate::write::equipment::storage::synced_for_test("committed", Some(primary_dbno));
         let mut committed = Vec::with_capacity(peers.len());
         let mut published = primary_dbno;
         while let Some((peer, session)) = peers.next() {
@@ -269,13 +273,19 @@ impl StagedBranch {
                 }
             }
             published = peer.dbno;
+            #[cfg(all(test, windows))]
+            let session = super::connection_tests::interruption::arm(session, peer.dbno);
             match session.commit() {
-                Ok(commit) => committed.push(PeerCommitRecord {
-                    dbno: peer.dbno,
-                    path: peer.path,
-                    targets: peer.targets,
-                    commit,
-                }),
+                Ok(commit) => {
+                    #[cfg(all(test, windows))]
+                    crate::write::equipment::storage::synced_for_test("committed", Some(peer.dbno));
+                    committed.push(PeerCommitRecord {
+                        dbno: peer.dbno,
+                        path: peer.path,
+                        targets: peer.targets,
+                        commit,
+                    });
+                }
                 Err(err) => {
                     return Err(ProjectWriteError::PartialCommit {
                         primary_dbno,

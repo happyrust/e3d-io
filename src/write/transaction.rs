@@ -2097,7 +2097,11 @@ impl<'a> Transaction<'a> {
     ) -> Result<(StagedSession, Vec<(RefNo, RefNo)>), TransactionError> {
         let mut prepared = self.into_prepared_batch()?;
         let mut reminted = Vec::new();
+        #[cfg(all(test, windows))]
+        let file = super::project::connection_tests::interruption::append(file, prepared.base_engine.descriptor().db_mark);
         let staged = Self::prepare_locked(&mut prepared, request, &mut reminted, vacant, file, None)?;
+        #[cfg(all(test, windows))]
+        super::equipment::storage::synced_for_test("appended", Some(prepared.base_engine.descriptor().db_mark));
         Ok((staged, reminted))
     }
 

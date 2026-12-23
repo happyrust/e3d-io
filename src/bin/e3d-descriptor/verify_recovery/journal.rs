@@ -269,40 +269,8 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
             notice["status"] = json!("allowed_one_way");
         }
     }
-    for (i, record) in records.iter().skip(2).enumerate() {
-        let phase = if i % 2 == 0 {
-            "publishing"
-        } else {
-            "published"
-        };
-        let Some(row) = rows.get(i / 2) else {
-            return Err("unexpected journal tail".into());
-        };
-        if record["phase"] != phase
-            || record["data"]["dbno"] != row["dbno"]
-            || (phase == "published" && row["state"] != "published")
-        {
-            return Err("journal conflicts with on-disk database".into());
-        }
-    }
-    let count = rows
-        .iter()
-        .take_while(|d| d["state"] == "published")
-        .count();
-    let status = if rows
-        .iter()
-        .skip(count)
-        .any(|r| r["state"] != "not_published")
-        || count * 2 + 1 > records.len()
-    {
-        "indeterminate"
-    } else if count == 0 {
-        "not_committed"
-    } else if count != rows.len() {
-        "partial"
-    } else {
-        "verified"
-    };
+    let status = super::progress::reconcile(&records, &mut rows)?;
+    let primary_published = rows[0]["state"] == "published";
     let mut connections = vec![];
     let mut ref_fields = BTreeSet::new();
     let mut matched = true;
@@ -442,7 +410,7 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
             )?;
             let mut branch_ok = false;
             let mut target_ok = None;
-            if count > 0 {
+            if primary_published {
                 let original = planned[&branch.dbno()];
                 let path = files.locate(report::string(original, "path")?)?;
                 let mut prior =
@@ -564,7 +532,7 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
             }
             None
         };
-        if count > 0 {
+        if primary_published {
             let main = engines.get_mut(&branch.dbno()).ok_or("missing primary")?;
             let pipe = main.element(parent)?;
             matched &= pipe.noun_hash == db1_hash("PIPE");

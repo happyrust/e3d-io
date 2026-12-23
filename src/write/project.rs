@@ -7,7 +7,7 @@ mod equipment_move;
 pub use equipment_move::{EquipmentMovePlan, ProjectChange, restore_project_backups, restore_project_copy, verify_equipment_move, verify_project_change};
 mod outlet;
 #[cfg(all(test, windows))]
-mod connection_tests;
+pub(super) mod connection_tests;
 mod reconnect;
 pub use reconnect::{ElbowRotation, NozzleEnd, ProjectReconnectReport, ReconnectChange, ReconnectSpec};
 mod staged;

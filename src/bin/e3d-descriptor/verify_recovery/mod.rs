@@ -1,5 +1,6 @@
 mod files;
 mod journal;
+mod progress;
 mod reconnect;
 mod report;
 

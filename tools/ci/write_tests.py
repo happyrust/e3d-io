@@ -56,6 +56,12 @@ def connections():
     """Run the external Windows concurrency suite on a prepared disposable AMS source."""
     if os.name != "nt" or not os.environ.get("E3DIO_EQUIPMENT_MOVE_ROOT"):
         raise SystemExit("connections requires Windows and E3DIO_EQUIPMENT_MOVE_ROOT")
+    target = os.environ.get("CARGO_TARGET_DIR")
+    if not target or Path(target).resolve().drive.upper() == "C:":
+        raise SystemExit("Set CARGO_TARGET_DIR to a non-system location for the recovery reader")
+    subprocess.run(["cargo", "build", "--locked", "--release", "--bin", "e3d-descriptor"],
+                   cwd=ROOT, check=True)
+    os.environ["E3DIO_TEST_RECOVERY_CLI"] = str(Path(target).resolve() / "release/e3d-descriptor.exe")
     check("Connection races", ["cargo", "test", "--locked", "--release", "--lib",
           "write::project::connection_tests::", "--", "--ignored", "--nocapture", "--test-threads=1"],
           r"^test result: ok\. (\d+) passed; 0 failed; 0 ignored;")
