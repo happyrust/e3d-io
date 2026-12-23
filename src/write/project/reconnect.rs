@@ -317,7 +317,9 @@ impl ProjectContext {
             (dbno, &primary_path),
             &peers,
             [Some(old_id), Some(new_id), other_end].into_iter().flatten(),
-            Some(branch),
+            Some(super::outlet::ReconnectTargets {
+                branch, old: old_id, fixed: other_end,
+            }),
             config.peer_policy,
         )?;
         let template = self.schema.template("DESI")?;

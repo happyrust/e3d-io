@@ -30,16 +30,25 @@ impl ConnectionGuards {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ReconnectTargets {
+    pub branch: RefNo,
+    pub old: RefNo,
+    pub fixed: Option<RefNo>,
+}
+
 impl ProjectContext {
     pub(super) fn protect_connections(
         &self,
         primary: (u32, &Path),
         peers: &BTreeMap<u32, (PathBuf, Vec<RefNo>)>,
         targets: impl IntoIterator<Item = RefNo>,
-        allowed_branch: Option<RefNo>,
+        reconnect: Option<ReconnectTargets>,
         policy: PeerWritePolicy,
     ) -> Result<ConnectionGuards, ProjectWriteError> {
         let targets: BTreeSet<_> = targets.into_iter().collect();
+
+        let mut reciprocal = BTreeSet::new();
         let mut candidates = BTreeMap::new();
         if !targets.is_empty() {
             for (n, path) in self.binding.design_databases() {
@@ -105,20 +114,56 @@ impl ProjectContext {
                     db
                 }
             };
-            crate::write::integrity::check_incoming_connections(
-                &mut db,
-                &mut templates,
-                &targets,
-                &branches,
-                allowed_branch,
-            )?;
-            if allowed_branch.is_some()
+            if let Some(ReconnectTargets { branch, old, fixed }) = reconnect {
+                use crate::write::integrity::{
+                    visit_connections,
+                    ConnectionAttribute::{Head, Reverse, Tail},
+                };
+                visit_connections(
+                    &mut db,
+                    &mut templates,
+                    &[Head, Tail, Reverse],
+                    |source, attr, dest| {
+                        let invalid = |detail| TransactionError::Integrity { detail };
+                        if attr == Reverse && dest == branch {
+                            if (source != old && Some(source) != fixed)
+                                || !reciprocal.insert(source)
+                            {
+                                return Err(invalid(format!(
+                                    "unexpected {source}.CREF -> {branch}"
+                                )));
+                            }
+                        } else if attr != Reverse && source != branch && targets.contains(&dest) {
+                            return Err(invalid(format!(
+                                "connected object {dest} has an incoming {source}.{}",
+                                attr.name()
+                            )));
+                        }
+                        Ok(())
+                    },
+                )?;
+            } else {
+                crate::write::integrity::check_incoming_connections(
+                    &mut db,
+                    &mut templates,
+                    &targets,
+                    &branches,
+                )?;
+            }
+            if reconnect.is_some()
                 && targets.iter().any(|id| id.dbno() == number)
                 && self.db_set.pinned_sesno(number) != Some(db.session().sesno)
             {
                 return Err(invalid(format!(
                     "database {number} changed since it was opened"
                 )));
+            }
+        }
+        if let Some(ReconnectTargets { old, fixed, .. }) = reconnect {
+            for id in std::iter::once(old).chain(fixed) {
+                if !reciprocal.contains(&id) {
+                    return Err(invalid(format!("unconfirmed CREF for {id}")));
+                }
             }
         }
         Ok(guards)

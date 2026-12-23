@@ -104,7 +104,6 @@ pub(super) fn check_incoming_connections(
     templates: &mut TemplateProvider,
     targets: &BTreeSet<RefNo>,
     branches: &BTreeSet<RefNo>,
-    allowed_branch: Option<RefNo>,
 ) -> Result<(), TransactionError> {
     use ConnectionAttribute::{Head, Reverse, Tail};
     let attrs: &[_] = match (targets.is_empty(), branches.is_empty()) {
@@ -116,7 +115,7 @@ pub(super) fn check_incoming_connections(
     visit_connections(db, templates, attrs, |source, attr, target| {
         let occupied = match attr {
             Reverse => branches.contains(&target),
-            Head | Tail => Some(source) != allowed_branch && targets.contains(&target),
+            Head | Tail => targets.contains(&target),
         };
         if occupied {
             return Err(violation(format!(
@@ -475,7 +474,7 @@ impl BatchChecks {
             if targets.is_empty() && branches.is_empty() {
                 return Ok(());
             }
-            check_incoming_connections(db, templates, &targets, &branches, None)
+            check_incoming_connections(db, templates, &targets, &branches)
         };
         let own = current.descriptor().db_mark;
         check(current, true)?;
