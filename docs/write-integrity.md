@@ -242,11 +242,13 @@ e3d-write project-restore-copy --full-project --root $copy --journal $journal --
 
 ## 改接日志与平移预演
 
-新版 project/3 改接日志在 project_prepared 中声明 reconnect_evidence 为 reconnect/1。project_staged 的 reconnect 保存变更、前一会话的支管与有序成员属性，以及空间表增删明细。日志内几何坐标使用有限十进制字符串，避免重新解析浮点数时改变日志摘要。CLI 回执保持数字格式。
+新版 project/3 的 project_prepared 声明 reconnect_evidence 为 reconnect/2。project_staged 的 reconnect 保存变更、历史支管和有序成员属性、空间表增删及 ports。完整改接报告中相应字段为 reconnect_evidence 和 reconnect_ports。端口数据使用 reconnect-ports/1。日志坐标采用可往返的十进制字符串。
 
-传入 --journal 或 --report 时，verify-recovery 核对前后会话、连接、成员、管材、端点、弯头位姿和实际 SPAMAP 差集。reconnect_checks 中的 history、geometry、spatial 与 references 标明可确认的范围。日志的增删条数放在 reconnect_checks.spatial_changes。声明与明细不配套、版本未知或记录与磁盘矛盾都会阻止完整确认。旧日志没有版本声明和几何明细时，相关项显示 not_recorded。没有独立重算固定端 P 点时，port_geometry 也保持 not_recorded。
+在明确提供的工程副本下运行 verify-recovery。恢复工具根据工程与 MDB 标识重开本地目录和设计库，核对端口编号、世界坐标、方向、口径和连接码，以及目录顺序、会话和摘要。第三库固定端必须有只读身份及内容证据。遇到缺失、关联错误或证据与实际工程不一致时保留原件，禁止重放。
 
-设备移动必须使用本版重新预演。目录文件身份变化时旧计划失效。核对步骤见[工程变更采集](evidence/2026-12-23-g1-change-collection.md)。跨库提交可能仅部分成功。恢复到全新目录，保留原日志、备份和现场。中断后已出现的恢复目录不能覆盖。不自动重放不确定操作。
+reconnect_checks 分别报告 publication、history、references、geometry、spatial、catalogue、port_geometry 和 fixed_end。issues 记录故障，spatial_changes 为实际增删数。旧 reconnect/1 仍能复核原有历史和空间明细，缺少独立端口证据时相关项为 not_recorded。显式自由端的固定 P 点为 not_applicable。旧记录的 verified 不能证明新版增加的核验项目。
+
+设备移动必须使用与当前目录一致的预演。恢复到全新目录，保留原日志、备份和现场。禁止覆盖中断后已出现的恢复目录。跨库提交可能部分成功。见[写出验收与改接复验](evidence/2026-12-23-write-port-integrity.md)。
 
 ## 改接前的未动端
 
