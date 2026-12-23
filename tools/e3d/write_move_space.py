@@ -75,6 +75,32 @@ def read_evidence(root, plan, side):
     return result["before"], result[side + "/reopen"]
 
 
+def _grid(mm):
+    # MAPINS stores 0.1 mm units, with exact half steps rounded away from zero.
+    scaled = mm * 10.0
+    require(math.isfinite(scaled), "non-finite tube bound")
+    fraction, whole = math.modf(abs(scaled))
+    magnitude = int(whole) + int(fraction >= 0.5)
+    require(magnitude < 1_000_000_000, "tube bound requires an unsupported datum")
+    return -magnitude if scaled < 0 else magnitude
+
+
+def _tube_bounds(start, end, diameter):
+    """Project each circular end face onto the three world axes."""
+    delta = [b-a for a, b in zip(start, end)]
+    squared = sum(d*d for d in delta)
+    require(math.isfinite(squared) and squared >= 1.0, "invalid tube length")
+    length = math.sqrt(squared)
+    radius = diameter * 0.5
+    lower, upper = [], []
+    for a, b, d in zip(start, end, delta):
+        axis = d / length
+        reach = radius * math.sqrt(max(0.0, 1.0 - axis*axis))
+        lower.append(_grid(min(a, b) - reach))
+        upper.append(_grid(max(a, b) + reach))
+    return lower + upper
+
+
 def _check_entries(report, records, order, spans):
     require(report["order"] == order[::-1] and set(report["entries"]) == set(order), "wrong branch walk")
     segments = report["segments"]
@@ -96,9 +122,12 @@ def _check_entries(report, records, order, spans):
         spec = segment["spec"]
         key = "HSTU" if ref == order[0] else "LSTU"
         require(spec["spec"] == records[ref]["record"]["attrs"][key]
+                and type(spec["type_word"]) is int and spec["type_word"] == 631901
                 and type(spec["flags"]) is int and spec["flags"] == entries[-1][-1]
                 and type(spec["diameter_mm"]) in (int, float) and math.isfinite(spec["diameter_mm"])
                 and spec["diameter_mm"] > 0, f"wrong tube specification {ref}")
+        bounds = _tube_bounds(start, end, spec["diameter_mm"])
+        require([signed(n) for n in entries[-1][4:10]] == bounds, f"wrong tube bounds for {ref}")
 
 
 def signed(n):
@@ -143,17 +172,8 @@ def check(plan, expected, after, evidence, translate):
             # The segment walker starts at the tail, ending at the head.
             for first, last, delta in zip(previous["ends_mm"], current["ends_mm"], (offsets[i+1], offsets[i])):
                 close([a+b for a, b in zip(first, delta)], last, f"incorrect world displacement {ref}", 0.01)
-            for left, right in zip(old["entries"][ref], new["entries"][ref]):
-                if left[3] == 0 or offsets[i] == offsets[i+1]:
-                    translate([left], [right], offsets[i])
-                else:
-                    # A tube with one stationary end is not a rigid body.
-                    # Project each axis separately, with one grid unit for rounding.
-                    for j in range(6):
-                        axis = j % 3
-                        lo, hi = sorted([offsets[i][axis], offsets[i+1][axis]])
-                        d = signed(right[4+j])-signed(left[4+j])
-                        require(math.floor(lo*10) <= d <= math.ceil(hi*10),
-                                f"tube exceeds endpoint displacement {ref}")
+            if i:
+                # Only k=0 is the rigid member body. Each k=1 tube was rebuilt from its own two faces.
+                translate(old["entries"][ref][:1], new["entries"][ref][:1], offsets[i])
             # The physical rows have already been checked against the independent codec.
             expected[ref]["entries"] = sorted(new["entries"][ref], key=lambda e: tuple(e[:4]))

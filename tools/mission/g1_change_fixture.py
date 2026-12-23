@@ -143,6 +143,8 @@ def publication(target, dest, op, action, mode, bases):
         rows[zone] = obj(zone, "ZONE", "24384/1", [parent], "/ZONE")
     if moving:
         rows[member]["record"]["attrs"].update(HPOS=[1.,2.,-7.], HSTU="13245/838807")
+        # A vertical tube at (1, 2) mm, diameter 1 mm, from z=-7 to z=3.
+        rows[member]["entries"] = [[700000015, 24384, 26732, 1, 5, 15, 2**32-70, 15, 25, 30, 0]]
         rows[equip_zone] = obj(equip_zone, "ZONE", "24381/1", [base["equipment"]], "/ZONE2")
         rows[base["equipment"]] = obj(base["equipment"], "EQUI", equip_zone, [nozzle], "/EQUIPMENT", POS=p0)
     after = deepcopy(rows)

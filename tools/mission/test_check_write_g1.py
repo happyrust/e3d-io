@@ -1118,6 +1118,28 @@ class G1(unittest.TestCase):
             for path, raw in originals.items():
                 path.write_bytes(raw)
 
+    def test_matching_tube_errors_do_not_reserve_a_change_slot(self):
+        folder = self.make("primary")
+        key = "change/primary/move-multi/copy/8000"
+        row = self.prepare_row(folder, key)
+        source = folder / "changes/move-multi/copy"
+        before = (folder / "manifest.json").read_bytes()
+        for side in ("native", "writer"):
+            reopen = source / side / "reopen"
+            design = g.load(reopen / "design.json")
+            space = g.load(reopen / "move-space-24384-26732.json")
+            for entry in (design["after"]["24384/26732"]["entries"][0],
+                          space["entries"]["24384/26732"][0]):
+                entry[9] -= 250
+            changing.write(reopen / "design.json", design)
+            changing.write(reopen / "move-space-24384-26732.json", space)
+        row["change_sha256"] = g.document_hash(changing.changes.snapshot(source))
+        with self.assertRaisesRegex(ValueError, "tube bounds"):
+            g.candidate.record(folder, row)
+        self.assertEqual(before, (folder / "manifest.json").read_bytes())
+        self.assertFalse(list((folder / "records").iterdir()))
+        self.assertFalse((folder / ".record.lock").exists())
+
     def test_change_rejects_native_errors_even_when_marker_follows(self):
         folder = self.make("primary")
         key = "change/primary/disconnect-tail/copy/7997"

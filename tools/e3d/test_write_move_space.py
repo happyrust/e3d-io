@@ -56,7 +56,7 @@ class MoveSpace(unittest.TestCase):
                                       (BRANCH, "head", 207.+delta, 200.)]:
                 segments.append(dict(refno=ref, k=1, entry=kind, holds=True, failure=None,
                                      ends_mm=[[100.,a,0.],[100.,b,0.]],
-                                     spec=dict(spec="13245/838807",flags=2,diameter_mm=1.)))
+                                     spec=dict(spec="13245/838807", type_word=631901, flags=2, diameter_mm=1.)))
             return {BRANCH:dict(rotation=[[0.,-1.,0.],[1.,0.,0.],[0.,0.,1.]], origin_mm=[100.,200.,0.],
                                  segments=segments,order=[ELBOW, BRANCH],catalogues=[7000],
                                  entries={r:copy.deepcopy(item["entries"]) for r,item in records.items()})}
@@ -76,7 +76,7 @@ class MoveSpace(unittest.TestCase):
         plan, old, new, proof = self.proof()
         for source in (new[BRANCH]["entries"], proof[1][BRANCH]["entries"][BRANCH]):
             source[0][8] += 10000
-        with self.assertRaisesRegex(ValueError, "endpoint displacement"):
+        with self.assertRaisesRegex(ValueError, "tube bounds"):
             facts._route_space(plan, old, new, proof)
 
     def test_rotations_translation_and_endpoint_proof(self):
@@ -105,3 +105,79 @@ class MoveSpace(unittest.TestCase):
                 after["catalogues"] = []
             with self.subTest(failure=failure), self.assertRaises(ValueError):
                 facts._route_space(plan, old, new, proof)
+
+    def test_matching_shortened_tube_with_plausible_displacement_is_rejected(self):
+        plan, old, new, proof = self.proof()
+        for source in (new[BRANCH]["entries"], proof[1][BRANCH]["entries"][BRANCH]):
+            source[0][8] -= 10
+        with self.assertRaisesRegex(ValueError, "tube bounds"):
+            facts._route_space(plan, old, new, proof)
+
+    def test_equal_but_wrong_diameter_is_rejected(self):
+        plan, old, new, proof = self.proof()
+        for snapshot in proof:
+            for segment in snapshot[BRANCH]["segments"]:
+                segment["spec"]["diameter_mm"] *= 3
+        with self.assertRaisesRegex(ValueError, "tube bounds"):
+            facts._route_space(plan, old, new, proof)
+
+    def test_world_bounds_are_independent_of_endpoint_order(self):
+        from write_move_space import _tube_bounds
+        # A 3-4-5 slope has projected radii of 0.4, 0.3 and 0.5 mm.
+        for start, end, expected in (
+            ([0., 0., 0.], [3., 4., 0.], [-4, -3, -5, 34, 43, 5]),
+            ([-3., -4., 0.], [0., 0., 0.], [-34, -43, -5, 4, 3, 5]),
+            ([1., 2., -7.], [1., 2., 3.], [5, 15, -70, 15, 25, 30]),
+        ):
+            self.assertEqual(_tube_bounds(start, end, 1.), expected)
+            self.assertEqual(_tube_bounds(end, start, 1.), expected)
+
+    def test_half_grid_and_invalid_bounds(self):
+        from write_move_space import _grid
+        for mm, expected in ((0.05, 1), (-0.05, -1), (0.25, 3), (-0.25, -3),
+                             (math.nextafter(0.05, 0.), 0), (0., 0)):
+            self.assertEqual(_grid(mm), expected)
+        for mm in (math.inf, -math.inf, math.nan, 100000000., -100000000.):
+            with self.assertRaises(ValueError):
+                _grid(mm)
+
+    def test_wrong_or_non_integer_tube_type_is_rejected(self):
+        for value in (True, 631901.0, 1, None):
+            plan, old, new, proof = self.proof()
+            for snapshot in proof:
+                snapshot[BRANCH]["segments"][0]["spec"]["type_word"] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                facts._route_space(plan, old, new, proof)
+
+    def test_all_matching_coordinate_corruptions_are_rejected(self):
+        for snapshot in (0, 1):
+            for ref, pos in ((BRANCH, 0), (ELBOW, 1)):
+                for index in range(4, 10):
+                    plan, old, new, proof = self.proof()
+                    for source in ((old, new)[snapshot][ref]["entries"], proof[snapshot][BRANCH]["entries"][ref]):
+                        source[pos][index] += 1
+                    with self.subTest(snapshot=snapshot, ref=ref, index=index), self.assertRaisesRegex(ValueError, "tube bounds"):
+                        facts._route_space(plan, old, new, proof)
+
+    def test_head_move_in_a_rotated_frame_checks_the_stationary_tube(self):
+        plan, old, new, proof = self.proof()
+        row = plan["databases"][1]["branches"][0]
+        row.update(end="head", before_mm=[0., 0., 0.], after_mm=[2., 0., 0.],
+                   world_before_mm=[100., 200., 0.], world_after_mm=[100., 202., 0.],
+                   fixed={"pos_mm": [10., 0., 0.]}, elbows=[], spans_after_mm=[5., 1.])
+        new = copy.deepcopy(old)
+        new[BRANCH]["entries"][0][5] += 20
+        after = copy.deepcopy(proof[0])
+        after[BRANCH]["segments"][-1]["ends_mm"][1][1] += 2.
+        after[BRANCH]["entries"][BRANCH] = copy.deepcopy(new[BRANCH]["entries"])
+        facts._route_space(plan, copy.deepcopy(old), new, (proof[0], after))
+        for source in (new[ELBOW]["entries"], after[BRANCH]["entries"][ELBOW]):
+            source[1][8] -= 1
+        with self.assertRaisesRegex(ValueError, "tube bounds"):
+            facts._route_space(plan, old, new, (proof[0], after))
+
+    def test_very_short_or_unrepresentable_segments_are_refused(self):
+        from write_move_space import _tube_bounds
+        for distance in (0., 0.999, 100000000., 1e250):
+            with self.subTest(distance=distance), self.assertRaises(ValueError):
+                _tube_bounds([0., 0., 0.], [0., 0., distance], 1.)
