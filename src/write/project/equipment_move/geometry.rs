@@ -427,22 +427,10 @@ fn branch_move(
             .get_ref(key)?
             .ok_or_else(|| bad(format!("no {key} at {owner}")))?;
         selections.push(json!({"span":i,"tube":tube.to_string()}));
-        if close(a.start, b.start, 1e-6) && close(a.end, b.end, 1e-6) {
-            continue;
-        }
-        let name = ctx
-            .db_set
-            .element(tube)
-            .stored_name()?
-            .ok_or_else(|| bad("unknown tube name"))?;
-        ensure(
-            name == "/UAC1/CPP00124:P,65" && (b.bore - 65.).abs() < 0.001,
-            format!("span {i} has no qualified length rule for {name}"),
-        )?;
-        ensure(
-            vec_len(vec_sub(b.end, b.start)) > 100.0 + 1e-6,
-            format!("span {i} requires > 100 mm for {name}"),
-        )?;
+        pipe::check_changed_span(i, a, b, || {
+            ctx.db_set.element(tube).stored_name()?
+                .ok_or_else(|| bad("unknown tube name"))
+        })?;
     }
     let dimensions = tube_geometry(ctx, id, &ids, &before, &after, tx.base_sesno())?;
     let frames = unchanged_poses(ctx, ids.iter().copied(), &moved)?;

@@ -20,6 +20,43 @@ pub(super) fn same_selection(a: &[Option<Tube>], b: &[Option<Tube>]) -> bool {
     a.iter().map(bore).eq(b.iter().map(bore))
 }
 
+/// Qualified from the UAC1 DN65 CHECK CE boundary, not a general pipe minimum.
+pub(super) fn check_changed_span(
+    index: usize,
+    old: &Tube,
+    new: &Tube,
+    selection: impl FnOnce() -> Result<String, ProjectWriteError>,
+) -> Result<(), ProjectWriteError> {
+    let finite = |tube: &Tube| {
+        tube.start.into_iter().chain(tube.end).all(f64::is_finite)
+            && tube.bore.is_finite()
+            && tube.bore > 0.
+    };
+    if !finite(old) || !finite(new) {
+        return Err(invalid(format!(
+            "span {index} has invalid endpoints or bore"
+        )));
+    }
+    if super::reconnect::close(old.start, new.start, 1e-6)
+        && super::reconnect::close(old.end, new.end, 1e-6)
+    {
+        return Ok(());
+    }
+    let name = selection()?;
+    if name != "/UAC1/CPP00124:P,65" || (new.bore - 65.).abs() >= 0.001 {
+        return Err(invalid(format!(
+            "span {index} has no qualified length rule for {name}"
+        )));
+    }
+    let length = vec_len(vec_sub(new.end, new.start));
+    if !length.is_finite() || length <= 100. + 1e-6 {
+        return Err(invalid(format!(
+            "span {index} below tube minimum for {name} (requires > 100 mm)"
+        )));
+    }
+    Ok(())
+}
+
 struct Port {
     pos: [f64; 3],
     axis: [f64; 3],

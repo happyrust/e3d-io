@@ -141,21 +141,9 @@ pub(super) fn check_tubes(
     after: &[Option<Tube>],
     tube_name: impl Fn(usize) -> Result<String, ProjectWriteError>,
 ) -> Result<(), ProjectWriteError> {
-    const EPS_MM: f64 = 1e-6;
-    for (i, pair) in before.iter().zip(after).enumerate() {
-        let (Some(old), Some(new)) = pair else {
-            continue;
-        };
-        if (new.bore - 65.).abs() > 0.001
-            || vec_len(vec_sub(new.end, new.start)) > 100. + EPS_MM
-            || (close(old.start, new.start, EPS_MM) && close(old.end, new.end, EPS_MM))
-        {
-            continue;
-        }
-        if tube_name(i)? == "/UAC1/CPP00124:P,65" {
-            return Err(invalid(format!(
-                "span {i}: below tube minimum for a rotated route (requires > 100 mm)"
-            )));
+    for (i, (a, b)) in before.iter().zip(after).enumerate() {
+        if let (Some(old), Some(new)) = (a, b) {
+            super::super::pipe::check_changed_span(i, old, new, || tube_name(i))?;
         }
     }
     Ok(())
@@ -185,7 +173,12 @@ mod tests {
         assert!(check(tube(0., 100.), name).is_err());
         assert!(check(tube(3996.1, 4096.1), name).is_err());
         assert!(check(tube(3996.1, 4097.1), name).is_ok());
-        assert!(check(tube(0., 69.30229), "/OTHER/P,65").is_ok());
+        assert!(check(tube(0., 69.30229), "/OTHER/P,65").is_err());
+        assert!(check(tube(0., 300.), "/OTHER/P,65").is_err());
+        assert!(check(tube(0., 0.), name).is_err());
+        assert!(check(tube(0., f64::NAN), name).is_err());
+        assert!(check(tube(0., 100.0000005), name).is_err());
+        assert!(check(tube(0., 100.01), name).is_ok());
         assert!(check_tubes(&old, &old, |_| panic!("unchanged span")).is_ok());
         let shifted = [tube(5., 70.), None, old[2]];
         assert!(check_tubes(&old, &shifted, |_| Ok(name.into())).is_err());
