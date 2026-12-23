@@ -1,6 +1,7 @@
 mod spatial;
 
 use super::*;
+use e3d_io::write::ReconnectChange;
 use report::{list, number, string};
 use std::collections::BTreeSet;
 
@@ -48,7 +49,7 @@ struct Rotation {
     new_ori: [f64; 3],
 }
 /// The changed end, the original nozzle and its replacement have the same
-/// meaning in both recovery formats. Only a report carries pose evidence.
+/// meaning in both recovery formats.
 pub(super) struct Roles {
     head: bool,
     old: RefNo,
@@ -138,7 +139,10 @@ impl Roles {
             || reference(before, "CREF")? != Some(branch)
             || reference(after, "CREF")? != Some(branch)
         {
-            return Err(format!("incorrect fixed endpoint CREF for {}", before.refno));
+            return Err(format!(
+                "incorrect fixed endpoint CREF for {}",
+                before.refno
+            ));
         }
         Ok(())
     }
@@ -166,6 +170,11 @@ impl Roles {
     pub(super) fn original_cref(&self, id: RefNo, branch: RefNo) -> Option<RefNo> {
         (id == self.old).then_some(branch)
     }
+}
+
+enum SpatialProof<'a> {
+    Report(&'a Value),
+    Journal(&'a Value),
 }
 
 struct Change {
@@ -214,9 +223,7 @@ impl Change {
             _ => return Err("rotation requires terminal elbow".into()),
         };
         let roles = Roles::new(head, old, new, other)?;
-        if pipe.dbno() != branch.dbno()
-            || branch.dbno() != number(d, "primary_dbno")?
-        {
+        if pipe.dbno() != branch.dbno() || branch.dbno() != number(d, "primary_dbno")? {
             return Err("invalid nozzle or branch identities".into());
         }
         Ok(Self {
@@ -249,6 +256,26 @@ impl Change {
         if let Some(report) = report {
             report::check_history(&report["commit"], db.engine.session(), previous)?;
         }
+        self.readback(
+            &mut db,
+            info.dbno,
+            row,
+            &reader.attlib,
+            &mut reader.templates,
+            report.map(SpatialProof::Report),
+        )
+    }
+
+    fn readback(
+        &self,
+        db: &mut super::InspectedDatabase,
+        dbno: u32,
+        row: &mut Value,
+        attlib: &crate::AttlibData,
+        templates: &mut crate::TemplateProvider,
+        spatial_proof: Option<SpatialProof<'_>>,
+    ) -> Result<(), String> {
+        let previous = db.previous.clone().ok_or("missing prior session")?;
         let mut prior = ReadOnlyEngine::open_at(
             string(row, "path")?,
             e3d_io::session::SessionSelector::Exact(previous.sesno),
@@ -259,10 +286,10 @@ impl Change {
         }
         let mut extract = |engine: &mut ReadOnlyEngine, r: RefNo| {
             engine
-                .extract_element_with_descriptors(r, &reader.attlib, &mut reader.templates)
+                .extract_element_with_descriptors(r, attlib, templates)
                 .map_err(|e| e.to_string())
         };
-        if info.dbno == self.branch.dbno() {
+        if dbno == self.branch.dbno() {
             let before = extract(&mut prior, self.branch)?;
             let after = extract(&mut db.engine, self.branch)?;
             let (changed, other, pos) = if self.roles.head {
@@ -298,7 +325,44 @@ impl Change {
                 return Err("branch identity, membership or endpoint mismatch".into());
             }
             self.roles.check_fixed_branch(&before, &after)?;
+            let mut baseline = Vec::with_capacity(b.members.len() + 1);
+            let mut stored = ReconnectChange::stored_route_fields(&before, true)?;
+            let current = ReconnectChange::stored_route_fields(&after, true)?;
+            baseline.push(stored.clone());
             let dir = if self.roles.head { "HDIR" } else { "TDIR" };
+            stored[pos] = current[pos].clone();
+            stored[dir] = current[dir].clone();
+            if stored != current {
+                return Err("changed branch bore, connection or tube specification".into());
+            }
+            for &member in &b.members {
+                let old = extract(&mut prior, member)?;
+                let new = extract(&mut db.engine, member)?;
+                let mut expected = ReconnectChange::stored_route_fields(&old, false)?;
+                let actual = ReconnectChange::stored_route_fields(&new, false)?;
+                baseline.push(expected.clone());
+                if [self.moved, self.adjacent]
+                    .into_iter()
+                    .flatten()
+                    .any(|(id, _)| id == member)
+                {
+                    expected["POS"] = actual["POS"].clone();
+                }
+                if self.rotation.is_some() && self.moved.is_some_and(|(id, _)| id == member) {
+                    expected["ORI"] = actual["ORI"].clone();
+                }
+                if old.owner != self.branch || expected != actual {
+                    return Err(format!(
+                        "member pose, ports or specification changed for {member}"
+                    ));
+                }
+            }
+            if let Some(SpatialProof::Journal(proof)) = &spatial_proof {
+                if proof["route_before"] != Value::Array(baseline) {
+                    return Err("staged route differs from the previous session".into());
+                }
+            }
+            row["route_history"] = json!("matched");
             let was = actual_position(&before, dir)?;
             let now = actual_position(&after, dir)?;
             if let Some(r) = &self.rotation {
@@ -384,7 +448,8 @@ impl Change {
                 if n == 0 {
                     // A change in the length of the terminal tube can only
                     // contribute displacement along the branch end direction.
-                    let axis = actual_position(&before, if self.roles.head { "HDIR" } else { "TDIR" })?;
+                    let axis =
+                        actual_position(&before, if self.roles.head { "HDIR" } else { "TDIR" })?;
                     let residual: [f64; 3] = std::array::from_fn(|i| {
                         self.new_pos[i] - self.old_pos[i] - (expected[i] - origin[i])
                     });
@@ -399,27 +464,38 @@ impl Change {
                 }
             }
             row["written_in_session"] = json!(true);
-            if let Some(report) = report {
-                let count = spatial::verify(
-                    report,
-                    string(row, "path")?,
-                    prior.session(),
-                    db.engine.session(),
-                    self.branch,
-                    &b.members,
-                )?;
+            if let Some(proof) = spatial_proof {
+                let count = match proof {
+                    SpatialProof::Report(report) => spatial::verify(
+                        report,
+                        string(row, "path")?,
+                        prior.session(),
+                        db.engine.session(),
+                        self.branch,
+                        &b.members,
+                    )?,
+                    SpatialProof::Journal(proof) => spatial::verify_journal(
+                        &proof["spatial_changes"],
+                        string(row, "path")?,
+                        prior.session(),
+                        db.engine.session(),
+                        self.branch,
+                        &b.members,
+                    )?,
+                };
                 row["spatial_changes"] = json!(count);
             }
         }
-        if let Some(id) = self.roles.other.filter(|id| id.dbno() == info.dbno) {
+        if let Some(id) = self.roles.other.filter(|id| id.dbno() == dbno) {
             let before = extract(&mut prior, id)?;
             let after = extract(&mut db.engine, id)?;
-            self.roles.check_fixed_target(self.branch, &before, &after)?;
+            self.roles
+                .check_fixed_target(self.branch, &before, &after)?;
         }
         let mut targets = vec![];
         for nozzle in [self.roles.old, self.roles.new]
             .into_iter()
-            .filter(|r| r.dbno() == info.dbno)
+            .filter(|r| r.dbno() == dbno)
         {
             let previous = extract(&mut prior, nozzle)?;
             let current = extract(&mut db.engine, nozzle)?;
@@ -440,6 +516,75 @@ impl Change {
         row["targets"] = json!(targets);
         Ok(())
     }
+}
+
+fn decode_coordinates(value: &mut Value) -> Result<(), String> {
+    match value {
+        Value::Array(vector) => {
+            if vector.len() != 3 {
+                return Err("invalid coordinate vector in reconnect journal".into());
+            }
+            for item in vector {
+                let text = item.as_str().ok_or("missing reconnect coordinate")?;
+                let x: f64 = text.parse().map_err(|_| "invalid reconnect coordinate")?;
+                if !x.is_finite() || x.to_string() != text {
+                    return Err("invalid reconnect coordinate".into());
+                }
+                *item = json!(x);
+            }
+        }
+        Value::Object(fields) => {
+            for item in fields.values_mut() {
+                decode_coordinates(item)?;
+            }
+        }
+        _ => (),
+    }
+    Ok(())
+}
+
+pub(super) fn inspect_journal(
+    staged: &Value,
+    roles: &Roles,
+    primary: &mut super::InspectedDatabase,
+    path: &std::path::Path,
+    attlib: &crate::AttlibData,
+    templates: &mut crate::TemplateProvider,
+) -> Result<usize, String> {
+    let proof = &staged["reconnect"];
+    if proof["format"] != "reconnect/1" {
+        return Err("missing reconnect/1 evidence".into());
+    }
+    let mut fields = proof["change"].clone();
+    decode_coordinates(&mut fields)?;
+    if !fields.is_object() {
+        return Err("missing reconnect fields".into());
+    }
+    let branch = id(staged, "branch")?;
+    fields["primary_dbno"] = json!(branch.dbno());
+    fields["branch"] = staged["branch"].clone();
+    fields["parent_pipe"] = staged["parent_pipe"].clone();
+    let change = Change::parse(&fields)?;
+    if change.roles.head != roles.head
+        || change.roles.old != roles.old
+        || change.roles.new != roles.new
+        || change.roles.other != roles.other
+    {
+        return Err("reconnect geometry conflicts with staged references".into());
+    }
+    let mut row = json!({"path":path});
+    change.readback(
+        primary,
+        branch.dbno(),
+        &mut row,
+        attlib,
+        templates,
+        Some(SpatialProof::Journal(proof)),
+    )?;
+    row["spatial_changes"]
+        .as_u64()
+        .map(|v| v as usize)
+        .ok_or_else(|| "missing spatial verification".into())
 }
 
 pub(super) fn inspect(
@@ -534,13 +679,16 @@ pub(super) fn inspect(
             .map(|row| row["status"] == "matched")
     });
     let ok = ok && change.roles.fixed_confirmed(target_ok);
-    let fixed = change.roles.fixed_evidence(primary["status"] == "matched", target_ok);
+    let fixed = change
+        .roles
+        .fixed_evidence(primary["status"] == "matched", target_ok);
     Ok(
         json!({"status":if ok{"verified"}else{"indeterminate"},"kind":kind,"operation":"reconnect_nozzle",
         "branch":change.branch.to_string(),"primary":primary,"peers":rows,"rollback_failures":failures,
         "replay_allowed":false, "reconnect_checks":{
             "fixed_end":fixed,
             "references":if ok {"matched"} else {"unconfirmed"},
+            "history":if primary["route_history"] == "matched" {"matched"} else {"unconfirmed"},
             "geometry":if primary["status"] == "matched" {"matched"} else {"unconfirmed"},
             "spatial":if complete.is_none() {"not_recorded"}
                 else if primary["status"] == "matched" {"matched"} else {"unconfirmed"}

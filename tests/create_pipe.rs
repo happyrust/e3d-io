@@ -111,7 +111,7 @@ fn run_in(root: &Path, spec: &Value, args: &[&str], ok: bool, out: &Path) -> Val
         assert_eq!(evidence["status"], "verified");
         if spec["kind"] == "reconnect_nozzle" {
             assert_eq!(evidence["reconnect_checks"]["references"], "matched");
-            assert_eq!(evidence["reconnect_checks"]["geometry"], "not_recorded");
+            assert_eq!(evidence["reconnect_checks"]["geometry"], "matched");
         }
     }
     data
@@ -1278,8 +1278,51 @@ fn existing_branch_reconnects_both_ways_and_rejects_stale_or_occupied_targets() 
     ).unwrap();
     let logged = check_journal_rows(root, rows.clone(), true);
     assert_eq!(logged["reconnect_checks"]["references"], "matched");
-    assert_eq!(logged["reconnect_checks"]["geometry"], "not_recorded");
-    assert_eq!(logged["reconnect_checks"]["spatial"], "not_recorded");
+    assert_eq!(logged["reconnect_checks"]["geometry"], "matched");
+    assert_eq!(logged["reconnect_checks"]["spatial"], "matched");
+    assert_eq!(logged["reconnect_checks"]["history"], "matched");
+    assert_eq!(checked["reconnect_checks"]["history"], "matched");
+    assert_eq!(logged["reconnect_checks"]["spatial_changes"], checked["primary"]["spatial_changes"]);
+    let route = rows[1]["data"]["reconnect"]["route_before"].as_array().unwrap();
+    assert!(route.len() > 1);
+    for (index, attr) in [
+        (0, "HDIR"), (0, "TBOR"), (0, "TCON"), (0, "HSTU"),
+        (1, "SPRE"), (1, "LSTU"), (1, "POS"), (1, "ORI"), (1, "ARRI"),
+    ] {
+        let mut altered = rows.clone();
+        altered[1]["data"]["reconnect"]["route_before"][index][attr] = json!("wrong");
+        let result = check_journal_rows(root, altered, false);
+        assert_eq!(result["reconnect_checks"]["history"], "unconfirmed");
+    }
+    assert_eq!(rows[0]["data"]["reconnect_evidence"], "reconnect/1");
+    assert_eq!(rows[1]["data"]["reconnect"]["format"], "reconnect/1");
+    let mut legacy = rows.clone();
+    legacy[0]["data"].as_object_mut().unwrap().remove("reconnect_evidence");
+    legacy[1]["data"].as_object_mut().unwrap().remove("reconnect");
+    let old_log = check_journal_rows(root, legacy, true);
+    assert_eq!(old_log["reconnect_checks"]["history"], "not_recorded");
+    assert_eq!(old_log["reconnect_checks"]["geometry"], "not_recorded");
+    assert_eq!(old_log["reconnect_checks"]["spatial"], "not_recorded");
+    for field in ["missing", "version", "new_position_mm", "old_position_mm", "new_nozzle", "spatial", "omitted", "duplicate"] {
+        let mut forged = rows.clone();
+        let staged = &mut forged[1]["data"];
+        let proof = &mut staged["reconnect"];
+        match field {
+            "missing" => { staged.as_object_mut().unwrap().remove("reconnect"); }
+            "version" => proof["format"] = json!("reconnect/999"),
+            "new_nozzle" => proof["change"]["new_nozzle"] = json!("24381/57737"),
+            "spatial" => proof["spatial_changes"][0]["value"][1] = json!(123),
+            "omitted" => proof["spatial_changes"] = json!([]),
+            "duplicate" => {
+                let duplicate = proof["spatial_changes"][0].clone();
+                proof["spatial_changes"].as_array_mut().unwrap().push(duplicate);
+            }
+            _ => proof["change"][field][0] = json!("123.25"),
+        }
+        let refused = check_journal_rows(root, forged, false);
+        assert_eq!(refused["status"], "indeterminate", "{field} {refused}");
+        assert_eq!(refused["replay_allowed"], false);
+    }
     for (id, replacement) in [(old, json!(branch)), (new, Value::Null)] {
         let mut damaged = rows.clone();
         let link = damaged[1]["data"]["references"].as_array_mut().unwrap().iter_mut()

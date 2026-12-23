@@ -275,6 +275,21 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
     let mut ref_fields = BTreeSet::new();
     let mut matched = true;
     let mut fixed_end = Value::Null;
+    let mut geometry = "not_recorded";
+    let mut spatial = "not_recorded";
+    let mut geometry_error = None;
+    let mut spatial_changes = None;
+    let version = first.get("reconnect_evidence");
+    if let Some(v) = version {
+        if !v3 || first["kind"] != "reconnect_nozzle" || v != "reconnect/1" {
+            return Err("unexpected reconnect evidence version".into());
+        }
+        geometry = "unconfirmed";
+        spatial = "unconfirmed";
+    }
+    if staged.is_some_and(|s| s.get("reconnect").is_some() != version.is_some()) {
+        return Err("missing or unannounced reconnect evidence".into());
+    }
     let mut hierarchy = json!({"status": "not_applicable"});
     if let Some(info) = staged {
         let pack = SchemaPack::open(
@@ -441,7 +456,8 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
                         let before = old
                             .extract_element_with_descriptors(id, &attlib, &mut templates)
                             .map_err(|e| e.to_string())?;
-                        let after = db.engine
+                        let after = db
+                            .engine
                             .extract_element_with_descriptors(id, &attlib, &mut templates)
                             .map_err(|e| e.to_string())?;
                         let ok = roles.check_fixed_target(branch, &before, &after).is_ok();
@@ -454,6 +470,28 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
                 matched &= roles.fixed_confirmed(target_ok);
             }
             fixed_end = roles.fixed_evidence(branch_ok, target_ok);
+            if version.is_some() && primary_published {
+                let path = files.locate(report::string(planned[&branch.dbno()], "path")?)?;
+                let db = engines.get_mut(&branch.dbno()).ok_or("missing primary")?;
+                match super::reconnect::inspect_journal(
+                    info,
+                    &roles,
+                    db,
+                    &path,
+                    &attlib,
+                    &mut templates,
+                ) {
+                    Ok(count) => {
+                        geometry = "matched";
+                        spatial = "matched";
+                        spatial_changes = Some(count);
+                    }
+                    Err(reason) => {
+                        geometry_error = Some(reason);
+                        matched = false;
+                    }
+                }
+            }
             for &id in reverse.keys() {
                 let row = planned[&id.dbno()];
                 let path = files.locate(report::string(row, "path")?)?;
@@ -573,8 +611,11 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
         result["reconnect_checks"] = json!({
             "fixed_end":fixed_end,
             "references":if result["status"] == "verified" {"matched"} else {"unconfirmed"},
-            "geometry":"not_recorded",
-            "spatial":"not_recorded",
+            "history":geometry,
+            "geometry":geometry,
+            "spatial":spatial,
+            "spatial_changes":spatial_changes,
+            "reason":geometry_error,
         });
     }
     Ok(result)

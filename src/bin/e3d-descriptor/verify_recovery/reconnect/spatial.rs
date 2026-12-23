@@ -110,14 +110,50 @@ pub(super) fn verify(
     if spatial_changes(spatial, &objects)? != reported {
         return Err("branch_entries disagrees with spatial.elements".into());
     }
-    let before = snapshot(path, previous, &objects)?;
-    let after = snapshot(path, current, &objects)?;
+    verify_disk(path, previous, current, &objects, &reported)
+}
+
+pub(super) fn verify_journal(
+    rows: &Value,
+    path: &str,
+    previous: &SessionPage,
+    current: &SessionPage,
+    branch: RefNo,
+    members: &[RefNo],
+) -> Result<usize, String> {
+    let objects: BTreeSet<_> = std::iter::once(branch)
+        .chain(members.iter().copied())
+        .collect();
+    let mut reported = Changes::new();
+    for row in rows.as_array().ok_or("missing reconnect spatial changes")? {
+        let owner = id(row, "refno")?;
+        let adding = match string(row, "action")? {
+            "register" => true,
+            "remove" => false,
+            _ => return Err("invalid spatial action".into()),
+        };
+        if !objects.contains(&owner) || !reported.insert((adding, entry(row, owner)?)) {
+            return Err("duplicate or unrelated journal spatial entry".into());
+        }
+    }
+    verify_disk(path, previous, current, &objects, &reported)
+}
+
+fn verify_disk(
+    path: &str,
+    previous: &SessionPage,
+    current: &SessionPage,
+    objects: &BTreeSet<RefNo>,
+    reported: &Changes,
+) -> Result<usize, String> {
+    let before = snapshot(path, previous, objects)?;
+    let after = snapshot(path, current, objects)?;
     let actual: Changes = before
         .difference(&after)
         .map(|e| (false, *e))
         .chain(after.difference(&before).map(|e| (true, *e)))
         .collect();
-    if actual != reported {
+    if &actual != reported {
         return Err("reconnect changes disagree with stored SPAMAP history".into());
     }
     Ok(actual.len())

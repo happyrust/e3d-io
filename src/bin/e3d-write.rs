@@ -49,7 +49,7 @@ use e3d_io::write::{
     AppliedOpDetail, BatchParseError, BatchSpec, BranchCreateSpec, BranchEndSpec, BranchMemberSpec,
     CreateRequest, Dictionary, ElementStream, LoadOptions, MemberPosition, OnClash, OneWayPeerNotice,
     PeerCommitRecord, PeerWritePolicy, PendingPeer, ProjectBatchReport, ProjectBranchReport,
-    NozzleEnd, ReconnectChange, ReconnectSpec, PipeCreateSpec, ProjectContext, ProjectOpenConfig,
+    NozzleEnd, ReconnectSpec, PipeCreateSpec, ProjectContext, ProjectOpenConfig,
     ProjectWriteError, RollbackFailure, SessionClock, SessionRequest, SpecAnswer, SpecQuery,
     Transaction, TransactionError,
 };
@@ -1868,26 +1868,6 @@ fn rollback_failure_json(failure: &RollbackFailure) -> Value {
     })
 }
 
-fn reconnect_fields(data: &mut Map<String, Value>, change: &ReconnectChange) {
-    data.insert("end".into(), json!(match change.end { NozzleEnd::Head => "head", NozzleEnd::Tail => "tail" }));
-    data.insert("old_nozzle".into(), json!(change.old_nozzle.to_string()));
-    data.insert("new_nozzle".into(), json!(change.new_nozzle.to_string()));
-    data.insert("other_end".into(), json!(change.other_end.map(|id| id.to_string())));
-    data.insert("old_position_mm".into(), json!(change.old_position_mm));
-    data.insert("new_position_mm".into(), json!(change.new_position_mm));
-    data.insert("moved_member".into(), json!(change.moved_member.map(|id| id.to_string())));
-    data.insert("member_position_mm".into(), json!(change.member_position_mm));
-    if let Some(r) = &change.rotation {
-        data.insert("rotation".into(), json!({
-            "old_direction": r.old_direction, "new_direction": r.new_direction,
-            "old_orientation_deg": r.old_orientation_deg, "orientation_deg": r.orientation_deg,
-        }));
-    }
-    data.insert("adjacent_move".into(), json!(change.adjacent_move.map(|(id, pos)| {
-        json!({"refno":id.to_string(), "position_mm":pos})
-    })));
-}
-
 fn recovery_json(error: &ProjectWriteError, spec: Option<&BranchCreateSpec>) -> Option<Value> {
     use ProjectWriteError::{PartialCommit, PrimaryCommitUncertain, Rollback};
 
@@ -1925,7 +1905,7 @@ fn recovery_json(error: &ProjectWriteError, spec: Option<&BranchCreateSpec>) -> 
     });
     if let Some(change) = &recovery.reconnect {
         data["operation"] = json!("reconnect_nozzle");
-        reconnect_fields(data.as_object_mut().unwrap(), change);
+        change.write_evidence(data.as_object_mut().unwrap());
     }
     if let Some((zone, branches)) = &recovery.new_pipe {
         data["operation"] = json!("create_pipe");
@@ -2147,7 +2127,7 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
             let result = ctx.reconnect_nozzle(&target, &spec, &config, &req, args.dry_run)
                 .map_err(|e| project_failure(&mut out.report, e, None))?;
             let data = &mut out.report;
-            reconnect_fields(data, &result.change);
+            result.change.write_evidence(data);
             data.insert("primary_dbno".into(), json!(result.primary_dbno));
             data.insert("primary_path".into(), json!(result.primary_path.to_string_lossy()));
             data.insert("branch".into(), json!(result.branch.to_string()));

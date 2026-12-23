@@ -1,4 +1,5 @@
 use super::*;
+mod evidence;
 mod previous;
 mod rotation;
 use crate::spatial::aabb::{cross, dot, normalize, rotate_vec, vec_add_scaled, vec_len, vec_sub};
@@ -555,7 +556,7 @@ impl ProjectContext {
         if let Some((_, ids)) = peers.remove(&dbno) {
             update(&mut tx, &ids)?;
         }
-        let journal = super::ProjectJournal::begin(
+        let mut journal = super::ProjectJournal::begin(
             self.journal_path.as_deref(),
             dry_run,
             "reconnect_nozzle",
@@ -563,6 +564,15 @@ impl ProjectContext {
             &primary_path,
             &peers,
         )?;
+        if let Some(log) = &mut journal {
+            let mut route = Vec::with_capacity(ids.len() + 1);
+            for id in std::iter::once(branch).chain(ids.iter().copied()) {
+                let object = self.db_set.element(id).extraction()?;
+                route.push(ReconnectChange::stored_route_fields(&object, id == branch)
+                    .map_err(ProjectWriteError::Journal)?);
+            }
+            log.reconnect_route = Some(serde_json::Value::Array(route));
+        }
         let (first, _) = tx
             .stage_connection(request, &[], protection.writer(dbno)?)
             .map_err(|e| ProjectWriteError::transaction_failed(dbno, &primary_path, e))?;
@@ -698,6 +708,25 @@ mod endpoint_tests {
         ] {
             assert!(!end.matches_port(&frame, &wrong), "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn two_elbows_follow_nested_rotations_and_return_to_their_origins() {
+        for angle in [15_f64, 30., 45., 90.] {
+            let (s, c) = angle.to_radians().sin_cos();
+            let (a, b) = 25_f64.to_radians().sin_cos();
+            let rotated = |[x, y, z]: [f64; 3]| {
+                let (y, z) = (b * y - a * z, a * y + b * z);
+                [c * x - s * y, s * x + c * y, z]
+            };
+            let axes = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].map(rotated);
+            for delta in [[10., 25., -50.], [-10., -25., 50.]] {
+                let (first, second) = elbow_offsets(rotated(delta), &axes).unwrap();
+                assert!(close(first, rotated([0., delta[1], delta[2]]), 1e-8));
+                assert!(close(second.unwrap(), rotated([0., 0., delta[2]]), 1e-8));
+            }
+        }
+        assert!(elbow_offsets([1., 2., 3.], &[[1., 0., 0.]; 3]).is_err());
     }
 
     #[test]

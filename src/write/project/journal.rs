@@ -12,6 +12,7 @@ pub(super) struct ProjectJournal {
     file: Journal,
     path: PathBuf,
     before: BTreeMap<u32, String>,
+    pub(super) reconnect_route: Option<Value>,
     kind: &'static str,
 }
 
@@ -51,16 +52,17 @@ impl ProjectJournal {
                 super::PeerWritePolicy::RequireBoth => "require-both",
                 super::PeerWritePolicy::AllowOneWay => "allow-one-way",
             };
-            file.record(
-                "project_prepared",
-                json!({"format":"project/3","kind":kind,"peer_policy":policy,
-                "operation_id":storage::operation_id(),"databases":rows}),
-            )
-            .map_err(|e| e.to_string())?;
+            let mut intent = json!({"format":"project/3","kind":kind,"peer_policy":policy,
+                "operation_id":storage::operation_id(),"databases":rows});
+            if kind == "reconnect_nozzle" {
+                intent["reconnect_evidence"] = json!("reconnect/1");
+            }
+            file.record("project_prepared", intent).map_err(|e| e.to_string())?;
             Ok(Self {
                 file,
                 path: p,
                 before,
+                reconnect_route: None,
                 kind,
             })
         };
@@ -190,6 +192,12 @@ impl ProjectJournal {
                 .collect();
             data["pipe"] =
                 json!({"zone":zone.to_string(), "refno":parent.to_string(), "branches":branches});
+        }
+        if let Some(change) = &b.reconnect {
+            data["reconnect"] = change.journal_evidence(b.primary.spatial());
+            data["reconnect"]["route_before"] = self.reconnect_route.take().ok_or_else(|| {
+                ProjectWriteError::Journal("missing reconnect route".into())
+            })?;
         }
         self.record("project_staged", data)
     }
