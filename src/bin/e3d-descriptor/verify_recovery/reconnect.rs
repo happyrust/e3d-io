@@ -1,4 +1,6 @@
+mod checks;
 mod spatial;
+pub(super) use checks::Checks;
 
 use super::*;
 use e3d_io::write::ReconnectChange;
@@ -244,6 +246,7 @@ impl Change {
         info: &Database<'_>,
         row: &mut Value,
         report: Option<&Value>,
+        checks: &mut Checks,
     ) -> Result<(), String> {
         if info.appended_sha256.is_none() {
             return Err("missing staged digest".into());
@@ -254,7 +257,10 @@ impl Change {
         }
         let previous = db.previous.as_ref().ok_or("missing prior session")?;
         if let Some(report) = report {
-            report::check_history(&report["commit"], db.engine.session(), previous)?;
+            checks.note(
+                "history",
+                report::check_history(&report["commit"], db.engine.session(), previous),
+            );
         }
         self.readback(
             &mut db,
@@ -263,9 +269,11 @@ impl Change {
             &reader.attlib,
             &mut reader.templates,
             report.map(SpatialProof::Report),
+            checks,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn readback(
         &self,
         db: &mut super::InspectedDatabase,
@@ -274,6 +282,7 @@ impl Change {
         attlib: &crate::AttlibData,
         templates: &mut crate::TemplateProvider,
         spatial_proof: Option<SpatialProof<'_>>,
+        checks: &mut Checks,
     ) -> Result<(), String> {
         let previous = db.previous.clone().ok_or("missing prior session")?;
         let mut prior = ReadOnlyEngine::open_at(
@@ -307,190 +316,222 @@ impl Change {
                 .map_err(|e| e.to_string())?
                 .ok_or("missing prior BRAN")?;
             let old_branch = ParsedElement::parse_as(&old_branch.raw_bytes, prior.text_format())?;
-            if p.noun_hash != db1_hash("PIPE")
-                || !p.members.contains(&self.branch)
-                || b.members != old_branch.members
-                || before.noun_hash != db1_hash("BRAN")
-                || after.noun_hash != before.noun_hash
-                || before.owner != self.pipe
-                || after.owner != self.pipe
-                || db.written_in_session(self.branch)? != Some(true)
-                || reference(&before, changed)? != self.roles.before(changed)
-                || reference(&after, changed)? != Some(self.roles.new)
-                || reference(&before, other)? != self.roles.before(other)
-                || reference(&after, other)? != self.roles.other
-                || !matches_pos(actual_position(&before, pos)?, self.old_pos)
-                || !matches_pos(actual_position(&after, pos)?, self.new_pos)
-            {
-                return Err("branch identity, membership or endpoint mismatch".into());
-            }
-            self.roles.check_fixed_branch(&before, &after)?;
-            let mut baseline = Vec::with_capacity(b.members.len() + 1);
-            let mut stored = ReconnectChange::stored_route_fields(&before, true)?;
-            let current = ReconnectChange::stored_route_fields(&after, true)?;
-            baseline.push(stored.clone());
+            let identity_ok = p.noun_hash == db1_hash("PIPE")
+                && p.members.contains(&self.branch)
+                && b.members == old_branch.members
+                && before.noun_hash == db1_hash("BRAN")
+                && after.noun_hash == before.noun_hash
+                && before.owner == self.pipe
+                && after.owner == self.pipe
+                && db.written_in_session(self.branch)? == Some(true);
+            let links = (|| -> Result<(), String> {
+                if !identity_ok
+                    || reference(&before, changed)? != self.roles.before(changed)
+                    || reference(&after, changed)? != Some(self.roles.new)
+                    || reference(&before, other)? != self.roles.before(other)
+                    || reference(&after, other)? != self.roles.other
+                {
+                    return Err(format!("branch reference mismatch for {}", self.branch));
+                }
+                Ok(())
+            })();
+            checks.references = checks.note("references", links);
+            checks.fixed = checks.note("fixed_end", self.roles.check_fixed_branch(&before, &after));
             let dir = if self.roles.head { "HDIR" } else { "TDIR" };
-            stored[pos] = current[pos].clone();
-            stored[dir] = current[dir].clone();
-            if stored != current {
-                return Err("changed branch bore, connection or tube specification".into());
-            }
-            for &member in &b.members {
-                let old = extract(&mut prior, member)?;
-                let new = extract(&mut db.engine, member)?;
-                let mut expected = ReconnectChange::stored_route_fields(&old, false)?;
-                let actual = ReconnectChange::stored_route_fields(&new, false)?;
-                baseline.push(expected.clone());
-                if [self.moved, self.adjacent]
-                    .into_iter()
-                    .flatten()
-                    .any(|(id, _)| id == member)
-                {
-                    expected["POS"] = actual["POS"].clone();
+            let history = (|| -> Result<(), String> {
+                if !identity_ok {
+                    return Err("branch identity or membership differs from history".into());
                 }
-                if self.rotation.is_some() && self.moved.is_some_and(|(id, _)| id == member) {
-                    expected["ORI"] = actual["ORI"].clone();
+                let mut baseline = Vec::with_capacity(b.members.len() + 1);
+                let mut stored = ReconnectChange::stored_route_fields(&before, true)?;
+                let current = ReconnectChange::stored_route_fields(&after, true)?;
+                baseline.push(stored.clone());
+                stored[pos] = current[pos].clone();
+                stored[dir] = current[dir].clone();
+                if stored != current {
+                    return Err("changed branch bore, connection or tube specification".into());
                 }
-                if old.owner != self.branch || expected != actual {
-                    return Err(format!(
-                        "member pose, ports or specification changed for {member}"
-                    ));
-                }
-            }
-            if let Some(SpatialProof::Journal(proof)) = &spatial_proof {
-                if proof["route_before"] != Value::Array(baseline) {
-                    return Err("staged route differs from the previous session".into());
-                }
-            }
-            row["route_history"] = json!("matched");
-            let was = actual_position(&before, dir)?;
-            let now = actual_position(&after, dir)?;
-            if let Some(r) = &self.rotation {
-                if !matches_dir(was, r.old_dir)
-                    || !matches_dir(now, r.new_dir)
-                    || matches_dir(was, now)
-                {
-                    return Err("wrong changed nozzle direction".into());
-                }
-            } else if !matches_dir(was, now) {
-                return Err("unreported nozzle direction change".into());
-            }
-            for (n, movement) in [self.moved, self.adjacent].into_iter().enumerate() {
-                let actual = if self.roles.head {
-                    b.members.get(n)
-                } else {
-                    b.members.iter().rev().nth(n)
-                }
-                .copied();
-                let Some(member) = actual else {
-                    if movement.is_some() {
-                        return Err("missing end elbow".into());
+                for &member in &b.members {
+                    let old = extract(&mut prior, member)?;
+                    let new = extract(&mut db.engine, member)?;
+                    let mut expected = ReconnectChange::stored_route_fields(&old, false)?;
+                    let actual = ReconnectChange::stored_route_fields(&new, false)?;
+                    baseline.push(expected.clone());
+                    if [self.moved, self.adjacent]
+                        .into_iter()
+                        .flatten()
+                        .any(|(id, _)| id == member)
+                    {
+                        expected["POS"] = actual["POS"].clone();
                     }
-                    continue;
-                };
-                if movement.is_none() && db.written_in_session(member)? != Some(true) {
-                    continue;
+                    if self.rotation.is_some() && self.moved.is_some_and(|(id, _)| id == member) {
+                        expected["ORI"] = actual["ORI"].clone();
+                    }
+                    if old.owner != self.branch || expected != actual {
+                        return Err(format!(
+                            "member pose, ports or specification changed for {member}"
+                        ));
+                    }
                 }
-                let old = extract(&mut prior, member)?;
-                let new = extract(&mut db.engine, member)?;
-                let Some((id, expected)) = movement else {
+                if let Some(SpatialProof::Journal(proof)) = &spatial_proof {
+                    if proof["route_before"] != Value::Array(baseline) {
+                        return Err("staged route differs from the previous session".into());
+                    }
+                }
+                Ok(())
+            })();
+            checks.history = checks.note("history", history)
+                && !checks.errors.iter().any(|e| e["check"] == "history");
+            if checks.history {
+                row["route_history"] = json!("matched");
+            }
+            let geometry = (|| -> Result<(), String> {
+                if !identity_ok
+                    || !matches_pos(actual_position(&before, pos)?, self.old_pos)
+                    || !matches_pos(actual_position(&after, pos)?, self.new_pos)
+                {
+                    return Err(format!("branch endpoint mismatch for {}", self.branch));
+                }
+                let was = actual_position(&before, dir)?;
+                let now = actual_position(&after, dir)?;
+                if let Some(r) = &self.rotation {
+                    if !matches_dir(was, r.old_dir)
+                        || !matches_dir(now, r.new_dir)
+                        || matches_dir(was, now)
+                    {
+                        return Err("wrong changed nozzle direction".into());
+                    }
+                } else if !matches_dir(was, now) {
+                    return Err("unreported nozzle direction change".into());
+                }
+                for (n, movement) in [self.moved, self.adjacent].into_iter().enumerate() {
+                    let actual = if self.roles.head {
+                        b.members.get(n)
+                    } else {
+                        b.members.iter().rev().nth(n)
+                    }
+                    .copied();
+                    let Some(member) = actual else {
+                        if movement.is_some() {
+                            return Err("missing end elbow".into());
+                        }
+                        continue;
+                    };
+                    if movement.is_none() && db.written_in_session(member)? != Some(true) {
+                        continue;
+                    }
+                    let old = extract(&mut prior, member)?;
+                    let new = extract(&mut db.engine, member)?;
+                    let Some((id, expected)) = movement else {
+                        if old.find_attribute("ORI").map(|a| &a.value)
+                            != new.find_attribute("ORI").map(|a| &a.value)
+                            || old.find_attribute("POS").map(|a| &a.value)
+                                != new.find_attribute("POS").map(|a| &a.value)
+                        {
+                            return Err("unreported elbow movement".into());
+                        }
+                        continue;
+                    };
+                    if id != member
+                        || db.written_in_session(member)? != Some(true)
+                        || old.noun_hash != db1_hash("ELBO")
+                        || new.noun_hash != old.noun_hash
+                        || old.owner != self.branch
+                        || new.owner != self.branch
+                        || !matches_pos(actual_position(&new, "POS")?, expected)
+                    {
+                        return Err("wrong elbow, position or orientation".into());
+                    }
+                    let origin = actual_position(&old, "POS")?;
+                    if let Some(turn) = self.rotation.as_ref().filter(|_| n == 0) {
+                        let old_ori = actual_position(&old, "ORI")?;
+                        let new_ori = actual_position(&new, "ORI")?;
+                        if !matches_pos(old_ori, turn.old_ori)
+                            || !matches_pos(new_ori, turn.new_ori)
+                            || matches_pos(old_ori, new_ori)
+                        {
+                            return Err("incorrect terminal elbow rotation".into());
+                        }
+                        let offset: [f64; 3] =
+                            std::array::from_fn(|i| expected[i] - self.new_pos[i]);
+                        let span: f64 = now.iter().zip(offset).map(|(a, b)| a * b).sum();
+                        if span <= 0.0
+                            || !offset
+                                .iter()
+                                .zip(now)
+                                .all(|(a, b)| (*a - b * span).abs() < 0.01)
+                        {
+                            return Err("new nozzle is not aligned with the elbow".into());
+                        }
+                        row["rotation"] = json!({
+                            "old_direction": was, "new_direction": now,
+                            "old_orientation_deg": old_ori, "orientation_deg": new_ori
+                        });
+                        row["moved_member"] = json!(member.to_string());
+                        continue;
+                    }
                     if old.find_attribute("ORI").map(|a| &a.value)
                         != new.find_attribute("ORI").map(|a| &a.value)
-                        || old.find_attribute("POS").map(|a| &a.value)
-                            != new.find_attribute("POS").map(|a| &a.value)
                     {
-                        return Err("unreported elbow movement".into());
+                        return Err("unexpected elbow rotation".into());
                     }
-                    continue;
-                };
-                if id != member
-                    || db.written_in_session(member)? != Some(true)
-                    || old.noun_hash != db1_hash("ELBO")
-                    || new.noun_hash != old.noun_hash
-                    || old.owner != self.branch
-                    || new.owner != self.branch
-                    || !matches_pos(actual_position(&new, "POS")?, expected)
-                {
-                    return Err("wrong elbow, position or orientation".into());
-                }
-                let origin = actual_position(&old, "POS")?;
-                if let Some(turn) = self.rotation.as_ref().filter(|_| n == 0) {
-                    let old_ori = actual_position(&old, "ORI")?;
-                    let new_ori = actual_position(&new, "ORI")?;
-                    if !matches_pos(old_ori, turn.old_ori)
-                        || !matches_pos(new_ori, turn.new_ori)
-                        || matches_pos(old_ori, new_ori)
-                    {
-                        return Err("incorrect terminal elbow rotation".into());
+                    if n == 0 {
+                        // A change in the length of the terminal tube can only
+                        // contribute displacement along the branch end direction.
+                        let axis = actual_position(
+                            &before,
+                            if self.roles.head { "HDIR" } else { "TDIR" },
+                        )?;
+                        let residual: [f64; 3] = std::array::from_fn(|i| {
+                            self.new_pos[i] - self.old_pos[i] - (expected[i] - origin[i])
+                        });
+                        let axial: f64 = axis.iter().zip(residual).map(|(a, d)| a * d).sum();
+                        if !matches_pos(residual, axis.map(|a| a * axial)) {
+                            return Err("terminal displacement mismatch".into());
+                        }
+                        row["moved_member"] = json!(member.to_string());
+                    } else {
+                        row["adjacent_move"] =
+                            json!({"refno":member.to_string(),"position_mm":expected});
                     }
-                    let offset: [f64; 3] = std::array::from_fn(|i| expected[i] - self.new_pos[i]);
-                    let span: f64 = now.iter().zip(offset).map(|(a, b)| a * b).sum();
-                    if span <= 0.0
-                        || !offset
-                            .iter()
-                            .zip(now)
-                            .all(|(a, b)| (*a - b * span).abs() < 0.01)
-                    {
-                        return Err("new nozzle is not aligned with the elbow".into());
-                    }
-                    row["rotation"] = json!({
-                        "old_direction": was, "new_direction": now,
-                        "old_orientation_deg": old_ori, "orientation_deg": new_ori
-                    });
-                    row["moved_member"] = json!(member.to_string());
-                    continue;
                 }
-                if old.find_attribute("ORI").map(|a| &a.value)
-                    != new.find_attribute("ORI").map(|a| &a.value)
-                {
-                    return Err("unexpected elbow rotation".into());
-                }
-                if n == 0 {
-                    // A change in the length of the terminal tube can only
-                    // contribute displacement along the branch end direction.
-                    let axis =
-                        actual_position(&before, if self.roles.head { "HDIR" } else { "TDIR" })?;
-                    let residual: [f64; 3] = std::array::from_fn(|i| {
-                        self.new_pos[i] - self.old_pos[i] - (expected[i] - origin[i])
-                    });
-                    let axial: f64 = axis.iter().zip(residual).map(|(a, d)| a * d).sum();
-                    if !matches_pos(residual, axis.map(|a| a * axial)) {
-                        return Err("terminal displacement mismatch".into());
-                    }
-                    row["moved_member"] = json!(member.to_string());
-                } else {
-                    row["adjacent_move"] =
-                        json!({"refno":member.to_string(),"position_mm":expected});
-                }
-            }
-            row["written_in_session"] = json!(true);
+                Ok(())
+            })();
+            checks.geometry = checks.note("geometry", geometry) && checks.fixed;
+            row["written_in_session"] = json!(identity_ok);
             if let Some(proof) = spatial_proof {
-                let count = match proof {
-                    SpatialProof::Report(report) => spatial::verify(
-                        report,
-                        string(row, "path")?,
-                        prior.session(),
-                        db.engine.session(),
-                        self.branch,
-                        &b.members,
-                    )?,
-                    SpatialProof::Journal(proof) => spatial::verify_journal(
-                        &proof["spatial_changes"],
-                        string(row, "path")?,
-                        prior.session(),
-                        db.engine.session(),
-                        self.branch,
-                        &b.members,
-                    )?,
-                };
-                row["spatial_changes"] = json!(count);
+                let spatial = (|| -> Result<(), String> {
+                    let count = match proof {
+                        SpatialProof::Report(report) => spatial::verify(
+                            report,
+                            string(row, "path")?,
+                            prior.session(),
+                            db.engine.session(),
+                            self.branch,
+                            &b.members,
+                        )?,
+                        SpatialProof::Journal(proof) => spatial::verify_journal(
+                            &proof["spatial_changes"],
+                            string(row, "path")?,
+                            prior.session(),
+                            db.engine.session(),
+                            self.branch,
+                            &b.members,
+                        )?,
+                    };
+                    row["spatial_changes"] = json!(count);
+                    checks.spatial = Some(count);
+                    Ok(())
+                })();
+                checks.note("spatial", spatial);
             }
         }
         if let Some(id) = self.roles.other.filter(|id| id.dbno() == dbno) {
             let before = extract(&mut prior, id)?;
             let after = extract(&mut db.engine, id)?;
-            self.roles
-                .check_fixed_target(self.branch, &before, &after)?;
+            let link = self.roles.check_fixed_target(self.branch, &before, &after);
+            row["fixed_reference"] = json!(link.is_ok());
+            link?;
         }
         let mut targets = vec![];
         for nozzle in [self.roles.old, self.roles.new]
@@ -514,6 +555,10 @@ impl Change {
             targets.push(json!({"target":nozzle.to_string(),"previous_cref":was.map(|r|r.to_string()),"actual_cref":now.map(|r|r.to_string()),"status":"matched"}));
         }
         row["targets"] = json!(targets);
+        row["references_checked"] = json!(dbno != self.branch.dbno() || checks.references);
+        if dbno == self.branch.dbno() {
+            checks.outcome()?;
+        }
         Ok(())
     }
 }
@@ -550,7 +595,8 @@ pub(super) fn inspect_journal(
     path: &std::path::Path,
     attlib: &crate::AttlibData,
     templates: &mut crate::TemplateProvider,
-) -> Result<usize, String> {
+    checks: &mut Checks,
+) -> Result<(), String> {
     let proof = &staged["reconnect"];
     if proof["format"] != "reconnect/1" {
         return Err("missing reconnect/1 evidence".into());
@@ -580,11 +626,8 @@ pub(super) fn inspect_journal(
         attlib,
         templates,
         Some(SpatialProof::Journal(proof)),
-    )?;
-    row["spatial_changes"]
-        .as_u64()
-        .map(|v| v as usize)
-        .ok_or_else(|| "missing spatial verification".into())
+        checks,
+    )
 }
 
 pub(super) fn inspect(
@@ -652,9 +695,10 @@ pub(super) fn inspect(
     if !required.is_empty() {
         return Err("missing reconnect peers".into());
     }
+    let mut checks = Checks::default();
     let mut inspect = |d: &Database<'_>, phase: &str, c: Option<&Value>| {
         let mut row = json!({"dbno":d.dbno,"expected_sesno":d.sesno,"phase":phase});
-        if let Err(reason) = change.inspect(reader, d, &mut row, c) {
+        if let Err(reason) = change.inspect(reader, d, &mut row, c, &mut checks) {
             row["status"] = json!("indeterminate");
             row["reason"] = json!(reason);
         } else {
@@ -676,23 +720,24 @@ pub(super) fn inspect(
         std::iter::once(&primary)
             .chain(rows.iter())
             .find(|row| row["dbno"] == id.dbno())
-            .map(|row| row["status"] == "matched")
+            .map(|row| row["fixed_reference"] == true)
     });
     let ok = ok && change.roles.fixed_confirmed(target_ok);
-    let fixed = change
-        .roles
-        .fixed_evidence(primary["status"] == "matched", target_ok);
+    let fixed = change.roles.fixed_evidence(checks.fixed, target_ok);
+    let all = || std::iter::once(&primary).chain(rows.iter());
+    let references = change.roles.fixed_confirmed(target_ok)
+        && all().all(|row| row["references_checked"] == true);
+    let publication = failures.is_empty()
+        && all().all(|row| {
+            row["session_status"] == "matched"
+                && row["content_status"] == "matched"
+                && row["phase"] != "unattempted"
+        });
+    let summary = checks.as_json(true, complete.is_some(), references, publication, fixed);
     Ok(
         json!({"status":if ok{"verified"}else{"indeterminate"},"kind":kind,"operation":"reconnect_nozzle",
         "branch":change.branch.to_string(),"primary":primary,"peers":rows,"rollback_failures":failures,
-        "replay_allowed":false, "reconnect_checks":{
-            "fixed_end":fixed,
-            "references":if ok {"matched"} else {"unconfirmed"},
-            "history":if primary["route_history"] == "matched" {"matched"} else {"unconfirmed"},
-            "geometry":if primary["status"] == "matched" {"matched"} else {"unconfirmed"},
-            "spatial":if complete.is_none() {"not_recorded"}
-                else if primary["status"] == "matched" {"matched"} else {"unconfirmed"}
-        }}),
+        "replay_allowed":false, "reconnect_checks":summary}),
     )
 }
 

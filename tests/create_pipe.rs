@@ -1292,7 +1292,13 @@ fn existing_branch_reconnects_both_ways_and_rejects_stale_or_occupied_targets() 
         let mut altered = rows.clone();
         altered[1]["data"]["reconnect"]["route_before"][index][attr] = json!("wrong");
         let result = check_journal_rows(root, altered, false);
-        assert_eq!(result["reconnect_checks"]["history"], "unconfirmed");
+        let checks = &result["reconnect_checks"];
+        assert_eq!(checks["history"], "unconfirmed");
+        assert_eq!(checks["geometry"], "matched");
+        assert_eq!(checks["references"], "matched");
+        assert_eq!(checks["spatial"], "matched");
+        assert_eq!(checks["publication"], "matched");
+        assert_eq!(checks["issues"][0]["check"], "history");
     }
     assert_eq!(rows[0]["data"]["reconnect_evidence"], "reconnect/1");
     assert_eq!(rows[1]["data"]["reconnect"]["format"], "reconnect/1");
@@ -1321,6 +1327,17 @@ fn existing_branch_reconnects_both_ways_and_rejects_stale_or_occupied_targets() 
         }
         let refused = check_journal_rows(root, forged, false);
         assert_eq!(refused["status"], "indeterminate", "{field} {refused}");
+        let checks = &refused["reconnect_checks"];
+        if matches!(field, "spatial" | "duplicate" | "omitted") {
+            assert_eq!(checks["spatial"], "unconfirmed");
+            assert_eq!(checks["geometry"], "matched");
+            assert_eq!(checks["history"], "matched");
+            assert_eq!(checks["references"], "matched");
+        } else if field.ends_with("_position_mm") {
+            assert_eq!(checks["geometry"], "unconfirmed");
+            assert_eq!(checks["spatial"], "matched");
+            assert_eq!(checks["history"], "matched");
+        }
         assert_eq!(refused["replay_allowed"], false);
     }
     for (id, replacement) in [(old, json!(branch)), (new, Value::Null)] {
@@ -1571,7 +1588,12 @@ fn reconnect_offset_moves_two_elbows_and_preserves_the_other_end() {
             }
             let result = verify(root, &bad, false);
             assert_eq!(result["replay_allowed"], false, "{case}");
-            assert_eq!(result["reconnect_checks"]["spatial"], "unconfirmed", "{case}");
+            let checks = &result["reconnect_checks"];
+            assert_eq!(checks["spatial"], "unconfirmed", "{case}");
+            assert_eq!(checks["geometry"], "matched", "{case}");
+            assert_eq!(checks["history"], "matched", "{case}");
+            assert_eq!(checks["references"], "matched", "{case}");
+            assert_eq!(checks["publication"], "matched", "{case}");
         }
         assert_eq!(state(root), saved);
         let mut forged = commit.clone();

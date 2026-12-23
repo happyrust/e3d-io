@@ -275,17 +275,14 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
     let mut ref_fields = BTreeSet::new();
     let mut matched = true;
     let mut fixed_end = Value::Null;
-    let mut geometry = "not_recorded";
-    let mut spatial = "not_recorded";
-    let mut geometry_error = None;
-    let mut spatial_changes = None;
+    let mut checks = super::reconnect::Checks::default();
+    let mut details_confirmed = true;
+    let mut references_confirmed = true;
     let version = first.get("reconnect_evidence");
     if let Some(v) = version {
         if !v3 || first["kind"] != "reconnect_nozzle" || v != "reconnect/1" {
             return Err("unexpected reconnect evidence version".into());
         }
-        geometry = "unconfirmed";
-        spatial = "unconfirmed";
     }
     if staged.is_some_and(|s| s.get("reconnect").is_some() != version.is_some()) {
         return Err("missing or unannounced reconnect evidence".into());
@@ -444,7 +441,7 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
                     .extract_element_with_descriptors(branch, &attlib, &mut templates)
                     .map_err(|e| e.to_string())?;
                 branch_ok = roles.check_fixed_branch(&previous, &current).is_ok();
-                matched &= branch_ok;
+                details_confirmed &= branch_ok;
             }
             if let Some(id) = roles.fixed_target() {
                 if let Some(db) = engines.get_mut(&id.dbno()) {
@@ -473,23 +470,13 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
             if version.is_some() && primary_published {
                 let path = files.locate(report::string(planned[&branch.dbno()], "path")?)?;
                 let db = engines.get_mut(&branch.dbno()).ok_or("missing primary")?;
-                match super::reconnect::inspect_journal(
-                    info,
-                    &roles,
-                    db,
-                    &path,
-                    &attlib,
-                    &mut templates,
+                if let Err(reason) = super::reconnect::inspect_journal(
+                    info, &roles, db, &path, &attlib, &mut templates, &mut checks,
                 ) {
-                    Ok(count) => {
-                        geometry = "matched";
-                        spatial = "matched";
-                        spatial_changes = Some(count);
+                    if checks.errors.is_empty() {
+                        checks.note("reconnect", Err(reason));
                     }
-                    Err(reason) => {
-                        geometry_error = Some(reason);
-                        matched = false;
-                    }
+                    details_confirmed = false;
                 }
             }
             for &id in reverse.keys() {
@@ -503,6 +490,8 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
                 matched &= previous.noun_hash == db1_hash("NOZZ")
                     && reference(&previous, "CREF")? == roles.original_cref(id, branch);
             }
+            references_confirmed = matched && status == "verified";
+            matched &= details_confirmed;
         } else {
             for (&target, &(owner, write)) in &requested {
                 if !write {
@@ -608,15 +597,8 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
     if first["kind"] == "reconnect_nozzle"
         || staged.is_some_and(|s| s["kind"] == "reconnect_nozzle")
     {
-        result["reconnect_checks"] = json!({
-            "fixed_end":fixed_end,
-            "references":if result["status"] == "verified" {"matched"} else {"unconfirmed"},
-            "history":geometry,
-            "geometry":geometry,
-            "spatial":spatial,
-            "spatial_changes":spatial_changes,
-            "reason":geometry_error,
-        });
+        result["reconnect_checks"] = checks.as_json(version.is_some(), version.is_some(),
+            staged.is_some() && references_confirmed, status == "verified", fixed_end);
     }
     Ok(result)
 }
