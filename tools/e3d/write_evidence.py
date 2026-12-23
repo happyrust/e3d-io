@@ -30,6 +30,15 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+def reference_dbno(value):
+    require(isinstance(value, str) and re.fullmatch(r"[1-9]\d{0,9}/(?:0|[1-9]\d{0,9})", value, re.ASCII),
+            f"invalid change reference {value!r}")
+    a, b = map(int, value.split("/"))
+    db = (a & 0x1fff) | ((a >> 13) & 0x3e000)
+    require(0 < a <= 0xffffffff and b < 0x80000000 and db > 0, "bad change reference words")
+    return db
+
+
 def obj(pairs):
     out = {}
     for key, value in pairs:

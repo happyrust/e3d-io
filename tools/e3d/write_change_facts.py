@@ -5,10 +5,9 @@ Only open fixed files under the submitted directory. Never trust paths from a re
 from copy import deepcopy
 import math
 from pathlib import PureWindowsPath
-import re
 
 from verify_equipment_move_evidence import same_plan
-from write_evidence import load, require, SHA
+from write_evidence import load, require, SHA, reference_dbno as reference
 import write_move_space
 
 PARTS = {7997: "peer", 8000: "design"}
@@ -20,15 +19,6 @@ def files():
         yield f"before/{role}.json"
         for side in SIDES:
             yield f"{side}/reopen/{role}.json"
-
-
-def reference(value):
-    require(isinstance(value, str) and re.fullmatch(r"[1-9]\d{0,9}/(?:0|[1-9]\d{0,9})", value, re.ASCII),
-            f"invalid change reference {value!r}")
-    a, b = map(int, value.split("/"))
-    db = (a & 0x1fff) | ((a >> 13) & 0x3e000)
-    require(0 < a <= 0xffffffff and b < 0x80000000 and db > 0, "bad change reference words")
-    return db
 
 
 def path(value):
@@ -369,10 +359,12 @@ def local_check(root, action, mode):
     bases = {str(row["dbno"]): row["previous"] for row in preview["databases"]}
     plan = checked_plan(root, action, mode, bases)
     old, new = _read_side(root, plan, load(root / "commit.json"), "writer")
-    evidence = write_move_space.read_evidence(root, plan, "writer") if action == "move-multi" else None
+    evidence = write_move_space.read_evidence(root, plan, "writer", strict=False) if action == "move-multi" else None
     verify_view(action, plan, old, new, evidence)
     require(inventory() == hashes, "writer evidence changed during validation")
+    binding = ("matched" if "catalogue_inputs" in plan else "legacy_limited") if evidence else "not_applicable"
     return {"writer_verified": True, "native_preflight": "NOT_RUN", "production_accepted": False,
+            "catalogue_identity": binding,
             "operation_id": plan["operation_id"], "action": action, "mode": mode, "objects": len(old),
             "prior_sessions": bases, "history_verified": True, "files": hashes}
 

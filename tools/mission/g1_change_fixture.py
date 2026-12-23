@@ -60,7 +60,9 @@ def publication(target, dest, op, action, mode, bases):
     plan_rows, initial, staged, saved, final = [], [], [], [], []
     deps = dict(files={}, schema={"DESI": document_hash("DESI")}, dirs=[])
     if moving:
-        deps["files"]["ams7000_0001"] = dict(sha256=document_hash("test"), bytes=2048)
+        deps["files"]["ams5053_0001"] = dict(sha256=document_hash("test"), bytes=2048)
+        base["catalogue_inputs"] = [dict(dbno=5053, session=1, relative="ams5053_0001",
+                                          file_id="fixture-catalogue", sha256=document_hash("test"))]
     for db in ([7997, 8000] if moving else [8000, 7997]):
         prior = bases[str(db)]
         relative = str(PureWindowsPath(f"AvevaMarineSample/ams000/ams{db}_0001"))
@@ -77,6 +79,10 @@ def publication(target, dest, op, action, mode, bases):
                        branches=[] if db == 7997 else [dict(branch=member, nozzle=nozzle, end="tail", pipe=parent,
                        opposite=None, fixed=dict(peer=None, pos_mm=[1., 2., -7.], direction=[1., 0., 0.],
                        bore_mm=65., connection="FBD"), members=[], elbows=[], before_mm=p0, after_mm=p1,
+                       unchanged=[], selection=[dict(span=0, tube="13245/838807")],
+                       tube_geometry=[dict(span=0, refno=member,
+                          spec=dict(spec="13245/838807", diameter_mm=1., flags=0, type_word=631901),
+                          before_mm=[p0, [1., 2., -7.]], after_mm=[p1, [1., 2., -7.]])],
                        world_before_mm=p0, world_after_mm=p1, spans_before_mm=[10.], spans_after_mm=[60.])])
         elif db == 7997:
             row.update(cleared=[dict(refno=nozzle, attribute="CREF", old=member)], removed=[])
@@ -183,7 +189,7 @@ def publication(target, dest, op, action, mode, bases):
             report = dict(format="move-space/1", branch=member, pipe=parent, order=[member],
                           dbno=8000, session=original["session"], sha256=original["sha256"], db=original["db"],
                           origin_mm=[0.,0.,0.], rotation=[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],
-                          catalogues=[dict(dbno=7000, session=1, sha256=document_hash("test"))],
+                          catalogues=[dict(dbno=5053, session=1, sha256=document_hash("test"))],
                           segments=[dict(refno=member, entry="head", k=1, spec=spec, holds=True, failure=None,
                                     ends_mm=[item["record"]["attrs"][k] for k in ("TPOS", "HPOS")])],
                           entries={member:item["entries"]})

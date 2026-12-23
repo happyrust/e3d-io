@@ -1,8 +1,9 @@
 """Reconcile recomputed, session-specific branch geometry with stored SPAMAP entries."""
 import math
+import re
 from pathlib import PureWindowsPath
 
-from write_evidence import SHA, load, require
+from write_evidence import SHA, load, reference_dbno, require
 from verify_equipment_move_evidence import same_plan
 
 
@@ -49,7 +50,79 @@ def frame(report):
     return point, rotate
 
 
-def read_evidence(root, plan, side):
+def _check_catalogues(plan, cats, *, strict):
+    files = plan["dependencies"]["files"]
+    paths = {}
+    for name, row in files.items():
+        rel = PureWindowsPath(name)
+        require(not rel.anchor and ".." not in rel.parts and rel not in paths, "ambiguous project input")
+        paths[rel] = row["sha256"]
+    pins = plan.get("catalogue_inputs")
+    if "catalogue_inputs" not in plan:
+        # Old local receipts lack a session-bound inventory. They cannot be scored in G1.
+        require(not strict, "missing frozen catalogue identities")
+        for cat in cats:
+            require(any(h == cat["sha256"] and _matches_number(path, cat["dbno"])
+                        for path, h in paths.items()), "unbound legacy catalogue")
+        return
+    require(type(pins) is list and pins and len({v["dbno"] for v in pins}) == len(pins),
+            "missing or duplicate catalogue pins")
+    used = set()
+    identities = set()
+    position = 0
+    for pin in pins:
+        rel = PureWindowsPath(pin["relative"])
+        require(rel in paths and rel not in used and _matches_number(rel, pin["dbno"])
+                and type(pin["dbno"]) is int and pin["dbno"] > 0
+                and type(pin["session"]) is int and pin["session"] > 0
+                and type(pin["file_id"]) is str and pin["file_id"].strip()
+                and pin["file_id"] not in identities and pin["sha256"] == paths[rel]
+                and SHA.fullmatch(pin["sha256"]), "invalid catalogue identity or digest")
+        used.add(rel)
+        identities.add(pin["file_id"])
+        if position < len(cats) and pin["dbno"] == cats[position]["dbno"]:
+            require(all(pin[k] == cats[position][k] for k in ("dbno", "session", "sha256")),
+                    "catalogue session or digest differs from preview")
+            position += 1
+    require(cats and position == len(cats), "unknown catalogue or wrong mount order")
+
+
+def _matches_number(rel, number):
+    return re.fullmatch(r"[A-Za-z]+" + str(number) + r"(?:_0001)?", rel.name) is not None
+
+
+def check_selection(row, report, records, *, phase=None):
+    """Check the selected tube for each span and the SPRE of each branch member."""
+    mounted = {c["dbno"] for c in report["catalogues"]}
+    selection = []
+    for index, segment in enumerate(reversed(report["segments"])):
+        spec = segment["spec"]["spec"]
+        require(reference_dbno(spec) in mounted, "tube specification is outside mounted catalogues")
+        selection.append({"span": index, "tube": spec})
+    require(same_plan(row.get("selection"), selection), "tube selection differs from preview")
+    if phase is not None:
+        frozen = row.get("tube_geometry")
+        require(phase in ("before", "after") and type(frozen) is list and len(frozen) == len(selection),
+                "missing frozen tube geometry")
+        for index, (tube, measured) in enumerate(zip(frozen, reversed(report["segments"]))):
+            require(type(tube["span"]) is int and tube["span"] == index
+                    and tube["refno"] == measured["refno"] and same_plan(tube["spec"], measured["spec"]),
+                    "tube dimensions or catalogue flags differ from preview")
+            faces = tube[phase + "_mm"]
+            require(len(faces) == len(measured["ends_mm"]) == 2, "missing tube faces")
+            for expected, actual in zip(faces, measured["ends_mm"]):
+                close(expected, actual, "tube face differs from preview", 0.01)
+    members = row.get("unchanged")
+    require(isinstance(members, list) and [m["refno"] for m in members] == row["members"],
+            "missing or unordered member specifications")
+    for member in members:
+        ref = member["refno"]
+        spec = records[ref]["record"]["attrs"].get("SPRE")
+        require(reference_dbno(spec) in mounted, f"member SPRE outside mounted catalogues for {ref}")
+        require(spec == member["spre"], f"member SPRE differs from preview for {ref}")
+
+
+def read_evidence(root, plan, side, *, strict=True):
     result = {}
     for part in ("before", side + "/reopen"):
         design = load(root / part / "design.json")
@@ -67,8 +140,10 @@ def read_evidence(root, plan, side):
                     and all(type(c["dbno"]) is int and c["dbno"] > 0 and type(c["session"]) is int
                             and c["session"] > 0 and SHA.fullmatch(c["sha256"]) for c in cats),
                     "missing or duplicate catalogue evidence")
-            frozen = {row["sha256"] for row in plan["dependencies"]["files"].values()}
-            require(all(cat["sha256"] in frozen for cat in cats), "unfrozen geometry catalogue")
+            _check_catalogues(plan, cats, strict=strict)
+            phase = "before" if part == "before" else "after"
+            check_selection(row, report, design["after"],
+                            phase=phase if strict or "catalogue_inputs" in plan else None)
             require(ref not in snapshots, "duplicate branch geometry")
             snapshots[ref] = report
         result[part] = snapshots

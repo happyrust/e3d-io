@@ -35,6 +35,68 @@ def fixture():
 
 
 class MoveSpace(unittest.TestCase):
+    def test_member_and_tube_references_must_match_the_frozen_selection(self):
+        from write_move_space import check_selection
+        plan, old, _, (prior, _) = self.proof()
+        report = prior[BRANCH]
+        report["catalogues"] = [{"dbno": 5053}]
+        row = plan["databases"][1]["branches"][0]
+        row["unchanged"] = [{"refno": ELBOW, "spre": "13245/838941"}]
+        row["selection"] = [{"span": i, "tube": "13245/838807"} for i in range(2)]
+        attrs = old[ELBOW]["record"]["attrs"]
+        attrs["SPRE"] = "13245/838941"
+        check_selection(row, report, old)
+        for spec in ("15192/838941", "13245/838942", None, "013245/838941"):
+            with self.subTest(spre=spec), self.assertRaises(ValueError):
+                attrs["SPRE"] = spec
+                check_selection(row, report, old)
+        attrs["SPRE"] = "13245/838941"
+        for spec in ("15192/838807", "13245/838808", "13245/0838807"):
+            with self.subTest(tube=spec), self.assertRaises(ValueError):
+                report["segments"][0]["spec"]["spec"] = spec
+                check_selection(row, report, old)
+
+    def test_recomputed_diameter_and_faces_must_match_the_independent_preview(self):
+        from write_move_space import check_selection
+        plan, old, _, (prior, _) = self.proof()
+        report = prior[BRANCH]
+        report["catalogues"] = [dict(dbno=5053)]
+        row = plan["databases"][1]["branches"][0]
+        row["unchanged"] = [dict(refno=ELBOW, spre="13245/838941")]
+        old[ELBOW]["record"]["attrs"]["SPRE"] = "13245/838941"
+        row["selection"] = [dict(span=i, tube="13245/838807") for i in range(2)]
+        row["tube_geometry"] = [
+            dict(refno=part["refno"], span=i, spec=copy.deepcopy(part["spec"]),
+                 before_mm=copy.deepcopy(part["ends_mm"]))
+            for i, part in enumerate(reversed(report["segments"]))
+        ]
+        check_selection(row, report, old, phase="before")
+        segment = report["segments"][0]
+        segment["spec"]["diameter_mm"] = 2.
+        segment["ends_mm"][0][0] += 1.
+        with self.assertRaisesRegex(ValueError, "dimensions"):
+            check_selection(row, report, old, phase="before")
+        segment["spec"]["diameter_mm"] = 1.
+        with self.assertRaisesRegex(ValueError, "tube face"):
+            check_selection(row, report, old, phase="before")
+
+    def test_catalogue_order_is_an_ordered_subset_of_the_mdb(self):
+        from write_move_space import _check_catalogues
+        pins = [dict(dbno=db, session=1, relative=f"ams{db}_0001",
+                     file_id=str(db), sha256=str(i)*64)
+                for i, db in enumerate((7000, 6890, 5053))]
+        files = {pin["relative"]: {"sha256": pin["sha256"]} for pin in pins}
+        plan = dict(dependencies={"files": files}, catalogue_inputs=pins)
+        cats = [pins[0], pins[2]]
+        _check_catalogues(plan, cats, strict=True)
+        for reported in (cats[::-1], [cats[0], cats[0]], [], [dict(cats[1], session=2)]):
+            with self.subTest(reported=reported), self.assertRaises(ValueError):
+                _check_catalogues(plan, reported, strict=True)
+        del plan["catalogue_inputs"]
+        _check_catalogues(plan, cats, strict=False)
+        with self.assertRaisesRegex(ValueError, "missing frozen"):
+            _check_catalogues(plan, cats, strict=True)
+
     def test_missing_geometry_cannot_approve_rotated_branch(self):
         plan, old, new = fixture()
         new[BRANCH]["entries"][0][8] += 10000

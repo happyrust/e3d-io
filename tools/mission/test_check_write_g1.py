@@ -1140,6 +1140,50 @@ class G1(unittest.TestCase):
         self.assertFalse(list((folder / "records").iterdir()))
         self.assertFalse((folder / ".record.lock").exists())
 
+    def test_catalogue_evidence_cannot_drop_the_tube_spec_database(self):
+        folder = self.make("primary")
+        key = "change/primary/move-multi/copy/8000"
+        row = self.prepare_row(folder, key)
+        source = folder / "changes/move-multi/copy"
+        initial = (folder / "manifest.json").read_bytes()
+        for part in ("before", "native/reopen", "writer/reopen"):
+            path = source / part / "move-space-24384-26732.json"
+            doc = g.load(path)
+            doc["segments"][0]["spec"]["spec"] = "15192/838807"
+            changing.write(path, doc)
+        changed = dict(row, change_sha256=g.document_hash(changing.changes.snapshot(source)))
+        with self.assertRaisesRegex(ValueError, "outside mounted"):
+            g.candidate.record(folder, changed)
+        self.assertEqual(initial, (folder / "manifest.json").read_bytes())
+        self.assertFalse(list((folder / "records").iterdir()))
+
+    def test_geometry_catalogue_identity_is_bound_to_the_preview(self):
+        folder = self.make("primary")
+        key = "change/primary/move-multi/copy/8000"
+        row = self.prepare_row(folder, key)
+        source = folder / "changes/move-multi/copy"
+        original = (folder / "manifest.json").read_bytes()
+        for field in ("sha256", "session", "dbno"):
+            backups = {}
+            for part in ("before", "native/reopen", "writer/reopen"):
+                path = source / part / "move-space-24384-26732.json"
+                backups[path] = path.read_bytes()
+                doc = g.load(path)
+                cat = doc["catalogues"][0]
+                if field == "sha256":
+                    cat[field] = g.load(source / "before/design.json")["sha256"]
+                else:
+                    cat[field] += 1
+                changing.write(path, doc)
+            changed = dict(row, change_sha256=g.document_hash(changing.changes.snapshot(source)))
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                g.candidate.record(folder, changed)
+            self.assertEqual(original, (folder / "manifest.json").read_bytes())
+            self.assertFalse(list((folder / "records").iterdir()))
+            self.assertFalse((folder / ".record.lock").exists())
+            for path, raw in backups.items():
+                path.write_bytes(raw)
+
     def test_change_rejects_native_errors_even_when_marker_follows(self):
         folder = self.make("primary")
         key = "change/primary/disconnect-tail/copy/7997"
