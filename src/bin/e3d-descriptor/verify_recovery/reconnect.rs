@@ -143,6 +143,10 @@ impl Roles {
         Ok(())
     }
 
+    pub(super) fn fixed_confirmed(&self, target: Option<bool>) -> bool {
+        self.other.is_none() || target == Some(true)
+    }
+
     pub(super) fn fixed_evidence(&self, branch_ok: bool, target_ok: Option<bool>) -> Value {
         let reverse = match (self.other, target_ok) {
             (None, _) => "not_applicable",
@@ -529,6 +533,7 @@ pub(super) fn inspect(
             .find(|row| row["dbno"] == id.dbno())
             .map(|row| row["status"] == "matched")
     });
+    let ok = ok && change.roles.fixed_confirmed(target_ok);
     let fixed = change.roles.fixed_evidence(primary["status"] == "matched", target_ok);
     Ok(
         json!({"status":if ok{"verified"}else{"indeterminate"},"kind":kind,"operation":"reconnect_nozzle",

@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 #[path = "common/project_write_fixture.rs"]
 #[allow(dead_code)]
 mod fixture;
@@ -151,6 +152,7 @@ fn fixed_end_damage_outside_the_reconnect_append_is_not_verified() {
                 "unconfirmed"
             );
             assert_eq!(damaged["peers"][0]["content_status"], "matched");
+            verify(root, "--journal", &journal, false);
             assert_eq!(cref(), "0/0");
         }
         overwrite(&peer, start + i, &expected);
@@ -184,8 +186,74 @@ fn fixed_end_damage_outside_the_reconnect_append_is_not_verified() {
         damaged["reconnect_checks"]["fixed_end"]["branch_attributes"],
         "unconfirmed"
     );
+    verify(root, "--journal", &journal, false);
     overwrite(&main, at, &old_code);
     assert_eq!(for_report(), clean);
+
+    let outside = RefNo::new(24382, 57710);
+    let update = outside.to_be_bytes();
+    let prior_at = primary_start + i;
+    let latest_at = primary_end
+        + current[primary_end..]
+            .windows(8)
+            .position(|w| w == fixed_id)
+            .unwrap();
+    overwrite(&main, prior_at, &update);
+    overwrite(&main, latest_at, &update);
+    for n in [session, session + 1] {
+        assert_eq!(
+            extract(&main, branch, n, "HREF")["value"]["display"],
+            outside.to_string()
+        );
+    }
+    let changed = fs::read(&main).unwrap();
+    let appended = format!("{:x}", Sha256::digest(&changed[primary_end..end(&main)]));
+    let mut altered = report.clone();
+    altered["other_end"] = json!(outside.to_string());
+    altered["primary_appended_sha256"] = json!(appended);
+    let alternate = out.path().join("third-db.json");
+    fs::write(&alternate, altered.to_string()).unwrap();
+    let mut rows = e3d_io::write::project::read_journal(&journal).unwrap();
+    let staged = &mut rows[1]["data"];
+    let fixed_link = staged["references"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|link| link["attribute"] == "HREF")
+        .unwrap();
+    fixed_link["target"] = json!(outside.to_string());
+    let design = &mut staged["databases"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|db| db["dbno"] == 8000)
+        .unwrap()["expected"];
+    design["sha256"] = json!(format!("{:x}", Sha256::digest(&changed)));
+    design["appended_sha256"] = json!(appended);
+    let mut log = Vec::new();
+    let mut previous = String::new();
+    for mut row in rows {
+        row["previous"] = json!(previous);
+        previous = format!("{:x}", Sha256::digest(serde_json::to_vec(&row).unwrap()));
+        serde_json::to_writer(&mut log, &json!({"digest":previous, "item":row})).unwrap();
+        log.push(b'\n');
+    }
+    let third_journal = out.path().join("third-db.jsonl");
+    fs::write(&third_journal, log).unwrap();
+    e3d_io::write::project::read_journal(&third_journal).unwrap();
+    for (flag, path) in [("--report", alternate), ("--journal", third_journal)] {
+        let unavailable = verify(root, flag, &path, false);
+        let check = &unavailable["reconnect_checks"];
+        assert_eq!(check["references"], "unconfirmed", "{unavailable}");
+        assert_eq!(check["fixed_end"]["target"], outside.to_string());
+        assert_eq!(check["fixed_end"]["reverse_reference"], "not_recorded");
+        assert_eq!(check["fixed_end"]["branch_attributes"], "unchanged");
+    }
+    overwrite(&main, prior_at, &fixed_id);
+    overwrite(&main, latest_at, &fixed_id);
+    assert_eq!(for_report(), clean);
+    assert_eq!(verify(root, "--journal", &journal, true), clean_log);
+
     for result in [clean, clean_log] {
         let evidence = &result["reconnect_checks"]["fixed_end"];
         assert_eq!(evidence["end"], "head");

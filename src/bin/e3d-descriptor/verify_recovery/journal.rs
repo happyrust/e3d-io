@@ -482,6 +482,9 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
                     }
                 }
             }
+            if status == "verified" {
+                matched &= roles.fixed_confirmed(target_ok);
+            }
             fixed_end = roles.fixed_evidence(branch_ok, target_ok);
             for &id in reverse.keys() {
                 let row = planned[&id.dbno()];
