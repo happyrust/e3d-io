@@ -86,7 +86,7 @@ fn inspect(options: &HashMap<String, String>) -> Result<Value, String> {
             .map_err(|e| e.to_string())?,
     };
     if report["kind"] == "reconnect_nozzle" || report["recovery"]["operation"] == "reconnect_nozzle" {
-        return reconnect::inspect(&mut reader, &report, failures);
+        return reconnect::inspect(&mut reader, &report, failures, root, Path::new(schema));
     }
     let branch = report::branch(&report)?;
     let mut primary = json!({

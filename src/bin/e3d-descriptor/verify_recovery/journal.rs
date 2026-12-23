@@ -280,7 +280,7 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
     let mut references_confirmed = true;
     let version = first.get("reconnect_evidence");
     if let Some(v) = version {
-        if !v3 || first["kind"] != "reconnect_nozzle" || v != "reconnect/1" {
+        if !v3 || first["kind"] != "reconnect_nozzle" || !matches!(v.as_str(), Some("reconnect/1" | "reconnect/2")) {
             return Err("unexpected reconnect evidence version".into());
         }
     }
@@ -461,6 +461,18 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
                         target_ok = Some(ok);
                         matched &= ok;
                     }
+                }
+            }
+            if let Some(declared) = version {
+                let proof = &info["reconnect"];
+                if proof["format"] != *declared || (declared == "reconnect/2") != proof.get("ports").is_some() {
+                    checks.note("reconnect", Err("inconsistent port evidence version".into()));
+                    details_confirmed = false;
+                } else if declared == "reconnect/2" && status == "verified" {
+                    checks.check_ports(root, Path::new(options.get("schema").map(String::as_str)
+                        .unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"),"/schema/e3d31"))), &proof["ports"],branch,&roles);
+                    if checks.third && target_ok.is_none(){target_ok=Some(true);}
+                    details_confirmed &= checks.errors.is_empty();
                 }
             }
             if status == "verified" {

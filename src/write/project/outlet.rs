@@ -38,6 +38,38 @@ pub(super) struct ReconnectTargets {
 }
 
 impl ProjectContext {
+    /// Keep mounted catalogues read-protected for connection staging and verification.
+    #[doc(hidden)]
+    pub fn guard_catalogue_files(&self) -> Result<Vec<File>, ProjectWriteError> {
+        use crate::write::equipment::storage;
+        let mounts = self.catalogue.mounts();
+        if mounts.len() != self.connection_catalogues.len() {
+            return Err(invalid("changed catalogue mount set"));
+        }
+        let mut files=Vec::new();
+        for (mount, (number, path, identity)) in mounts.iter().zip(&self.connection_catalogues) {
+            let mut options=std::fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                options.share_mode(1);
+            }
+            let file=options.open(path)?;
+            #[cfg(not(windows))]
+            file.try_lock_shared().map_err(|e| invalid(e.to_string()))?;
+            let mut db=ReadOnlyEngine::open(path)?;
+            if mount.dbno != *number || mount.path != *path || db.descriptor().db_mark != *number
+                || db.session().sesno != mount.sesno
+                || storage::file_id(&file).map_err(|e|invalid(e.to_string()))? != *identity
+                || storage::file_id(db.pages_mut().reader().primary_file()).map_err(|e|invalid(e.to_string()))? != *identity {
+                return Err(invalid(format!("catalogue identity or session changed for {number}")));
+            }
+            files.push(file);
+        }
+        Ok(files)
+    }
+
     pub(super) fn protect_connections(
         &self,
         primary: (u32, &Path),
@@ -85,6 +117,9 @@ impl ProjectContext {
             unavailable: BTreeMap::new(),
             readers: Vec::new(),
         };
+        if !targets.is_empty() {
+            guards.readers.extend(self.guard_catalogue_files()?);
+        }
         for (n, path) in paths {
             match PageFile::connection_writer(path) {
                 Ok(file) => {

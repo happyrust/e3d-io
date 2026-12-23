@@ -2124,10 +2124,12 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
     match payload {
         ProjectPayload::Reconnect { target, spec, .. } => {
             out.report.insert("kind".into(), json!("reconnect_nozzle"));
-            let result = ctx.reconnect_nozzle(&target, &spec, &config, &req, args.dry_run)
+            let (result, ports) = ctx.reconnect_with_ports(&target, &spec, &config, &req, args.dry_run)
                 .map_err(|e| project_failure(&mut out.report, e, None))?;
             let data = &mut out.report;
             result.change.write_evidence(data);
+            data.insert("reconnect_evidence".into(), json!("reconnect/2"));
+            data.insert("reconnect_ports".into(), ports);
             data.insert("primary_dbno".into(), json!(result.primary_dbno));
             data.insert("primary_path".into(), json!(result.primary_path.to_string_lossy()));
             data.insert("branch".into(), json!(result.branch.to_string()));

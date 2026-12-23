@@ -1300,8 +1300,31 @@ fn existing_branch_reconnects_both_ways_and_rejects_stale_or_occupied_targets() 
         assert_eq!(checks["publication"], "matched");
         assert_eq!(checks["issues"][0]["check"], "history");
     }
-    assert_eq!(rows[0]["data"]["reconnect_evidence"], "reconnect/1");
-    assert_eq!(rows[1]["data"]["reconnect"]["format"], "reconnect/1");
+    assert_eq!(rows[0]["data"]["reconnect_evidence"], "reconnect/2");
+    assert_eq!(rows[1]["data"]["reconnect"]["format"], "reconnect/2");
+    assert_eq!(logged["reconnect_checks"]["catalogue"],"matched");
+    assert_eq!(checked["reconnect_checks"]["port_geometry"],"matched");
+    for key in ["catalogues","old","new","fixed"] {
+        let mut damaged = rows.clone();
+        damaged[1]["data"]["reconnect"]["ports"][key] = json!("bad");
+        let failed = check_journal_rows(root,damaged,false);
+        assert_eq!(failed["reconnect_checks"]["history"],"matched");
+        assert_eq!(failed["reconnect_checks"]["spatial"],"matched");
+        let mut damaged = written.clone();
+        damaged["reconnect_ports"][key] = json!("bad");
+        verify(root,&damaged,false);
+    }
+    for field in ["reconnect_evidence", "reconnect_ports"] {
+        let mut missing = written.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        verify(root, &missing, false);
+    }
+    let mut v1 = rows.clone();
+    v1[0]["data"]["reconnect_evidence"]=json!("reconnect/1");
+    v1[1]["data"]["reconnect"]["format"]=json!("reconnect/1");
+    v1[1]["data"]["reconnect"].as_object_mut().unwrap().remove("ports");
+    let previous_log = check_journal_rows(root, v1, true);
+    assert_eq!(previous_log["reconnect_checks"]["port_geometry"],"not_recorded");
     let mut legacy = rows.clone();
     legacy[0]["data"].as_object_mut().unwrap().remove("reconnect_evidence");
     legacy[1]["data"].as_object_mut().unwrap().remove("reconnect");

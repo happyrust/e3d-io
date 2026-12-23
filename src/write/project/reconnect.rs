@@ -1,5 +1,6 @@
 use super::*;
 mod evidence;
+mod ports;
 mod previous;
 mod rotation;
 use crate::spatial::aabb::{cross, dot, normalize, rotate_vec, vec_add_scaled, vec_len, vec_sub};
@@ -217,9 +218,9 @@ impl ProjectContext {
         branch: RefNo,
         frame: &WorldFrame,
         end: &ResolvedEndAttrs,
-    ) -> Result<(), ProjectWriteError> {
+    ) -> Result<Option<ResolvedConnectionPoint>, ProjectWriteError> {
         let Some(id) = end.href_or_tref else {
-            return Ok(());
+            return Ok(None);
         };
         let fixed = self.db_set.element(id);
         let noun = fixed.element_type()?;
@@ -229,16 +230,15 @@ impl ProjectContext {
             )));
         }
         if noun == "NOZZ" {
-            self.checked_nozzle_endpoint(frame, end, id)?;
-            return Ok(());
+            return self.checked_nozzle_endpoint(frame, end, id).map(Some);
         }
         let ports = self.fitting_outlets(id, Some(branch))?;
-        // HREF and TREF identify the fitting without recording its point number.
-        let mut matches = ports.iter().filter(|port| end.matches_port(frame, port));
-        if matches.next().is_none() || matches.next().is_some() {
-            return Err(invalid(format!("expected one matching outlet on {id}")));
+        let mut matches = ports.into_iter().filter(|p| end.matches_port(frame, p));
+        let matched = matches.next();
+        if matched.is_none() || matches.next().is_some() {
+            return Err(invalid(format!("no unique matching outlet on fixed {noun} {id}")));
         }
-        Ok(())
+        Ok(matched)
     }
 
     /// Reconnect a BRAN end without changing bore or connection type.
@@ -253,6 +253,19 @@ impl ProjectContext {
         request: &SessionRequest<'_>,
         dry_run: bool,
     ) -> Result<ProjectReconnectReport, ProjectWriteError> {
+        self.reconnect_with_ports(target, spec, config, request, dry_run).map(|(report, _)|report)
+    }
+
+    /// Return the captured port evidence to the CLI without changing the Rust report type.
+    #[doc(hidden)]
+    pub fn reconnect_with_ports(
+        &self,
+        target: &DesignTarget,
+        spec: &ReconnectSpec,
+        config: &ProjectOpenConfig,
+        request: &SessionRequest<'_>,
+        dry_run: bool,
+    ) -> Result<(ProjectReconnectReport, serde_json::Value), ProjectWriteError> {
         if config.peer_policy != PeerWritePolicy::RequireBoth
             || !matches!(config.spatial, SpatialPolicy::Require)
         {
@@ -355,7 +368,7 @@ impl ProjectContext {
                 _ => return Err(invalid("could not resolve PIPE world frame")),
             }
         };
-        self.check_fixed_endpoint(branch, &frame, &ends[1 - index])?;
+        let fixed_point = self.check_fixed_endpoint(branch, &frame, &ends[1 - index])?;
         let original = &ends[index];
         let from = self.checked_nozzle_endpoint(&frame, original, old_id)?;
         let to = self.evaluate_connection_point(&DesignTarget::RefNo(new_id), Some(1))?;
@@ -556,6 +569,7 @@ impl ProjectContext {
         if let Some((_, ids)) = peers.remove(&dbno) {
             update(&mut tx, &ids)?;
         }
+        let port_record = self.port_record(branch, head, &from, &to, fixed_point.as_ref())?;
         let mut journal = super::ProjectJournal::begin(
             self.journal_path.as_deref(),
             dry_run,
@@ -572,6 +586,7 @@ impl ProjectContext {
                     .map_err(ProjectWriteError::Journal)?);
             }
             log.reconnect_route = Some(serde_json::Value::Array(route));
+            log.reconnect_ports = Some(port_record.clone());
         }
         let (first, _) = tx
             .stage_connection(request, &[], protection.writer(dbno)?)
@@ -630,7 +645,7 @@ impl ProjectContext {
                 records,
             )
         };
-        Ok(ProjectReconnectReport {
+        Ok((ProjectReconnectReport {
             primary_dbno: dbno,
             primary_path,
             parent_pipe,
@@ -639,7 +654,7 @@ impl ProjectContext {
             primary_commit,
             staged_spatial,
             peer_commits,
-        })
+        }, port_record))
     }
 }
 

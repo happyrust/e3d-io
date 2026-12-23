@@ -598,8 +598,11 @@ pub(super) fn inspect_journal(
     checks: &mut Checks,
 ) -> Result<(), String> {
     let proof = &staged["reconnect"];
-    if proof["format"] != "reconnect/1" {
-        return Err("missing reconnect/1 evidence".into());
+    if !matches!(
+        proof["format"].as_str(),
+        Some("reconnect/1" | "reconnect/2")
+    ) {
+        return Err("missing reconnect evidence".into());
     }
     let mut fields = proof["change"].clone();
     decode_coordinates(&mut fields)?;
@@ -634,6 +637,8 @@ pub(super) fn inspect(
     reader: &mut Reader,
     report: &Value,
     failures: Vec<Value>,
+    root: &Path,
+    schema: &Path,
 ) -> Result<Value, String> {
     if report["dry_run"] != false
         || report["peer_policy"] != "require-both"
@@ -716,13 +721,27 @@ pub(super) fn inspect(
         && rows
             .iter()
             .all(|p| p["status"] == "matched" && p["phase"] != "unattempted");
+    if data.get("reconnect_evidence").is_some() != data.get("reconnect_ports").is_some()
+        || data
+            .get("reconnect_evidence")
+            .is_some_and(|v| v != "reconnect/2")
+    {
+        checks.note(
+            "port_geometry",
+            Err("invalid port evidence declaration".into()),
+        );
+        checks.ports = Some(false);
+    } else if let Some(proof) = data.get("reconnect_ports") {
+        checks.check_ports(root, schema, proof, change.branch, &change.roles);
+    }
     let target_ok = change.roles.fixed_target().and_then(|id| {
         std::iter::once(&primary)
             .chain(rows.iter())
             .find(|row| row["dbno"] == id.dbno())
             .map(|row| row["fixed_reference"] == true)
     });
-    let ok = ok && change.roles.fixed_confirmed(target_ok);
+    let target_ok = target_ok.or_else(|| checks.third.then_some(true));
+    let ok = ok && checks.errors.is_empty() && change.roles.fixed_confirmed(target_ok);
     let fixed = change.roles.fixed_evidence(checks.fixed, target_ok);
     let all = || std::iter::once(&primary).chain(rows.iter());
     let references = change.roles.fixed_confirmed(target_ok)

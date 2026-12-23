@@ -556,6 +556,7 @@ pub fn check_extra_attr_keys(
 /// Bound E3D project + MDB context ready for project-level read routing and writes.
 pub struct ProjectContext {
     connection_inputs: BTreeMap<u32, super::integrity::DesignFile>,
+    connection_catalogues: Vec<(u32, PathBuf, String)>,
     journal_path: Option<PathBuf>,
     pub schema: SchemaPack,
     pub location_code: String,
@@ -623,7 +624,12 @@ impl ProjectContext {
         let mut catalogue = CatalogueSource::new(&schema)
             .map_err(|e| ProjectWriteError::Transaction(TransactionError::Spatial(e.into())))?;
         let mut catalogue_paths = Vec::new();
-        for (_dbno, path) in binding.catalogue_databases() {
+        let mut connection_catalogues = Vec::new();
+        for (dbno, path) in binding.catalogue_databases() {
+            let file = std::fs::File::open(path)?;
+            let identity = super::equipment::storage::file_id(&file)
+                .map_err(|e| ProjectWriteError::InvalidPipe(e.to_string()))?;
+            connection_catalogues.push((dbno,path.to_path_buf(),identity));
             catalogue
                 .mount(path)
                 .map_err(|e| ProjectWriteError::Transaction(TransactionError::Spatial(e.into())))?;
@@ -639,6 +645,7 @@ impl ProjectContext {
         Ok(Self {
             schema,
             connection_inputs,
+            connection_catalogues,
             journal_path: None,
             location_code: location.code,
             mdb_name: config.mdb.clone(),

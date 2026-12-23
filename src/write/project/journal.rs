@@ -13,6 +13,7 @@ pub(super) struct ProjectJournal {
     path: PathBuf,
     before: BTreeMap<u32, String>,
     pub(super) reconnect_route: Option<Value>,
+    pub(super) reconnect_ports: Option<Value>,
     kind: &'static str,
 }
 
@@ -55,7 +56,7 @@ impl ProjectJournal {
             let mut intent = json!({"format":"project/3","kind":kind,"peer_policy":policy,
                 "operation_id":storage::operation_id(),"databases":rows});
             if kind == "reconnect_nozzle" {
-                intent["reconnect_evidence"] = json!("reconnect/1");
+                intent["reconnect_evidence"] = json!("reconnect/2");
             }
             file.record("project_prepared", intent).map_err(|e| e.to_string())?;
             Ok(Self {
@@ -63,6 +64,7 @@ impl ProjectJournal {
                 path: p,
                 before,
                 reconnect_route: None,
+                reconnect_ports: None,
                 kind,
             })
         };
@@ -195,6 +197,8 @@ impl ProjectJournal {
         }
         if let Some(change) = &b.reconnect {
             data["reconnect"] = change.journal_evidence(b.primary.spatial());
+            data["reconnect"]["ports"] = self.reconnect_ports.take().ok_or_else(||
+                ProjectWriteError::Journal("missing port observations".into()))?;
             data["reconnect"]["route_before"] = self.reconnect_route.take().ok_or_else(|| {
                 ProjectWriteError::Journal("missing reconnect route".into())
             })?;

@@ -260,6 +260,6 @@ fn fixed_end_damage_outside_the_reconnect_append_is_not_verified() {
         assert_eq!(evidence["target"], fixed);
         assert_eq!(evidence["branch_attributes"], "unchanged");
         assert_eq!(evidence["reverse_reference"], "matched");
-        assert_eq!(evidence["port_geometry"], "not_recorded");
+        assert_eq!(evidence["port_geometry"], "matched");
     }
 }

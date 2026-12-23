@@ -96,7 +96,7 @@ impl ReconnectChange {
                 }
             }
         }
-        json!({"format":"reconnect/1","change":fields,"spatial_changes":changes})
+        json!({"format":"reconnect/2","change":fields,"spatial_changes":changes})
     }
 }
 
