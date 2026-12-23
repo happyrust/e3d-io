@@ -1057,6 +1057,67 @@ class G1(unittest.TestCase):
                     for path, raw in originals.items():
                         path.write_bytes(raw)
 
+    def test_change_macro_requires_the_exact_edit_and_all_checks(self):
+        folder = self.make("primary")
+        manifest = (folder / "manifest.json").read_bytes()
+        for action, command, wrong in [
+            ("delete-branch","DELETE BRAN","DELETE PIPE"),
+            ("delete-pipe","DELETE PIPE","DELETE BRAN"),
+            ("disconnect-head","DISCONNECT HEAD","DISCONNECT TAIL"),
+            ("disconnect-tail","DISCONNECT TAIL","DISCONNECT HEAD"),
+            ("move-multi","TPOS E 1 N 2 U 53","TPOS E 1 N 2 U 52")]:
+            key = f"change/primary/{action}/copy/8000"
+            row = self.prepare_row(folder, key)
+            source = folder / "changes" / action / "copy"
+            for launch, old, bad in (("native/change",command,""), ("native/change",command,wrong),
+                                     ("native/change",command,command+"\n"+command),
+                                     ("native/reopen","CHECK CE\n",""), ("writer/reopen","CHECK CE","SAVEWORK")):
+                with self.subTest(action=action, launch=launch, edit=bad):
+                    path = source / launch / "run.mac"
+                    original = path.read_bytes()
+                    self.assertIn(old, path.read_text())
+                    path.write_text(path.read_text().replace(old, bad, 1), encoding="ascii")
+                    changed = dict(row, change_sha256=g.document_hash(changing.changes.snapshot(source)))
+                    with self.assertRaises(ValueError):
+                        g.candidate.record(folder, changed)
+                    self.assertEqual((folder / "manifest.json").read_bytes(),manifest)
+                    self.assertFalse((folder / ".record.lock").exists())
+                    self.assertFalse(list((folder / "records").iterdir()))
+                    path.write_bytes(original)
+
+    def test_move_space_cannot_be_replaced_by_matching_bad_geometry(self):
+        folder = self.make("primary")
+        key = "change/primary/move-multi/copy/8000"
+        row = self.prepare_row(folder, key)
+        source = folder / "changes/move-multi/copy"
+        before = (folder / "manifest.json").read_bytes()
+        for fault in ("position", "catalogue", "world", "entry", "hash", "session"):
+            originals = {}
+            for side in ("native", "writer"):
+                path = source / side / "reopen/move-space-24384-26732.json"
+                originals[path] = path.read_bytes()
+                doc = g.load(path)
+                if fault == "position":
+                    doc["segments"][0]["ends_mm"][0][1] += 50.
+                elif fault == "world":
+                    doc["origin_mm"][2] += 10.
+                elif fault == "entry":
+                    doc["entries"]["24384/26732"][0][9] += 10
+                elif fault == "hash":
+                    doc["sha256"] = "0"*64
+                elif fault == "catalogue":
+                    doc["catalogues"][0]["sha256"] = "0"*64
+                else:
+                    doc["session"] += 1
+                changing.write(path,doc)
+            updated = dict(row, change_sha256=g.document_hash(changing.changes.snapshot(source)))
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                g.candidate.record(folder,updated)
+            self.assertEqual(before,(folder/"manifest.json").read_bytes())
+            self.assertFalse(list((folder/"records").iterdir()))
+            for path, raw in originals.items():
+                path.write_bytes(raw)
+
     def test_change_rejects_native_errors_even_when_marker_follows(self):
         folder = self.make("primary")
         key = "change/primary/disconnect-tail/copy/7997"

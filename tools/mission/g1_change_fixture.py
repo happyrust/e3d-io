@@ -59,6 +59,8 @@ def publication(target, dest, op, action, mode, bases):
         base.update(impact=impact, target=parent if pipe else member)
     plan_rows, initial, staged, saved, final = [], [], [], [], []
     deps = dict(files={}, schema={"DESI": document_hash("DESI")}, dirs=[])
+    if moving:
+        deps["files"]["ams7000_0001"] = dict(sha256=document_hash("test"), bytes=2048)
     for db in ([7997, 8000] if moving else [8000, 7997]):
         prior = bases[str(db)]
         relative = str(PureWindowsPath(f"AvevaMarineSample/ams000/ams{db}_0001"))
@@ -73,9 +75,9 @@ def publication(target, dest, op, action, mode, bases):
                        nozzles=[dict(refno=nozzle, cref=member)])
                        if db == 7997 else None,
                        branches=[] if db == 7997 else [dict(branch=member, nozzle=nozzle, end="tail", pipe=parent,
-                       opposite=None, fixed=dict(peer=None, pos_mm=p0, direction=[1., 0., 0.],
+                       opposite=None, fixed=dict(peer=None, pos_mm=[1., 2., -7.], direction=[1., 0., 0.],
                        bore_mm=65., connection="FBD"), members=[], elbows=[], before_mm=p0, after_mm=p1,
-                       world_before_mm=p0, world_after_mm=p1)])
+                       world_before_mm=p0, world_after_mm=p1, spans_before_mm=[10.], spans_after_mm=[60.])])
         elif db == 7997:
             row.update(cleared=[dict(refno=nozzle, attribute="CREF", old=member)], removed=[])
         else:
@@ -140,12 +142,14 @@ def publication(target, dest, op, action, mode, bases):
     if pipe:
         rows[zone] = obj(zone, "ZONE", "24384/1", [parent], "/ZONE")
     if moving:
+        rows[member]["record"]["attrs"].update(HPOS=[1.,2.,-7.], HSTU="13245/838807")
         rows[equip_zone] = obj(equip_zone, "ZONE", "24381/1", [base["equipment"]], "/ZONE2")
         rows[base["equipment"]] = obj(base["equipment"], "EQUI", equip_zone, [nozzle], "/EQUIPMENT", POS=p0)
     after = deepcopy(rows)
     if moving:
         after[member]["record"]["attrs"]["TPOS"] = p1
         after[base["equipment"]]["record"]["attrs"]["POS"] = p1
+        after[member]["entries"][0][9] += 500
         for idx in (6, 9):
             after[nozzle]["entries"][0][idx] += 500
     else:
@@ -169,6 +173,19 @@ def publication(target, dest, op, action, mode, bases):
                            else document_hash([op, db, "native"]))
             write(target / side / "reopen" / (role+".json"), dict(current, session=prev+1,
                   db=str(dest.parent/side/relative), sha256=result_hash, after=selected(after)))
+    if moving:
+        for where in ("before", "native/reopen", "writer/reopen"):
+            original = load(target / where / "design.json")
+            item = original["after"][member]
+            spec = dict(spec="13245/838807", diameter_mm=1., flags=0, type_word=631901)
+            report = dict(format="move-space/1", branch=member, pipe=parent, order=[member],
+                          dbno=8000, session=original["session"], sha256=original["sha256"], db=original["db"],
+                          origin_mm=[0.,0.,0.], rotation=[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],
+                          catalogues=[dict(dbno=7000, session=1, sha256=document_hash("test"))],
+                          segments=[dict(refno=member, entry="head", k=1, spec=spec, holds=True, failure=None,
+                                    ends_mm=[item["record"]["attrs"][k] for k in ("TPOS", "HPOS")])],
+                          entries={member:item["entries"]})
+            write(target / where / changes.facts.write_move_space.name(member), report)
     focus = base["equipment"] if moving else base["target"]
     survivors = [focus, member, nozzle] if moving else [impact["owner"] if removed else member, nozzle]
     return focus, survivors
@@ -193,8 +210,11 @@ def capture(test, folder, key, comparison, pins, operation):
             test.runtime(launch / "runtime.jsonl", "run.mac", pid+i, pins["core"], pins["core3d"])
             marker = f"G1-CHANGE {action} {op} {run}"
             refs = [focus] if not i else survivors
-            queries = "".join(f"={ref}\nQ REFNO\n" + ("Q ATT\n" if i else "") for ref in refs)
-            macro = queries + ("SAVEWORK\n" if not i else "CHECK CE\n") + "$P " + marker + "\n"
+            queries = "".join(f"={ref}\nQ REFNO\n" + ("Q ATT\nCHECK CE\n" if i else "") for ref in refs)
+            change = {"delete-pipe": "DELETE PIPE", "delete-branch": "DELETE BRAN",
+                      "disconnect-head": "DISCONNECT HEAD", "disconnect-tail": "DISCONNECT TAIL",
+                      "move-multi": "POS E 1 N 2 U 53\n=24384/26732\nTPOS E 1 N 2 U 53"}[action]
+            macro = queries + (change + "\nSAVEWORK\n" if not i else "") + "$P " + marker + "\n"
             (launch / "run.mac").write_text(macro, encoding="ascii")
             lines = ""
             for ref in refs:
@@ -212,7 +232,7 @@ def capture(test, folder, key, comparison, pins, operation):
                         lines += attr.title() + " " + ("=" + peer if peer else "Nulref") + "\n"
             (launch / "attributes.log").write_text(lines + marker + "\n", encoding="ascii")
             if i:
-                (launch / "check.log").write_text("*--* NO DATA INCONSISTENCIES *--*\nCHECK-DONE\n", encoding="ascii")
+                (launch / "check.log").write_text("*--* NO DATA INCONSISTENCIES *--*\n" * len(refs) + "CHECK-DONE\n", encoding="ascii")
         for number, role in changes.PARTS.items():
             pair = deepcopy(comparison)
             for field, side in [("input_a", "native"), ("input_b", "writer")]:

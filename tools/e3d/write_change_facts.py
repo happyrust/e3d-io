@@ -9,6 +9,7 @@ import re
 
 from verify_equipment_move_evidence import same_plan
 from write_evidence import load, require, SHA
+import write_move_space
 
 PARTS = {7997: "peer", 8000: "design"}
 SIDES = ("native", "writer")
@@ -225,8 +226,7 @@ def _move(plan, records):
     return True
 
 
-def _signed(word):
-    return word if word < 2**31 else word - 2**32
+_signed = write_move_space.signed
 
 
 def _bucket(entry):
@@ -245,40 +245,11 @@ def _bucket(entry):
     return axis, bucket
 
 
-def _route_space(plan, expected, after):
-    # Every tube belongs to the preceding member, including the tube
-    # immediately before a translated elbow. Its opposite end can stay fixed.
-    for row in plan["databases"][1]["branches"]:
-        order = [row["branch"], *row["members"]]
-        shifted = {bend["refno"]: [b-a for a, b in zip(bend["from_mm"], bend["to_mm"])]
-                   for bend in row["elbows"]}
-        endpoint = [b-a for a, b in zip(row["before_mm"], row["after_mm"])]
-        zero = [0., 0., 0.]
-        offsets = [endpoint if row["end"] == "head" else zero,
-                   *(shifted.get(ref, zero) for ref in row["members"]),
-                   endpoint if row["end"] == "tail" else zero]
-        for i, ref in enumerate(order):
-            old = expected[ref]["entries"]
-            new = after[ref]["entries"]
-            require(len(old) == len(new) and (i != 0 or old), f"missing or changed route spatial count {ref}")
-            for left, right in zip(sorted(old, key=lambda e: e[3]), sorted(new, key=lambda e: e[3])):
-                a = offsets[i]
-                b = offsets[i+1] if left[3] == 1 else a
-                require(left[1:4] == right[1:4] and left[-1] == right[-1], f"changed route key or flags {ref}")
-                if a == b:
-                    if not any(a):
-                        require(left == right, f"changed stationary route entry {ref}")
-                    elif a == plan["delta_mm"]:
-                        _movement_space([left], [right], a)
-                elif row["before_mm"] == row["world_before_mm"]:
-                    for axis, (x, y) in enumerate(zip(a, b)):
-                        for idx in (4+axis, 7+axis):
-                            d = _signed(right[idx]) - _signed(left[idx])
-                            require(10*min(x, y)-1 <= d <= 10*max(x, y)+1, f"wrong tube bounds {ref}")
-            expected[ref]["entries"] = new
+def _route_space(plan, expected, after, evidence=None):
+    write_move_space.check(plan, expected, after, evidence, _movement_space)
 
 
-def verify_view(action, plan, before, after):
+def verify_view(action, plan, before, after, evidence=None):
     """Compute the only permitted logical delta from the pinned preimage."""
     expected = deepcopy(before)
     moving = _move(plan, expected) if action == "move-multi" else _disconnect_or_delete(action, plan, expected)
@@ -290,13 +261,13 @@ def verify_view(action, plan, before, after):
                 require(old["entries"], f"missing nozzle spatial entry {ref}")
             _movement_space(old["entries"], new["entries"], plan["delta_mm"])
             old["entries"] = new["entries"]
-        _route_space(plan, expected, after)
+        _route_space(plan, expected, after, evidence)
     for ref, item in expected.items():
         require(same_plan(item, after[ref]), f"incorrect after-image of {ref}")
 
 
 def _movement_space(old, new, shift):
-    """For rigid translation, the bucket is retained and every bound follows the world displacement."""
+    """For rigid translation each bound follows the world displacement on the 0.1 mm grid."""
     require(len(old) == len(new), "wrong translated spatial count")
     for left, right in zip(sorted(old, key=lambda e: e[3]), sorted(new, key=lambda e: e[3])):
         require(left[1:4] == right[1:4] and left[-1] == right[-1], "changed spatial identity or flags")
@@ -376,8 +347,9 @@ def verify(root, action, plan, receipt, comparisons):
     before, writer = _read_side(root, plan, receipt, "writer", comparisons)
     original, native = _read_side(root, plan, receipt, "native", comparisons)
     require(same_plan(original, before), "different change preimages")
-    verify_view(action, plan, before, writer)
-    verify_view(action, plan, original, native)
+    for side, baseline, result in (("writer", before, writer), ("native", original, native)):
+        evidence = write_move_space.read_evidence(root, plan, side) if action == "move-multi" else None
+        verify_view(action, plan, baseline, result, evidence)
     require(same_plan(native, writer), "different engineering results")
     return before, writer
 
@@ -389,6 +361,7 @@ def local_check(root, action, mode):
 
     def inventory():
         names = publication_files(root) + [name for name in files() if not name.startswith("native/")]
+        names.extend(write_move_space.files(load(root / "preview.json"), local=True))
         return snapshot((name, root / name) for name in names)
 
     hashes = inventory()
@@ -396,7 +369,8 @@ def local_check(root, action, mode):
     bases = {str(row["dbno"]): row["previous"] for row in preview["databases"]}
     plan = checked_plan(root, action, mode, bases)
     old, new = _read_side(root, plan, load(root / "commit.json"), "writer")
-    verify_view(action, plan, old, new)
+    evidence = write_move_space.read_evidence(root, plan, "writer") if action == "move-multi" else None
+    verify_view(action, plan, old, new, evidence)
     require(inventory() == hashes, "writer evidence changed during validation")
     return {"writer_verified": True, "native_preflight": "NOT_RUN", "production_accepted": False,
             "operation_id": plan["operation_id"], "action": action, "mode": mode, "objects": len(old),

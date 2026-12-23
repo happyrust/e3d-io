@@ -6,6 +6,8 @@ from write_change_publication import files, checked_plan
 from write_evidence import document_hash, load, require, strict_result, SHA
 import write_g1_capture as capture
 import write_change_facts as facts
+import write_change_macro
+import write_move_space
 from write_runtime_evidence import check_launch
 
 MODES = ("copy", "isolated-in-place")
@@ -16,6 +18,7 @@ RUNS = ("native/change", "native/reopen", "writer/reopen")
 def inventory(source):
     yield from files(source)
     yield from facts.files()
+    yield from write_move_space.files(load(source / "preview.json"))
     yield "preflight-sha256.json"
     yield "design.json"
     yield "peer.json"
@@ -103,6 +106,9 @@ def _native(source, action, op, checked, plan):
                 and not any(_error(line) for line in lines), f"wrong change launch marker {name}")
         commands = [line.strip().upper() for line in macro[:macro.index("$P " + marker)]]
         selected = {target} if name == "native/change" else survivors
+        tail = [line.strip().upper() for line in macro[macro.index("$P " + marker)+1:] if line.strip()]
+        require(tail in ([], ["FINISH"], ["ALPHA LOG END", "FINISH"]), "unexpected commands after marker")
+        write_change_macro.check(commands, action, plan, selected, changing=name == "native/change")
         replies = [match[1] for line in lines if (match := re.fullmatch(r"\s*Ref\s+=([0-9]+/[0-9]+)\s*", line, re.I))]
         require(set(replies) == selected and len(replies) == len(selected),
                 f"wrong change objects in {name}")
@@ -125,7 +131,8 @@ def _native(source, action, op, checked, plan):
         folder = source / side / "reopen"
         checks = (folder / "check.log").read_text(encoding="utf-8-sig").splitlines()
         require(checks and checks[-1] == "CHECK-DONE" and checks.count("CHECK-DONE") == 1
-                and "*--* NO DATA INCONSISTENCIES *--*" in checks and not any(_error(line, check=True) for line in checks),
+                and checks.count("*--* NO DATA INCONSISTENCIES *--*") == len(survivors)
+                and not any(_error(line, check=True) for line in checks),
                 f"missing CHECK CE {side}")
         attrs = (folder / "attributes.log").read_text(encoding="utf-8-sig").splitlines()[:-1]
         require(any(line.strip() for line in attrs), f"empty change readback {side}")

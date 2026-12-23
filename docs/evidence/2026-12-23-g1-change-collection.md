@@ -44,6 +44,22 @@
 
     python.exe -B tools/e3d/write_change_facts.py check-writer --source $capture --scenario disconnect-head --mode copy
 
+## 跨库平移的空间证据
+
+平移时，before、native/reopen 和 writer/reopen 各增加每条支管的 move-space-高字-低字.json。例如 24384/26732 对应 move-space-24384-26732.json。用同一份只读数据库和同一会话依次生成 design.json 与对应的空间文件。--session 在 before 使用起始会话，在两个 reopen 目录使用结果会话。--catalogue 可重复，按该工程的顺序提供实际挂载的目录库，须与预演固定的依赖摘要一致。
+
+    $options = @('move-space', '--schema', $schema, '--db', $designDb,
+                 '--session', $session, '--refno', '24384/26732')
+    foreach ($catalogue in $catalogues) { $options += @('--catalogue', $catalogue) }
+    & $reader @options > "$out/move-space-24384-26732.json"
+    if ($LASTEXITCODE) { throw '几何重算失败，保留现场' }
+
+move-space/1 独立重算父管坐标系、成员、管段端点、长度及空间条目。现场采集仍需保存 change-facts/1 的实际物理条目。两份证据按物理库、文件摘要、会话、对象和目录匹配。缺失目录、无法确认的管段、缺少前后任一份空间证据都会阻断新版验收。原有 change-facts/1 格式不变，旧批次用对应版本只读复算。
+
+## 原厂动作核对
+
+当前校验器只接受可逐行核对的命令子集。变更阶段先用 =RefNo 和 Q REFNO 明确目标。按计划分别核对 DISCONNECT HEAD、DISCONNECT TAIL、DELETE BRAN、DELETE PIPE 或设备 POS、管端 HPOS/TPOS 以及所需弯头 POS。平移位置按东西、南北、上下三轴顺序给出数值。所有动作完成后只能有一次 SAVEWORK。重开时逐个对象查询并执行 CHECK CE，日志须逐项保留无错误结果。结束标记后只接受关闭日志和退出。这里只声明检查器能审核的命令形式，原厂语法和行为仍须在授权环境验证。不得以生成标记的空操作代替实测。
+
 ## 收录与核验
 
     python.exe -B tools/mission/check_write_g1.py collect-change --folder $candidate --source $capture --scenario disconnect-head --mode copy --expected-id $candidateId
