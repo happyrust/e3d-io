@@ -79,6 +79,7 @@ def publication(target, dest, op, action, mode, bases):
                        branches=[] if db == 7997 else [dict(branch=member, nozzle=nozzle, end="tail", pipe=parent,
                        opposite=None, fixed=dict(peer=None, pos_mm=[1., 2., -7.], direction=[1., 0., 0.],
                        bore_mm=65., connection="FBD"), members=[], elbows=[], before_mm=p0, after_mm=p1,
+                       direction=[0., 0., -1.], bore_mm=65., connection="FBD",
                        unchanged=[], selection=[dict(span=0, tube="13245/838807")],
                        tube_geometry=[dict(span=0, refno=member,
                           spec=dict(spec="13245/838807", diameter_mm=1., flags=0, type_word=631901),
@@ -148,7 +149,9 @@ def publication(target, dest, op, action, mode, bases):
     if pipe:
         rows[zone] = obj(zone, "ZONE", "24384/1", [parent], "/ZONE")
     if moving:
-        rows[member]["record"]["attrs"].update(HPOS=[1.,2.,-7.], HSTU="13245/838807")
+        rows[member]["record"]["attrs"].update(
+            HPOS=[1., 2., -7.], HSTU="13245/838807", TDIR=[0., 0., -1.],
+            TBOR=65., TCON=dict(raw=534417, text="FBD"))
         # A vertical tube at (1, 2) mm, diameter 1 mm, from z=-7 to z=3.
         rows[member]["entries"] = [[700000015, 24384, 26732, 1, 5, 15, 2**32-70, 15, 25, 30, 0]]
         rows[equip_zone] = obj(equip_zone, "ZONE", "24381/1", [base["equipment"]], "/ZONE2")

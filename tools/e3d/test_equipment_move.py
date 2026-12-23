@@ -14,7 +14,7 @@ from contextlib import contextmanager
 
 from copy_project_compressed import check_path, copy_project
 from write_evidence import load as load_evidence
-from write_move_space import _check_entries, _check_catalogues, check_selection
+from write_move_space import _check_entries, _check_catalogues, check_moving_port, check_selection
 
 MIB = 1024**2
 TARGET = "24381/57737"
@@ -567,6 +567,7 @@ class Matrix:
             require(shape["session"] == sesno and shape["sha256"] == raw["sha256"]
                     and shape["branch"] == ref and shape["pipe"] == route["pipe"], "unrelated spatial read")
             _check_catalogues(plan, shape["catalogues"], strict=True)
+            check_moving_port(route, shape, attrs)
             check_selection(route, shape, records, phase=phase)
             _check_entries(shape, records, [ref, *route["members"]], route["spans_"+phase+"_mm"])
         a, b = (raw[key][ref]["record"]["attrs"] for key in ("before", "after"))

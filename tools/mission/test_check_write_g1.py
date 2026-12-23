@@ -1,4 +1,5 @@
 """Synthetic controls for the G1 coverage checker. Never an E3D acceptance run."""
+import json
 from pathlib import Path
 import shutil
 import tempfile
@@ -1156,6 +1157,29 @@ class G1(unittest.TestCase):
             g.candidate.record(folder, changed)
         self.assertEqual(initial, (folder / "manifest.json").read_bytes())
         self.assertFalse(list((folder / "records").iterdir()))
+
+    def test_rehashed_wrong_moving_port_cannot_be_recorded_or_replayed(self):
+        folder = self.make("primary")
+        row = self.prepare_row(folder, "change/primary/move-multi/copy/8000")
+        source = folder / "changes/move-multi/copy"
+        manifest = (folder / "manifest.json").read_bytes()
+        paths = [source / part / "design.json" for part in ("before", "native/reopen", "writer/reopen")]
+        original = {p: p.read_bytes() for p in paths}
+        for field, wrong in (("TBOR", 80.), ("TDIR", [1., 0., 0.]), ("TCON", dict(raw=0, text="BWD"))):
+            for p in paths:
+                doc = json.loads(original[p])
+                for view in ("before", "after"):
+                    doc[view]["24384/26732"]["record"]["attrs"][field] = wrong
+                changing.write(p, doc)
+            candidate = dict(row, change_sha256=g.document_hash(changing.changes.snapshot(source)))
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "moving port"):
+                g.candidate.record(folder, candidate)
+            self.assertEqual(manifest, (folder / "manifest.json").read_bytes())
+            self.assertFalse(list((folder / "records").iterdir()))
+            self.assertFalse((folder / ".record.lock").exists())
+        for p, raw in original.items():
+            p.write_bytes(raw)
+        g.candidate.record(folder, row)
 
     def test_geometry_catalogue_identity_is_bound_to_the_preview(self):
         folder = self.make("primary")

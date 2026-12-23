@@ -35,6 +35,27 @@ def fixture():
 
 
 class MoveSpace(unittest.TestCase):
+    def test_moving_port_matches_the_preview_in_world_coordinates(self):
+        from write_move_space import check_moving_port
+        for degrees in (0, 15, 30, 45, 90):
+            c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+            report = dict(rotation=[[c, -s, 0.], [s, c, 0.], [0., 0., 1.]], origin_mm=[31., 42., -5.])
+            for end, prefix in (("head", "H"), ("tail", "T")):
+                row = dict(branch=BRANCH, end=end, direction=[c, s, 0.], bore_mm=65., connection="FBD")
+                attrs = {prefix+"BOR": 65., prefix+"CON": dict(text="FBD"), prefix+"DIR": [1., 0., 0.]}
+                check_moving_port(row, report, attrs)
+                for key, bad in (("DIR", [0., 0., 1.]), ("DIR", [0., 0., 0.]), ("DIR", [math.nan, 0., 0.]),
+                                 ("CON", dict(text="BWD")), ("CON", None), ("CON", dict(text=" ")),
+                                 ("BOR", 80.), ("BOR", True), ("BOR", math.inf), ("BOR", 0.)):
+                    with self.subTest(degrees=degrees, end=end, key=key), self.assertRaises(ValueError):
+                        check_moving_port(row, report, {**attrs, prefix+key: bad})
+                for key in ("direction", "bore_mm", "connection"):
+                    with self.assertRaises(ValueError):
+                        check_moving_port({k: v for k, v in row.items() if k != key}, report, attrs)
+                check_moving_port(row, report, {**attrs, prefix+"BOR": 65.0009})
+                with self.assertRaises(ValueError):
+                    check_moving_port(row, report, {**attrs, prefix+"BOR": 65.0011})
+
     def test_member_and_tube_references_must_match_the_frozen_selection(self):
         from write_move_space import check_selection
         plan, old, _, (prior, _) = self.proof()

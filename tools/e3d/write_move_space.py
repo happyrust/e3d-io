@@ -91,6 +91,25 @@ def _matches_number(rel, number):
     return re.fullmatch(r"[A-Za-z]+" + str(number) + r"(?:_0001)?", rel.name) is not None
 
 
+def check_moving_port(row, report, attrs):
+    """The preview stores the nozzle direction in world space, the branch in PIPE space."""
+    require(row.get("end") in ("head", "tail"), "invalid moving port end")
+    key = "H" if row["end"] == "head" else "T"
+    bore, expected = attrs.get(key+"BOR"), row.get("bore_mm")
+    require(all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in (bore, expected))
+            and abs(bore - expected) <= 0.001, "wrong moving port bore")
+    connection = attrs.get(key+"CON")
+    label = row.get("connection")
+    require(type(label) is str and label.strip() and isinstance(connection, dict)
+            and connection.get("text") == label, "wrong moving port connection")
+    local, world = attrs.get(key+"DIR"), row.get("direction")
+    require(local is not None and world is not None, "missing moving port direction")
+    _, rotate = frame(report)
+    require(all(abs(math.hypot(*vector(v)) - 1.) <= 1e-6 for v in (local, world)),
+            "invalid moving port unit direction")
+    close(rotate(local), world, "wrong moving port direction")
+
+
 def check_selection(row, report, records, *, phase=None):
     """Check the selected tube for each span and the SPRE of each branch member."""
     mounted = {c["dbno"] for c in report["catalogues"]}
@@ -142,6 +161,7 @@ def read_evidence(root, plan, side, *, strict=True):
                     "missing or duplicate catalogue evidence")
             _check_catalogues(plan, cats, strict=strict)
             phase = "before" if part == "before" else "after"
+            check_moving_port(row, report, design["after"][ref]["record"]["attrs"])
             check_selection(row, report, design["after"],
                             phase=phase if strict or "catalogue_inputs" in plan else None)
             require(ref not in snapshots, "duplicate branch geometry")
