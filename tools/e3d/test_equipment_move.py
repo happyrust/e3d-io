@@ -14,6 +14,7 @@ from contextlib import contextmanager
 
 from copy_project_compressed import check_path, copy_project
 from write_evidence import load as load_evidence
+from write_move_space import _check_entries, _check_catalogues, check_selection
 
 MIB = 1024**2
 TARGET = "24381/57737"
@@ -528,6 +529,51 @@ class Matrix:
             "refused" if refuse else "ok",
         )
 
+    def route_readback(self, plan, row, route, *, same_database):
+        """Inspect both physical sessions and the route rebuilt from the catalogue."""
+        number = row["dbno"]
+        database = db(self.path, number)
+        ref = route["branch"]
+        nozzle = route["nozzle"]
+        moving, other = ("H", "T") if route["end"] == "head" else ("T", "H")
+        prior = row["previous"]
+        current = row["written"]
+        require(current == prior + 1, "unexpected branch session")
+        names = [ref, route["pipe"], *route["members"]]
+        if same_database:
+            names.append(nozzle)
+        raw = json.loads(self.run([self.desc, "change-facts", "--db", database, "--schema", SCHEMA,
+                                   "--base-session", prior, "--refnos", ",".join(names)]).stdout)
+        require(raw["session"] == current and raw["base_session"] == prior
+                and raw["dbno"] == number and raw["sha256"] == sha(database), "wrong branch snapshot")
+        for phase, sesno in (("before", prior), ("after", current)):
+            records = raw[phase]
+            branch = records[ref]["record"]
+            parent = records[route["pipe"]]["record"]
+            attrs = branch["attrs"]
+            require(branch["type"] == "BRAN" and parent["type"] == "PIPE"
+                    and branch["owner"] == route["pipe"] and parent["members"].count(ref) == 1
+                    and branch["members"] == route["members"], "incorrect branch hierarchy")
+            require(attrs[moving+"REF"] == nozzle and attrs[other+"REF"] == route["opposite"]
+                    and math.dist(attrs[moving+"POS"],route[phase+"_mm"]) < 1e-6
+                    and math.dist(attrs[other+"POS"],route["fixed"]["pos_mm"]) < 1e-6,
+                    "unexpected endpoint")
+            if same_database:
+                require(records[nozzle]["record"]["attrs"]["CREF"] == ref, "missing reciprocal CREF")
+            args = [self.desc,"move-space","--db",database,"--schema",SCHEMA,"--refno",ref,"--session",sesno]
+            for cat in ("ams7000_0001", "ams6890_0001", "ams5052_0001", "ams5053_0001", "ams5054_0001"):
+                args.extend(["--catalogue",self.path / DESIGN / cat])
+            shape = json.loads(self.run(args).stdout)
+            require(shape["session"] == sesno and shape["sha256"] == raw["sha256"]
+                    and shape["branch"] == ref and shape["pipe"] == route["pipe"], "unrelated spatial read")
+            _check_catalogues(plan, shape["catalogues"], strict=True)
+            check_selection(route, shape, records, phase=phase)
+            _check_entries(shape, records, [ref, *route["members"]], route["spans_"+phase+"_mm"])
+        a, b = (raw[key][ref]["record"]["attrs"] for key in ("before", "after"))
+        require(all(a[key] == b[key] for key in (moving+"DIR", other+"DIR", moving+"CON", other+"CON",
+                                                "HREF","TREF","HBOR","TBOR","HSTU")), "changed ports or tube")
+        return ref
+
     def multi(self, frozen, local_baseline=None):
         # Reuse one private tree for all eight nozzles. Only the initially
         # frozen 7997 and 8000 differ from the prepared cross-DB fixture.
@@ -646,6 +692,10 @@ class Matrix:
                 and value(TARGET, "POS", old) == pos,
                 "backup or history mismatch",
             )
+            checked = [self.route_readback(plan, row, route, same_database=True) for route in row["branches"]]
+            require(len(set(checked)) == count and len({item["nozzle"] for item in row["branches"]}) == count,
+                    "duplicate nozzle or branch")
+            self.record(label+"-history-spatial", True, checked)
             self.commit(label + "-repeat", self.path, path, 2)
             self.record(
                 label + "-branches",
