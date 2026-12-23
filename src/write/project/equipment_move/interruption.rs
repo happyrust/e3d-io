@@ -136,6 +136,20 @@ fn interrupted_project_publication() {
     if let Ok(args) = std::env::var(CHILD) {
         let (mode, cut) = args.split_once('/').unwrap();
         let home = std::env::current_dir().unwrap();
+        if cut == "restore-visible" {
+            let home = checked(&home).unwrap();
+            let receipt = PathBuf::from(fs::read_to_string(home.join("receipt")).unwrap());
+            assert!(receipt.starts_with(&home));
+            let journal = receipt.parent().unwrap().join("journal.jsonl");
+            storage::on_sync_for_test(|phase, _| {
+                if phase == "restore-published" {
+                    std::process::exit(CODE);
+                }
+            });
+            let result = restore_project_backups(&home.join("copy"), &journal, &schema,
+                &home.join("restore-visible"));
+            panic!("restore did not stop at publication: {result:?}");
+        }
         run_child(&source, &home, &schema, mode, cut);
     }
     for mode in ["change", "move"] {
@@ -461,6 +475,27 @@ fn interrupted_project_publication() {
             }
             if cut == "published-primary" {
                 use std::io::{Read, Seek, SeekFrom, Write};
+                let interrupted = base.join("restore-visible");
+                let child = Command::new(std::env::current_exe().unwrap())
+                    .current_dir(&base)
+                    .env(CHILD, format!("{mode}/restore-visible"))
+                    .args(["--ignored", "--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                    .output().unwrap();
+                assert_eq!(child.status.code(), Some(CODE), "{}", String::from_utf8_lossy(&child.stderr));
+                assert!(restore_project_backups(&root, &journal, &schema, &interrupted).is_err());
+                let retry = base.join("restore-retry");
+                let saved = restore_project_backups(&root, &journal, &schema, &retry).unwrap();
+                assert_eq!(saved["replay_allowed"], false);
+                for dbno in [7997, 8000] {
+                    let name = format!("db-{dbno}.db");
+                    let expected = hash(&receipt.parent().unwrap().join(format!("backup-{dbno}.db"))).unwrap();
+                    for dir in [&interrupted, &retry] {
+                        assert_eq!(hash(&dir.join(&name)).unwrap(), expected);
+                    }
+                }
+                assert_eq!(capture(), original);
+                assert_eq!(storage::read_log(&journal).unwrap(), before);
+                eprintln!("restore-interruption {mode}: occupied target refused, fresh retry matched both inputs");
                 let peer = recovery::entry_path(&root, &participants[1]).unwrap();
                 let refuse = |output: &Path| {
                     assert!(restore_project_backups(&root, &journal, &schema, output).is_err());

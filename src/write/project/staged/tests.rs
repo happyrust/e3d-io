@@ -572,3 +572,33 @@ fn published_scan_requires_its_own_marker_and_database_handle() {
     a.rollback().unwrap();
     b.rollback().unwrap();
 }
+
+#[test]
+fn second_peer_error_keeps_primary_and_first_peer_but_restores_third() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut branch = staged(root);
+    branch.add_peer(40, vec![RefNo::new(8232, 42)], stage(root, 40));
+    let original = session(root, 40);
+    let initial = [10, 20].map(|n| session(root, n));
+    branch.peers[1].1.file.fail_next_sync = true;
+    let err = branch.commit(PIPE, None, None, &[]).unwrap_err();
+    let ProjectWriteError::PartialCommit {
+        committed_peers,
+        failed_peer_dbno,
+        recovery,
+        ..
+    } = err
+    else {
+        panic!("expected partial commit, got {err}");
+    };
+    assert_eq!(committed_peers, vec![20]);
+    assert_eq!(failed_peer_dbno, 30);
+    assert_eq!(recovery.failed_peer.as_ref().unwrap().dbno, 30);
+    assert_eq!(recovery.unattempted_peers.len(), 1);
+    assert_eq!(recovery.unattempted_peers[0].dbno, 40);
+    assert!(recovery.rollback_failures.is_empty());
+    assert_eq!(session(root, 10), initial[0] + 1);
+    assert_eq!(session(root, 20), initial[1] + 1);
+    assert_eq!(session(root, 40), original);
+}

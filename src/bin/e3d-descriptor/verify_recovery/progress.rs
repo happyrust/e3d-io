@@ -101,4 +101,42 @@ mod tests {
         log.push(event("publishing", 7997));
         assert!(reconcile(&log, &mut rows).is_err());
     }
+
+    #[test]
+    fn primary_and_three_peers_require_each_publication_confirmation() {
+        let order = [8000, 5100, 7997, 7999];
+        let mut log = vec![json!({}), json!({})];
+        let mut rows = order.map(|n| json!({"dbno":n,"state":"not_published"}));
+        for (index, &n) in order.iter().enumerate() {
+            let before = if index == 0 {
+                "not_committed"
+            } else {
+                "partial"
+            };
+            assert_eq!(reconcile(&log, &mut rows).unwrap(), before);
+            let mut wrong = log.clone();
+            wrong.push(event("publishing", order[(index + 1) % order.len()]));
+            assert!(reconcile(&wrong, &mut rows).is_err());
+            log.push(event("publishing", n));
+            assert_eq!(reconcile(&log, &mut rows).unwrap(), before);
+            rows[index]["state"] = json!("published");
+            let visible = if index + 1 == order.len() {
+                "indeterminate"
+            } else {
+                "partial"
+            };
+            assert_eq!(reconcile(&log, &mut rows).unwrap(), visible);
+            for (i, row) in rows.iter().enumerate() {
+                assert_eq!(row["publication_attempted"], i <= index);
+                assert_eq!(row["publication_confirmed"], i < index);
+            }
+            log.push(event("published", n));
+        }
+        assert_eq!(reconcile(&log, &mut rows).unwrap(), "verified");
+        for row in &rows {
+            assert_eq!(row["publication_confirmed"], true);
+        }
+        rows[2]["state"] = json!("not_published");
+        assert!(reconcile(&log, &mut rows).is_err());
+    }
 }
