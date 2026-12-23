@@ -238,7 +238,15 @@ e3d-write project-restore-copy --full-project --root $copy --journal $journal --
 
 完整改接回执执行 `verify-recovery --root $copy --report $report --schema $schema` 时，工具分别读取支管和成员在前后会话中的 SPAMAP。它按对象、增删方向、四字键与七字值核对 `branch_entries` 和 `spatial.elements`。两份明细同时改错也无法通过。键 0 可以表示本体，键 1 可以表示管段。
 
-`reconnect_checks.spatial` 为 `matched` 时，`primary.spatial_changes` 表示从该支管及成员实际读回的增删条数。缺失或矛盾的完整回执返回 `indeterminate`，退出码为 2。部分提交回执和工程日志没有完整空间变更明细，标记为 `not_recorded`。任何结果都不授权自动重放。该检查不证明目录库文件内容或原厂几何验收已经通过。
+`reconnect_checks.spatial` 为 `matched` 时，`primary.spatial_changes` 表示从该支管及成员实际读回的增删条数。缺失或矛盾的完整回执返回 `indeterminate`，退出码为 2。部分提交回执没有完整空间变更明细，仍标记为 `not_recorded`。工程日志的证据范围见下文。任何结果都不授权自动重放。该检查不证明目录库文件内容或原厂几何验收已经通过。
+
+## 改接日志与平移预演
+
+新版 project/3 改接日志在 project_prepared 中声明 reconnect_evidence 为 reconnect/1。project_staged 的 reconnect 保存变更、前一会话的支管与有序成员属性，以及空间表增删明细。日志内几何坐标使用有限十进制字符串，避免重新解析浮点数时改变日志摘要。CLI 回执保持数字格式。
+
+传入 --journal 或 --report 时，verify-recovery 核对前后会话、连接、成员、管材、端点、弯头位姿和实际 SPAMAP 差集。reconnect_checks 中的 history、geometry、spatial 与 references 标明可确认的范围。日志的增删条数放在 reconnect_checks.spatial_changes。声明与明细不配套、版本未知或记录与磁盘矛盾都会阻止完整确认。旧日志没有版本声明和几何明细时，相关项显示 not_recorded。没有独立重算固定端 P 点时，port_geometry 也保持 not_recorded。
+
+设备移动必须使用本版重新预演。目录文件身份变化时旧计划失效。核对步骤见[工程变更采集](evidence/2026-12-23-g1-change-collection.md)。跨库提交可能仅部分成功。恢复到全新目录，保留原日志、备份和现场。中断后已出现的恢复目录不能覆盖。不自动重放不确定操作。
 
 ## 改接前的未动端
 
