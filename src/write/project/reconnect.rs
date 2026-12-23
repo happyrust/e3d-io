@@ -624,3 +624,81 @@ impl ProjectContext {
         })
     }
 }
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+
+    fn outlet() -> (WorldFrame, ResolvedEndAttrs, ResolvedConnectionPoint) {
+        let tee = RefNo::new(24384, 42);
+        let frame = WorldFrame {
+            rotation: [[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]],
+            origin_mm: [1000., 2000., 3000.],
+        };
+        let end = ResolvedEndAttrs {
+            pos_mm: [50., 20., 76.],
+            dir: [1., 0., 0.],
+            bore_mm: 65.,
+            connection: Some("BWD".into()),
+            href_or_tref: Some(tee),
+        };
+        let point = ResolvedConnectionPoint {
+            target: tee,
+            dbno: 8000,
+            noun: "TEE".into(),
+            ppoint_number: 3,
+            world_pos_mm: [980., 2050., 3076.],
+            world_dir: [0., 1., 0.],
+            bore_mm: 65.,
+            connection: Some("BWD".into()),
+        };
+        (frame, end, point)
+    }
+
+    #[test]
+    fn rotated_pipe_matches_the_world_port_but_not_an_axial_gap() {
+        let (frame, end, mut point) = outlet();
+        assert!(end.matches_port(&frame, &point));
+        point.world_pos_mm[1] += 25.;
+        assert!(!end.matches_port(&frame, &point));
+    }
+
+    #[test]
+    fn coincident_ports_must_match_identity_direction_bore_and_connection() {
+        let (frame, end, point) = outlet();
+        for wrong in [
+            ResolvedConnectionPoint {
+                target: RefNo::new(24384, 43),
+                ..point.clone()
+            },
+            ResolvedConnectionPoint {
+                world_dir: [0., -1., 0.],
+                ..point.clone()
+            },
+            ResolvedConnectionPoint {
+                bore_mm: 80.,
+                ..point.clone()
+            },
+            ResolvedConnectionPoint {
+                connection: Some("FBD".into()),
+                ..point.clone()
+            },
+            ResolvedConnectionPoint {
+                connection: None,
+                ..point
+            },
+        ] {
+            assert!(!end.matches_port(&frame, &wrong), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn out_of_plane_offset_requires_a_second_elbow() {
+        let axes = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let delta = [10., 25., -50.];
+        assert!(elbow_offsets(delta, &axes[..2]).is_err());
+        let (first, second) = elbow_offsets(delta, &axes).unwrap();
+        assert_eq!(first, [0., 25., -50.]);
+        assert_eq!(second, Some([0., 0., -50.]));
+    }
+}

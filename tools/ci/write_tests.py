@@ -1,0 +1,68 @@
+"""Offline GitHub checks. The native acceptance matrix is a separate run."""
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# Only these cases need an external AMS database or a full engineering project.
+EXTERNAL = (
+    "write::alloc::tests::overflow_and_signed_limit_never_wrap",
+    "write::alloc::tests::pending_rules_choose_only_the_confirmed_sources",
+    "write::alloc::tests::unconfirmed_order_keeps_eager_scan_and_matches_lazy_numbers",
+    "write::spamap::end_state::tests::pending_and_committed_hunks_share_the_descriptor_decoder",
+    "write::working::preview_tests::projection_failure_rolls_back_and_failed_cleanup_blocks_the_next_save",
+    "write::project::equipment_move::interruption::interrupted_project_publication",
+    "write::project::equipment_move::interruption::publication_storage_faults",
+)
+
+
+def check(label, command, pattern, groups=1):
+    print(f"::group::{label}", flush=True)
+    result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            encoding="utf-8", errors="replace")
+    print(result.stdout, flush=True)
+    print("::endgroup::", flush=True)
+    result.check_returncode()
+    counts = [int(n) for n in re.findall(pattern, result.stdout, re.MULTILINE)]
+    if len(counts) != groups or not all(counts):
+        raise SystemExit(f"{label}: missing or empty test suite")
+    if re.search(r"(?i)\b(?:skip|skipped):|\bskipped=\d+", result.stdout):
+        raise SystemExit(f"{label}: a required test skipped its assertions")
+    print(f"{label}: {sum(counts)} passed", flush=True)
+
+
+def rust():
+    # The fixture helpers fail closed even when a new test uses an untracked sample.
+    os.environ["E3DIO_REQUIRE_FIXTURES"] = "1"
+    cargo = ["cargo", "test", "--locked"]
+    serial = ["--nocapture", "--test-threads=1"]
+    pattern = r"^test result: ok\. (\d+) passed; 0 failed; 0 ignored;"
+    exclude = [arg for name in EXTERNAL for arg in ("--skip", name)]
+    check("Writer library", cargo + ["--lib", "--", "write::", *exclude, *serial], pattern)
+    check("CLI", cargo + ["--bin", "e3d-write", "--bin", "e3d-descriptor", "--", *serial], pattern, 2)
+    check("Creation and recovery", cargo + [
+        "--test", "write_stage12_create", "--test", "write_recovery_json", "--",
+        "--skip", "ams0001_is_written_word_for_word_but_for_e3d_ios_own_words", *serial,
+    ], pattern, 2)
+
+
+def evidence():
+    for directory, pattern in (("mission", "test_check_write_*.py"), ("e3d", "test_write_*.py")):
+        check(directory, [sys.executable, "-s", "-B", "-m", "unittest", "discover",
+                          "-s", f"tools/{directory}", "-p", pattern, "-v"], r"^Ran (\d+) tests? in ")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("suite", choices=("rust", "evidence"))
+    suite = parser.parse_args().suite
+    if os.name == "nt":
+        tmp = Path(tempfile.gettempdir())
+        if tmp.drive.upper() == "C:" or any(Path(os.environ[k]).resolve() != tmp for k in ("TMP", "TEMP", "TMPDIR")):
+            raise SystemExit("Set TEMP, TMP and TMPDIR to the same non-system directory")
+    (rust if suite == "rust" else evidence)()

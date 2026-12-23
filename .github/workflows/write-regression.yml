@@ -1,0 +1,104 @@
+name: Write regression
+
+on:
+  push:
+    branches: [write-develop, main]
+  pull_request:
+    branches: [write-develop, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: write-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust writer and recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: e3d-io
+        shell: bash
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: e3d-io
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: happyrust/e3d-attlib
+          ref: e1fc4e58adb25fbf789b2f90c661f34576d9c5f4
+          path: e3d-attlib
+          persist-credentials: false
+      - name: Build the command line tools
+        run: |
+          rustc --version
+          cargo build --locked --bins
+      - name: Run writer, CLI and database regression tests
+        run: python3 -B tools/ci/write_tests.py rust
+
+  evidence:
+    name: Windows evidence and recovery checks
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+      PYTHONNOUSERSITE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare a private test directory
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP "io-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($path))
+          if ($path -notmatch '^[D-Z]:\\' -or $drive.DriveType -ne 'Fixed' -or
+              $drive.AvailableFreeSpace -lt 2GB -or (Get-PSDrive -Name $path[0]).DisplayRoot -or
+              ((subst.exe) -match ('^' + $path.Substring(0, 2)))) {
+            throw "Unsafe test location $path"
+          }
+          foreach ($dir in @($path, $env:GITHUB_WORKSPACE)) {
+            if ($dir -notmatch '^[D-Z]:\\') { throw "Unsafe path $dir" }
+            for ($p = [IO.DirectoryInfo]::new($dir); $p; $p = $p.Parent) {
+              if ($p.Exists -and ($p.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Linked path $p"
+              }
+            }
+          }
+          if (Test-Path -LiteralPath $path) { throw "Unexpected existing test directory" }
+          $null = [IO.Directory]::CreateDirectory($path)
+          "WRITE_CI_TEMP=$path" >> $env:GITHUB_ENV
+          $env:TEMP = $env:TMP = $env:TMPDIR = $path
+          if ([IO.Path]::GetTempPath().TrimEnd('\') -ne $path) { throw "Temporary path mismatch" }
+          foreach ($name in 'TEMP','TMP','TMPDIR') { "$name=$path" >> $env:GITHUB_ENV }
+          foreach ($name in 'HOME','USERPROFILE','LOCALAPPDATA','APPDATA','XDG_CACHE_HOME','XDG_CONFIG_HOME','PYTHONPYCACHEPREFIX') {
+            $dir = Join-Path $path $name
+            $null = [IO.Directory]::CreateDirectory($dir)
+            "$name=$dir" >> $env:GITHUB_ENV
+          }
+      - name: Verify change, reconnect, X5 and recovery evidence
+        run: python -s -B tools/ci/write_tests.py evidence
+      - name: Check PowerShell runtime records
+        run: pwsh -NoProfile -File tools/e3d/test_write_runtime_evidence.ps1
+      - name: Check the write status matrix
+        run: pwsh -NoProfile -File tools/mission/status-matrix.ps1
+      - name: Remove the test sandbox
+        if: always() && env.WRITE_CI_TEMP != ''
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP "io-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if ($path -ne $env:WRITE_CI_TEMP -or $path -notmatch '^[D-Z]:\\' -or
+              (Resolve-Path -LiteralPath $path).ProviderPath -ne $path) { throw "Unexpected sandbox" }
+          if ((Get-Item -Force -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked sandbox" }
+          if (Get-ChildItem -Force -LiteralPath $path -Recurse -Attributes ReparsePoint) { throw "Linked child" }
+          Remove-Item -LiteralPath $path -Recurse -Force
