@@ -140,6 +140,38 @@ impl PageFile {
         Self::open_with(path.as_ref(), OpenOptions::new().read(true).write(true))
     }
 
+    // Branch publication uses the database sentinel. Allow existing byte-range
+    // locks to report actual I/O failures, but deny path replacement on Windows.
+    pub(super) fn connection_writer(path: &Path) -> Result<Self, WriteError> {
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(3); // FILE_SHARE_READ | FILE_SHARE_WRITE
+        }
+        let mut file = Self::open_with(path, &options)?;
+        file.lock_for_write()?;
+        Ok(file)
+    }
+
+    /// The caller retains the original sentinel handle for the entire operation.
+    /// A failed stage, commit or rollback can drop this I/O handle independently.
+    pub(super) fn connection_io(&self) -> Result<Self, WriteError> {
+        let file = self.file.try_clone().map_err(|e| WriteError::io(&self.path, e))?;
+        Ok(Self {
+            file,
+            path: self.path.clone(),
+            size: self.size,
+            #[cfg(windows)]
+            locked: false,
+            #[cfg(test)]
+            fail_next_sync: false,
+            #[cfg(test)]
+            short_write_at: None,
+        })
+    }
+
     // Hold the writer guard from the source fingerprint through read-back.
     // A second read handle is allowed, but a replacement or second writer is not.
     pub(super) fn guarded(path: &Path) -> Result<Self, WriteError> {
@@ -555,6 +587,20 @@ mod tests {
         // Dropping the first releases it; the second can then take it.
         drop(first);
         second.lock_for_write().expect("the lock is free once the first handle drops");
+    }
+
+    #[test]
+    fn connection_io_failure_does_not_release_the_operation_lock() {
+        let (_dir, path) = one_page_file();
+        let guard = PageFile::connection_writer(&path).unwrap();
+        let mut io = guard.connection_io().unwrap();
+        io.fail_next_sync = true;
+        assert!(io.sync().is_err());
+        drop(io);
+        let mut other = PageFile::open(&path).unwrap();
+        assert!(matches!(other.lock_for_write(), Err(WriteError::Locked { .. })));
+        drop(guard);
+        other.lock_for_write().unwrap();
     }
 
     #[test]

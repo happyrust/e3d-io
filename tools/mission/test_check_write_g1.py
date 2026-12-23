@@ -938,6 +938,69 @@ class G1(unittest.TestCase):
                 path.write_bytes(raw)
         self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
 
+    def test_identical_wrong_readbacks_do_not_prove_the_requested_change(self):
+        folder = self.make("primary")
+        key = "change/primary/disconnect-head/copy/8000"
+        row = self.prepare_row(folder, key)
+        capture = folder / "changes/disconnect-head/copy"
+        before = (folder / "manifest.json").read_bytes()
+        for side in ("native", "writer"):
+            log = capture / side / "reopen/attributes.log"
+            marker = log.read_text().splitlines()[-1]
+            log.write_text("BRANCH /OTHER/B1\n" + marker + "\n", encoding="ascii")
+        row["change_sha256"] = g.document_hash(changing.changes.snapshot(capture))
+        with self.assertRaises(ValueError):
+            g.candidate.record(folder, row)
+        self.assertEqual(before, (folder / "manifest.json").read_bytes())
+        self.assertFalse(list((folder / "records").iterdir()))
+
+    def test_change_local_proof_does_not_promote_native_acceptance(self):
+        folder = self.make("primary")
+        key = "change/primary/delete-branch/copy/8000"
+        self.prepare_row(folder, key)
+        source = folder / "changes/delete-branch/copy"
+        snapshot = (folder / "manifest.json").read_bytes()
+        (source / "native").rename(self.root / "withheld-native")
+        result = changing.changes.facts.local_check(source, "delete-branch", "copy")
+        self.assertTrue(result["writer_verified"])
+        self.assertFalse(result["production_accepted"])
+        self.assertEqual(result["native_preflight"], "NOT_RUN")
+        self.assertEqual(snapshot, (folder / "manifest.json").read_bytes())
+        with self.assertRaises(OSError):
+            changing.changes.snapshot(source)
+
+    def test_change_requires_both_actual_nozzle_bounds_and_historical_entries(self):
+        folder = self.make("primary")
+        key = "change/primary/move-multi/copy/8000"
+        row = self.prepare_row(folder, key)
+        source = folder / "changes/move-multi/copy"
+        before = (folder / "manifest.json").read_bytes()
+        for side in ("native", "writer"):
+            path = source / side / "reopen/peer.json"
+            value = g.load(path)
+            value["after"]["24381/57801"]["entries"][0][6] -= 1
+            changing.write(path, value)
+        row["change_sha256"] = g.document_hash(changing.changes.snapshot(source))
+        with self.assertRaisesRegex(ValueError, "translated spatial bounds"):
+            g.candidate.record(folder, row)
+        self.assertEqual(before, (folder / "manifest.json").read_bytes())
+        self.assertFalse(list((folder / "records").iterdir()))
+
+    def test_matching_tty_records_with_false_peer_are_refused(self):
+        folder = self.make("primary")
+        key = "change/primary/disconnect-head/copy/8000"
+        row = self.prepare_row(folder, key)
+        source = folder / "changes/disconnect-head/copy"
+        for side in ("native", "writer"):
+            path = source / side / "reopen/attributes.log"
+            original = path.read_text()
+            self.assertIn("Cref Nulref", original)
+            path.write_text(original.replace("Cref Nulref", "Cref =24384/26732"), encoding="ascii")
+        row["change_sha256"] = g.document_hash(changing.changes.snapshot(source))
+        with self.assertRaisesRegex(ValueError, "wrong TTY"):
+            g.candidate.record(folder, row)
+        self.assertFalse(list((folder / "records").iterdir()))
+
     def test_change_marker_and_coordinate_are_not_check_codes(self):
         folder = self.make("primary")
         key = "change/primary/disconnect-head/copy/8000"
@@ -945,9 +1008,54 @@ class G1(unittest.TestCase):
         capture = folder / "changes/disconnect-head/copy"
         for side in ("native", "writer"):
             path = capture / side / "reopen/attributes.log"
-            path.write_text("E 1200 N 3400 U 10\\n" + path.read_text(), encoding="ascii")
+            path.write_text("E 1200 N 3400 U 10\n" + path.read_text(), encoding="ascii")
         row["change_sha256"] = g.document_hash(changing.changes.snapshot(capture))
         self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
+
+    def test_change_rejects_identical_rehashed_errors_on_both_sides(self):
+        folder = self.make("primary")
+        before = (folder / "manifest.json").read_bytes()
+        for action in ACTIONS:
+            key = f"change/primary/{action}/copy/8000"
+            row = self.prepare_row(folder, key)
+            capture = folder / "changes" / action / "copy"
+            for failure in ("history", "session", "target", "members", "name", "spatial", "peer", "missing"):
+                with self.subTest(action=action, failure=failure):
+                    originals = {}
+                    for side in ("native", "writer"):
+                        name = "peer" if failure == "peer" else "design"
+                        path = capture / side / "reopen" / (name + ".json")
+                        originals[path] = path.read_bytes()
+                        value = g.load(path)
+                        branch, parent, nozzle = "24384/26732", "24384/26731", "24381/57801"
+                        result = value["after"]
+                        if failure == "history":
+                            value["before"][branch]["record"]["attrs"]["TPOS"][0] += 1
+                        elif failure == "session":
+                            value["session"] += 1
+                        elif failure == "target":
+                            result[branch] = value["before"][branch]
+                        elif failure == "members":
+                            ref = parent if action != "delete-pipe" else "24384/47"
+                            result[ref]["record"]["members"].append("24384/10")
+                        elif failure == "name":
+                            result[parent]["lookup"] = "24384/100"
+                        elif failure == "spatial":
+                            result[branch]["entries"] = [[42, 24384, 1111, 0, 0, 0, 0, 10, 10, 10, 0]]
+                        elif failure == "peer":
+                            result[nozzle]["record"]["attrs"]["CREF"] = "24384/100"
+                        else:
+                            del result[branch]
+                        changing.write(path, value)
+                    changed = dict(row, change_sha256=g.document_hash(changing.changes.snapshot(capture)))
+                    with self.assertRaises((KeyError, ValueError, TypeError)):
+                        g.candidate.record(folder, changed)
+                    self.assertEqual(before, (folder / "manifest.json").read_bytes())
+                    self.assertFalse(list((folder / "records").iterdir()))
+                    self.assertFalse((folder / ".record.lock").exists())
+                    self.assertFalse((folder / ".next.json").exists())
+                    for path, raw in originals.items():
+                        path.write_bytes(raw)
 
     def test_change_rejects_native_errors_even_when_marker_follows(self):
         folder = self.make("primary")

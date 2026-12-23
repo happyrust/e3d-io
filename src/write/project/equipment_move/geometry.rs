@@ -1,6 +1,5 @@
 //! Geometry and connectivity of an equipment translation in an explicitly bound MDB.
 use super::*;
-use crate::engine::ScanTier;
 use crate::spatial::aabb::{normalize, vec_add_scaled, vec_len, vec_sub};
 use reconnect::{close, elbow_offsets, require_wide};
 use std::collections::BTreeSet;
@@ -45,7 +44,11 @@ fn frame(ctx: &ProjectContext, id: RefNo) -> Result<WorldFrame> {
     }
 }
 
-pub(super) fn discover(ctx: &ProjectContext, target: &DesignTarget) -> Result<Impact> {
+pub(super) fn discover(
+    ctx: &ProjectContext,
+    target: &DesignTarget,
+    published: &Published<'_>,
+) -> Result<Impact> {
     let resolved = ctx.resolve_target(target)?;
     let equipment = resolved.refno;
     ctx.validate_writable_single_extent(resolved.db)?;
@@ -123,30 +126,12 @@ pub(super) fn discover(ctx: &ProjectContext, target: &DesignTarget) -> Result<Im
     }
     let mut ends = BTreeMap::new();
     let mut found = BTreeSet::new();
-    ensure(
-        ctx.binding.declaration_complete,
-        "MDB declaration is incomplete",
-    )?;
-    let mut scanned = BTreeSet::new();
-    for db in &ctx.binding.databases {
+    use crate::write::integrity::{
+        visit_connections,
+        ConnectionAttribute::{Head, Tail},
+    };
+    ctx.visit_design_databases(published, |db, reader, templates| {
         let n = db.declared.dbno;
-        ensure(
-            db.declared.styp.is_some(),
-            format!("unknown database type {n}"),
-        )?;
-        if db.declared.styp != Some(DESI_STYP) {
-            continue;
-        }
-        let path = db
-            .path
-            .as_deref()
-            .ok_or_else(|| bad(format!("missing DESI {n}")))?;
-        ensure(scanned.insert(n), format!("duplicate DESI {n}"))?;
-        let mut reader = ReadOnlyEngine::open(path)?;
-        ensure(
-            reader.descriptor().db_mark == n && reader.extent_paths().len() == 1,
-            format!("invalid extent or DBNO {n}"),
-        )?;
         let mut inbound = BTreeSet::new();
         let indexed = ["HREF", "TREF"].map(|k| reader.reference_table(db1_hash(k)).is_some());
         for (i, name) in ["HREF", "TREF"].iter().enumerate() {
@@ -161,41 +146,37 @@ pub(super) fn discover(ctx: &ProjectContext, target: &DesignTarget) -> Result<Im
         }
         // Reverse tables are stored in the referring database and can be absent.
         // Walk live BRAN headers independently, including unreciprocated links.
-        for rec in reader.scan_elements(ScanTier::Header)? {
-            let rec = rec?;
-            if rec.noun_hash != db1_hash("BRAN") {
-                continue;
+        let mut links = Vec::new();
+        visit_connections(reader, templates, &[Head, Tail], |id, attr, nozzle| {
+            if nozzles.contains_key(&nozzle) {
+                links.push((id, attr, nozzle));
             }
-            let id = rec.refno;
-            let branch = ctx.db_set.element(id);
-            for (index, key) in ["HREF", "TREF"].iter().enumerate() {
-                let Some(nozzle) = branch.get_ref(key)? else {
-                    continue;
-                };
-                let Some(back) = nozzles.get(&nozzle) else {
-                    continue;
-                };
-                ensure(
-                    *back == Some(id),
-                    format!("one-way or conflicting {id}.{key} -> {nozzle}"),
-                )?;
-                ensure(
-                    found.insert(nozzle) && ends.insert(id, (nozzle, index)).is_none(),
-                    format!("duplicate or both ends of {id} on moving equipment"),
-                )?;
-                let indexed_link = inbound.remove(&(id, nozzle, index));
-                ensure(
-                    !indexed[index] || indexed_link,
-                    format!("missing reverse table link {id}.{key}"),
-                )?;
-                ctx.validate_writable_single_extent(db)?;
-            }
+            Ok(())
+        })?;
+        for (id, attr, nozzle) in links {
+            let index = usize::from(attr == Tail);
+            let key = attr.name();
+            ensure(
+                nozzles[&nozzle] == Some(id),
+                format!("one-way or conflicting {id}.{key} -> {nozzle}"),
+            )?;
+            ensure(
+                found.insert(nozzle) && ends.insert(id, (nozzle, index)).is_none(),
+                format!("duplicate or both ends of {id} on moving equipment"),
+            )?;
+            let indexed_link = inbound.remove(&(id, nozzle, index));
+            ensure(
+                !indexed[index] || indexed_link,
+                format!("missing reverse table link {id}.{key}"),
+            )?;
+            ctx.validate_writable_single_extent(db)?;
         }
         ensure(
             inbound.is_empty(),
             format!("unconfirmed reverse links in DESI {n}: {inbound:?}"),
         )?;
-    }
+        Ok(())
+    })?;
     for (id, back) in &nozzles {
         ensure(
             back.is_some() == found.contains(id),
@@ -477,9 +458,13 @@ pub(super) fn apply(
     Ok(json!({"equipment":equipment,"branches":branches}))
 }
 
-pub(super) fn validate_published(ctx: &ProjectContext, plan: &Value) -> Result<()> {
+pub(super) fn validate_published(
+    ctx: &ProjectContext,
+    plan: &Value,
+    published: &Published<'_>,
+) -> Result<()> {
     let target = refno(plan, "equipment")?;
-    let current = discover(ctx, &DesignTarget::RefNo(target))?;
+    let current = discover(ctx, &DesignTarget::RefNo(target), published)?;
     let rows = plan["databases"]
         .as_array()
         .ok_or_else(|| bad("no change set"))?;

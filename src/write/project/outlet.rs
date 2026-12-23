@@ -1,27 +1,110 @@
 use super::*;
+use crate::write::PageFile;
+use std::collections::BTreeSet;
+use std::fs::File;
 
 fn invalid(reason: impl Into<String>) -> ProjectWriteError {
     ProjectWriteError::InvalidPipe(reason.into())
 }
 
+/// Own every successfully acquired lock through journal sync and failure cleanup.
+/// Staging consumes a duplicate I/O handle, never this operation's sentinel.
+pub(super) struct ConnectionGuards {
+    writers: BTreeMap<u32, PageFile>,
+    unavailable: BTreeMap<u32, TransactionError>,
+    readers: Vec<File>,
+}
+
+impl ConnectionGuards {
+    pub(super) fn writer(&mut self, dbno: u32) -> Result<PageFile, TransactionError> {
+        if let Some(error) = self.unavailable.remove(&dbno) {
+            return Err(error);
+        }
+        self.writers
+            .get(&dbno)
+            .ok_or_else(|| TransactionError::Integrity {
+                detail: format!("missing guarded participant {dbno}"),
+            })?
+            .connection_io()
+            .map_err(Into::into)
+    }
+}
+
 impl ProjectContext {
-    pub(super) fn check_incoming_endpoints(
+    pub(super) fn protect_connections(
         &self,
+        primary: (u32, &Path),
+        peers: &BTreeMap<u32, (PathBuf, Vec<RefNo>)>,
         targets: impl IntoIterator<Item = RefNo>,
         allowed_branch: Option<RefNo>,
-    ) -> Result<(), ProjectWriteError> {
-        use std::collections::BTreeSet;
+        policy: PeerWritePolicy,
+    ) -> Result<ConnectionGuards, ProjectWriteError> {
         let targets: BTreeSet<_> = targets.into_iter().collect();
+        let mut candidates = BTreeMap::new();
+        if !targets.is_empty() {
+            for (n, path) in self.binding.design_databases() {
+                let input = self
+                    .connection_inputs
+                    .get(&n)
+                    .filter(|f| f.matches_path(path))
+                    .ok_or_else(|| invalid(format!("changed DESI binding {n}")))?;
+                if candidates.insert(n, input).is_some() {
+                    return Err(invalid(format!("duplicate DESI {n}")));
+                }
+            }
+            if candidates.len() != self.connection_inputs.len() {
+                return Err(invalid("design database coverage changed"));
+            }
+            for n in targets.iter().map(|id| id.dbno()).chain([primary.0]) {
+                if !candidates.contains_key(&n) {
+                    return Err(invalid(format!("missing DESI {n} for connection")));
+                }
+            }
+        }
+        #[cfg(all(test, windows))]
+        super::connection_tests::pause("before_lock");
+        // Acquire writers in DBNO order. Publication is independently primary first.
+        let mut paths: BTreeMap<_, _> = peers
+            .iter()
+            .map(|(&n, (path, _))| (n, path.as_path()))
+            .collect();
+        if paths.insert(primary.0, primary.1).is_some() {
+            return Err(invalid("duplicate primary in connection write set"));
+        }
+        let mut guards = ConnectionGuards {
+            writers: BTreeMap::new(),
+            unavailable: BTreeMap::new(),
+            readers: Vec::new(),
+        };
+        for (n, path) in paths {
+            match PageFile::connection_writer(path) {
+                Ok(file) => {
+                    guards.writers.insert(n, file);
+                }
+                Err(error) if n != primary.0 && policy == PeerWritePolicy::AllowOneWay => {
+                    guards.unavailable.insert(n, error.into());
+                }
+                Err(error) => {
+                    return Err(ProjectWriteError::transaction_failed(n, path, error.into()))
+                }
+            };
+        }
         if targets.is_empty() {
-            return Ok(());
+            return Ok(guards);
         }
         let mut templates = TemplateProvider::open(self.schema.template("DESI")?, None)?;
         let branches = BTreeSet::new();
-        for (number, path) in self.binding.design_databases() {
-            let mut db = ReadOnlyEngine::open(path)?;
-            if db.descriptor().db_mark != number {
-                return Err(invalid(format!("unexpected design database {number}")));
-            }
+        for (number, input) in candidates {
+            let mut db = match guards.writers.get(&number) {
+                Some(file) => input.open_participant(number, file.handle())?,
+                // Keep the explicit one-way fallback's last-readable-snapshot semantics.
+                None if guards.unavailable.contains_key(&number) => input.open_unlocked(number)?,
+                None => {
+                    let (db, guard) = input.open(number)?;
+                    guards.readers.push(guard);
+                    db
+                }
+            };
             crate::write::integrity::check_incoming_connections(
                 &mut db,
                 &mut templates,
@@ -29,6 +112,85 @@ impl ProjectContext {
                 &branches,
                 allowed_branch,
             )?;
+            if allowed_branch.is_some()
+                && targets.iter().any(|id| id.dbno() == number)
+                && self.db_set.pinned_sesno(number) != Some(db.session().sesno)
+            {
+                return Err(invalid(format!(
+                    "database {number} changed since it was opened"
+                )));
+            }
+        }
+        Ok(guards)
+    }
+
+    pub(super) fn connection_frame(
+        &self,
+        path: &Path,
+        parent_refno: RefNo,
+        selector: SessionSelector,
+    ) -> Result<WorldFrame, ProjectWriteError> {
+        let primary_state = self.open_read_state(path, selector)?;
+        let rules = RuleSet::confirmed();
+        let composer = ChainComposer::new(rules);
+        match composer.world_frame(&primary_state, parent_refno) {
+            Ok(FrameOutcome::Frame(frame)) => Ok(frame),
+            Ok(FrameOutcome::NoWorld) => Err(ProjectWriteError::ParentFrame {
+                parent: parent_refno,
+                detail: "祖先链未连接到 WORL".to_string(),
+            }),
+            Ok(FrameOutcome::NeedsUnconfirmed(pending)) => Err(ProjectWriteError::ParentFrame {
+                parent: parent_refno,
+                detail: format!("存在未坐实几何规则 {pending:?}"),
+            }),
+            Err(e) => Err(ProjectWriteError::ParentFrame {
+                parent: parent_refno,
+                detail: e.to_string(),
+            }),
+        }
+    }
+
+    // Recompute geometry after taking the guards. An unrelated new session
+    // need not prevent rebasing an older create or reminting its new members.
+    pub(super) fn verify_new_connections(
+        &self,
+        branches: &[PipeBranchReport],
+        owners: &HashMap<RefNo, RefNo>,
+        pending_tees: &HashMap<String, RefNo>,
+        config: &ProjectOpenConfig,
+    ) -> Result<(), ProjectWriteError> {
+        let mut refreshed = None;
+        for point in branches
+            .iter()
+            .flat_map(|b| b.head_connection.iter().chain(&b.tail_connection))
+        {
+            let id = point.target;
+            if !owners.contains_key(&id) || pending_tees.values().any(|pending| *pending == id) {
+                continue;
+            }
+            // Reopen once so an old DbSet cannot supply stale fitting ownership or attributes.
+            let current = match &refreshed {
+                Some(current) => current,
+                None => refreshed.insert(Self::open(config)?),
+            };
+            let db = current.resolve_target(&DesignTarget::RefNo(id))?.db;
+            let path = db
+                .path
+                .as_deref()
+                .ok_or_else(|| invalid(format!("unbound peer {id}")))?;
+            if !self
+                .connection_inputs
+                .get(&point.dbno)
+                .is_some_and(|f| f.matches_path(path))
+            {
+                return Err(invalid(format!("binding changed for {id}")));
+            }
+            if current.branch_connection(&DesignTarget::RefNo(id), point.ppoint_number)? != *point {
+                return Err(invalid(format!("connection point changed for {id}")));
+            }
+            if current.db_set.element(id).has_attribute("CREF")? {
+                current.check_peer_vacancy(path, &[id])?;
+            }
         }
         Ok(())
     }

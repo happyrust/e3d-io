@@ -1,5 +1,4 @@
 """Reopen a complete native offset or turn capture before scoring any of its rows."""
-import shutil
 import struct
 import tempfile
 from pathlib import Path, PureWindowsPath
@@ -7,7 +6,7 @@ from pathlib import Path, PureWindowsPath
 import compare_reconnect
 import compare_turn
 from write_evidence import SHA, document_hash, load, require, strict_result
-from write_g1_move import digest
+import write_g1_capture as capture
 from write_runtime_evidence import check_launch
 
 HERE = Path(__file__).resolve().parent
@@ -36,17 +35,12 @@ def inventory(kind, end):
                 yield f"{launch}/{name}"
 
 
+def originals(source, kind, end):
+    return ((name, source / name) for name in inventory(kind, end))
+
+
 def snapshot(source, kind, end, *, copy_to=None):
-    hashes = {}
-    for name in inventory(kind, end):
-        path = source / name
-        hashes[name] = digest(path)
-        if copy_to is not None:
-            dest = copy_to / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("rb") as inp, dest.open("xb") as out:
-                shutil.copyfileobj(inp, out, 1024 * 1024)
-    return hashes
+    return capture.snapshot(originals(source, kind, end), copy_to=copy_to)
 
 
 def _macro(path, template, launch):
@@ -150,20 +144,9 @@ def validate(source, kind, end, checked, *, expected=None):
 
 def collect(folder, source, kind, end, checked):
     layout(kind, end)
-    require(not folder.is_relative_to(source) and not source.is_relative_to(folder),
-            "overlapping route source and candidate")
-    target = folder / "routes" / kind / end
-    for path in (target.parent.parent, target.parent):
-        require(not path.is_symlink() and path.resolve() == path, "linked route destination")
-    require(not target.exists() and not target.is_symlink(), "route capture already present")
-    with tempfile.TemporaryDirectory(dir=folder, prefix=".collect-route-") as tmp:
-        stage = Path(tmp) / end
-        hashes = snapshot(source, kind, end, copy_to=stage)
-        result = validate(stage, kind, end, checked, expected=document_hash(hashes))
-        require(snapshot(source, kind, end) == hashes, "route source changed during collection")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        stage.rename(target)
-    return result
+    return capture.publish(
+        folder, folder / "routes" / kind / end, (source,), lambda: originals(source, kind, end),
+        lambda stage, pin: validate(stage, kind, end, checked, expected=pin), kind="route")
 
 
 def check_step(folder, row, checked, cache):

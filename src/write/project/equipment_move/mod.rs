@@ -6,9 +6,9 @@ use serde_json::{json, Value};
 use std::fs::{self, File};
 
 mod change;
+mod geometry;
 #[cfg(all(test, windows))]
 mod interruption;
-mod geometry;
 pub use change::{verify_project_change, ProjectChange};
 mod persistence;
 mod recovery;
@@ -19,6 +19,45 @@ use geometry::{discover, Impact};
 use snapshot::Snapshot;
 
 type Result<T> = std::result::Result<T, ProjectWriteError>;
+
+// Only the publisher has the live database handles and their own pending markers.
+type Published<'a> = BTreeMap<u32, (&'a File, &'a storage::PendingMarker)>;
+
+impl ProjectContext {
+    /// Complete project edits already own their snapshot guards. Open one DESI at a time.
+    fn visit_design_databases(
+        &self,
+        published: &Published<'_>,
+        mut visit: impl FnMut(&BoundDb, &mut ReadOnlyEngine, &mut TemplateProvider) -> Result<()>,
+    ) -> Result<()> {
+        let gaps = crate::write::integrity::design_gaps(&self.binding);
+        if !gaps.is_empty() {
+            return Err(bad(format!("incomplete MDB for connection scan: {gaps:?}")));
+        }
+        let mut templates = TemplateProvider::open(self.schema.template("DESI")?, None)?;
+        for db in &self.binding.databases {
+            if db.declared.styp != Some(DESI_STYP) {
+                continue;
+            }
+            let n = db.declared.dbno;
+            let input = self
+                .connection_inputs
+                .get(&n)
+                .filter(|f| db.path.as_deref().is_some_and(|p| f.matches_path(p)))
+                .ok_or_else(|| bad(format!("changed DESI binding {n}")))?;
+            let mut reader = input.open_for_scan(n, published.get(&n).copied())?;
+            if self
+                .db_set
+                .pinned_sesno(n)
+                .is_some_and(|previous| previous != reader.session().sesno)
+            {
+                return Err(bad(format!("DESI {n} changed during connection scan")));
+            }
+            visit(db, &mut reader, &mut templates)?;
+        }
+        Ok(())
+    }
+}
 
 fn bad(reason: impl std::fmt::Display) -> ProjectWriteError {
     ProjectWriteError::InvalidMove(reason.to_string())
@@ -264,7 +303,7 @@ impl ProjectContext {
         let src = &cfg.roots[0];
         let snap = Snapshot::open(&cfg, None)?;
         let ctx = ProjectContext::open(&cfg)?;
-        let impact = discover(&ctx, target)?;
+        let impact = discover(&ctx, target, &Published::new())?;
         let order = impact.order();
         let state = if state_dir.try_exists()? {
             checked(state_dir)?

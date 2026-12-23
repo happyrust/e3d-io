@@ -606,7 +606,7 @@ pub(super) fn verify(root: &Path, journal: &Path, schema: Option<&Path>) -> Resu
                 "recovery routing mismatch",
             )?;
         }
-        geometry::validate_published(&ctx, &plan)?;
+        geometry::validate_published(&ctx, &plan, &Published::new())?;
         "verified"
     };
     Ok(

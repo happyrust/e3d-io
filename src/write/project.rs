@@ -6,6 +6,8 @@ mod pipe;
 mod equipment_move;
 pub use equipment_move::{EquipmentMovePlan, ProjectChange, restore_project_backups, restore_project_copy, verify_equipment_move, verify_project_change};
 mod outlet;
+#[cfg(all(test, windows))]
+mod connection_tests;
 mod reconnect;
 pub use reconnect::{ElbowRotation, NozzleEnd, ProjectReconnectReport, ReconnectChange, ReconnectSpec};
 mod staged;
@@ -553,6 +555,7 @@ pub fn check_extra_attr_keys(
 
 /// Bound E3D project + MDB context ready for project-level read routing and writes.
 pub struct ProjectContext {
+    connection_inputs: BTreeMap<u32, super::integrity::DesignFile>,
     journal_path: Option<PathBuf>,
     pub schema: SchemaPack,
     pub location_code: String,
@@ -612,6 +615,9 @@ impl ProjectContext {
         };
 
         let binding = MdbBinding::bind(&declaration, &location.code, &location.db_dirs, &scans)?;
+        let connection_inputs = binding.design_databases().into_iter()
+            .map(|(n, path)| (n, super::integrity::DesignFile::new(path)))
+            .collect();
         let (db_set, _problems) = binding.open_db_set(&schema)?;
 
         let mut catalogue = CatalogueSource::new(&schema)
@@ -632,6 +638,7 @@ impl ProjectContext {
 
         Ok(Self {
             schema,
+            connection_inputs,
             journal_path: None,
             location_code: location.code,
             mdb_name: config.mdb.clone(),
@@ -886,30 +893,7 @@ impl ProjectContext {
             || matches!(spec.head, BranchEndSpec::ConnectTo { .. })
             || matches!(spec.tail, BranchEndSpec::ConnectTo { .. });
         let parent_frame = if needs_parent_frame {
-            let primary_state = self.open_read_state(&primary_path, primary_selector)?;
-            let rules = RuleSet::confirmed();
-            let composer = ChainComposer::new(rules);
-            match composer.world_frame(&primary_state, parent_refno) {
-                Ok(FrameOutcome::Frame(frame)) => frame,
-                Ok(FrameOutcome::NoWorld) => {
-                    return Err(ProjectWriteError::ParentFrame {
-                        parent: parent_refno,
-                        detail: "祖先链未连接到 WORL".to_string(),
-                    });
-                }
-                Ok(FrameOutcome::NeedsUnconfirmed(pending)) => {
-                    return Err(ProjectWriteError::ParentFrame {
-                        parent: parent_refno,
-                        detail: format!("存在未坐实几何规则 {pending:?}"),
-                    });
-                }
-                Err(e) => {
-                    return Err(ProjectWriteError::ParentFrame {
-                        parent: parent_refno,
-                        detail: e.to_string(),
-                    });
-                }
-            }
+            self.connection_frame(&primary_path, parent_refno, primary_selector)?
         } else {
             WorldFrame::WORLD
         };
@@ -992,7 +976,21 @@ impl ProjectContext {
             .keys()
             .copied()
             .filter(|target| !pending_tees.values().any(|pending| pending == target));
-        self.check_incoming_endpoints(targets, None)?;
+        let mut protection = self.protect_connections(
+            (primary_db.declared.dbno, &primary_path),
+            &cross_db_peers_by_db,
+            targets,
+            None,
+            config.peer_policy,
+        )?;
+        if !owners.is_empty() {
+            if self.connection_frame(&primary_path, zone, SessionSelector::Latest)? != parent.frame {
+                return Err(ProjectWriteError::InvalidPipe(format!(
+                    "parent frame changed for {zone}"
+                )));
+            }
+            self.verify_new_connections(&branches, &owners, &pending_tees, config)?;
+        }
         let base_sesno = primary_tx.base_sesno();
         let journal = ProjectJournal::begin(
             self.journal_path.as_deref(),
@@ -1003,7 +1001,7 @@ impl ProjectContext {
             &cross_db_peers_by_db,
         )?;
         let (primary_staged, reminted) = primary_tx
-            .stage_with_vacant_references(request, &local_crefs)
+            .stage_connection(request, &local_crefs, protection.writer(primary_db.declared.dbno)?)
             .map_err(|err| {
                 ProjectWriteError::transaction_failed(primary_db.declared.dbno, &primary_path, err)
             })?;
@@ -1055,7 +1053,7 @@ impl ProjectContext {
                 }
                 let crefs: Vec<_> = targets.iter().map(|&target| (target, "CREF")).collect();
                 peer_tx
-                    .stage_with_vacant_references(request, &crefs)
+                    .stage_connection(request, &crefs, protection.writer(peer_dbno)?)
                     .map(|(staged, _)| staged)
                     .map_err(|err| {
                         ProjectWriteError::transaction_failed(peer_dbno, &peer_path, err)
@@ -1092,6 +1090,8 @@ impl ProjectContext {
             }
         }
 
+        #[cfg(all(test, windows))]
+        connection_tests::pause("checked");
         let spatial = staged.primary.spatial().clone();
         let (primary_commit, staged_spatial, peer_commits) = if dry_run {
             staged.rollback(Ok(()))?;

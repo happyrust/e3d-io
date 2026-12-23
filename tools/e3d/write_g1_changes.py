@@ -1,21 +1,21 @@
 """Bind the publication, native change, reopen and both database comparisons to one G1 operation."""
-from pathlib import Path, PureWindowsPath
+from pathlib import PureWindowsPath
 import re
-import shutil
-import tempfile
 
-from write_change_publication import files, publication
+from write_change_publication import files, checked_plan
 from write_evidence import document_hash, load, require, strict_result, SHA
-from write_g1_move import digest
+import write_g1_capture as capture
+import write_change_facts as facts
 from write_runtime_evidence import check_launch
 
 MODES = ("copy", "isolated-in-place")
-PARTS = {7997: "peer", 8000: "design"}
+PARTS = facts.PARTS
 RUNS = ("native/change", "native/reopen", "writer/reopen")
 
 
 def inventory(source):
     yield from files(source)
+    yield from facts.files()
     yield "preflight-sha256.json"
     yield "design.json"
     yield "peer.json"
@@ -26,17 +26,12 @@ def inventory(source):
         yield side + "/reopen/check.log"
 
 
+def originals(source):
+    return ((name, source / name) for name in inventory(source))
+
+
 def snapshot(source, *, copy_to=None):
-    hashes = {}
-    for name in inventory(source):
-        original = source / name
-        hashes[name] = digest(original)
-        if copy_to is not None:
-            target = copy_to / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with original.open("rb") as src, target.open("xb") as dst:
-                shutil.copyfileobj(src, dst, 1024 * 1024)
-    return hashes
+    return capture.snapshot(originals(source), copy_to=copy_to)
 
 
 def _error(line, *, check=False):
@@ -45,7 +40,55 @@ def _error(line, *, check=False):
     return check and bool(re.match(r"^\s*[A-Z]\s*\d+\b", line))
 
 
-def _native(source, action, op, checked):
+def _check_attributes(lines, source, name, replies):
+    # Attribute equality alone could approve two logs from the same wrong object.
+    rows = {}
+    for role in PARTS.values():
+        rows.update(load(source / name / (role + ".json"))["after"])
+    starts = [i for i, line in enumerate(lines) if re.fullmatch(r"\s*Ref\s+=[0-9]+/[0-9]+\s*", line, re.I)]
+    displays = {}
+    for ref, start, stop in zip(replies, starts, starts[1:] + [len(lines)]):
+        body = [line.strip() for line in lines[start+1:stop]]
+        names = [line[5:].strip() for line in body if line.startswith("Name ")]
+        if len(names) == 1 and names[0]:
+            displays[ref] = names[0]
+    require(len(set(displays.values())) == len(displays), "ambiguous TTY names")
+    for ref, start, stop in zip(replies, starts, starts[1:] + [len(lines)]):
+        body = [line.strip() for line in lines[start+1:stop]]
+        record = rows[ref]["record"]
+        require(record and body.count("Attributes") == 1 and body.count("Type " + record["type"]) == 1,
+                f"wrong TTY type or attributes for {ref}")
+        if record["name"]:
+            require(body.count("Name " + record["name"]) == 1, f"wrong TTY name for {ref}")
+        keys = {"BRAN": ("HREF", "TREF"), "NOZZ": ("CREF",), "TEE": ("CREF",)}
+        for key in keys.get(record["type"], ()):
+            expected = record["attrs"][key]
+            values = [line.split(None, 1)[1] for line in body if line.lower().startswith(key.lower()+" ")]
+            if expected is None:
+                require(values in (["Nulref"], ["unset"]), f"wrong TTY {ref}.{key}")
+            else:
+                target = rows[expected]["record"]
+                labels = {"=" + expected, target["name"], displays.get(expected)}
+                require(len(values) == 1 and values[0] in labels,
+                        f"wrong TTY {ref}.{key}")
+
+
+def _native(source, action, op, checked, plan):
+    if action == "move-multi":
+        target = plan["equipment"]
+        survivors = {target}
+        for branch in plan["databases"][1]["branches"]:
+            survivors.update([branch["branch"], branch["nozzle"]])
+            if branch["opposite"] is not None:
+                survivors.add(branch["opposite"])
+    else:
+        target = plan["target"]
+        impact = plan["impact"]
+        survivors = {edge["peer"] for edge in impact["connections"] if edge["peer"] not in impact["removed"]}
+        survivors.add(impact["owner"] if impact["removed"] else target)
+        if not impact["removed"]:
+            original = load(source / "before/design.json")["before"][target]["record"]["attrs"]
+            survivors.update(original[k] for k in ("HREF", "TREF") if original[k] is not None)
     seen = set()
     for name in RUNS:
         folder = source / name
@@ -58,12 +101,26 @@ def _native(source, action, op, checked):
         marker = f"G1-CHANGE {action} {op} {name}"
         require(macro.count("$P " + marker) == 1 and lines.count(marker) == 1 and lines[-1] == marker
                 and not any(_error(line) for line in lines), f"wrong change launch marker {name}")
+        commands = [line.strip().upper() for line in macro[:macro.index("$P " + marker)]]
+        selected = {target} if name == "native/change" else survivors
+        replies = [match[1] for line in lines if (match := re.fullmatch(r"\s*Ref\s+=([0-9]+/[0-9]+)\s*", line, re.I))]
+        require(set(replies) == selected and len(replies) == len(selected),
+                f"wrong change objects in {name}")
+        refs = []
+        for i, command in enumerate(commands):
+            if command == "Q REFNO":
+                require(i > 0 and commands[i-1].startswith("="), f"unbound query in {name}")
+                refs.append(commands[i-1][1:])
+                if name != "native/change":
+                    require(commands[i+1:i+2] == ["Q ATT"], f"missing attributes for {refs[-1]}")
+        require(refs == replies, f"wrong change query order in {name}")
         if name == "native/change":
-            require(any(line.strip().upper() == "SAVEWORK" for line in macro[:macro.index("$P " + marker)]),
-                    "missing native save")
+            require(commands.count("SAVEWORK") == 1 and commands.index("=" + target) < commands.index("SAVEWORK")
+                    and "Q REFNO" in commands[:commands.index("SAVEWORK")], "missing native save or target")
         else:
-            require(any(line.strip().upper() == "CHECK CE" for line in macro[:macro.index("$P " + marker)]),
-                    "missing CHECK CE command")
+            require("CHECK CE" in commands and "SAVEWORK" not in commands,
+                    "missing CHECK CE command or write during reopen")
+            _check_attributes(lines, source, name, replies)
     def reopen(side):
         folder = source / side / "reopen"
         checks = (folder / "check.log").read_text(encoding="utf-8-sig").splitlines()
@@ -88,8 +145,9 @@ def validate(source, action, mode, checked, *, expected=None):
     require(load(source / "preflight-sha256.json") == {k: v["sha256"] for k, v in proof.items()},
             "change preflight mismatch")
     try:
-        op = publication(source, action, mode, bases[action])
-        _native(source, action, op, checked)
+        plan = checked_plan(source, action, mode, bases[action])
+        op = plan["operation_id"]
+        _native(source, action, op, checked, plan)
     except (IndexError, StopIteration, OverflowError, UnicodeError) as exc:
         raise ValueError("malformed project change capture") from exc
     preview, receipt = (load(source / name) for name in ("preview.json", "commit.json"))
@@ -97,11 +155,13 @@ def validate(source, action, mode, checked, *, expected=None):
     require(writer.is_absolute() and ".." not in writer.parts, "invalid change destination")
     native = None
     rows = {}
+    comparisons = {}
     for db, role in PARTS.items():
         key = f"change/{checked.g1['environment']}/{action}/{mode}/{db}"
         names = {"comparison": f"{role}.json", "runtime_log": "native/change/runtime.jsonl",
                  "pid_file": "native/change/tty.pid"}
         pair = load(source / names["comparison"])
+        comparisons[db] = pair
         base = bases[action][str(db)]
         require(type(pair["content"]["base_session"]) is int and pair["content"]["base_session"] == base,
                 f"wrong change base session {key}")
@@ -117,6 +177,7 @@ def validate(source, action, mode, checked, *, expected=None):
         rows[key] = dict(change_sha256=identity, operation_id=op, prior_session=base, dbno=db, session=base+1,
                          **{field: dict(file=f"changes/{action}/{mode}/{file}", sha256=hashes[file])
                             for field, file in names.items()})
+    facts.verify(source, action, plan, receipt, comparisons)
     require(snapshot(source) == hashes, "change capture changed during audit")
     return dict(change_sha256=identity, operation_id=op, rows=rows)
 
@@ -124,19 +185,9 @@ def validate(source, action, mode, checked, *, expected=None):
 def collect(folder, source, action, mode, checked):
     from write_g1_policy import ACTIONS
     require(action in ACTIONS and mode in MODES, "invalid change scenario")
-    require(not folder.is_relative_to(source) and not source.is_relative_to(folder),
-            "overlapping change source and candidate")
-    target = folder / "changes" / action / mode
-    require(target.resolve() == target and not target.exists() and not target.is_symlink(),
-            "linked or existing change destination")
-    with tempfile.TemporaryDirectory(dir=folder, prefix=".collect-change-") as tmp:
-        dest = Path(tmp) / mode
-        hashes = snapshot(source, copy_to=dest)
-        result = validate(dest, action, mode, checked, expected=document_hash(hashes))
-        require(snapshot(source) == hashes, "change source changed during collection")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        dest.rename(target)
-    return result
+    return capture.publish(
+        folder, folder / "changes" / action / mode, (source,), lambda: originals(source),
+        lambda stage, pin: validate(stage, action, mode, checked, expected=pin), kind="change")
 
 
 def check_step(folder, row, checked, cache):

@@ -534,3 +534,41 @@ fn journal_rechecks_the_original_physical_tail_under_the_staging_lock() {
         }
     }
 }
+
+#[test]
+fn published_scan_requires_its_own_marker_and_database_handle() {
+    use crate::write::{equipment::storage, integrity::DesignFile};
+    let dir = tempfile::tempdir().unwrap();
+    let a = stage(dir.path(), 10);
+    let b = stage(dir.path(), 20);
+    let path = storage::checked(a.file.path()).unwrap();
+    let other = storage::checked(b.file.path()).unwrap();
+    let design = DesignFile::new(&path);
+    let marker = storage::PendingMarker::create(&path, b"owned").unwrap();
+    let foreign = storage::PendingMarker::create(&other, b"foreign").unwrap();
+    assert!(design.open_unlocked(10).is_err());
+    assert!(design.open_for_scan(10, Some((a.file.handle(), &foreign))).is_err());
+    assert!(design.open_for_scan(10, Some((b.file.handle(), &marker))).is_err());
+    design.open_for_scan(10, Some((a.file.handle(), &marker))).unwrap();
+    let pending = storage::pending(&path).unwrap();
+    #[cfg(windows)]
+    {
+        assert!(fs::remove_file(&pending).is_err());
+        assert!(fs::write(&pending, b"other").is_err());
+    }
+    #[cfg(unix)]
+    {
+        fs::remove_file(&pending).unwrap();
+        assert!(design.open_for_scan(10, Some((a.file.handle(), &marker))).is_err());
+        fs::write(&pending, b"owned").unwrap();
+        assert!(design.open_for_scan(10, Some((a.file.handle(), &marker))).is_err());
+        assert!(marker.finish().is_err());
+        fs::remove_file(&pending).unwrap();
+    }
+    #[cfg(not(unix))]
+    marker.finish().unwrap();
+    foreign.finish().unwrap();
+    design.open_unlocked(10).unwrap();
+    a.rollback().unwrap();
+    b.rollback().unwrap();
+}

@@ -1,25 +1,14 @@
 """Bind eight G1 move results to one private, independently pinned capture."""
-import hashlib
-from pathlib import Path, PureWindowsPath
+import write_g1_capture as capture
+from write_g1_capture import digest, regular
+from pathlib import PureWindowsPath
 import re
 import shutil
 import struct
-import tempfile
 
 from move_first_save import PAIRS, relative
 from verify_equipment_move_evidence import OFFSETS, IDS, HISTORY, SIDES, audit as audit_move
 from write_evidence import document_hash, load, require, SHA
-
-
-def regular(path):
-    require(path.resolve(strict=True) == path and path.is_file() and path.stat().st_nlink == 1,
-            f"linked or missing move evidence {path.name}")
-    return path
-
-
-def digest(path):
-    with regular(path).open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def source_identity(rows):
@@ -78,15 +67,7 @@ def inventory(reference, archive):
 
 
 def snapshot(reference, archive, *, copy_to=None):
-    hashes = {}
-    for name, path in inventory(reference, archive):
-        hashes[name] = digest(path)
-        if copy_to is not None:
-            dest = copy_to / name
-            dest.parent.mkdir(exist_ok=True, parents=True)
-            with regular(path).open("rb") as src, dest.open("xb") as dst:
-                shutil.copyfileobj(src, dst, length=1024 * 1024)
-    return hashes
+    return capture.snapshot(inventory(reference, archive), copy_to=copy_to)
 
 
 def validate(reference, archive, first, checked, *, expected=None):
@@ -142,18 +123,13 @@ def validate(reference, archive, first, checked, *, expected=None):
 
 
 def collect(folder, source, archive, first, checked):
-    target = folder / "move"
-    require(not target.exists() and not target.is_symlink(), "move capture already present")
-    require(not any(p.is_relative_to(folder) or folder.is_relative_to(p) for p in (source, archive)),
-            "overlapping move source and candidate")
     require(checked.token and checked.g1["preflight"], "missing move preflight")
     require(checked.inputs.get("move_source_sha256"), "missing frozen move source")
     require(digest(archive / "capture.json") == first, "wrong independent first-save digest")
     size = sum(regular(path).stat().st_size for _, path in inventory(source, archive))
     require(shutil.disk_usage(folder).free > size + 128 * 2**20, "insufficient room for move evidence")
-    with tempfile.TemporaryDirectory(dir=folder, prefix=".collect-move-") as tmp:
-        stage = Path(tmp) / "move"
-        hashes = snapshot(source, archive, copy_to=stage)
+
+    def verify(stage, pin):
         # Validate an optional backup before dropping it from the portable subset.
         preview = load(regular(stage / "preview.json"))
         require(re.fullmatch(r"equipment-[a-f0-9]+-\d+-\d+", preview["operation_id"]), "invalid move operation")
@@ -163,10 +139,10 @@ def collect(folder, source, archive, first, checked):
                 deps = preview["dependencies"]["files"]
                 expected, = [v["sha256"] for k, v in deps.items() if PureWindowsPath(k) == PureWindowsPath(relative(n))]
                 require(digest(backup) == expected, "damaged move backup")
-        result = validate(stage, stage / "first-save", first, checked, expected=document_hash(hashes))
-        require(snapshot(source, archive) == hashes, "move source changed during collection")
-        stage.rename(target)
-    return result
+        return validate(stage, stage / "first-save", first, checked, expected=pin)
+
+    return capture.publish(folder, folder / "move", (source, archive),
+                           lambda: inventory(source, archive), verify, kind="move")
 
 
 def check_step(folder, row, checked, cached):

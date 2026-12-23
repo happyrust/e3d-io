@@ -6,7 +6,7 @@ from pathlib import PureWindowsPath
 
 from write_evidence import document_hash, load, obj, require, SHA
 from verify_equipment_move_evidence import same_plan
-from write_g1_move import digest
+from write_g1_capture import digest
 
 
 def journal(path):
@@ -93,7 +93,7 @@ def _intent(action, plan, begin, receipt, recovery):
                 and not design["cleared"], "wrong project deletion")
 
 
-def publication(folder, action, mode, bases):
+def checked_plan(folder, action, mode, bases):
     for relative in files(folder):
         digest(folder / relative)
     preview, op, name = _identity(folder)
@@ -174,4 +174,8 @@ def publication(folder, action, mode, bases):
                 and checked["publication_confirmed"] is True and checked["append_verified"] is True
                 and checked["pending_marker"] is False and checked["old_head_visible"] is False,
                 f"wrong change publication or recovery for {db}")
-    return op
+    return plan
+
+
+def publication(folder, action, mode, bases):
+    return checked_plan(folder, action, mode, bases)["operation_id"]

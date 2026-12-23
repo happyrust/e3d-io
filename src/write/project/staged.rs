@@ -240,6 +240,8 @@ impl StagedBranch {
             }
         };
 
+        #[cfg(all(test, windows))]
+        super::connection_tests::pause("primary");
         let mut committed = Vec::with_capacity(peers.len());
         let mut published = primary_dbno;
         while let Some((peer, session)) = peers.next() {
@@ -302,7 +304,10 @@ fn rollback_all(sessions: impl IntoIterator<Item = (u32, StagedSession)>) -> Vec
     let mut failures = Vec::new();
     for (dbno, session) in sessions {
         let path = session.file.path().to_owned();
-        if let Err(error) = session.rollback() {
+        let result = session.rollback();
+        #[cfg(all(test, windows))]
+        super::connection_tests::pause("rollback");
+        if let Err(error) = result {
             failures.push(RollbackFailure { dbno, path, error });
         }
     }

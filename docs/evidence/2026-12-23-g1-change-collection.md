@@ -17,6 +17,33 @@
 
 原厂变更宏执行实际动作并完成 `SAVEWORK`。重开宏查询目标属性和连接并运行 `CHECK CE`。每次在属性日志末尾用 `$P G1-CHANGE <动作> <操作编号> <目录>` 输出一次本次标记。目录只能是表中的三个启动目录名。以 `disconnect-head` 为例，原厂变更目录标记的最后一段为 `native/change`。标记用于关联记录，必须保留完整原件。
 
+## 从实际会话采集对象证据
+
+在写入前运行 selection，按返回的库号和 RefNo 列表采集。--base-session 使用各自的冻结起始会话。读取器拒绝不匹配的库、重复引用和非相邻会话。先创建 before、writer/reopen 和 native/reopen 子目录。Windows 运行前确认测试、临时、缓存与输出路径全部在独立非系统盘。
+
+    $read = 'tools/e3d/write_change_facts.py'
+    $refs = python.exe -B $read selection --preview "$capture/preview.json" | ConvertFrom-Json
+    if ($LASTEXITCODE) { throw '读取预演失败' }
+    & $reader change-facts --db "$source/AvevaMarineSample/ams000/ams8000_0001" --schema $schema --base-session $base8000 --refnos $refs.'8000' > "$capture/initial-design.json"
+    if ($LASTEXITCODE) { throw '主库快照失败' }
+    $refs = python.exe -B $read selection --preview "$capture/preview.json" --initial-design "$capture/initial-design.json" | ConvertFrom-Json
+    if ($LASTEXITCODE) { throw '连接范围不完整' }
+
+第二次选择把断连时未动的对端和支管成员加入范围。对两库分别执行下列命令，8000 对应 design.json，7997 对应 peer.json。第一次将 $dbRoot 指向预演源根，$out 指向 before。写入后对实际写出目标和独立原厂工程分别重读，将结果放入 writer/reopen 和 native/reopen。每次都使用相同的 $refs 和起始会话。写入器侧要在原厂打开工程之前采集，以便核对提交时的整库摘要。
+
+    & $reader change-facts --db "$dbRoot/AvevaMarineSample/ams000/ams8000_0001" --schema $schema --base-session $base8000 --refnos $refs.'8000' > "$out/design.json"
+    if ($LASTEXITCODE) { throw '8000 采集失败' }
+    & $reader change-facts --db "$dbRoot/AvevaMarineSample/ams000/ams7997_0001" --schema $schema --base-session $base7997 --refnos $refs.'7997' > "$out/peer.json"
+    if ($LASTEXITCODE) { throw '7997 采集失败' }
+
+每份 change-facts/1 保留文件摘要、实际库号、选中会话、记录、成员顺序、存储名称、名称查找和空间表原始条目。删除后仍按原名查找，确保没有残留。断连须保留固定端、原坐标和成员。平移须核对设备子树、管嘴、移动端、固定端、弯头与关联管段。空间表按有符号 0.1 毫米坐标、短轴、分桶和键值检查。两侧即使给出同样错误的结果也应拒绝。两个库之外的第三库固定端尚无本场景证据时，不能登记。
+
+原厂变更宏在 SAVEWORK 前用独立的两行 =RefNo 和 Q REFNO 查询目标。每个重开宏对所有待核对象依次使用 =RefNo、Q REFNO、Q ATT 三行，保留对应 Ref、Attributes、Type、Name 和连接属性，再执行 CHECK CE。断连要查支管、解除端和固定端。删除要查保留的父对象和各对端。平移要查设备、支管、移动和固定管嘴。重开查询阶段禁止 SAVEWORK。终止标记仍须单独记录。
+
+仅有本地写入证据时，可复算以下命令。它只读取固定清单内的文件，不执行采集包里的宏，不打开回执中的外部路径。结果中 native_preflight 固定为 NOT_RUN，不能用于登记原厂通过。
+
+    python.exe -B tools/e3d/write_change_facts.py check-writer --source $capture --scenario disconnect-head --mode copy
+
 ## 收录与核验
 
     python.exe -B tools/mission/check_write_g1.py collect-change --folder $candidate --source $capture --scenario disconnect-head --mode copy --expected-id $candidateId
@@ -27,4 +54,4 @@
 
 ## 仍需现场验证的内容
 
-工具核对发布日志顺序、计划内容、数据库摘要、恢复状态、运行记录及两侧输出。它无法仅凭日志证明宏执行了全部预期动作或现场设备使用了指定版本。应独立核实来源，保留目标对象的前后属性、名称和成员、空间索引及旧会话记录，并完成原厂重开、再次修改与保存后的验收。模拟清单、单机回执和测试通过数不得计入原厂业务比较。
+工程证据与本次校验程序摘要绑定。旧候选保留原件，可用对应冻结版本只读复算，不能直接补写为新版通过。当前工具能检查采集物之间的一致性，仍需在受控环境独立确认原厂进程、宏执行和原件来源，执行原厂重开、再次修改和保存。模拟夹具、单机回执和测试数不得计入原厂业务比较。

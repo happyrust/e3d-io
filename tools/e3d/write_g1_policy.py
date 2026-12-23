@@ -31,7 +31,7 @@ def verifier_hash():
         "compare_equipment.py", "compare_extended.py", "copy_project_compressed.py", "equipment_export.mac"))
     paths += tuple(tools / "e3d/parity_cases/project/x5-v2" / n for n in ("project.json", "e3d.pml", "dbs.txt"))
     paths += tuple(tools / "e3d" / name for name in (
-        "write_g1_changes.py", "write_change_publication.py",
+        "write_g1_changes.py", "write_change_publication.py", "write_g1_capture.py", "write_change_facts.py",
         "write_g1_routes.py", "compare_turn.py", "compare_rotate.py", "compare_reconnect.py",
         "pipe_equipment.json", "equipment_reconnect_head_offset.mac", "equipment_reconnect_offset.mac",
         "reconnect_head_offset.json", "reconnect_equipment_offset.json",

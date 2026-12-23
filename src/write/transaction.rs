@@ -2088,6 +2088,19 @@ impl<'a> Transaction<'a> {
         Self::prepare_locked(prepared, request, reminted, vacant, file, None)
     }
 
+    /// Stage a connection under the existing write guard, preserving ordinary merge and remint rules.
+    pub(super) fn stage_connection(
+        self,
+        request: &SessionRequest<'_>,
+        vacant: &[(RefNo, &'static str)],
+        file: super::PageFile,
+    ) -> Result<(StagedSession, Vec<(RefNo, RefNo)>), TransactionError> {
+        let mut prepared = self.into_prepared_batch()?;
+        let mut reminted = Vec::new();
+        let staged = Self::prepare_locked(&mut prepared, request, &mut reminted, vacant, file, None)?;
+        Ok((staged, reminted))
+    }
+
     /// A guarded edit must neither reacquire its own lock nor merge a stale preview.
     pub(super) fn stage_guarded(
         self,

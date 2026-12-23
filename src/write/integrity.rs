@@ -25,27 +25,46 @@ pub(super) struct BatchChecks {
     gaps: BTreeSet<String>,
 }
 
-// A one-way connection may exist without a CREF or a reverse index.
-pub(super) fn check_incoming_connections(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ConnectionAttribute {
+    Head,
+    Tail,
+    Reverse,
+}
+
+impl ConnectionAttribute {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Head => "HREF",
+            Self::Tail => "TREF",
+            Self::Reverse => "CREF",
+        }
+    }
+}
+
+/// Read live references from one database snapshot, independent of reverse tables.
+pub(super) fn visit_connections(
     db: &mut ReadOnlyEngine,
     templates: &mut TemplateProvider,
-    targets: &BTreeSet<RefNo>,
-    branches: &BTreeSet<RefNo>,
-    allowed_branch: Option<RefNo>,
+    attributes: &[ConnectionAttribute],
+    mut visit: impl FnMut(RefNo, ConnectionAttribute, RefNo) -> Result<(), TransactionError>,
 ) -> Result<(), TransactionError> {
     use crate::engine::ScanTier;
+    use ConnectionAttribute::{Head, Reverse, Tail};
+
     let mut candidates = Vec::new();
+    let branches = attributes.contains(&Head) || attributes.contains(&Tail);
+    let peers = attributes.contains(&Reverse);
     for entry in db.scan_elements(ScanTier::Header)? {
         let h = entry?;
         let branch = h.noun_hash == db1_hash("BRAN");
-        let peer = h.noun_hash == db1_hash("NOZZ") || h.noun_hash == db1_hash("TEE");
-        if (branch && !targets.is_empty() && Some(h.refno) != allowed_branch)
-            || (peer && !branches.is_empty())
+        if (branches && branch)
+            || (peers && (h.noun_hash == db1_hash("NOZZ") || h.noun_hash == db1_hash("TEE")))
         {
             candidates.push((h.refno, branch));
         }
     }
-    for (source, is_branch) in candidates {
+    for (source, branch) in candidates {
         let v = db
             .find_element(source)?
             .ok_or(TransactionError::NotFound { refno: source })?;
@@ -55,29 +74,58 @@ pub(super) fn check_incoming_connections(
                     refno: source,
                     detail,
                 })?;
-        let template = templates.template_for(parsed.noun_hash)?.ok_or(
-            TransactionError::NoTemplate {
-                noun: parsed.noun_hash,
-            },
-        )?;
-        let (keys, watched): (&[&str], _) = if is_branch {
-            (&["HREF", "TREF"], targets)
-        } else {
-            (&["CREF"], branches)
-        };
-        for key in keys {
-            let link = super::attr::checked_reference(&parsed, template, db1_hash(key))
-                .map_err(|e| {
+        let template =
+            templates
+                .template_for(parsed.noun_hash)?
+                .ok_or(TransactionError::NoTemplate {
+                    noun: parsed.noun_hash,
+                })?;
+        for &attr in attributes {
+            if !matches!((branch, attr), (true, Head | Tail) | (false, Reverse)) {
+                continue;
+            }
+            let key = attr.name();
+            let link =
+                super::attr::checked_reference(&parsed, template, db1_hash(key)).map_err(|e| {
                     violation(format!(
                         "cannot verify connected object {source}.{key}: {e}"
                     ))
                 })?;
-            if let Some(id) = link.filter(|r| watched.contains(r)) {
-                return Err(violation(format!("connected object {id} has an incoming {source}.{key}; use an explicit project change")));
+            if let Some(target) = link {
+                visit(source, attr, target)?;
             }
         }
     }
     Ok(())
+}
+
+pub(super) fn check_incoming_connections(
+    db: &mut ReadOnlyEngine,
+    templates: &mut TemplateProvider,
+    targets: &BTreeSet<RefNo>,
+    branches: &BTreeSet<RefNo>,
+    allowed_branch: Option<RefNo>,
+) -> Result<(), TransactionError> {
+    use ConnectionAttribute::{Head, Reverse, Tail};
+    let attrs: &[_] = match (targets.is_empty(), branches.is_empty()) {
+        (true, true) => return Ok(()),
+        (true, false) => &[Reverse],
+        (false, true) => &[Head, Tail],
+        (false, false) => &[Head, Tail, Reverse],
+    };
+    visit_connections(db, templates, attrs, |source, attr, target| {
+        let occupied = match attr {
+            Reverse => branches.contains(&target),
+            Head | Tail => Some(source) != allowed_branch && targets.contains(&target),
+        };
+        if occupied {
+            return Err(violation(format!(
+                "connected object {target} has an incoming {source}.{}; use an explicit project change",
+                attr.name()
+            )));
+        }
+        Ok(())
+    })
 }
 
 fn violation(detail: impl Into<String>) -> TransactionError {
@@ -127,7 +175,18 @@ pub(super) struct DesignFile {
     identity: Result<String, String>,
 }
 
+fn confirm_reader(guard: &std::fs::File, db: &mut ReadOnlyEngine) -> Result<(), TransactionError> {
+    if file_identity(guard)? != file_identity(db.pages_mut().reader().primary_file())? {
+        return Err(violation("database identity changed while opening"));
+    }
+    Ok(())
+}
+
 impl DesignFile {
+    pub(super) fn matches_path(&self, path: &Path) -> bool {
+        self.path == path
+    }
+
     pub(super) fn new(path: &Path) -> Self {
         use super::equipment::storage;
         let identity = storage::checked(path)
@@ -157,19 +216,47 @@ impl DesignFile {
         Ok(())
     }
 
+    pub(super) fn open_unlocked(&self, n: u32) -> Result<ReadOnlyEngine, TransactionError> {
+        self.open_for_scan(n, None)
+    }
+
+    pub(super) fn open_for_scan(
+        &self,
+        n: u32,
+        published: Option<(&std::fs::File, &super::equipment::storage::PendingMarker)>,
+    ) -> Result<ReadOnlyEngine, TransactionError> {
+        use super::equipment::storage;
+        let invalid = |e: String| violation(format!("cannot check DESI {n} in MDB: {e}"));
+        let path = storage::checked(&self.path).map_err(|e| invalid(e.to_string()))?;
+        match published {
+            Some((_, marker)) => marker.confirm(&path).map_err(|e| invalid(e.to_string()))?,
+            None => super::pages::ensure_no_pending(&path).map_err(|e| invalid(e.to_string()))?,
+        }
+        super::pages::ensure_single_extent(&path).map_err(|e| invalid(e.to_string()))?;
+        let mut db = ReadOnlyEngine::open(&path).map_err(|e| invalid(e.to_string()))?;
+        self.confirm(n, &mut db)?;
+        if let Some((file, _)) = published {
+            confirm_reader(file, &mut db)?;
+        }
+        Ok(db)
+    }
+
+    pub(super) fn open_participant(
+        &self,
+        n: u32,
+        guard: &std::fs::File,
+    ) -> Result<ReadOnlyEngine, TransactionError> {
+        let mut db = self.open_unlocked(n)?;
+        confirm_reader(guard, &mut db)?;
+        Ok(db)
+    }
+
     pub(super) fn open(&self, n: u32) -> Result<(ReadOnlyEngine, std::fs::File), TransactionError> {
         use super::equipment::storage;
         let invalid = |e: String| violation(format!("cannot check DESI {n} in MDB: {e}"));
         let path = storage::checked(&self.path).map_err(|e| invalid(e.to_string()))?;
         let guard = storage::reader(&path).map_err(|e| invalid(e.to_string()))?;
-        super::pages::ensure_no_pending(&path).map_err(|e| invalid(e.to_string()))?;
-        super::pages::ensure_single_extent(&path).map_err(|e| invalid(e.to_string()))?;
-        let mut db = ReadOnlyEngine::open(&path).map_err(|e| invalid(e.to_string()))?;
-        self.confirm(n, &mut db)?;
-        if file_identity(&guard)? != file_identity(db.pages_mut().reader().primary_file())? {
-            return Err(invalid("database identity changed while opening".into()));
-        }
-        Ok((db, guard))
+        Ok((self.open_participant(n, &guard)?, guard))
     }
 }
 

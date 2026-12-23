@@ -1,7 +1,6 @@
 //! Explicit, reciprocal pipeline changes. A user selects a domain action,
 //! never arbitrary per-database instructions from a saved receipt.
 use super::*;
-use crate::engine::ScanTier;
 use std::collections::BTreeSet;
 
 const FORMAT: &str = "project/4";
@@ -363,52 +362,36 @@ fn discover_change(
             None
         }
     };
-    ensure(
-        ctx.binding.declaration_complete,
-        "incomplete MDB declaration",
-    )?;
+    use crate::write::integrity::{
+        visit_connections,
+        ConnectionAttribute::{Head, Reverse, Tail},
+    };
     let mut branches = BTreeMap::new();
     let mut reverse = BTreeMap::new();
-    let mut seen = BTreeSet::new();
-    for db in &ctx.binding.databases {
-        let n = db.declared.dbno;
-        ensure(db.declared.styp.is_some(), "unidentified database type")?;
-        if db.declared.styp != Some(DESI_STYP) {
-            continue;
-        }
-        let path = db
-            .path
-            .as_ref()
-            .ok_or_else(|| bad(format!("missing DESI {n}")))?;
-        let mut reader = ReadOnlyEngine::open(path)?;
-        ensure(
-            seen.insert(n) && reader.descriptor().db_mark == n && reader.extent_paths().len() == 1,
-            "inconsistent design database",
-        )?;
-        for rec in reader.scan_elements(ScanTier::Header)? {
-            let rec = rec?;
-            let id = rec.refno;
-            if rec.noun_hash == db1_hash("BRAN") {
-                let b = ctx.db_set.element(id);
-                for head in [true, false] {
-                    if let Some(peer) = b.get_ref(end(head))? {
-                        branches
-                            .entry(peer)
-                            .or_insert_with(Vec::new)
-                            .push((id, head));
+    ctx.visit_design_databases(&Published::new(), |_, reader, templates| {
+        visit_connections(
+            reader,
+            templates,
+            &[Head, Tail, Reverse],
+            |id, attr, target| {
+                match attr {
+                    Head | Tail => branches
+                        .entry(target)
+                        .or_insert_with(Vec::new)
+                        .push((id, attr == Head)),
+                    Reverse => {
+                        if reverse.insert(id, target).is_some() {
+                            return Err(TransactionError::Integrity {
+                                detail: "duplicate connection owner".into(),
+                            });
+                        }
                     }
                 }
-            } else if rec.noun_hash == db1_hash("NOZZ") || rec.noun_hash == db1_hash("TEE") {
-                let e = ctx.db_set.element(id);
-                if let Some(branch) = e.get_ref("CREF")? {
-                    ensure(
-                        reverse.insert(id, branch).is_none(),
-                        "duplicate connection owner",
-                    )?;
-                }
-            }
-        }
-    }
+                Ok(())
+            },
+        )?;
+        Ok(())
+    })?;
     for (peer, ends) in &branches {
         for &(branch, head) in ends {
             let applies = selected.is_some_and(|(_, _, p)| p == *peer)

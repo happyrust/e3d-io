@@ -16,6 +16,7 @@ EXTERNAL = (
     "write::alloc::tests::unconfirmed_order_keeps_eager_scan_and_matches_lazy_numbers",
     "write::spamap::end_state::tests::pending_and_committed_hunks_share_the_descriptor_decoder",
     "write::working::preview_tests::projection_failure_rolls_back_and_failed_cleanup_blocks_the_next_save",
+    "write::project::connection_tests::",
     "write::project::equipment_move::interruption::interrupted_project_publication",
     "write::project::equipment_move::interruption::publication_storage_faults",
 )
@@ -51,6 +52,15 @@ def rust():
     ], pattern, 2)
 
 
+def connections():
+    """Run the external Windows concurrency suite on a prepared disposable AMS source."""
+    if os.name != "nt" or not os.environ.get("E3DIO_EQUIPMENT_MOVE_ROOT"):
+        raise SystemExit("connections requires Windows and E3DIO_EQUIPMENT_MOVE_ROOT")
+    check("Connection races", ["cargo", "test", "--locked", "--release", "--lib",
+          "write::project::connection_tests::", "--", "--ignored", "--nocapture", "--test-threads=1"],
+          r"^test result: ok\. (\d+) passed; 0 failed; 0 ignored;")
+
+
 def evidence():
     for directory, pattern in (("mission", "test_check_write_*.py"), ("e3d", "test_write_*.py")):
         check(directory, [sys.executable, "-s", "-B", "-m", "unittest", "discover",
@@ -59,10 +69,10 @@ def evidence():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("rust", "evidence"))
+    parser.add_argument("suite", choices=("rust", "evidence", "connections"))
     suite = parser.parse_args().suite
     if os.name == "nt":
         tmp = Path(tempfile.gettempdir())
         if tmp.drive.upper() == "C:" or any(Path(os.environ[k]).resolve() != tmp for k in ("TMP", "TEMP", "TMPDIR")):
             raise SystemExit("Set TEMP, TMP and TMPDIR to the same non-system directory")
-    (rust if suite == "rust" else evidence)()
+    {"rust": rust, "evidence": evidence, "connections": connections}[suite]()

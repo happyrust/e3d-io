@@ -193,7 +193,7 @@ def main():
         if action == "move-source":
             from write_g1_move import source_identity
             source = candidate.local(args["source"])
-            from write_g1_move import regular
+            from write_g1_capture import regular
             files = []
             for path in source.rglob("*"):
                 candidate.local(path)

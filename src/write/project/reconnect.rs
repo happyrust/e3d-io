@@ -313,9 +313,12 @@ impl ProjectContext {
                 .1
                 .push(id);
         }
-        self.check_incoming_endpoints(
+        let mut protection = self.protect_connections(
+            (dbno, &primary_path),
+            &peers,
             [Some(old_id), Some(new_id), other_end].into_iter().flatten(),
             Some(branch),
+            config.peer_policy,
         )?;
         let template = self.schema.template("DESI")?;
         let mut provider = TemplateProvider::open(&template, None)?;
@@ -558,8 +561,8 @@ impl ProjectContext {
             &primary_path,
             &peers,
         )?;
-        let first = tx
-            .stage(request)
+        let (first, _) = tx
+            .stage_connection(request, &[], protection.writer(dbno)?)
             .map_err(|e| ProjectWriteError::transaction_failed(dbno, &primary_path, e))?;
         let mut staged = StagedBranch::new(dbno, branch, first);
         staged.journal = journal;
@@ -579,7 +582,8 @@ impl ProjectContext {
                 )?;
                 check_snapshot(number, tx.base_sesno())?;
                 update(&mut tx, &targets)?;
-                tx.stage(request)
+                tx.stage_connection(request, &[], protection.writer(number)?)
+                    .map(|(session, _)| session)
                     .map_err(|e| ProjectWriteError::transaction_failed(number, &path, e))
             })();
             match staged_peer {
@@ -593,6 +597,8 @@ impl ProjectContext {
                 Err(e) => return staged.rollback(Err(e)),
             }
         }
+        #[cfg(all(test, windows))]
+        super::connection_tests::pause("checked");
         let spatial = staged.primary.spatial().clone();
         let (primary_commit, staged_spatial, peer_commits) = if dry_run {
             staged.rollback(Ok(()))?;

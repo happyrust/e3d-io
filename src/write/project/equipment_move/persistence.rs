@@ -76,7 +76,7 @@ fn guarded_publish(
         let order = change::order(plan)?;
         (Publication::Change(action), order)
     } else {
-        let impact = discover(&ctx, &DesignTarget::RefNo(id))?;
+        let impact = discover(&ctx, &DesignTarget::RefNo(id), &Published::new())?;
         let order = decode_order(plan)?;
         ensure(impact.order() == order, "connection set changed")?;
         let delta = vector(plan, "delta_mm")?;
@@ -261,7 +261,14 @@ fn guarded_publish(
         }
         let readback = ProjectContext::open(cfg)?;
         match &operation {
-            Publication::Move(_, _) => geometry::validate_published(&readback, plan)?,
+            Publication::Move(_, _) => {
+                let published = order
+                    .iter()
+                    .copied()
+                    .zip(guards.iter().map(|guard| guard.handle()).zip(&markers))
+                    .collect();
+                geometry::validate_published(&readback, plan, &published)?;
+            }
             Publication::Change(change) => change.validate(&readback)?,
         }
         log.record(
@@ -650,8 +657,7 @@ mod tests {
             let guard = storage::reader(&db).unwrap();
             let actual = storage::fingerprint(&db, &guard).unwrap();
             let inspect = |attempted: bool, expected: &Value| -> Result<Value> {
-                let mut publication =
-                    recovery::Publication::new(&journal, &data, true);
+                let mut publication = recovery::Publication::new(&journal, &data, true);
                 publication.inspect(
                     &db,
                     &data["source"],
