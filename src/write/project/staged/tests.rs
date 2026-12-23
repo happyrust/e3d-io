@@ -602,3 +602,53 @@ fn second_peer_error_keeps_primary_and_first_peer_but_restores_third() {
     assert_eq!(session(root, 20), initial[1] + 1);
     assert_eq!(session(root, 40), original);
 }
+
+#[test]
+fn every_failed_peer_keeps_only_its_confirmed_prefix() {
+    for peer_count in [2usize, 3] {
+        for failing in 0..peer_count {
+            let home = tempfile::tempdir().unwrap();
+            let root = home.path();
+            let mut branch = staged(root);
+            if peer_count == 3 {
+                branch.add_peer(40, vec![RefNo::new(8232, 42)], stage(root, 40));
+            }
+            let order = [20u32, 30, 40];
+            let participants = &order[..peer_count];
+            let start = session(root, 10);
+            let prior: Vec<_> = participants.iter().map(|n| session(root, *n)).collect();
+            branch.peers[failing].1.file.fail_next_sync = true;
+            let err = branch.commit(PIPE, None, None, &[]).unwrap_err();
+            let ProjectWriteError::PartialCommit {
+                committed_peers,
+                failed_peer_dbno,
+                recovery,
+                ..
+            } = err
+            else {
+                panic!("expected a partial commit, got {err}")
+            };
+            assert_eq!(committed_peers, participants[..failing]);
+            assert_eq!(failed_peer_dbno, participants[failing]);
+            assert_eq!(
+                recovery.failed_peer.as_ref().unwrap().dbno,
+                failed_peer_dbno
+            );
+            assert!(recovery.rollback_failures.is_empty());
+            assert_eq!(
+                recovery
+                    .unattempted_peers
+                    .iter()
+                    .map(|p| p.dbno)
+                    .collect::<Vec<_>>(),
+                participants[failing + 1..]
+            );
+            assert_eq!(session(root, 10), start + 1);
+            for (idx, &n) in participants.iter().enumerate() {
+                if idx != failing {
+                    assert_eq!(session(root, n), prior[idx] + u32::from(idx < failing));
+                }
+            }
+        }
+    }
+}
