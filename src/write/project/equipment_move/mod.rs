@@ -340,7 +340,8 @@ impl ProjectContext {
             .sum::<u64>();
         let data = json!({"format":"move-equipment/1","operation_id":op,"project":cfg.project,"mdb":cfg.mdb,
             "schema":cfg.schema,"root":src,"session":metadata,"equipment":impact.equipment.to_string(),"delta_mm":delta_mm,
-            "identities":snap.identities()?,"dependencies":snap.manifest,"databases":rows,"backup_bytes":backup_bytes,
+            "identities":snap.identities()?,"catalogue_inputs":snap.catalogue_inputs(&ctx, src)?,
+            "dependencies":snap.manifest,"databases":rows,"backup_bytes":backup_bytes,
             "in_place":order.len()==1,"copy_bytes":snap.bytes});
         let bytes = serde_json::to_vec_pretty(&data).map_err(bad)?;
         let path = dir.join(format!("move-{}.json", storage::hex(&bytes)));

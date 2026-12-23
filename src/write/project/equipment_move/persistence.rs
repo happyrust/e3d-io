@@ -70,6 +70,24 @@ fn guarded_publish(
     let copy = destination.is_some();
     let ctx = ProjectContext::open(cfg)?;
     let is_change = plan["format"] == "project/4";
+    if !is_change && copy {
+        let mut actual = snap.catalogue_inputs(&ctx, &cfg.roots[0])?;
+        let mut expected = plan["catalogue_inputs"].clone();
+        for rows in [&mut actual, &mut expected] {
+            for item in rows
+                .as_array_mut()
+                .ok_or_else(|| bad("missing catalogue inputs"))?
+            {
+                item.as_object_mut()
+                    .ok_or_else(|| bad("invalid catalogue input"))?
+                    .remove("file_id");
+            }
+        }
+        ensure(
+            actual == expected,
+            "copied catalogue binding differs from preview",
+        )?;
+    }
     let id = refno(plan, if is_change { "target" } else { "equipment" })?;
     let (operation, order) = if is_change {
         let action = change::ChangeSet::inspect(&ctx, plan)?;
@@ -411,6 +429,13 @@ fn execute_plan(
         snapshot.identities()? == plan["identities"],
         "database identity changed since preview",
     )?;
+    if !is_change {
+        let current = ProjectContext::open(&cfg)?;
+        ensure(
+            snapshot.catalogue_inputs(&current, src)? == plan["catalogue_inputs"],
+            "catalogue identity, session or mount order changed since preview; create a new plan",
+        )?;
+    }
     let backup = order.iter().try_fold(0u64, |sum, n| -> Result<u64> {
         sum.checked_add(snapshot.design(*n)?.handle().metadata()?.len())
             .ok_or_else(|| bad("backup length overflow"))

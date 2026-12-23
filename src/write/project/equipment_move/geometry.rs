@@ -255,6 +255,45 @@ fn span_lengths(tubes: &[Option<pipe::Tube>]) -> Vec<Option<f64>> {
         .collect()
 }
 
+/// Freeze the OD from the catalogue walk and the two faces from the port solver.
+/// The spatial reader walks from the tail, in the opposite order to pipe::route.
+fn tube_geometry(
+    ctx: &ProjectContext,
+    branch: RefNo,
+    members: &[RefNo],
+    before: &[Option<pipe::Tube>],
+    after: &[Option<pipe::Tube>],
+    base: u32,
+) -> Result<Value> {
+    let path = ctx.binding.bound_db(branch.dbno()).and_then(|d| d.path.as_deref())
+        .ok_or_else(|| bad("unbound BRAN"))?;
+    let state = ctx.open_read_state(path, SessionSelector::Exact(base))?;
+    let rules = crate::core_rules::RuleSet::confirmed();
+    let composer = crate::spatial::aabb::ChainComposer::new(rules);
+    let geometry = crate::spatial::branch::geometry::BranchGeometry::new(rules, &ctx.catalogue, &composer)
+        .with_templates(state.templates());
+    let segments = geometry.segments(&state, branch).map_err(bad)?;
+    let mut result = Vec::new();
+    for (i, (old, new)) in before.iter().zip(after).enumerate() {
+        let (Some(old), Some(new)) = (old, new) else { continue };
+        let owner = if i == 0 { branch } else { members[i - 1] };
+        let segment = segments.iter().find(|s| s.element == owner)
+            .ok_or_else(|| bad(format!("missing catalogue segment {owner}")))?;
+        let spec = segment.spec.ok_or_else(|| bad(format!("unresolved tube {owner}")))?;
+        let [end, start] = segment.ends_mm.ok_or_else(|| bad("missing tube faces"))?;
+        let key = if i == 0 { "HSTU" } else { "LSTU" };
+        ensure(segment.holds.is_ok() && spec.diameter_mm.is_finite() && spec.diameter_mm > 0.
+            && ctx.db_set.element(owner).get_ref(key)? == Some(spec.spec)
+            && close(old.start, start, 0.01) && close(old.end, end, 0.01),
+            format!("tube {owner} disagrees with catalogue or connection points"))?;
+        result.push(json!({"refno":owner.to_string(), "span":i,
+            "spec":{"spec":spec.spec.to_string(), "diameter_mm":spec.diameter_mm,
+                    "type_word":spec.type_word, "flags":spec.flags},
+            "before_mm":[old.end, old.start], "after_mm":[new.end, new.start]}));
+    }
+    Ok(Value::Array(result))
+}
+
 fn branch_move(
     ctx: &ProjectContext,
     tx: &mut Transaction<'_>,
@@ -405,6 +444,7 @@ fn branch_move(
             format!("span {i} requires > 100 mm for {name}"),
         )?;
     }
+    let dimensions = tube_geometry(ctx, id, &ids, &before, &after, tx.base_sesno())?;
     let frames = unchanged_poses(ctx, ids.iter().copied(), &moved)?;
     Ok(
         json!({"unchanged":frames,"fixed":fixed_end(&ends[1-index]),"branch":id.to_string(),"pipe":pipe_id.to_string(),"nozzle":nozzle.to_string(),
@@ -413,7 +453,7 @@ fn branch_move(
         "direction":point.world_dir,"bore_mm":point.bore_mm,"connection":point.connection,
         "opposite":ends[1-index].href_or_tref.map(|r|r.to_string()),"elbows":elbows,
         "members":ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
-        "spans_before_mm":span_lengths(&before),"spans_after_mm":span_lengths(&after),"selection":selections}),
+        "tube_geometry":dimensions,"spans_before_mm":span_lengths(&before),"spans_after_mm":span_lengths(&after),"selection":selections}),
     )
 }
 
@@ -591,6 +631,15 @@ pub(super) fn validate_published(
                 persistence::compare_rows(&json!(span_lengths(&spans)), &row["spans_after_mm"]),
                 "pipe geometry changed",
             )?;
+            if let Some(frozen) = row.get("tube_geometry") {
+                let members: Vec<_> = ports.iter().map(|port| port.0).collect();
+                let actual = tube_geometry(ctx, id, &members, &spans, &spans, state.sesno())?;
+                let mut expected = frozen.clone();
+                for tube in expected.as_array_mut().ok_or_else(|| bad("missing tube geometry"))? {
+                    tube["before_mm"] = tube["after_mm"].clone();
+                }
+                ensure(persistence::compare_rows(&expected, &actual), "published tube geometry changed")?;
+            }
             let mut selected = Vec::new();
             for (i, span) in spans.iter().enumerate() {
                 if span.is_none() {

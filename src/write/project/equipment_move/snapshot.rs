@@ -484,6 +484,39 @@ fn populate(
 }
 
 impl Snapshot {
+    /// Use the MDB order. Equal bytes in another project file do not identify a catalogue.
+    pub(super) fn catalogue_inputs(&self, ctx: &ProjectContext, root: &Path) -> Result<Value> {
+        let mut rows = Vec::new();
+        let mut seen = BTreeSet::new();
+        for mount in ctx.catalogue.mounts() {
+            let path = checked(&mount.path)?;
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|_| bad("external catalogue"))?;
+            let input = self
+                .files
+                .get(rel)
+                .ok_or_else(|| bad("unbound catalogue"))?;
+            let mut reader = ReadOnlyEngine::open(&path)?;
+            ensure(
+                seen.insert(mount.dbno)
+                    && reader.descriptor().db_mark == mount.dbno
+                    && reader.descriptor().db_type_name().as_deref() == Some("CATA")
+                    && reader.session().sesno == mount.sesno
+                    && reader.extent_paths().len() == 1
+                    && storage::file_id(input.handle()).map_err(bad)?
+                        == storage::file_id(reader.pages_mut().reader().primary_file())
+                            .map_err(bad)?,
+                format!("invalid catalogue binding {}", mount.dbno),
+            )?;
+            let key = rel.to_str().ok_or_else(|| bad("invalid catalogue name"))?;
+            rows.push(json!({"dbno":mount.dbno, "session":mount.sesno,
+                "relative":key, "sha256":self.manifest["files"][key]["sha256"],
+                "file_id":storage::file_id(input.handle()).map_err(bad)?}));
+        }
+        Ok(json!(rows))
+    }
+
     pub(super) fn identities(&self) -> Result<Value> {
         let mut ids = BTreeMap::new();
         for &n in self.designs.keys() {
