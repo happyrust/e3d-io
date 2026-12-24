@@ -144,6 +144,22 @@ fn fixed_end_damage_outside_the_reconnect_append_is_not_verified() {
     let clean = for_report();
     let clean_log = verify(root, "--journal", &journal, true);
 
+    let catalogue = db(5053);
+    let saved_catalogue = out.path().join("original-catalogue");
+    fs::rename(&catalogue, &saved_catalogue).unwrap();
+    fs::write(&catalogue, b"not a catalogue").unwrap();
+    for (flag, file) in [("--report", &receipt), ("--journal", &journal)] {
+        let damaged = verify(root, flag, file, false);
+        let checks = &damaged["reconnect_checks"];
+        assert_eq!(checks["catalogue"], "unconfirmed", "{damaged}");
+        assert_eq!(checks["issues"][0]["check"], "catalogue", "{damaged}");
+        assert_eq!(checks["publication"], "matched", "{damaged}");
+    }
+    fs::remove_file(&catalogue).unwrap();
+    fs::rename(&saved_catalogue, &catalogue).unwrap();
+    assert_eq!(for_report(), clean);
+    assert_eq!(verify(root, "--journal", &journal, true), clean_log);
+
     let (_, word) = branch.split_once('/').unwrap();
     let expected = RefNo::new(24384, word.parse().unwrap()).to_be_bytes();
     let original = fs::read(&peer).unwrap();
