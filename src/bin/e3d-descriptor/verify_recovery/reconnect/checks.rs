@@ -86,7 +86,10 @@ impl Checks {
         branch: super::RefNo,
         roles: &super::Roles,
     ) {
-        use e3d_io::write::{ProjectContext, ProjectOpenConfig};
+        use e3d_io::spatial::SpatialError;
+        use e3d_io::write::{
+            ProjectContext, ProjectOpenConfig, ProjectWriteError, TransactionError,
+        };
         self.catalogue = Some(false);
         self.third = false;
         let mut check = "port_geometry";
@@ -129,7 +132,17 @@ impl Checks {
                 }
             }
             let cfg = ProjectOpenConfig::new(vec![root.clone()], project, mdb, schema);
-            let ctx = ProjectContext::open(&cfg).map_err(|e| e.to_string())?;
+            let ctx = ProjectContext::open(&cfg).map_err(|error| {
+                if matches!(
+                    &error,
+                    ProjectWriteError::Transaction(TransactionError::Spatial(
+                        SpatialError::Catalogue(_)
+                    ))
+                ) {
+                    check = "catalogue";
+                }
+                error.to_string()
+            })?;
             check = "catalogue";
             let _catalogues = ctx.guard_catalogue_files().map_err(|e| e.to_string())?;
             let reader = ctx.reconnect_port_reader().map_err(|e| e.to_string())?;
@@ -213,7 +226,13 @@ mod tests {
         let proof = json!({"format":"reconnect-ports/1","branch":branch.to_string(),"head":false});
         let mut checks = Checks::default();
         checks.check_ports(Path::new(""), Path::new(""), &proof, branch, &roles);
-        let report = checks.as_json(false, false, false, false, roles.fixed_evidence(false, None));
+        let report = checks.as_json(
+            false,
+            false,
+            false,
+            false,
+            roles.fixed_evidence(false, None),
+        );
         assert!(checks.outcome().is_err());
         assert_eq!(report["issues"][0]["check"], "port_geometry");
         assert_eq!(report["catalogue"], "unconfirmed");
