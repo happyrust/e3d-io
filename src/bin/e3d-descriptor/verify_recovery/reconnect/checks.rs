@@ -88,7 +88,8 @@ impl Checks {
     ) {
         use e3d_io::write::{ProjectContext, ProjectOpenConfig};
         self.catalogue = Some(false);
-        self.ports = Some(false);
+        self.third = false;
+        let mut check = "port_geometry";
         let attempt = (|| -> Result<(), String> {
             if proof["format"] != "reconnect-ports/1"
                 || proof["branch"] != branch.to_string()
@@ -129,7 +130,14 @@ impl Checks {
             }
             let cfg = ProjectOpenConfig::new(vec![root.clone()], project, mdb, schema);
             let ctx = ProjectContext::open(&cfg).map_err(|e| e.to_string())?;
+            check = "catalogue";
             let _catalogues = ctx.guard_catalogue_files().map_err(|e| e.to_string())?;
+            let reader = ctx.reconnect_port_reader().map_err(|e| e.to_string())?;
+            if reader.catalogues() != &proof["catalogues"] {
+                return Err("catalogue order, session or digest changed".into());
+            }
+            self.catalogue = Some(true);
+            check = "port_geometry";
             let mut guards = Vec::new();
             for n in [Some(branch), Some(roles.old), Some(roles.new), roles.other]
                 .into_iter()
@@ -176,26 +184,39 @@ impl Checks {
                 }
                 guards.push(file);
             }
-            let actual = ctx
-                .read_reconnect_ports(branch, roles.head, roles.old, roles.new, roles.other)
+            let actual = reader
+                .read(branch, roles.head, roles.old, roles.new, roles.other)
                 .map_err(|e| e.to_string())?;
-            if actual["catalogues"] != proof["catalogues"] {
-                return Err("catalogue order, session or digest changed".into());
+            if actual.get("read_only_fixed") != proof.get("read_only_fixed") {
+                return Err("read-only fixed database, session or digest changed".into());
             }
-            self.catalogue = Some(true);
             if &actual != proof {
                 return Err(format!("stored P points do not match branch {branch}"));
             }
             self.third = actual.get("read_only_fixed").is_some();
             Ok(())
         })();
-        self.ports = Some(self.note(
-            if self.catalogue == Some(true) {
-                "port_geometry"
-            } else {
-                "catalogue"
-            },
-            attempt,
-        ));
+        self.ports = Some(self.note(check, attempt));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{RefNo, Roles};
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn wrong_port_identity_reports_a_port_issue_before_opening_the_project() {
+        let branch = RefNo::new(42, 1);
+        let roles = Roles::new(true, RefNo::new(42, 2), RefNo::new(42, 3), None).unwrap();
+        let proof = json!({"format":"reconnect-ports/1","branch":branch.to_string(),"head":false});
+        let mut checks = Checks::default();
+        checks.check_ports(Path::new(""), Path::new(""), &proof, branch, &roles);
+        let report = checks.as_json(false, false, false, false, roles.fixed_evidence(false, None));
+        assert!(checks.outcome().is_err());
+        assert_eq!(report["issues"][0]["check"], "port_geometry");
+        assert_eq!(report["catalogue"], "unconfirmed");
+        assert_eq!(report["fixed_end"]["port_geometry"], "not_applicable");
     }
 }
