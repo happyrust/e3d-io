@@ -24,7 +24,7 @@ from copy_project_compressed import check_path, copy_project
 
 
 class LinkedMoves(Matrix):
-    def install(self, frozen, count, same):
+    def copy_unconnected(self, frozen):
         copy_project(self.source, self.path)
         # Start with the original disconnected equipment on both sides of the link.
         for n in (7997, 8000):
@@ -35,6 +35,9 @@ class LinkedMoves(Matrix):
             )
             shutil.copyfile(source, db(self.path, n))
             require(sha(source) == sha(db(self.path, n)), "incorrect fixture copy")
+
+    def install(self, frozen, count, same):
+        self.copy_unconnected(frozen)
         branches = []
         for i, point in enumerate(POINTS[:count]):
             attached = dict(
@@ -196,6 +199,87 @@ class LinkedMoves(Matrix):
         return manifest(self.path)
 
 
+class NestedMoves(LinkedMoves):
+    """Use independently calculated local endpoints under a translated SITE and four ZONEs."""
+
+    angles = (15, 30, 45, 90)
+
+    @staticmethod
+    def turn(angle, v):
+        x, y, z = v
+        s, c = math.sin(math.radians(angle)), math.cos(math.radians(angle))
+        return [c * x - s * y, s * x + c * y, z]
+
+    def install(self, frozen, count, same):
+        self.copy_unconnected(frozen)
+        site = "/LINKED-SITE"
+        self.perform(
+            "new-site",
+            dict(
+                ops=[
+                    dict(
+                        op="insert",
+                        owner="16192/0",
+                        noun="SITE",
+                        attrs=dict(NAME=site, POS="125 -250 75", ORI="0 0 30"),
+                    )
+                ]
+            ),
+            target="16192/0",
+        )
+        self.origin = [v + d for v, d in zip((125, -250, 75), self.turn(30, (200, 300, 100)))]
+        for j, angle in enumerate(self.angles):
+            zone = f"/LINKED-ZONE-{angle}"
+            pipe = f"/LINKED-PIPE-{angle}"
+            self.perform(
+                f"zone-{angle}",
+                dict(
+                    ops=[
+                        dict(
+                            op="insert",
+                            owner=site,
+                            noun="ZONE",
+                            attrs=dict(NAME=zone, POS="200 300 100", ORI=f"0 0 {angle}"),
+                        )
+                    ]
+                ),
+                target=site,
+            )
+            branches = []
+            for i in (2 * j, 2 * j + 1):
+                tip = [x + 3000 * d - p for x, d, p in zip(POINTS[i], AXIS, self.origin)]
+                attached = dict(
+                    mode="connect_to", target=f"24381/{57801 + i}", ppoint=1, write_peer_cref=True
+                )
+                free = dict(
+                    mode="explicit",
+                    pos=self.turn(-30 - angle, tip),
+                    dir=self.turn(-30 - angle, [-v for v in AXIS]),
+                    bore=65,
+                    con="FBD",
+                )
+                head, tail = (attached, free) if i % 2 == 0 else (free, attached)
+                branches.append(dict(name=f"{pipe}/B{i + 1}", head=head, tail=tail))
+            self.perform(
+                f"pipe-{angle}",
+                dict(kind="create_pipe", name=pipe, pspe="/UAC1", branches=branches),
+                target=zone,
+            )
+
+    def publish(self, count, label, delta, same):
+        equipment, links = super().publish(count, label, delta, same)
+        shift = int(label.split("-")[-1])
+        for i, point in enumerate(POINTS):
+            link = links[f"24381/{57801 + i}"]
+            degrees = 30 + self.angles[i // 2]
+            for item, offset in ((link["after_mm"], shift), (link["fixed"]["pos_mm"], 3000)):
+                actual = [v + p for v, p in zip(self.turn(degrees, item), self.origin)]
+                expected = [x + offset * d for x, d in zip(point, AXIS)]
+                require(math.dist(actual, expected) < 1e-6, f"wrong nested endpoint {i} at {shift}")
+        self.record(label + "-frames", True, {"angles": self.angles, "endpoints": 2 * len(links)})
+        return equipment, links
+
+
 class Geometry(Matrix):
     def replace_catalogue(self):
         initial = manifest(self.path)
@@ -343,6 +427,9 @@ def main():
         "--same-db", action="store_true", help="create the mixed branches in equipment DB 7997"
     )
     group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument(
+        "--nested", action="store_true", help="eight branches in four rotated zones under a rotated site"
+    )
     group.add_argument("--count", type=int, choices=(2, 4, 8))
     group.add_argument(
         "--geometry",
@@ -352,6 +439,10 @@ def main():
     parser.add_argument("--clean", action="store_true")
     args = parser.parse_args()
     require(os.name == "nt", "isolated Windows paths required")
+    if args.nested:
+        if args.same_db:
+            parser.error("--nested uses the cross-database fixture")
+        args.count = 8
     if args.geometry:
         if args.frozen or args.same_db:
             parser.error("--frozen and --same-db apply only to --count")
@@ -359,7 +450,7 @@ def main():
         files = matrix.exercise()
     else:
         if not args.frozen:
-            parser.error("--count requires --frozen")
+            parser.error("--count and --nested require --frozen")
         check_path(args.frozen)
         require(
             args.frozen.resolve() == args.frozen
@@ -369,7 +460,7 @@ def main():
             "isolated Windows paths required",
         )
         original = manifest(args.frozen)
-        matrix = LinkedMoves(args.bin, args.source, args.out)
+        matrix = (NestedMoves if args.nested else LinkedMoves)(args.bin, args.source, args.out)
         files = matrix.exercise(args.frozen, args.count, args.same_db)
         matrix.record("frozen-unchanged", original == manifest(args.frozen), len(original))
     matrix.finish(files, args.clean)
