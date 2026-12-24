@@ -2,6 +2,13 @@
 use super::{json, Value};
 
 #[derive(Default)]
+struct PortMatches {
+    old: bool,
+    new: bool,
+    fixed: bool,
+}
+
+#[derive(Default)]
 pub(in crate::verify_recovery) struct Checks {
     pub(in crate::verify_recovery) history: bool,
     pub(in crate::verify_recovery) geometry: bool,
@@ -10,6 +17,7 @@ pub(in crate::verify_recovery) struct Checks {
     pub(in crate::verify_recovery) fixed: bool,
     pub(in crate::verify_recovery) catalogue: Option<bool>,
     pub(in crate::verify_recovery) ports: Option<bool>,
+    port_matches: PortMatches,
     pub(in crate::verify_recovery) third: bool,
     pub(in crate::verify_recovery) errors: Vec<Value>,
 }
@@ -56,13 +64,19 @@ impl Checks {
                 "unconfirmed"
             }
         };
-        if let Some(verified) = self.ports {
-            if fixed["port_geometry"] != "not_applicable" && !fixed.is_null() {
-                fixed["port_geometry"] = json!(state(verified, true));
-            }
+        let port_state = |ok| state(ok, self.ports.is_some());
+        let fixed_state = if fixed["port_geometry"] == "not_applicable" {
+            "not_applicable"
+        } else {
+            port_state(self.port_matches.fixed)
+        };
+        if !fixed.is_null() {
+            fixed["port_geometry"] = json!(fixed_state);
         }
         json!({
-            "port_geometry":state(self.ports==Some(true),self.ports.is_some()),
+            "port_geometry":port_state(self.ports==Some(true)),
+            "ports":{"old":port_state(self.port_matches.old),
+                     "new":port_state(self.port_matches.new),"fixed":fixed_state},
             "fixed_end":fixed,
             "references":state(refs, true),
             "history":state(self.history, recorded),
@@ -92,8 +106,9 @@ impl Checks {
         };
         self.catalogue = Some(false);
         self.third = false;
+        self.port_matches = PortMatches::default();
         let mut check = "port_geometry";
-        let attempt = (|| -> Result<(), String> {
+        let attempt = (|| -> Result<bool, String> {
             if proof["format"] != "reconnect-ports/1"
                 || proof["branch"] != branch.to_string()
                 || proof["head"] != roles.head
@@ -198,18 +213,49 @@ impl Checks {
                 guards.push(file);
             }
             let actual = reader
-                .read(branch, roles.head, roles.old, roles.new, roles.other)
+                .read_roles(branch, roles.head, roles.old, roles.new, roles.other)
                 .map_err(|e| e.to_string())?;
-            if actual.get("read_only_fixed") != proof.get("read_only_fixed") {
-                return Err("read-only fixed database, session or digest changed".into());
+            let mut envelope = actual.envelope;
+            let fixed_db_matches = envelope.get("read_only_fixed") == proof.get("read_only_fixed");
+            let mut compare = |role: &str, result: Result<Value, ProjectWriteError>| {
+                let expected = proof.get(role);
+                let reason = match result {
+                    Err(error) => error.to_string(),
+                    Ok(_) if role == "fixed" && !fixed_db_matches => {
+                        "read-only fixed database, session or digest changed".into()
+                    }
+                    Ok(point) if Some(&point) == expected => {
+                        envelope[role] = point;
+                        return true;
+                    }
+                    Ok(_) => format!("stored P points do not match branch {branch}"),
+                };
+                self.errors
+                    .push(json!({"check":"port_geometry","role":role,"reason":reason}));
+                false
+            };
+            self.port_matches = PortMatches {
+                old: compare("old", actual.old),
+                new: compare("new", actual.new),
+                fixed: compare("fixed", actual.fixed),
+            };
+            let compatible = self.note(
+                "port_geometry",
+                actual.compatibility.map_err(|e| e.to_string()),
+            );
+            self.third = self.port_matches.fixed && envelope.get("read_only_fixed").is_some();
+            if !self.port_matches.old || !self.port_matches.new || !self.port_matches.fixed {
+                return Ok(false);
             }
-            if &actual != proof {
+            if &envelope != proof {
                 return Err(format!("stored P points do not match branch {branch}"));
             }
-            self.third = actual.get("read_only_fixed").is_some();
-            Ok(())
+            Ok(compatible)
         })();
-        self.ports = Some(self.note(check, attempt));
+        self.ports = Some(match attempt {
+            Ok(matched) => matched,
+            Err(reason) => self.note(check, Err(reason)),
+        });
     }
 }
 

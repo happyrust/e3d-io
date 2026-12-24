@@ -17,6 +17,26 @@ pub struct ReconnectPortReader<'a> {
     catalogues: Value,
 }
 
+/// Each endpoint can be checked even if another one cannot be resolved.
+#[doc(hidden)]
+pub struct ReconnectPortReadback {
+    pub envelope: Value,
+    pub old: Result<Value, ProjectWriteError>,
+    pub new: Result<Value, ProjectWriteError>,
+    pub fixed: Result<Value, ProjectWriteError>,
+    pub compatibility: Result<(), ProjectWriteError>,
+}
+
+impl ReconnectPortReadback {
+    fn into_record(mut self) -> Result<Value, ProjectWriteError> {
+        self.envelope["old"] = self.old?;
+        self.envelope["new"] = self.new?;
+        self.envelope["fixed"] = self.fixed?;
+        self.compatibility?;
+        Ok(self.envelope)
+    }
+}
+
 impl ProjectContext {
     #[doc(hidden)]
     pub fn reconnect_port_reader(&self) -> Result<ReconnectPortReader<'_>, ProjectWriteError> {
@@ -39,8 +59,13 @@ impl ProjectContext {
         new: &ResolvedConnectionPoint,
         fixed: Option<&ResolvedConnectionPoint>,
     ) -> Result<Value, ProjectWriteError> {
-        self.reconnect_port_reader()?
-            .record(branch, head, old, new, fixed)
+        let reader = self.reconnect_port_reader()?;
+        let mut record = reader.envelope(branch, head);
+        record["old"] = observation(old);
+        record["new"] = observation(new);
+        let fixed = reader.fixed_observation(&mut record, branch, old.target, new.target, fixed)?;
+        record["fixed"] = fixed;
+        Ok(record)
     }
 
     /// Rebuild the observations from an explicitly opened recovery copy, never from stored paths.
@@ -63,22 +88,25 @@ impl ReconnectPortReader<'_> {
         &self.catalogues
     }
 
-    fn record(
-        self,
+    fn envelope(&self, branch: RefNo, head: bool) -> Value {
+        let project = self.project;
+        json!({"format":"reconnect-ports/1","project":project.location_code,
+            "mdb":project.mdb_name, "branch":branch.to_string(),"head":head,
+            "old":null,"new":null,"fixed":null,"catalogues":self.catalogues})
+    }
+
+    fn fixed_observation(
+        &self,
+        record: &mut Value,
         branch: RefNo,
-        head: bool,
-        old: &ResolvedConnectionPoint,
-        new: &ResolvedConnectionPoint,
+        old: RefNo,
+        new: RefNo,
         fixed: Option<&ResolvedConnectionPoint>,
     ) -> Result<Value, ProjectWriteError> {
         let project = self.project;
-        let mut record = json!({"format":"reconnect-ports/1","project":project.location_code,
-            "mdb":project.mdb_name, "branch":branch.to_string(),"head":head,
-            "old":observation(old),"new":observation(new),"fixed":fixed.map(observation),
-            "catalogues":self.catalogues});
         if let Some(point) = fixed {
             let n = point.target.dbno();
-            if ![branch.dbno(), old.target.dbno(), new.target.dbno()].contains(&n) {
+            if ![branch.dbno(), old.dbno(), new.dbno()].contains(&n) {
                 let path = project
                     .binding
                     .bound_db(n)
@@ -88,7 +116,7 @@ impl ReconnectPortReader<'_> {
                     "sha256":storage::hash(path).map_err(|e| invalid(e.to_string()))?});
             }
         }
-        Ok(record)
+        Ok(fixed.map(observation).unwrap_or(Value::Null))
     }
 
     fn verify_previous_port(
@@ -174,6 +202,18 @@ impl ReconnectPortReader<'_> {
         new: RefNo,
         fixed: Option<RefNo>,
     ) -> Result<Value, ProjectWriteError> {
+        self.read_roles(branch, head, old, new, fixed)?.into_record()
+    }
+
+    #[doc(hidden)]
+    pub fn read_roles(
+        self,
+        branch: RefNo,
+        head: bool,
+        old: RefNo,
+        new: RefNo,
+        fixed: Option<RefNo>,
+    ) -> Result<ReconnectPortReadback, ProjectWriteError> {
         let project = self.project;
         let element = project.db_set.element(branch);
         let pipe = element.owner()?.ok_or_else(|| invalid("missing PIPE"))?;
@@ -186,21 +226,40 @@ impl ReconnectPortReader<'_> {
             .and_then(|b| b.path.as_ref())
             .ok_or_else(|| invalid("missing recovery BRAN database"))?;
         let frame = project.connection_frame(path, pipe.refno(), SessionSelector::Latest)?;
-        let moved = project.existing_end(branch, head)?;
-        let still = project.existing_end(branch, !head)?;
-        if still.href_or_tref != fixed {
-            return Err(invalid("wrong fixed target"));
-        }
-        let old_point = project.evaluate_connection_point(&DesignTarget::RefNo(old), Some(1))?;
-        self.verify_previous_port(branch, head, old, &old_point)?;
-        let new_point = project.checked_nozzle_endpoint(&frame, &moved, new)?;
-        let fixed_point = project.check_fixed_endpoint(branch, &frame, &still)?;
-        if old_point.noun != "NOZZ"
-            || old_point.connection != new_point.connection
-            || (old_point.bore_mm - new_point.bore_mm).abs() >= 0.001
-        {
-            return Err(invalid("old and new nozzle ports are incompatible"));
-        }
-        self.record(branch, head, &old_point, &new_point, fixed_point.as_ref())
+        let old_point = project
+            .evaluate_connection_point(&DesignTarget::RefNo(old), Some(1))
+            .and_then(|point| {
+                self.verify_previous_port(branch, head, old, &point)?;
+                if point.noun != "NOZZ" {
+                    return Err(invalid("old and new nozzle ports are incompatible"));
+                }
+                Ok(point)
+            });
+        let new_point = project
+            .existing_end(branch, head)
+            .and_then(|moved| project.checked_nozzle_endpoint(&frame, &moved, new));
+        let mut envelope = self.envelope(branch, head);
+        let fixed = project.existing_end(branch, !head).and_then(|still| {
+            if still.href_or_tref != fixed {
+                return Err(invalid("wrong fixed target"));
+            }
+            let point = project.check_fixed_endpoint(branch, &frame, &still)?;
+            self.fixed_observation(&mut envelope, branch, old, new, point.as_ref())
+        });
+        let compatibility = match (&old_point, &new_point) {
+            (Ok(a), Ok(b))
+                if a.connection != b.connection || (a.bore_mm - b.bore_mm).abs() >= 0.001 =>
+            {
+                Err(invalid("old and new nozzle ports are incompatible"))
+            }
+            _ => Ok(()),
+        };
+        Ok(ReconnectPortReadback {
+            envelope,
+            old: old_point.map(|point| observation(&point)),
+            new: new_point.map(|point| observation(&point)),
+            fixed,
+            compatibility,
+        })
     }
 }
