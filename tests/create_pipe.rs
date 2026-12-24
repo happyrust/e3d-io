@@ -1319,6 +1319,14 @@ fn existing_branch_reconnects_both_ways_and_rejects_stale_or_occupied_targets() 
             assert_eq!(checks["catalogue"], if catalogue { "unconfirmed" } else { "matched" });
             assert_eq!(checks["port_geometry"], "unconfirmed");
             assert_eq!(checks["issues"][0]["check"], if catalogue { "catalogue" } else { "port_geometry" });
+            for role in ["old", "new", "fixed"] {
+                let expected = if catalogue || role == key { "unconfirmed" } else { "matched" };
+                assert_eq!(checks["ports"][role], expected, "{key} {role} {checks}");
+            }
+            assert_eq!(checks["ports"]["fixed"], checks["fixed_end"]["port_geometry"]);
+            if !catalogue {
+                assert_eq!(checks["issues"][0]["role"], key);
+            }
         }
     }
     for field in ["reconnect_evidence", "reconnect_ports"] {
@@ -1332,6 +1340,9 @@ fn existing_branch_reconnects_both_ways_and_rejects_stale_or_occupied_targets() 
     v1[1]["data"]["reconnect"].as_object_mut().unwrap().remove("ports");
     let previous_log = check_journal_rows(root, v1, true);
     assert_eq!(previous_log["reconnect_checks"]["port_geometry"],"not_recorded");
+    for role in ["old", "new", "fixed"] {
+        assert_eq!(previous_log["reconnect_checks"]["ports"][role], "not_recorded");
+    }
     let mut legacy = rows.clone();
     legacy[0]["data"].as_object_mut().unwrap().remove("reconnect_evidence");
     legacy[1]["data"].as_object_mut().unwrap().remove("reconnect");

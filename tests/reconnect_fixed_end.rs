@@ -197,6 +197,9 @@ fn fixed_end_damage_outside_the_reconnect_append_is_not_verified() {
                 assert_eq!(checks["catalogue"], "matched", "{checks}");
                 assert_eq!(checks["port_geometry"], "unconfirmed", "{checks}");
                 assert_eq!(checks["references"], "unconfirmed", "{checks}");
+                assert_eq!(checks["ports"]["old"], "matched");
+                assert_eq!(checks["ports"]["new"], "matched");
+                assert_eq!(checks["ports"]["fixed"], "unconfirmed");
                 assert!(
                     checks["issues"]
                         .as_array()
@@ -376,6 +379,10 @@ fn axial_shift_in_prior_session_cannot_be_certified_by_matching_receipts() {
         let result = verify(root, flag, &file, false);
         let checks = &result["reconnect_checks"];
         assert_eq!(checks["port_geometry"], "unconfirmed", "{result}");
+        assert_eq!(checks["ports"]["old"], "unconfirmed", "{result}");
+        assert_eq!(checks["ports"]["new"], "matched");
+        assert_eq!(checks["ports"]["fixed"], "matched");
+        assert_eq!(checks["fixed_end"]["port_geometry"], "matched");
         assert_eq!(checks["catalogue"], "matched");
         assert_eq!(checks["spatial"], "matched");
         assert_eq!(checks["publication"], "matched");
