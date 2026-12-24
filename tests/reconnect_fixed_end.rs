@@ -97,6 +97,18 @@ fn overwrite(file: &Path, offset: usize, bytes: &[u8]) {
     out.sync_all().unwrap();
 }
 
+fn write_chain(path: &Path, rows: Vec<Value>) {
+    let mut log = Vec::new();
+    let mut previous = String::new();
+    for mut row in rows {
+        row["previous"] = json!(previous);
+        previous = format!("{:x}", Sha256::digest(serde_json::to_vec(&row).unwrap()));
+        serde_json::to_writer(&mut log, &json!({"digest":previous, "item":row})).unwrap();
+        log.push(b'\n');
+    }
+    fs::write(path, log).unwrap();
+}
+
 fn end(path: &Path) -> usize {
     (DbView::open(path).unwrap().session().end.page as usize + 1) * 2048
 }
@@ -153,6 +165,31 @@ fn fixed_end_damage_outside_the_reconnect_append_is_not_verified() {
             );
             assert_eq!(damaged["peers"][0]["content_status"], "matched");
             verify(root, "--journal", &journal, false);
+            let mut entries = e3d_io::write::project::read_journal(&journal).unwrap();
+            let row = entries[1]["data"]["databases"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|db| db["dbno"] == 7997)
+                .unwrap();
+            row["expected"]["sha256"] = json!(format!("{:x}", fixture::file_sha256(&peer)));
+            let alternate = out.path().join("cref-recomputed.jsonl");
+            write_chain(&alternate, entries);
+            let logged = verify(root, "--journal", &alternate, false);
+            for result in [&damaged, &logged] {
+                let checks = &result["reconnect_checks"];
+                assert_eq!(checks["catalogue"], "matched", "{checks}");
+                assert_eq!(checks["port_geometry"], "unconfirmed", "{checks}");
+                assert_eq!(checks["references"], "unconfirmed", "{checks}");
+                assert!(
+                    checks["issues"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|issue| issue["check"] == "port_geometry"),
+                    "{checks}"
+                );
+            }
             assert_eq!(cref(), "0/0");
         }
         overwrite(&peer, start + i, &expected);
@@ -230,16 +267,8 @@ fn fixed_end_damage_outside_the_reconnect_append_is_not_verified() {
         .unwrap()["expected"];
     design["sha256"] = json!(format!("{:x}", Sha256::digest(&changed)));
     design["appended_sha256"] = json!(appended);
-    let mut log = Vec::new();
-    let mut previous = String::new();
-    for mut row in rows {
-        row["previous"] = json!(previous);
-        previous = format!("{:x}", Sha256::digest(serde_json::to_vec(&row).unwrap()));
-        serde_json::to_writer(&mut log, &json!({"digest":previous, "item":row})).unwrap();
-        log.push(b'\n');
-    }
     let third_journal = out.path().join("third-db.jsonl");
-    fs::write(&third_journal, log).unwrap();
+    write_chain(&third_journal, rows);
     e3d_io::write::project::read_journal(&third_journal).unwrap();
     for (flag, path) in [("--report", alternate), ("--journal", third_journal)] {
         let unavailable = verify(root, flag, &path, false);

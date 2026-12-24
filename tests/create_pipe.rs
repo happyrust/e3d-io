@@ -1312,7 +1312,14 @@ fn existing_branch_reconnects_both_ways_and_rejects_stale_or_occupied_targets() 
         assert_eq!(failed["reconnect_checks"]["spatial"],"matched");
         let mut damaged = written.clone();
         damaged["reconnect_ports"][key] = json!("bad");
-        verify(root,&damaged,false);
+        let report = verify(root, &damaged, false);
+        for result in [&failed, &report] {
+            let checks = &result["reconnect_checks"];
+            let catalogue = key == "catalogues";
+            assert_eq!(checks["catalogue"], if catalogue { "unconfirmed" } else { "matched" });
+            assert_eq!(checks["port_geometry"], "unconfirmed");
+            assert_eq!(checks["issues"][0]["check"], if catalogue { "catalogue" } else { "port_geometry" });
+        }
     }
     for field in ["reconnect_evidence", "reconnect_ports"] {
         let mut missing = written.clone();
