@@ -91,6 +91,81 @@ impl ReconnectPortReader<'_> {
         Ok(record)
     }
 
+    fn verify_previous_port(
+        &self,
+        branch: RefNo,
+        head: bool,
+        old: RefNo,
+        current: &ResolvedConnectionPoint,
+    ) -> Result<(), ProjectWriteError> {
+        let ctx = self.project;
+        let previous = |id: RefNo| -> Result<_, ProjectWriteError> {
+            let session = ctx
+                .db_set
+                .pinned_sesno(id.dbno())
+                .and_then(|s| s.checked_sub(1))
+                .filter(|s| *s != 0)
+                .ok_or_else(|| invalid(format!("missing previous session for {id}")))?;
+            let path = ctx
+                .binding
+                .bound_db(id.dbno())
+                .and_then(|db| db.path.as_ref())
+                .ok_or_else(|| invalid(format!("missing database for {id}")))?;
+            Ok((path, session))
+        };
+        let (design, session) = previous(branch)?;
+        let mut prior = ReadOnlyEngine::open_at(design, SessionSelector::Exact(session))?;
+        let attlib = ctx
+            .schema
+            .load_attlib()
+            .map_err(|e| invalid(e.to_string()))?;
+        let mut templates = TemplateProvider::open(ctx.schema.template("DESI")?, None)?;
+        let record = prior
+            .extract_element_with_descriptors(branch, &attlib, &mut templates)
+            .map_err(|e| invalid(e.to_string()))?;
+        let value = |name: &str| record.find_attribute(name).and_then(|v| v.value.as_ref());
+        let triple = |name: &str| match value(name) {
+            Some(DescriptorValue::RealArray(v)) if v.len() == 3 => Ok([v[0], v[1], v[2]]),
+            _ => Err(invalid(format!("missing previous {name} on {branch}"))),
+        };
+        let (pos, dir, bore, code, link) = if head {
+            ("HPOS", "HDIR", "HBOR", "HCON", "HREF")
+        } else {
+            ("TPOS", "TDIR", "TBOR", "TCON", "TREF")
+        };
+        let end = ResolvedEndAttrs {
+            pos_mm: triple(pos)?,
+            dir: triple(dir)?,
+            bore_mm: match value(bore) {
+                Some(DescriptorValue::Real(v)) => *v,
+                Some(DescriptorValue::Int(v)) => f64::from(*v),
+                _ => return Err(invalid("missing prior bore")),
+            },
+            connection: match value(code) {
+                Some(DescriptorValue::Word { text, .. }) => text.clone(),
+                _ => None,
+            },
+            href_or_tref: match value(link) {
+                Some(DescriptorValue::RefNo(id)) => Some(*id),
+                _ => None,
+            },
+        };
+        let frame = ctx.connection_frame(design, record.owner, SessionSelector::Exact(session))?;
+        let (path, nozzle_session) = previous(old)?;
+        let state = ctx.open_read_state(path, SessionSelector::Exact(nozzle_session))?;
+        let rules = RuleSet::confirmed();
+        let composer = ChainComposer::new(rules);
+        let geometry =
+            BranchGeometry::new(rules, &ctx.catalogue, &composer).with_templates(state.templates());
+        let original = ctx.connection_point_in(&geometry, &state, old, 1)?;
+        if !end.matches_port(&frame, &original) || !end.matches_port(&frame, current) {
+            return Err(invalid(format!(
+                "previous branch {branch} is detached from nozzle {old} P1"
+            )));
+        }
+        Ok(())
+    }
+
     pub fn read(
         self,
         branch: RefNo,
@@ -117,6 +192,7 @@ impl ReconnectPortReader<'_> {
             return Err(invalid("wrong fixed target"));
         }
         let old_point = project.evaluate_connection_point(&DesignTarget::RefNo(old), Some(1))?;
+        self.verify_previous_port(branch, head, old, &old_point)?;
         let new_point = project.checked_nozzle_endpoint(&frame, &moved, new)?;
         let fixed_point = project.check_fixed_endpoint(branch, &frame, &still)?;
         if old_point.noun != "NOZZ"
