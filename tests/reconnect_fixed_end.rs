@@ -292,3 +292,81 @@ fn fixed_end_damage_outside_the_reconnect_append_is_not_verified() {
         assert_eq!(evidence["port_geometry"], "matched");
     }
 }
+
+#[test]
+fn axial_shift_in_prior_session_cannot_be_certified_by_matching_receipts() {
+    let sandbox = fixture::legacy_sandbox().unwrap();
+    let root = sandbox.path();
+    let main = root.join("AvevaMarineSample/ams000/ams8000_0001");
+    let span_start = end(&main);
+    let create = serde_json::from_str(include_str!("../tools/e3d/pipe_equipment.json")).unwrap();
+    let created = apply(
+        root,
+        "24384/47",
+        create,
+        tempfile::tempdir().unwrap().path(),
+    );
+    let branch = created["branch"].as_str().unwrap();
+    let span_end = end(&main);
+    let previous = DbView::open(&main).unwrap().session().sesno;
+    let dir = tempfile::tempdir().unwrap();
+    let mut report = apply(
+        root,
+        branch,
+        json!({"kind":"reconnect_nozzle", "end":"tail",
+        "expected_old":"24381/57801", "new":"24381/57803"}),
+        dir.path(),
+    );
+    let source = dir.path().join("report.json");
+    let journal = PathBuf::from(report["journal"].as_str().unwrap());
+    verify(root, "--report", &source, true);
+    verify(root, "--journal", &journal, true);
+    let attr = |name| extract(&main, branch, previous, name)["value"].clone();
+    let old: [f64; 3] = serde_json::from_value(attr("TPOS")).unwrap();
+    let axis: [f64; 3] = serde_json::from_value(attr("TDIR")).unwrap();
+    let shifted: [f64; 3] = std::array::from_fn(|i| old[i] + 10. * axis[i]);
+    fn words(v: [f64; 3]) -> Vec<u8> {
+        v.into_iter()
+            .flat_map(|x| x.to_bits().rotate_left(32).to_be_bytes())
+            .collect()
+    }
+    let original = fs::read(&main).unwrap();
+    let bytes = words(old);
+    let offsets: Vec<_> = original[span_start..span_end]
+        .windows(bytes.len())
+        .enumerate()
+        .filter_map(|(i, row)| (row == bytes).then_some(span_start + i))
+        .collect();
+    assert_eq!(offsets.len(), 1);
+    overwrite(&main, offsets[0], &words(shifted));
+    let stored: [f64; 3] = serde_json::from_value(attr("TPOS")).unwrap();
+    for i in 0..3 {
+        assert!((stored[i] - shifted[i]).abs() < 1e-8);
+    }
+    report["old_position_mm"] = json!(shifted);
+    let changed = dir.path().join("axial.json");
+    fs::write(&changed, report.to_string()).unwrap();
+    let mut rows = e3d_io::write::project::read_journal(&journal).unwrap();
+    let stage = &mut rows[1]["data"];
+    let new_pos = json!(shifted.map(|v| v.to_string()));
+    stage["reconnect"]["change"]["old_position_mm"] = new_pos.clone();
+    stage["reconnect"]["route_before"][0]["TPOS"] = new_pos;
+    stage["databases"][0]["expected"]["sha256"] =
+        json!(format!("{:x}", fixture::file_sha256(&main)));
+    let altered = dir.path().join("axial.jsonl");
+    write_chain(&altered, rows);
+    e3d_io::write::project::read_journal(&altered).unwrap();
+    for (flag, file) in [("--report", changed), ("--journal", altered)] {
+        let result = verify(root, flag, &file, false);
+        let checks = &result["reconnect_checks"];
+        assert_eq!(checks["port_geometry"], "unconfirmed", "{result}");
+        assert_eq!(checks["catalogue"], "matched");
+        assert_eq!(checks["spatial"], "matched");
+        assert_eq!(checks["publication"], "matched");
+        assert_eq!(result["replay_allowed"], false);
+    }
+    overwrite(&main, offsets[0], &bytes);
+    assert_eq!(fixture::file_sha256(&main), Sha256::digest(original));
+    verify(root, "--report", &source, true);
+    verify(root, "--journal", &journal, true);
+}
