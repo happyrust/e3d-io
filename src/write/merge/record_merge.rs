@@ -301,12 +301,8 @@ where
         .len()
         .min(base.implicit.len())
         .min(working.implicit.len());
-    for index in HEADER_WORDS..common {
-        let (b, l, w) = (
-            base.implicit[index],
-            latest.implicit[index],
-            working.implicit[index],
-        );
+    for (index, &b) in base.implicit.iter().take(common).enumerate().skip(HEADER_WORDS) {
+        let (l, w) = (latest.implicit[index], working.implicit[index]);
         let writer_changed = w != b;
         let latest_changed = l != b;
         if collect_clashes && writer_changed && latest_changed && l != w {

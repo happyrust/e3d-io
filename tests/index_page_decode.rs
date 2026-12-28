@@ -493,7 +493,7 @@ fn tally_splits(path: &str, tally: &mut SplitTally) {
                 if start >= db.page_size {
                     tally.past_end[slot] += 1;
                 }
-                if start % 4 != 0 {
+                if !start.is_multiple_of(4) {
                     tally.misaligned[slot] += 1;
                 }
             }

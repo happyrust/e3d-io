@@ -78,10 +78,10 @@ impl Drop for ThreadSlotHandle {
     fn drop(&mut self) {
         if let Ok(mut list) = all_slots().lock() {
             list.retain(|entry| !Arc::ptr_eq(entry, &self.0));
-            for i in 0..NUM_COUNTERS {
-                let v = self.0.values[i].load(Ordering::Relaxed);
+            for (source, retired) in self.0.values.iter().zip(RETIRED_TOTALS.iter()) {
+                let v = source.load(Ordering::Relaxed);
                 if v != 0 {
-                    RETIRED_TOTALS[i].fetch_add(v, Ordering::Relaxed);
+                    retired.fetch_add(v, Ordering::Relaxed);
                 }
             }
         }

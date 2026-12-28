@@ -392,7 +392,7 @@ DICTIONARY_PIN = "e333695c557f2da4bd22b2545b38d116c1a5d7f27fc3bbc4edb193f38078c5
 
 
 @contextmanager
-def query_inputs(source, project):
+def query_inputs(source, project, *, _diagnostic_db=None):
     """Add a separate dictionary, protect only private copies and restore bits before cleanup."""
     require(
         local(source) != local(project)
@@ -400,6 +400,7 @@ def query_inputs(source, project):
         and project.parent.name.startswith("e3dio-pml-"),
         "private TTY project required",
     )
+    require(_diagnostic_db in (None, "move", "ams000/ams7999_0001"), "unrecognized diagnostic")
     original = local(source / DICTIONARY)
     pending = original.with_name("." + original.name + ".e3dio-pending")
     require(
@@ -415,6 +416,8 @@ def query_inputs(source, project):
     try:
         for name in (*FILES, DICTIONARY):
             # Design needs write access to COM and its two active design files.
+            if _diagnostic_db and name in ("ams000/amssys", _diagnostic_db):
+                continue
             if name == COMMUNICATION or name in DESIGN.values():
                 continue
             f = regular(project / name)
@@ -438,16 +441,19 @@ def query_inputs(source, project):
             copy.unlink()
 
 
+COM_SLOTS = {"52": (*range(12, 19), 49, 50, 57), "89": (49, 50, 57), "119": (49, 50, 57)}
+
+
 def check_communication(original, current):
     """AMS /ALL session bookkeeping observed on this fixture, not a design edit."""
     require(len(current) == len(original) >= 120 * 2048, "COM length changed or invalid")
     # 2048-byte pages, zero-based 32-bit words. No free-form changes elsewhere.
     masked = bytearray(current)
     changed = {}
-    for page, slots in ((52, (*range(12, 19), 49, 50, 57)), (89, (49, 50, 57)), (119, (49, 50, 57))):
+    for page, slots in COM_SLOTS.items():
         changed[str(page)] = []
         for word in slots:
-            pos = 2048 * page + 4 * word
+            pos = 2048 * int(page) + 4 * word
             if original[pos : pos + 4] != current[pos : pos + 4]:
                 changed[str(page)].append(word)
                 masked[pos : pos + 4] = original[pos : pos + 4]

@@ -1,6 +1,6 @@
 # e3d-io
 
-**v0.10.0-rc.1 — write preview, not a production release.** See the [changelog](CHANGELOG.md), [managed connection recovery](docs/write-integrity.md) and [native E3D readback](docs/evidence/2026-12-28-existing-tty.md). Test only on an isolated E3D 3.1 copy. Cross-database commits are not atomic. For the Windows archive, put the matching `schema/e3d31` directory beside the executables (or pass `--schema` explicitly). Set `E3DIO_PORTABLE=1` at build time to use executable-relative pack lookup.
+**v0.10.0-rc.3 — local diagnostic candidate, not a production release.** [Session layout, independent PML reads and remaining differences](docs/evidence/2026-12-28-rc3-layout.md). See [managed writes and recovery in E3D](docs/evidence/2026-12-28-rc2-managed.md). See the [changelog](CHANGELOG.md), [managed connection recovery](docs/write-integrity.md) and [native E3D readback](docs/evidence/2026-12-28-existing-tty.md). Test only on an isolated E3D 3.1 copy. Cross-database commits are not atomic. For the Windows archive, put the matching `schema/e3d31` directory beside the executables (or pass `--schema` explicitly). Set `E3DIO_PORTABLE=1` at build time to use executable-relative pack lookup.
 
 Standalone IO library for AVEVA E3D 2.1 (`Everything3D 2.10`) and E3D 3.1
 database files. Provides page-level access, B+tree index search,

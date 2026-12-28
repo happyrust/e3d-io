@@ -583,7 +583,7 @@ struct RelaxedNode {
 /// the 7618377 tree (and any other) decodes with the exact same free_dwords
 /// entry-count rule.
 fn decode_relaxed(page: &[u8]) -> Option<RelaxedNode> {
-    if page.len() < HEADER_DWORDS * 4 || page.len() % 4 != 0 {
+    if page.len() < HEADER_DWORDS * 4 || !page.len().is_multiple_of(4) {
         return None;
     }
     if word(page, 0)? != PAGE_TREE {

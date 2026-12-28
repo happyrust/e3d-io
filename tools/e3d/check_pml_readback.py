@@ -15,8 +15,8 @@ import secrets
 import subprocess
 import sys
 
-HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE.parent / "mission")]
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "mission"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_write_readiness import (
     check_project,
     database,
@@ -29,6 +29,7 @@ from check_write_readiness import (
     windows_state,
 )
 from pml_probe import guarded_probe, inspect_probe, preflight_choice, query
+import pml_managed as managed
 from pml_report import audit_html
 from pml_session import committed_sessions
 from pml_snapshot import DBS, DESIGN, FILES, identity, inventory, pack, rebuild, workspace
@@ -119,6 +120,7 @@ SOURCES = (
     "db-8000.json",
     "readback.mac.in",
 )
+HERE = Path(__file__).resolve().parent
 FIXTURE = HERE / "pipe_equipment.json"
 
 
@@ -134,7 +136,7 @@ def expectations(case, ops):
     return route(case, spec)
 
 
-def verify_facts(expected, case, facts, proof, hashes):
+def legacy_proof(proof, case):
     require(
         proof["status"] == "verified"
         and proof["replay_allowed"] is False
@@ -159,7 +161,31 @@ def verify_facts(expected, case, facts, proof, hashes):
         == linked,
         "wrong recovery connections",
     )
-    for item in proof["databases"]:
+    if case == "create":
+        require(proof["hierarchy"]["status"] == "matched", "unverified hierarchy")
+    else:
+        checked = proof["reconnect_checks"]
+        require(
+            checked["issues"] == []
+            and all(
+                checked[k] == "matched"
+                for k in (
+                    "catalogue",
+                    "geometry",
+                    "history",
+                    "port_geometry",
+                    "publication",
+                    "references",
+                    "spatial",
+                )
+            ),
+            "unverified reconnect",
+        )
+    return proof["databases"]
+
+
+def verify_facts(expected, case, facts, participants, hashes):
+    for item in participants:
         n = item["dbno"]
         key = str(n)
         ids = {r for r in expected if reference_dbno(r) == n}
@@ -191,33 +217,19 @@ def verify_facts(expected, case, facts, proof, hashes):
         )
     if case == "create":
         require(
-            proof["hierarchy"]["status"] == "matched"
-            and all(design["before"][ref]["record"] is None for ref in (PIPE_ID, BRANCH_ID, *BENDS))
+            all(design["before"][ref]["record"] is None for ref in (PIPE_ID, BRANCH_ID, *BENDS))
             and PIPE_ID not in old["members"]
             and [x for x in zone["members"] if x != PIPE_ID] == old["members"]
             and all(v["record"]["attrs"]["CREF"] is None for v in peer["before"].values()),
             "not a fresh pipe creation",
         )
     else:
+        edit = scenario(case)[3]
         attr = "HREF" if edit["end"] == "head" else "TREF"
         original = design["before"][BRANCH_ID]["record"]["attrs"]
         fixed = "TREF" if attr == "HREF" else "HREF"
-        checked = proof["reconnect_checks"]
         require(
-            checked["issues"] == []
-            and all(
-                checked[k] == "matched"
-                for k in (
-                    "catalogue",
-                    "geometry",
-                    "history",
-                    "port_geometry",
-                    "publication",
-                    "references",
-                    "spatial",
-                )
-            )
-            and old == zone
+            old == zone
             and original[attr] == edit["expected_old"]
             and original[fixed] == expected[BRANCH_ID][fixed]
             and all(
@@ -238,7 +250,9 @@ def verify_facts(expected, case, facts, proof, hashes):
 def read_specs(reader, db, schema, session):
     specs = {}
     for ref in (PIPE_ID, BRANCH_ID):
-        element = query(reader, "extract", "--refno", ref, "--db", db, "--schema", schema, "--session", session)
+        element = query(
+            reader, "extract", "--refno", ref, "--db", db, "--schema", schema, "--session", session
+        )
         require(
             element["selected_session_number"] == session and element["refno"]["display"] == ref,
             "wrong extracted object",
@@ -248,6 +262,22 @@ def read_specs(reader, db, schema, session):
     return specs
 
 
+def evidence_rows(out, proof, case, operation):
+    if proof["journal_format"] == managed.PROTOCOL:
+        entries, extra = managed.normalize(out, proof, case, operation)
+        return [
+            {
+                **v,
+                "state": row["state"],
+                "publication_confirmed": row["publication_confirmed"],
+                "actual_sha256": row["sha256"],
+                "actual": row["session"],
+            }
+            for v, row in zip(entries, proof["databases"], strict=True)
+        ], extra
+    return legacy_proof(proof, case), {}
+
+
 def inspect_disk(project, binary, schema, journal, case, out, ops):
     check_project(project)
     reader = regular(binary / "e3d-descriptor.exe")
@@ -255,7 +285,9 @@ def inspect_disk(project, binary, schema, journal, case, out, ops):
     pins = {p: digest(p) for p in (reader, ports, journal, FIXTURE, ops)}
     operation = load(regular(ops))
     expected = expectations(case, operation)
-    proof = query(reader, "verify-recovery", "--root", project.parent, "--schema", schema, "--journal", journal)
+    proof = query(
+        reader, "verify-recovery", "--root", project.parent, "--schema", schema, "--journal", journal
+    )
     require(
         proof["status"] == "verified"
         and proof["replay_allowed"] is False
@@ -266,8 +298,9 @@ def inspect_disk(project, binary, schema, journal, case, out, ops):
     save(out / "operation.json", operation)
     with (out / "journal.jsonl").open("xb") as f:
         f.write(regular(journal).read_bytes())
+    participants, _ = evidence_rows(out, proof, case, operation)
     dbs, facts, hashes = {}, {}, {}
-    for item in proof["databases"]:
+    for item in participants:
         n = item["dbno"]
         key = str(n)
         db = regular(project / "ams000" / f"ams{n}_0001")
@@ -298,7 +331,7 @@ def inspect_disk(project, binary, schema, journal, case, out, ops):
         facts[key] = fact
         save(out / f"db-{n}.json", fact)
     design = facts["8000"]
-    verify_facts(expected, case, facts, proof, hashes)
+    verify_facts(expected, case, facts, participants, hashes)
     specs = read_specs(reader, dbs["8000"], schema, design["session"])
     selected = [ref for ref, row in expected.items() if "P1_POS" in row]
     points = query(ports, project.parent, schema, *selected)
@@ -307,13 +340,16 @@ def inspect_disk(project, binary, schema, journal, case, out, ops):
     check_project(project)
     state = {k: identity(v) for k, v in dbs.items()}
     require(
-        all(digest(p) == hashes[k] for k, p in dbs.items()) and all(digest(p) == h for p, h in pins.items()),
+        all(digest(p) == hashes[k] for k, p in dbs.items())
+        and all(digest(p) == h for p, h in pins.items()),
         "inputs changed during readback",
     )
 
     for key, name in DESIGN.items():
         head = database(project / name, int(key))
-        require(head["session"] == facts[key]["session"] and head["sha256"] == hashes[key], "stale database")
+        require(
+            head["session"] == facts[key]["session"] and head["sha256"] == hashes[key], "stale database"
+        )
     return seal(out, case, project, pins[reader], pins[ports], pins[FIXTURE], pins[journal], state)
 
 
@@ -365,30 +401,50 @@ def validate_journal(out, proof, case, facts):
 
 
 def read_views(out, case, project=None):
-    expected = expectations(case, load(regular(out / "operation.json")))
+    operation = load(regular(out / "operation.json"))
+    expected = expectations(case, operation)
     facts = {k: load(regular(out / f"db-{k}.json")) for k in DBS}
     proof = load(regular(out / "recovery.json"))
     hashes = {k: f["sha256"] for k, f in facts.items()}
-    prepared, staged = validate_journal(out, proof, case, facts)
-    require(
-        prepared["data"]["format"] == "project/3"
-        and prepared["data"]["operation_id"] == proof["operation_id"]
-        and staged["data"]["branch"] == BRANCH_ID
-        and staged["data"]["parent_pipe"] == PIPE_ID
-        and staged["data"]["kind"]
-        == prepared["data"]["kind"]
-        == ("create_pipe" if case == "create" else "reconnect_nozzle")
-        and {str(v["dbno"]): v["expected"]["sha256"] for v in staged["data"]["databases"]} == hashes,
-        "journal does not describe the measured write",
+    participants, provenance = evidence_rows(out, proof, case, operation)
+    if provenance:
+        managed.check_links(expected, facts)
+        for item in participants:
+            require(
+                managed.plain_path(facts[str(item["dbno"])]["db"]) == managed.plain_path(item["path"]),
+                "different physical database in managed facts",
+            )
+        entries = participants
+    else:
+        prepared, staged = validate_journal(out, proof, case, facts)
+        require(
+            prepared["data"]["format"] == "project/3"
+            and prepared["data"]["operation_id"] == proof["operation_id"]
+            and staged["data"]["branch"] == BRANCH_ID
+            and staged["data"]["parent_pipe"] == PIPE_ID
+            and staged["data"]["kind"]
+            == prepared["data"]["kind"]
+            == ("create_pipe" if case == "create" else "reconnect_nozzle")
+            and {str(v["dbno"]): v["expected"]["sha256"] for v in staged["data"]["databases"]} == hashes,
+            "journal does not describe the measured write",
+        )
+        entries = staged["data"]["databases"]
+    verify_facts(expected, case, facts, participants, hashes)
+    records = check_views(
+        expected, facts, load(regular(out / "ports.json")), load(regular(out / "specs.json"))
     )
-    verify_facts(expected, case, facts, proof, hashes)
-    records = check_views(expected, facts, load(regular(out / "ports.json")), load(regular(out / "specs.json")))
     rows = compare(expected, records)
-    details = {}
+    details = dict(provenance)
     if project is not None or os.path.lexists(out / "post-write.zip"):
         details["session_details"] = committed_sessions(
-            out, staged["data"]["databases"], proof["operation_id"], hashes, project
+            out, entries, proof["operation_id"], hashes, project
         )
+    if provenance:
+        for meta in details["session_details"].values():
+            require(
+                {k: meta[k] for k in ("user", "comment")} == provenance["requested_session"],
+                "managed session does not match plan",
+            )
     return dict(
         **details,
         operation_id=proof["operation_id"],
@@ -406,8 +462,11 @@ def seal(out, case, project, reader, ports, fixture, journal, state):
     token = secrets.token_hex(16)
     with (out / "readback.mac.in").open("xb") as f:
         f.write(macro(case, token).encode("ascii"))
+    measured = read_views(out, case, project)
+    version = 2 if measured.get("protocol") == managed.PROTOCOL else 1
+    names = SOURCES + (managed.SOURCES if version == 2 else ())
     payload = dict(
-        format="equipment-readback/1",
+        format=f"equipment-readback/{version}",
         scope="LOCAL_ONLY",
         case=case,
         token=token,
@@ -417,11 +476,11 @@ def seal(out, case, project, reader, ports, fixture, journal, state):
         fixture_sha256=fixture,
         project=str(project),
         state=state,
-        sources={name: digest(out / name) for name in SOURCES},
+        sources={name: digest(out / name) for name in names},
         pml="NOT_RUN",
         production_accepted=False,
         replay_allowed=False,
-        **read_views(out, case, project),
+        **measured,
     )
     save(out / "readback.json", payload)
     return payload
@@ -430,8 +489,12 @@ def seal(out, case, project, reader, ports, fixture, journal, state):
 def confirmed(out):
     evidence = load(regular(out / "readback.json"))
     case, token = evidence["case"], evidence["token"]
+    is_managed = evidence.get("protocol") == managed.PROTOCOL
+    names = SOURCES + (managed.SOURCES if is_managed else ())
     require(
-        evidence["format"] == "equipment-readback/1"
+        evidence["format"] == ("equipment-readback/2" if is_managed else "equipment-readback/1")
+        and set(evidence["sources"]) == set(names)
+        and (is_managed or "protocol" not in evidence)
         and evidence["disk"] == "PASS"
         and evidence["scope"] == "LOCAL_ONLY"
         and evidence["pml"] == "NOT_RUN"
@@ -442,11 +505,13 @@ def confirmed(out):
         and regular(out / "readback.mac.in").read_bytes() == macro(case, token).encode("ascii"),
         "wrong disk evidence",
     )
-    for name in SOURCES:
+    for name in names:
         require(digest(out / name) == evidence["sources"][name], f"changed {name}")
-    for name, value in read_views(out, case).items():
+    measured = read_views(out, case)
+    require(measured.get("protocol") == evidence.get("protocol"), "inconsistent evidence protocol")
+    for name, value in measured.items():
         # A legacy readback/1 may lack these fields. Only derive them from the verified append.
-        if name == "session_details" and name not in evidence:
+        if not is_managed and name == "session_details" and name not in evidence:
             evidence[name] = value
         require(
             json.dumps(evidence[name], sort_keys=True, allow_nan=False)
@@ -576,7 +641,8 @@ def verify_disk_again(project, binary, schema, evidence, folder):
             ",".join(ref["after"]),
         )
         require(
-            Path(f["db"]) == project / name and f == {**ref, "db": f["db"]}, f"changed disk records on {key}"
+            Path(f["db"]) == project / name and f == {**ref, "db": f["db"]},
+            f"changed disk records on {key}",
         )
         history = query(reader, "sessions", "--db", project / name)
         head = history["sessions"][0]
@@ -674,11 +740,21 @@ def disk_inputs(bundle, selection):
             and len({e["operation_id"] for e in receipts.values()}) == len(cases),
             "reused invocation",
         )
+        require(
+            len({e["format"] for e in receipts.values()}) == 1
+            and all(e.get("publication", "in-place") == "in-place" for e in receipts.values()),
+            "mixed batch or copy in main sequence",
+        )
         previous = {key: pins[name] for key, name in DESIGN.items()}
         for case, ev in receipts.items():
             proof = load(regular(bundle / case / "recovery.json"))
             require(
-                {str(row["dbno"]): row["before_sha256"] for row in proof["databases"]} == previous,
+                (
+                    ev["previous_hashes"]
+                    if ev.get("protocol") == managed.PROTOCOL
+                    else {str(row["dbno"]): row["before_sha256"] for row in proof["databases"]}
+                )
+                == previous,
                 f"non-contiguous write at {case}",
             )
             previous = ev["databases"]
@@ -689,8 +765,13 @@ def archived_sessions(bundle, selection):
     """Read the session stamps from a trusted bundle, never from the writer's report."""
     cases, _ = disk_inputs(local(bundle), selection)
     rows = [
-        dict(case=case, operation_id=ev["operation_id"], dbno=int(key),
-             session=ev["sessions"][key], **ev["session_details"][key])
+        dict(
+            case=case,
+            operation_id=ev["operation_id"],
+            dbno=int(key),
+            session=ev["sessions"][key],
+            **ev["session_details"][key],
+        )
         for case, ev in cases.items()
         for key in DBS
     ]
@@ -898,7 +979,9 @@ def run_batch(args, stack):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    template = commands.add_parser("template", help="print a read-only PML template for the guarded launcher")
+    template = commands.add_parser(
+        "template", help="print a read-only PML template for the guarded launcher"
+    )
     template.add_argument("--case", required=True, choices=CASES)
     template.add_argument("--token", required=True)
     inspect = commands.add_parser(
