@@ -312,12 +312,15 @@ def identity(doc):
 
 
 def has_comparison(row, doc):
-    # Keep a legitimate failed capture auditable without claiming its geometry passed.
-    return row.get("status") == "PASS" or (
-        row.get("status") == "FAIL" and "g1_environment" in doc
-        and (("move_sha256" in row and row["case"].startswith(f"move/{doc['g1_environment']}/"))
-             or any(field in row and row["case"].startswith(f"x5/{doc['g1_environment']}/{kind}/")
-                    for field, kind in (("x5_sha256", "resume"), ("x5_create_sha256", "create")))))
+    if row.get("status") == "PASS":
+        return True
+    if row.get("status") != "FAIL" or "g1_environment" not in doc:
+        return False
+    if row["case"].startswith(("change/", "reconnect/", "reorient/")):
+        return True
+    # Legacy bare failures never pass. Any cited capture still requires a full audit.
+    return bool({"comparison", "runtime_log", "pid_file", "x5_sha256", "x5_create_sha256",
+                 "move_sha256", "first_save_sha256", "change_sha256", "route_sha256"} & row.keys())
 
 
 def check_native(row, doc):

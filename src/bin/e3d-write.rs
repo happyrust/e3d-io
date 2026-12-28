@@ -59,6 +59,8 @@ use e3d_io::{ReadOnlyEngine, RefNo};
 mod report;
 #[path = "e3d-write/equipment_move.rs"]
 mod equipment_move;
+#[path = "e3d-write/project_connection.rs"]
+mod project_connection;
 #[path = "e3d-write/project_change.rs"]
 mod project_change;
 #[path = "e3d-write/project_restore.rs"]
@@ -68,14 +70,15 @@ mod work;
 #[path = "e3d-write/equipment.rs"]
 mod equipment;
 
-const DEFAULT_SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31");
+use e3d_io::schema::default_schema_31;
+
 const DEFAULT_USER: &str = "e3dio";
 const APPLY_USAGE: &str = "usage: e3d-write apply --db <file> --ops <ops.json> [--widen-compact] [--catalogue <file>...] [--schema <dir>] [--base <sesno>] \
 [--on-clash refuse|writer-wins] [--spatial require|skip|off] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <new-report.json>]";
 const PROJECT_USAGE: &str = "usage: e3d-write project-apply --root <dir>... --project <code|dir> --mdb <name> --ops <ops.json> \
 [--target <refno|/NAME>] [--schema <dir>] [--base <sesno>] [--on-clash refuse|writer-wins] [--spatial require|skip|off] \
 [--journal <new-journal.jsonl>] [--peer-policy require-both|allow-one-way] [--dry-run] [--no-dictionary] [--user <name>] [--comment <text>] [--report <new-report.json>]";
-const USAGE: &str = "usage: e3d-write <apply|work|load|create|project-apply|equipment-preview|equipment-commit|equipment-snapshot|equipment-restore-copy|project-move-preview|project-move-commit|project-move-commit-multi|project-move-copy|project-change-preview|project-change-commit|project-change-copy|project-restore-copy> ...\n  project-restore-copy --root DIR --journal FILE --schema DIR --output NEW_DIR [--full-project]";
+const USAGE: &str = "usage: e3d-write <apply|work|load|create|project-apply|equipment-preview|equipment-commit|equipment-snapshot|equipment-restore-copy|project-move-preview|project-move-commit|project-move-commit-multi|project-move-copy|project-connection-preview|project-connection-copy|project-connection-commit|project-change-preview|project-change-commit|project-change-copy|project-restore-copy> ...\n  project-connection-preview --root DIR --project CODE --mdb NAME --schema DIR --target ID --ops FILE --state-dir DIR\n  project-connection-copy --root DIR --plan FILE --output NEW_DIR\n  project-connection-commit --root DIR --plan FILE --in-place\n  project-restore-copy --root DIR --journal FILE --schema DIR --output NEW_DIR [--full-project]";
 
 #[derive(Debug)]
 enum Failure {
@@ -293,7 +296,7 @@ fn parse_apply_args(args: &mut impl Iterator<Item = String>) -> Result<Args, Fai
             .ops
             .ok_or_else(|| Failure::Usage(format!("--ops is required\n{APPLY_USAGE}")))?,
         catalogues,
-        schema: common.schema.unwrap_or_else(|| PathBuf::from(DEFAULT_SCHEMA)),
+        schema: common.schema.unwrap_or_else(|| PathBuf::from(default_schema_31())),
         base: common.base,
         on_clash: common.on_clash,
         spatial: common.spatial,
@@ -367,7 +370,7 @@ fn parse_project_args(args: &mut impl Iterator<Item = String>) -> Result<Project
         ops: common
             .ops
             .ok_or_else(|| Failure::Usage(format!("--ops is required\n{PROJECT_USAGE}")))?,
-        schema: common.schema.unwrap_or_else(|| PathBuf::from(DEFAULT_SCHEMA)),
+        schema: common.schema.unwrap_or_else(|| PathBuf::from(default_schema_31())),
         base: common.base,
         on_clash: common.on_clash,
         spatial: common.spatial,
@@ -1181,7 +1184,7 @@ fn load_main(input: impl IntoIterator<Item = String>) -> ExitCode {
 fn run_load(input: impl IntoIterator<Item = String>) -> Result<Vec<String>, Failure> {
     let usage = |message: String| Failure::Usage(format!("{message}\n{LOAD_USAGE}"));
     let mut args = input.into_iter();
-    let (mut db, mut dump, mut schema) = (None, None, PathBuf::from(DEFAULT_SCHEMA));
+    let (mut db, mut dump, mut schema) = (None, None, PathBuf::from(default_schema_31()));
     let mut catalogues: Vec<PathBuf> = Vec::new();
     let (mut spatial, mut renumber, mut dry_run, mut use_dictionary) = (SpatialPolicy::Require, false, false, true);
     let (mut user, mut comment) = (None, None);
@@ -1654,6 +1657,15 @@ fn read_project_payload(args: &ProjectArgs) -> Result<ProjectPayload, Failure> {
     let trimmed = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
     let root: Value = serde_json::from_str(trimmed)
         .map_err(|e| Failure::Setup(format!("{}: not JSON: {e}", args.ops.display())))?;
+    parse_project_payload(&root, trimmed, args.target.as_ref(), &args.ops)
+}
+
+fn parse_project_payload(
+    root: &Value,
+    trimmed: &str,
+    target: Option<&DesignTarget>,
+    ops: &Path,
+) -> Result<ProjectPayload, Failure> {
     if root.is_array() {
         let batch = BatchSpec::from_json_str(trimmed).map_err(|e| Failure::Setup(e.to_string()))?;
         return Ok(ProjectPayload::Batch { batch });
@@ -1661,7 +1673,7 @@ fn read_project_payload(args: &ProjectArgs) -> Result<ProjectPayload, Failure> {
     let obj = root.as_object().ok_or_else(|| {
         Failure::Setup(format!(
             "{}: root must be a JSON object or array",
-            args.ops.display()
+            ops.display()
         ))
     })?;
     let kind = optional_str(obj, "kind", "ops")?;
@@ -1676,7 +1688,7 @@ fn read_project_payload(args: &ProjectArgs) -> Result<ProjectPayload, Failure> {
                 return Err(Failure::Setup(format!("unexpected reconnect_nozzle field {key}")));
             }
         }
-        let target = args.target.clone().ok_or_else(|| Failure::Usage("reconnect_nozzle requires --target BRAN".into()))?;
+        let target = target.cloned().ok_or_else(|| Failure::Usage("reconnect_nozzle requires --target BRAN".into()))?;
         let nozzle = |key| {
             let id = optional_str(obj, key, "ops")?
                 .ok_or_else(|| Failure::Setup(format!("ops.{key} is required")))?;
@@ -1698,7 +1710,7 @@ fn read_project_payload(args: &ProjectArgs) -> Result<ProjectPayload, Failure> {
             "unsupported manifest kind {kind:?}; expected \"create_pipe\", \"create_branch\", \"reconnect_nozzle\" or \"batch\""
         )));
     }
-    let parent = match &args.target {
+    let parent = match target {
         Some(t) => t.clone(),
         None => match optional_str(obj, "parent", "ops")? {
             Some(s) => DesignTarget::parse(s)
@@ -1869,11 +1881,19 @@ fn rollback_failure_json(failure: &RollbackFailure) -> Value {
 }
 
 fn recovery_json(error: &ProjectWriteError, spec: Option<&BranchCreateSpec>) -> Option<Value> {
-    use ProjectWriteError::{PartialCommit, PrimaryCommitUncertain, Rollback};
+    use ProjectWriteError::{PartialCommit, PrimaryCommitUncertain, PublicationJournal, Rollback};
 
     let (kind, status, dbno, sesno, detail, recovery) = match error {
         PartialCommit { primary_dbno, primary_sesno, detail, recovery, .. } => (
             "partial_commit", "committed", primary_dbno, primary_sesno, detail.clone(), recovery,
+        ),
+        PublicationJournal { primary_dbno, primary_sesno, detail, recovery, .. } => (
+            if recovery.unattempted_peers.is_empty() {
+                "journal_confirmation_uncertain"
+            } else {
+                "partial_commit"
+            },
+            "committed", primary_dbno, primary_sesno, detail.clone(), recovery,
         ),
         PrimaryCommitUncertain { primary_dbno, primary_sesno, source, recovery } => (
             "primary_commit_uncertain", "verify", primary_dbno, primary_sesno, source.to_string(), recovery,
@@ -1903,6 +1923,13 @@ fn recovery_json(error: &ProjectWriteError, spec: Option<&BranchCreateSpec>) -> 
         "rollback_failures": recovery.rollback_failures.iter().map(rollback_failure_json).collect::<Vec<_>>(),
         "one_way_notices": recovery.one_way_notices.iter().map(one_way_json).collect::<Vec<_>>(),
     });
+    if let PublicationJournal { operation_id, journal, phase, dbno, .. } = error {
+        data["operation_id"] = json!(operation_id);
+        data["journal"] = json!(journal);
+        data["journal_phase"] = json!(phase);
+        data["journal_dbno"] = json!(dbno);
+        data["replay_allowed"] = json!(false);
+    }
     if let Some(change) = &recovery.reconnect {
         data["operation"] = json!("reconnect_nozzle");
         change.write_evidence(data.as_object_mut().unwrap());
@@ -2223,12 +2250,19 @@ fn run_project(args: &ProjectArgs, out: &mut Run) -> Result<(), Failure> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().skip(1).eq([std::ffi::OsStr::new("--version")]) {
+        println!("{} {}", env!("CARGO_BIN_NAME"), env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let mut argv = std::env::args().skip(1).peekable();
     if argv.peek().map(String::as_str) == Some("work") {
         return work::command(argv.skip(1));
     }
     if argv.peek().map(String::as_str) == Some("project-restore-copy") {
         return project_restore::command(argv.skip(1));
+    }
+    if argv.peek().is_some_and(|s| s.starts_with("project-connection-")) {
+        return project_connection::command(&argv.next().unwrap(), argv);
     }
     if argv.peek().is_some_and(|s| s.starts_with("project-change-")) {
         return project_change::command(&argv.next().unwrap(), argv);
@@ -2394,6 +2428,48 @@ mod recovery_tests {
         assert_eq!(r["unattempted_peers"][0]["dbno"], 7998);
         assert_eq!(r["unattempted_peers"][0]["targets"], json!(["24382/57710"]));
         assert_eq!(r["committed_peers"], json!([]));
+    }
+
+    #[test]
+    fn journal_errors_preserve_the_operation_and_unattempted_peers() {
+        for (phase, dbno, final_confirmation) in [
+            ("published", 7999, false),
+            ("publishing", 7998, false),
+            ("published", 7999, true),
+        ] {
+            let mut recovery = recovery();
+            if final_confirmation {
+                recovery.unattempted_peers.clear();
+            }
+            let report = failure_json(ProjectWriteError::PublicationJournal {
+                primary_dbno: 7999,
+                primary_sesno: 16,
+                operation_id: "operation-1".into(),
+                journal: PathBuf::from("operation-1.jsonl").into_boxed_path(),
+                phase,
+                dbno,
+                detail: "sync failed".into(),
+                recovery,
+            });
+            let r = &report["recovery"];
+            let expected = if final_confirmation {
+                "journal_confirmation_uncertain"
+            } else {
+                "partial_commit"
+            };
+            assert_eq!(r["kind"], expected);
+            assert_eq!(r["primary_status"], "committed");
+            assert_eq!(r["operation_id"], "operation-1");
+            assert_eq!(r["journal"], "operation-1.jsonl");
+            assert_eq!(r["journal_phase"], phase);
+            assert_eq!(r["journal_dbno"], dbno);
+            assert_eq!(r["replay_allowed"], false);
+            assert_eq!(r["failed_peer"], Value::Null);
+            assert_eq!(
+                r["unattempted_peers"].as_array().unwrap().is_empty(),
+                final_confirmation
+            );
+        }
     }
 
     #[test]

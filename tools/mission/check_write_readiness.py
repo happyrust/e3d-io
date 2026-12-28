@@ -1,4 +1,4 @@
-"""Read-only Windows G1 inventory. Never launch a runner, interpret a macro or open a write session."""
+"""Check Windows G1 inputs and launch prerequisites without running a supplied program."""
 import argparse
 import ctypes
 import hashlib
@@ -19,6 +19,18 @@ PROGRAMS = ("des.exe", "core.dll", "Core3D.dll")
 BINARIES = ("e3d-write.exe", "e3d-descriptor.exe")
 EVARS = "6c72d8eef6a03515b295eb3ae99eeb01030c6ac37b87526f4c7035f0d96b69e3"
 EXPECTED = {7999: 242, 7997: 523, 8000: 1214}
+
+
+# Independent release observations, not a digest computed from the requested runner.
+RUNTIMES = {
+    role: {"des.exe": "0b94792b6958e6557bc51ba066c31180ae874c42fb218fdb804a5c09cb109ad0",
+           "Core3D.dll": "e43ec507026b6bbd60a3944c8b1a200e4ed16310deed9ef85d2517f64e7ad790",
+           "core.dll": core}
+    for role, core in (
+        ("primary", "a6cf7129eace0d277ed877804109cd60322bdd7d0c62bb39ec94a05e97953c4f"),
+        ("secondary", "55a6d2e5733c2b325b5effb3a1bba72a40010f13f41add4013a15d00d83e10ee"),
+    )
+}
 
 
 def local(path):
@@ -51,6 +63,27 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def check_project(project):
+    """The TTY copies the whole project, not just the three scored database files."""
+    require(local(project).name == "AvevaMarineSample", "expected AvevaMarineSample")
+    stack = [project]
+    while stack:
+        directory = stack.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                require(not entry.name.lower().endswith(".e3dio-pending"), "project has a pending recovery")
+                stat = entry.stat(follow_symlinks=False)
+                require(not entry.is_symlink() and not getattr(stat, "st_file_attributes", 0) & 0x400,
+                        "linked project entry")
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(entry.path)
+                else:
+                    # Windows DirEntry.stat() omits link counts. Query the file itself.
+                    require(entry.is_file(follow_symlinks=False)
+                            and Path(entry.path).stat(follow_symlinks=False).st_nlink == 1,
+                            "hard-linked or non-regular project entry")
+
+
 def database(path, number):
     path = regular(path)
     pending = path.with_name("." + path.name + ".e3dio-pending")
@@ -75,13 +108,14 @@ def database(path, number):
 def seed(kind, project, pin_file):
     require(project is not None and pin_file is not None, f"missing independent {kind} project or pin")
     project = local(project)
-    require(project.name == "AvevaMarineSample", "wrong seed project")
+    check_project(project)
     require(digest(project / "evarsAvevaMarineSample.bat") == EVARS, "unverified seed evars")
     for name in ("ams7999_0001", "amssys", "amscom"):
         regular(project / "ams000" / name)
     pin = load(regular(pin_file))
     validate_inputs({"x5_" + kind: pin})
     if kind == "variant":
+        require("preparation_tokens" in pin, "missing independent X5 preparation tokens")
         verify_source(project, pin)
     else:
         check_frozen_start(snapshot(project), pin)
@@ -89,6 +123,10 @@ def seed(kind, project, pin_file):
 
 
 def validate_programs(programs, errors):
+    for role in programs.values():
+        present = [value for value in role.values() if value]
+        if len(set(present)) != len(present):
+            errors["environments"] = "same file assigned to different native roles"
     for name in PROGRAMS:
         primary, secondary = (programs[role][name] for role in ("primary", "secondary"))
         if not primary or not secondary:
@@ -99,8 +137,49 @@ def validate_programs(programs, errors):
             errors[name] = "inconsistent shared runtime file"
 
 
+def check_runner(observed, expected, reserved):
+    require(observed not in reserved, "runtime or CLI cannot serve as an independent guarded launcher")
+    require(isinstance(expected, str) and re.fullmatch("[0-9a-fA-F]{64}", expected)
+            and observed == expected.lower(), "independent guarded launcher digest missing or different")
+
+
+def check_windows(active, reports, dumps):
+    errors = {}
+    if type(active) is not int or active < 0:
+        errors["processes"] = "cannot confirm whether design sessions are idle"
+    elif active:
+        errors["processes"] = f"{active} design process(es) running"
+    for field, path in (("wer_archive", reports), ("des_dumps", dumps)):
+        try:
+            require(path is not None, "no confirmed non-system output directory")
+            require(local(path).is_dir(), "output is not a directory")
+        except (ValueError, OSError, RuntimeError) as error:
+            errors[field] = str(error)
+    return errors
+
+
+def launch_check(install, runner, runner_sha256, project):
+    """One fresh observation for the PowerShell entry points. No caller-supplied WER override."""
+    binaries = {name: digest(install / name) for name in PROGRAMS}
+    require(binaries in RUNTIMES.values(), "unknown E3D 3.1 runtime combination")
+    observed = digest(runner)
+    check_runner(observed, runner_sha256, binaries.values())
+    check_project(project)
+    require(digest(project / "evarsAvevaMarineSample.bat") == EVARS, "unverified AMS project settings")
+    for name in ("amssys", "amscom"):
+        regular(project / "ams000" / name)
+    active, reports, dumps = windows_state()
+    errors = check_windows(active, reports, dumps)
+    require(not errors, "; ".join(f"{key}: {why}" for key, why in errors.items()))
+    return dict(format="e3d-g1-launch-check/1", status="INSPECTED", native_started=False,
+                native_preflight="NOT_RUN", licence_checked=False, production_accepted=False,
+                isolation_verified=False, runner_sha256=observed, runtime_files=binaries,
+                report_archive=str(reports), des_dump_folder=str(dumps), active_design_processes=active)
+
+
 def inspect_pair(primary, secondary, project, binary, *, runner=None, runner_sha256=None,
-                 baseline=(None, None), variant=(None, None), active=None, reports=None, dumps=None):
+                 baseline=(None, None), variant=(None, None), active=None, reports=None, dumps=None,
+                 expected_programs=None):
     """File checks only. Passing the inventory never certifies runtime isolation or a licence."""
     errors = {}
 
@@ -115,9 +194,16 @@ def inspect_pair(primary, secondary, project, binary, *, runner=None, runner_sha
     for role, directory in (("primary", primary), ("secondary", secondary)):
         programs[role] = {name: observe(role + "/" + name, digest, directory / name) for name in PROGRAMS}
     validate_programs(programs, errors)
+    if expected_programs is not None:
+        for role, files in programs.items():
+            if files != expected_programs.get(role):
+                errors[role + "/version"] = "unqualified E3D 3.1 file set for this role"
     tools = {name: observe(name, digest, binary / name) for name in BINARIES}
-    if project.name != "AvevaMarineSample":
-        errors["project"] = "expected AvevaMarineSample"
+    runtime_hashes = {v for role in programs.values() for v in role.values() if v}
+    supplied = [h for h in tools.values() if h]
+    if len(set(supplied)) != len(supplied) or runtime_hashes.intersection(supplied):
+        errors["binaries"] = "writer and reader must be independent of one another and the runtime"
+    observe("project", check_project, project)
     setup = observe("evars", digest, project / "evarsAvevaMarineSample.bat")
     if setup != EVARS:
         errors["evars"] = "missing or unverified AMS project settings"
@@ -132,22 +218,9 @@ def inspect_pair(primary, secondary, project, binary, *, runner=None, runner_sha
     runner_hash = observe("runner", digest, runner) if runner else None
     if not runner:
         errors["runner"] = "guarded launcher not supplied"
-    elif runner_hash and runner_hash in {*tools.values(), *(value for row in programs.values() for value in row.values())}:
-        errors["runner"] = "runtime or CLI cannot serve as an independent guarded launcher"
-    elif runner_hash and (not isinstance(runner_sha256, str) or not re.fullmatch("[0-9a-fA-F]{64}", runner_sha256)
-                          or runner_hash != runner_sha256.lower()):
-        errors["runner"] = "independent guarded launcher digest missing or different"
-    if type(active) is not int or active < 0:
-        errors["processes"] = "cannot confirm whether design sessions are idle"
-    elif active:
-        errors["processes"] = f"{active} design process(es) running"
-    for field, path in (("wer_archive", reports), ("des_dumps", dumps)):
-        if path is None:
-            errors[field] = "no confirmed non-system output directory"
-        else:
-            location = observe(field, local, path)
-            if location and not location.is_dir():
-                errors[field] = "output is not a directory"
+    elif runner_hash:
+        observe("runner", check_runner, runner_hash, runner_sha256, runtime_hashes | set(supplied))
+    errors.update(check_windows(active, reports, dumps))
     seeds = {kind: observe(kind, seed, kind, *pair)
              for kind, pair in (("baseline", baseline), ("variant", variant))}
     if seeds["baseline"] and seeds["baseline"] == seeds["variant"]:
@@ -206,8 +279,12 @@ def windows_state():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("primary", "secondary", "project", "bin"):
-        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--check-launch", type=Path, metavar="INSTALL",
+                        help="check a single installation, runner and system outputs before starting a TTY")
+    parser.add_argument("--launch-project", type=Path, help="private AvevaMarineSample copy for this TTY")
+    inventory = ("primary", "secondary", "project", "bin")
+    for name in inventory:
+        parser.add_argument("--" + name, type=Path)
     parser.add_argument("--runner", type=Path)
     parser.add_argument("--runner-sha256")
     for kind in ("baseline", "variant"):
@@ -216,18 +293,29 @@ def main():
     args = parser.parse_args()
     try:
         require(os.name == "nt", "Windows is required for the setup inspection")
+        if args.check_launch:
+            require(not any(getattr(args, k) for k in (*inventory, "baseline_project", "baseline_pin",
+                                                      "variant_project", "variant_pin")),
+                    "single-install check cannot accept inventory options")
+            require(args.runner is not None, "guarded launcher not supplied")
+            require(args.launch_project is not None, "private project required for launch")
+            result = launch_check(args.check_launch, args.runner, args.runner_sha256, args.launch_project)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+        require(not args.launch_project and all(getattr(args, name) for name in inventory),
+                "supply --primary --secondary --project --bin")
         active, reports, dumps = windows_state()
         result = inspect_pair(args.primary, args.secondary, args.project, args.bin, runner=args.runner,
                               runner_sha256=args.runner_sha256, active=active, reports=reports, dumps=dumps,
                               baseline=(args.baseline_project, args.baseline_pin),
-                              variant=(args.variant_project, args.variant_pin))
-        final = design_processes()
-        if final != active:
+                              variant=(args.variant_project, args.variant_pin), expected_programs=RUNTIMES)
+        final, final_reports, final_dumps = windows_state()
+        if (final, final_reports, final_dumps) != (active, reports, dumps):
             result["status"] = "BLOCKED"
-            result["blockers"]["processes"] = "process count changed during inspection"
+            result["blockers"]["host"] = "design processes or crash outputs changed during inspection"
             result["active_design_processes"] = final
             for phase, keys in result["phase_blockers"].items():
-                result["phase_blockers"][phase] = sorted(set(keys) | {"processes"})
+                result["phase_blockers"][phase] = sorted(set(keys) | {"host"})
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.exit(2, f"BLOCKED {exc}\n")
     print(json.dumps(result, ensure_ascii=False, indent=2))

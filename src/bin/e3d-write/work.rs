@@ -1,6 +1,6 @@
 //! Line-oriented local working session. Each input line is one request and
 //! gets one flushed response. Only an explicit save can publish a session.
-use super::{json, BTreeMap, ExitCode, Path, SessionRequest, Value, DEFAULT_SCHEMA, DEFAULT_USER};
+use super::{default_schema_31, json, BTreeMap, ExitCode, Path, SessionRequest, Value, DEFAULT_USER};
 use e3d_io::write::{WorkMark, WorkingSession};
 use std::io::{self, BufRead, Write};
 
@@ -126,7 +126,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let schema = options
         .get("--schema")
         .map(String::as_str)
-        .unwrap_or(DEFAULT_SCHEMA);
+        .unwrap_or_else(|| default_schema_31());
     let request = SessionRequest {
         user: options
             .get("--user")

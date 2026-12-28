@@ -54,9 +54,18 @@ fn release(stages: Vec<StagedSession>, cause: ProjectWriteError) -> ProjectWrite
     }
 }
 
-enum Publication {
+enum Publication<'a> {
     Move(Box<Impact>, [f64; 3]),
     Change(change::ChangeSet),
+    Connection(Box<connection::Prepared<'a>>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlanKind {
+    Change,
+    Connection,
+    Move,
+    MultiMove,
 }
 
 fn guarded_publish(
@@ -69,27 +78,21 @@ fn guarded_publish(
 ) -> Result<(Value, storage::Journal)> {
     let copy = destination.is_some();
     let ctx = ProjectContext::open(cfg)?;
-    let is_change = plan["format"] == "project/4";
-    if !is_change && copy {
-        let mut actual = snap.catalogue_inputs(&ctx, &cfg.roots[0])?;
-        let mut expected = plan["catalogue_inputs"].clone();
-        for rows in [&mut actual, &mut expected] {
-            for item in rows
-                .as_array_mut()
-                .ok_or_else(|| bad("missing catalogue inputs"))?
-            {
-                item.as_object_mut()
-                    .ok_or_else(|| bad("invalid catalogue input"))?
-                    .remove("file_id");
-            }
-        }
-        ensure(
-            actual == expected,
-            "copied catalogue binding differs from preview",
-        )?;
+    let connection = plan["format"] == connection::FORMAT;
+    let is_change = plan["format"] == "project/4" || connection;
+    if copy && plan["format"] != "project/4" {
+        snap.check_catalogues(&ctx, &cfg.roots[0], plan, true)?;
     }
+    let mut templates;
     let id = refno(plan, if is_change { "target" } else { "equipment" })?;
-    let (operation, order) = if is_change {
+    let (mut operation, order) = if connection {
+        templates = TemplateProvider::open(ctx.schema.template("DESI")?, None)?;
+        let draft = connection::Prepared::inspect(&ctx, cfg, snap, plan, &mut templates)?;
+        (
+            Publication::Connection(Box::new(draft)),
+            connection::order(plan)?,
+        )
+    } else if is_change {
         let action = change::ChangeSet::inspect(&ctx, plan)?;
         let order = change::order(plan)?;
         (Publication::Change(action), order)
@@ -135,7 +138,6 @@ fn guarded_publish(
     }
     storage::space(dir, needed.saturating_add(1024 * 1024)).map_err(bad)?;
     snap.check_tree(&cfg.roots[0])?;
-    let mut log = storage::Journal::create(&journal).map_err(bad)?;
     let uncertain = |e: crate::write::equipment::Error| ProjectWriteError::MoveUncertain {
         journal: journal.clone(),
         reason: e.to_string(),
@@ -148,6 +150,12 @@ fn guarded_publish(
     if is_change {
         begin["target"] = plan["target"].clone();
         begin["impact"] = plan["impact"].clone();
+        if connection {
+            begin["action"] = plan["action"].clone();
+            begin["readback"] = plan["readback"].clone();
+            begin["design_ids"] = snap.identities()?;
+            begin["catalogue_inputs"] = snap.catalogue_inputs(&ctx, &cfg.roots[0])?;
+        }
     } else {
         begin["equipment"] = plan["equipment"].clone();
         begin["delta_mm"] = plan["delta_mm"].clone();
@@ -155,6 +163,7 @@ fn guarded_publish(
             begin["cross_database_in_place"] = json!(true);
         }
     }
+    let mut log = storage::Journal::create(&journal).map_err(bad)?;
     log.record(
         if is_change {
             "project_prepared"
@@ -193,7 +202,13 @@ fn guarded_publish(
     let work = (|| -> Result<Value> {
         let markers = participants
             .iter()
-            .map(|db| storage::PendingMarker::create(db, &body).map_err(bad))
+            .zip(&order)
+            .map(|(db, _n)| {
+                let marker = storage::PendingMarker::create(db, &body).map_err(bad)?;
+                #[cfg(all(test, windows))]
+                storage::synced_for_test("marker", Some(*_n));
+                Ok(marker)
+            })
             .collect::<Result<Vec<_>>>()?;
         #[cfg(all(test, windows))]
         storage::synced_for_test("marked", None);
@@ -204,7 +219,11 @@ fn guarded_publish(
                 let file = snap.writer(n)?;
                 #[cfg(all(test, windows))]
                 let file = super::interruption::inject(file, n, false);
-                let (pending, row) = match &operation {
+                let (pending, row) = match &mut operation {
+                    Publication::Connection(draft) => {
+                        draft.stage(&ctx, cfg, n, file, &plan["session"])?
+                    }
+
                     Publication::Move(impact, delta) => {
                         stage(&ctx, cfg, impact, *delta, file, &plan["session"])?
                     }
@@ -288,6 +307,7 @@ fn guarded_publish(
                 geometry::validate_published(&readback, plan, &published)?;
             }
             Publication::Change(change) => change.validate(&readback)?,
+            Publication::Connection(_) => connection::validate(&readback, plan)?,
         }
         log.record(
             if is_change {
@@ -308,7 +328,7 @@ fn guarded_publish(
         if is_change {
             result["impact"] = plan["impact"].clone();
             result["target"] = json!(id.to_string());
-            result["journal_format"] = json!("project/4");
+            result["journal_format"] = plan["format"].clone();
         } else {
             result["equipment"] = json!(id.to_string());
         }
@@ -348,7 +368,7 @@ pub(super) fn publish_directory(src: &Path, dst: &Path) -> Result<()> {
 }
 
 pub(super) fn execute(root: &Path, plan_path: &Path, output: Option<&Path>) -> Result<Value> {
-    execute_plan(root, plan_path, output, false, false)
+    execute_plan(root, plan_path, output, PlanKind::Move)
 }
 
 pub(super) fn execute_change(
@@ -356,39 +376,49 @@ pub(super) fn execute_change(
     plan_path: &Path,
     output: Option<&Path>,
 ) -> Result<Value> {
-    execute_plan(root, plan_path, output, true, false)
+    execute_plan(root, plan_path, output, PlanKind::Change)
 }
 
 pub(super) fn execute_multi_move(root: &Path, plan: &Path) -> Result<Value> {
-    execute_plan(root, plan, None, false, true)
+    execute_plan(root, plan, None, PlanKind::MultiMove)
+}
+
+pub(super) fn execute_connection(root: &Path, plan: &Path, output: Option<&Path>) -> Result<Value> {
+    ensure(cfg!(windows), "managed connections require Windows")?;
+    execute_plan(root, plan, output, PlanKind::Connection)
 }
 
 fn execute_plan(
     root: &Path,
     plan_path: &Path,
     output: Option<&Path>,
-    is_change: bool,
-    multi_move: bool,
+    kind: PlanKind,
 ) -> Result<Value> {
+    let multi_move = kind == PlanKind::MultiMove;
+    let is_move = matches!(kind, PlanKind::Move | PlanKind::MultiMove);
     let path = checked(plan_path)?;
     let _plan_lock = storage::reader(&path).map_err(bad)?;
-    let plan = if is_change {
-        change::load(&path)?
-    } else {
-        load_plan(&path)?
+    let plan = match kind {
+        PlanKind::Change => change::load(&path)?,
+        PlanKind::Connection => connection::load(&path)?,
+        _ => load_plan(&path)?,
     };
     let plan_digest = hash(&path)?;
-    if !is_change {
+    if is_move {
         validate_shift(vector(&plan, "delta_mm")?)?;
     }
     let dir = path.parent().ok_or_else(|| bad("invalid plan parent"))?;
     let cfg = new_config(root, &plan)?;
     let src = &cfg.roots[0];
     ensure(
-        plan["root"] == json!(src) && !dir.starts_with(src) && !dir.starts_with(&cfg.schema),
+        plan["root"] == json!(src)
+            && !restore::within(dir, src)
+            && !restore::within(dir, &cfg.schema),
         "plan belongs to another project root",
     )?;
-    let order = if is_change {
+    let order = if kind == PlanKind::Connection {
+        connection::order(&plan)?
+    } else if kind == PlanKind::Change {
         change::order(&plan)?
     } else {
         let order = decode_order(&plan)?;
@@ -401,7 +431,7 @@ fn execute_plan(
     };
     if multi_move {
         ensure(
-            !is_change && output.is_none() && order.len() > 1,
+            output.is_none() && order.len() > 1,
             "explicit multi-database move needs at least two participants",
         )?;
     }
@@ -429,12 +459,12 @@ fn execute_plan(
         snapshot.identities()? == plan["identities"],
         "database identity changed since preview",
     )?;
-    if !is_change {
+    if kind != PlanKind::Change {
         let current = ProjectContext::open(&cfg)?;
-        ensure(
-            snapshot.catalogue_inputs(&current, src)? == plan["catalogue_inputs"],
-            "catalogue identity, session or mount order changed since preview; create a new plan",
-        )?;
+        snapshot.check_catalogues(&current, src, &plan, false)?;
+        if kind == PlanKind::Connection {
+            connection::recheck(&current, &cfg, &snapshot, dir, &plan)?;
+        }
     }
     let backup = order.iter().try_fold(0u64, |sum, n| -> Result<u64> {
         sum.checked_add(snapshot.design(*n)?.handle().metadata()?.len())
@@ -451,16 +481,18 @@ fn execute_plan(
     ensure(cfg!(windows), "project copy publication requires Windows")?;
     let dest = storage::destination(out).map_err(bad)?;
     ensure(
-        !dest.starts_with(src) && !dest.starts_with(dir) && !dest.starts_with(&cfg.schema),
+        !restore::overlaps(&dest, src)
+            && !restore::overlaps(&dest, dir)
+            && !restore::overlaps(&dest, &cfg.schema),
         "invalid output location",
     )?;
     let temp = dest.with_file_name(format!(".{}.partial", storage::operation_id()));
-    if let Err(err) = snapshot.copy_to(&temp) {
-        return Err(bad(format!(
+    let created = snapshot.copy_to(&temp).map_err(|err| {
+        bad(format!(
             "copy preparation failed: {err}; staging path {}",
             temp.display()
-        )));
-    }
+        ))
+    })?;
     let mut clone = cfg.clone();
     clone.roots = vec![checked(&temp)?];
     let result = (|| -> Result<_> {
@@ -469,20 +501,13 @@ fn execute_plan(
             work.manifest == snapshot.manifest,
             "copy differs from source project",
         )?;
-        // Remember the very files under the staging locks. Holding their
-        // names across the directory rename is not portable on Windows.
-        let original_files = order
-            .iter()
-            .map(|&n| {
-                let fp = work.design(n)?.fingerprint()?;
-                Ok(json!({"dbno":n,"file_id":fp["file_id"]}))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let (report, log) =
-            guarded_publish(&clone, &mut work, &plan, dir, Some(&dest), &plan_digest)?;
-        Ok((report, log, original_files))
+        // Windows cannot portably hold open file names across a directory
+        // rename. Pin all identities at creation, before staging and after
+        // publication, including read-only catalogues and the fixed end.
+        work.verify_copy_ids(&created)?;
+        guarded_publish(&clone, &mut work, &plan, dir, Some(&dest), &plan_digest)
     })();
-    let (mut result, mut log, original_files) = result.map_err(|e| {
+    let (mut result, mut log) = result.map_err(|e| {
         if dir.join("journal.jsonl").exists() {
             ProjectWriteError::MoveUncertain {
                 journal: dir.join("journal.jsonl"),
@@ -502,9 +527,12 @@ fn execute_plan(
     // The source locks stay held while the public name and every output
     // file are checked. A failed final check leaves the attempted copy visible
     // as indeterminate, never as a reusable plan.
+    #[cfg(all(test, windows))]
+    storage::synced_for_test("copy_visible", None);
     clone.roots = vec![dest.clone()];
     let final_copy = Snapshot::open(&clone, None)
         .and_then(|copy| {
+            copy.verify_copy_ids(&created)?;
             let mut expected = snapshot.manifest.clone();
             for (i, &n) in order.iter().enumerate() {
                 let rel = snapshot
@@ -512,7 +540,6 @@ fn execute_plan(
                     .to_str()
                     .ok_or_else(|| bad("invalid path"))?;
                 let fp = copy.design(n)?.fingerprint()?;
-                recovery::confirm_identity(n, &original_files[i], &fp)?;
                 ensure(
                     copy.relative(n)? == snapshot.relative(n)?
                         && result["databases"][i]["dbno"] == n

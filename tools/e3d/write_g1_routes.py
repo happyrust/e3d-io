@@ -5,7 +5,7 @@ from pathlib import Path, PureWindowsPath
 
 import compare_reconnect
 import compare_turn
-from write_evidence import SHA, document_hash, load, require, strict_result
+from write_evidence import SHA, document_hash, load, require
 import write_g1_capture as capture
 from write_runtime_evidence import check_launch
 
@@ -100,7 +100,7 @@ def validate(source, kind, end, checked, *, expected=None):
     require(load(source / "preflight-sha256.json") == {k: v["sha256"] for k, v in proof.items()},
             "wrong route preflight")
     templates = _templates(source, kind, end)
-    rows, launches = {}, set()
+    rows, launches, failed = {}, set(), {}
     root = None
     prefix = f"routes/{kind}/{end}/"
     for step, number, change, export in steps:
@@ -128,18 +128,16 @@ def validate(source, kind, end, checked, *, expected=None):
                 require(PureWindowsPath(pair[field].removeprefix("\\\\?\\")) ==
                         root / side / "AvevaMarineSample/ams000" / f"ams{db}_0001",
                         f"wrong route database {key}")
-            require(strict_result(pair, base + number, key), f"route comparison failed {key}")
+            capture.score(failed, key, pair, base + number)
             rows[key] = dict(route_sha256=identity, dbno=db, session=base + number,
                              **{field: dict(file=prefix + file, sha256=hashes[file]) for field, file in names.items()})
     try:
-        if kind == "reconnect":
-            compare_reconnect.check(source, end)
-        else:
-            compare_turn.check(source, end)
+        checker = compare_reconnect if kind == "reconnect" else compare_turn
+        checker.check(source, end, retain_differences=True)
     except (IndexError, OverflowError, ZeroDivisionError, struct.error, StopIteration, AssertionError) as exc:
         raise ValueError("malformed route capture") from exc
     require(snapshot(source, kind, end) == hashes, "route evidence changed during inspection")
-    return dict(route_sha256=identity, rows=rows, runs=len(launches))
+    return dict(route_sha256=identity, rows=rows, runs=len(launches), strict=len(rows) - len(failed), failed=failed)
 
 
 def collect(folder, source, kind, end, checked):
@@ -157,7 +155,4 @@ def check_step(folder, row, checked, cache):
     if (kind, end) not in cache:
         cache[kind, end] = validate(folder / "routes" / kind / end, kind, end, checked,
                                     expected=row["route_sha256"])
-    expected = cache[kind, end]["rows"][key]
-    require(all(row[field]["sha256"].lower() == value["sha256"] if isinstance(value, dict)
-                else row[field] == value for field, value in expected.items()),
-            f"wrong route capture or runtime {key}")
+    capture.check_binding(row, cache[kind, end], checked.diagnostics, "route")

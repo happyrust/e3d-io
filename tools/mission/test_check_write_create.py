@@ -17,73 +17,12 @@ class RepeatedCreation(unittest.TestCase):
         self.manifest = self.folder / "manifest.json"
         self.id = g.load(self.manifest)["candidate"]
         self.batch = self.cases.root / "source"
-        self.batch.mkdir()
-        self.pins = g.load(self.folder / "preflight/inputs.json")
         self.write = self.cases.write
         self.sha = self.cases.digest
-        self.root = Path(g.__file__).resolve().parents[1] / "e3d"
-        self.spec = self.root / "parity_cases/project/x5-v2"
-        self.origin = r"D:\sample\live"
-        self.paths = [self.origin + "\\" + side + r"\AvevaMarineSample\ams000\ams7999_0001"
-                      for side in ("e3d", "io")]
-        self.meta = [self.pins[i] for i in (7, 8, 9, 0, 1, 2, 3, 5, 4)]
-        self.meta.extend(dict(Path=str(p), Hash=self.sha(p)) for p in
-                         (self.spec / "project.json", self.spec / "e3d.pml", self.spec / "dbs.txt",
-                          self.root / "parity_exempt.tsv"))
-        self.write(self.batch / "inputs.json", dict(
-            evidence_version=2, repeat=20, base=242, extraction_session=243, version="3.1.9.0",
-            install=g.load(self.folder / "preflight/preflight.json")["install"],
-            preflight={p.name: self.sha(p) for p in (self.folder / "preflight").iterdir()},
-            files=[x["Path"] for x in self.meta], sha256=[x["Hash"].upper() for x in self.meta]))
-        self.rows = {}
-        self.locations = {}
-        for n in range(1, 21):
-            self.emit(n)
-
-    def emit(self, n):
-        key = f"x5/primary/create/{n:02}"
-        token = f"{n+5000:032x}"
-        relative = "x5-v2" if n == 1 else f"x5-v2\\run-{n:032x}"
-        path = self.batch / "live" / Path(*relative.split("\\"))
-        path.mkdir(parents=True)
-        self.locations[n] = path
-        record = self.cases.prepare_row(self.folder, key)
-        compare = g.load(self.folder / record["comparison"]["file"])
-        compare.update(input_a=self.paths[0], input_b=self.paths[1])
-        compare["content"]["record"]["compared"] = 2
-        self.write(path / "diff_ams7999_0001.json", compare)
-        self.write(self.batch / f"round-{n}.json", dict(
-            round=n, directory=relative, exit=0, inputs_sha256=self.sha(self.batch / "inputs.json").upper()))
-        self.write(path / "project.report.json", dict(
-            dry_run=False, primary_path=self.paths[1], primary_dbno=7999, project="AMS", mdb="/ALL",
-            ops_file=self.origin + "\\" + relative + "\\project.ops.json",
-            commit=dict(previous=dict(sesno=242), written=dict(sesno=243)),
-            ops=[dict(op="insert", owner="24383/66458", refno="24383/101743", noun="BRAN")]))
-        self.write(path / "project.ops.json", g.load(self.spec / "project.json")["ops"])
-        log = (self.origin + "\\" + relative + "\\e3d.log").replace("\\", "/")
-        commands = ["ONERROR CONTINUE", f'ALPHA LOG "{log}" OVER', f"$P PARITY-BEGIN {token}"]
-        for i, line in enumerate((self.spec / "e3d.pml").read_text(encoding="utf-8-sig").splitlines(), 1):
-            if line.strip() and not line.lstrip().startswith("--"):
-                commands.extend([line, "handle any", f"  $P PML-ERR line {i} $!!error.text", "endhandle"])
-        commands.extend(["SAVEWORK", "handle any", "  $P PML-ERR savework $!!error.text", "endhandle",
-                         f"$P PARITY-END {token}", "ALPHA LOG END", "FINISH"])
-        (path / "e3d.mac").write_text("\n".join(commands) + "\n", encoding="ascii")
-        (path / "e3d.log").write_text(f"PARITY-BEGIN {token}\nBRANCH /E3DIO-X5-V2-BRAN\nPARITY-END {token}\n")
-        self.cases.runtime(path / "runtime.jsonl", "e3d.mac", 7100+n, self.pins[1]["Hash"], self.pins[2]["Hash"])
-        (path / f"runner-{token}.pid").write_text(str(7100+n), encoding="ascii")
-        fields = dict(NAME="/E3DIO-X5-V2-BRAN", HPOS=[10000,9341.29,-4004.8], TPOS=[12000,9341.29,-4004.8],
-                      HDIR=[1,0,0], TDIR=[-1,0,0], HBOR=65, TBOR=65, LHEA=True, LTAI=True)
-        for name, first, second in (("HSTU",13245,838807), ("HREF",0,0), ("TREF",0,0)):
-            fields[name] = dict(display=f"{first}/{second}", word0=first, word1=second)
-        fields["TCON"] = fields["HCON"] = dict(text="FBD",raw=534417)
-        attrs = [dict(name=name, value=value, status=dict(kind="decoded")) for name,value in fields.items()]
-        attrs.append(dict(name="CACHID", value=1, hash=0x03bf50d7, storage_type_code=3,
-                          storage=dict(storage_words=1), status=dict(kind="decoded_explicit")))
-        for side in ("e3d", "io"):
-            self.write(path / f"{side}-v2-branch.json", dict(
-                selected_session_number=243, refno=dict(display="24383/101743", word0=24383, word1=101743),
-                noun_name="BRAN", noun_hash=808220, format_word_10=537788416, attributes=attrs))
-        self.rows[n] = record
+        self.rows = {n: self.cases.prepare_row(self.folder, f"x5/primary/create/{n:02}", generic=True)
+                     for n in range(1, 21)}
+        comparison = g.load(self.folder / self.rows[1]["comparison"]["file"])
+        self.locations = controls.fixture.creation_batch(self.cases, self.folder, self.batch, comparison)
 
     def collect(self):
         return g.collect_x5(self.folder, self.batch, "create", self.id)
@@ -208,7 +147,7 @@ class RepeatedCreation(unittest.TestCase):
             g.candidate.record(self.folder, bad)
         self.assertEqual(before, self.manifest.read_bytes())
         g.candidate.record(self.folder, dict(self.rows[1], **result["rounds"]["1"]))
-        with self.assertRaisesRegex(ValueError, "mixed X5"):
+        with self.assertRaisesRegex(ValueError, "X5 round"):
             g.candidate.record(self.folder, self.rows[2])
         path = self.folder / result["rounds"]["20"]["runtime_log"]["file"]
         path.write_bytes(path.read_bytes()+b" ")
@@ -279,6 +218,7 @@ class RepeatedCreation(unittest.TestCase):
         pin = seed.prepare(independent, preflight)
         self.assertEqual((pin["session"],pin["cache"],pin["round"]), (243,value,1))
         self.assertNotEqual(pin["batch"],scored["rounds"]["1"]["x5_create_sha256"])
+        self.assertEqual(pin["preparation_tokens"], ["e"*32] + [f"{n+5000:032x}" for n in range(2, 21)])
         self.assertTrue(formal.is_dir())
         seed.verify_source(project, pin)
         for field, changed in (("cache",1), ("session",244), ("branch","24383/101744"),
@@ -291,6 +231,16 @@ class RepeatedCreation(unittest.TestCase):
             seed.verify_source(project, dict(pin, database=self.sha(original),
                                              project=seed.project_identity(project)))
         self.assertEqual(g.candidate.inspect(self.folder)["status"],"BLOCKED")
+
+    def test_frozen_preparation_preflight_cannot_be_reused(self):
+        import write_g1_create
+        _, checked = g.candidate.inspect_with_policy(self.folder)
+        context = g.x5_inputs(self.folder, checked.g1, checked.pins)
+        prepared = g.document_hash({name: {"sha256": item["sha256"]} for name, item in context[0].items()})
+        variant = dict(checked.inputs["x5_variant"], preflight=prepared)
+        with self.assertRaisesRegex(ValueError, "preparation preflight"):
+            write_g1_create.collect(self.folder, self.batch, *context, variant=variant)
+        self.assertFalse((self.folder / "x5/create").exists())
 
     def test_prepare_baseline_binds_the_first_matching_original(self):
         import struct

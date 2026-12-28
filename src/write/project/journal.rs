@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 pub(super) struct ProjectJournal {
     file: Journal,
-    path: PathBuf,
+    pub(super) path: PathBuf,
+    pub(super) operation_id: String,
     before: BTreeMap<u32, String>,
     pub(super) reconnect_route: Option<Value>,
     pub(super) reconnect_ports: Option<Value>,
@@ -53,8 +54,9 @@ impl ProjectJournal {
                 super::PeerWritePolicy::RequireBoth => "require-both",
                 super::PeerWritePolicy::AllowOneWay => "allow-one-way",
             };
+            let operation_id = storage::operation_id();
             let mut intent = json!({"format":"project/3","kind":kind,"peer_policy":policy,
-                "operation_id":storage::operation_id(),"databases":rows});
+                "operation_id":operation_id,"databases":rows});
             if kind == "reconnect_nozzle" {
                 intent["reconnect_evidence"] = json!("reconnect/2");
             }
@@ -62,6 +64,7 @@ impl ProjectJournal {
             Ok(Self {
                 file,
                 path: p,
+                operation_id,
                 before,
                 reconnect_route: None,
                 reconnect_ports: None,

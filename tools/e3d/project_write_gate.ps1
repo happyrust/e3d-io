@@ -486,6 +486,7 @@ if ($Offline) {
     Assert-ProjectWriteRuntime $E3dInstallDir
     if (Get-Process -Name des -ErrorAction SilentlyContinue) { throw 'An E3D session appeared during preparation.' }
     $env:L3_E3D_PID_FILE = Join-Path $gateTemp 'runner.pid'
+    Assert-GuardedWriteLaunch $E3dInstallDir $E3dRunner $sandboxProject
     & cmd /c $E3dRunner ($macroPath -replace '\\', '/')
     if ($LASTEXITCODE -ne 0) {
         throw "Real E3D TTY exited with code $LASTEXITCODE"

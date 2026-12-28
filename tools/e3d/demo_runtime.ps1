@@ -83,6 +83,7 @@ function Invoke-DemoPipeMacro([string]$Sandbox, [string]$Step, [string]$Marker, 
             [Environment]::SetEnvironmentVariable($key, $settings[$key])
         }
         if ([IO.Path]::GetTempPath().TrimEnd('\') -ine $out.TrimEnd('\')) { throw "Unexpected temporary folder" }
+        Assert-GuardedWriteLaunch $InstallDir $Runner $copy
         & $Runner ($macro.Replace('\','/')) *> "$out\runner.txt"
         if ($LASTEXITCODE) { throw "TTY failed. Inspect $out before any further writes" }
     } finally {

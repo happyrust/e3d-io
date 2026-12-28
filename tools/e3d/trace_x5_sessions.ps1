@@ -153,6 +153,7 @@ foreach ($trial in 1..$Repeat) {
     Assert-Inputs
     Push-Location $dir
     try {
+        Assert-GuardedWriteLaunch $InstallDir $Runner $copy
         & $Runner ("$dir\run.mac".Replace('\','/')) *> "$dir\runner.txt"
         if ($LASTEXITCODE) { throw "E3D failed in trial $trial, keep the isolated copy" }
     } finally { Pop-Location }

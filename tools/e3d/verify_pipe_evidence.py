@@ -32,7 +32,7 @@ def check_strict_details(pair):
         )
 
 
-def check_session(path, number, *, exact_records=None):
+def check_session(path, number, *, exact_records=None, retain_differences=False):
     data = value(path)
     require(
         data["session_a"] == data["session_b"] == number and data["input_a"] != data["input_b"],
@@ -59,6 +59,8 @@ def check_session(path, number, *, exact_records=None):
         "missing record evidence",
     )
     for d in rec["diffs"]:
+        if retain_differences and not passed and d["exempt"] is False:
+            continue
         if d["key"].startswith("members:") or d["noun"] == "ZONE":
             require(
                 d["key"] == "members:slack"

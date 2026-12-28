@@ -46,6 +46,7 @@ fn restore(root: &Path, journal: &Path, schema: &Path, output: &Path, full: bool
     let kind = string(begin, "format")?;
     let prefix = match kind {
         "project/4" => "change",
+        connection::FORMAT => "connection",
         "move-equipment/1" => "move",
         _ => return Err(bad("unsupported backup journal")),
     };
@@ -56,10 +57,10 @@ fn restore(root: &Path, journal: &Path, schema: &Path, output: &Path, full: bool
     )?;
     let plan_path = checked(&dir.join(format!("{prefix}-{sha}.json")))?;
     let _plan_lock = storage::reader(&plan_path).map_err(bad)?;
-    let plan = if prefix == "change" {
-        change::load(&plan_path)?
-    } else {
-        load_plan(&plan_path)?
+    let plan = match kind {
+        "project/4" => change::load(&plan_path)?,
+        connection::FORMAT => connection::load(&plan_path)?,
+        _ => load_plan(&plan_path)?,
     };
     let original = Path::new(string(&plan, "root")?);
     let check_out = |p: &Path| !overlaps(&out, p);
@@ -106,6 +107,7 @@ fn restore(root: &Path, journal: &Path, schema: &Path, output: &Path, full: bool
     }
     let verify = || match kind {
         "project/4" => verify_project_change(&root, &journal, &schema),
+        connection::FORMAT => verify_project_connection(&root, &journal, &schema),
         _ => verify_equipment_move(&root, &journal, Some(&schema)),
     };
     let state = verify()?;
@@ -232,12 +234,17 @@ fn publish_restored(
 
 // Existing parents have been canonicalized. Journal paths may still use
 // a different drive-letter case or a verbatim prefix from the original host.
-fn overlaps(a: &Path, b: &Path) -> bool {
-    fn comparable(p: &Path) -> PathBuf {
-        let name = p.to_string_lossy();
-        let name = name.strip_prefix(r"\\?\").unwrap_or(&name);
-        PathBuf::from(name.to_uppercase())
-    }
+fn comparable(p: &Path) -> PathBuf {
+    let name = p.to_string_lossy();
+    let name = name.strip_prefix(r"\\?\").unwrap_or(&name);
+    PathBuf::from(name.to_uppercase())
+}
+
+pub(super) fn within(path: &Path, parent: &Path) -> bool {
+    comparable(path).starts_with(comparable(parent))
+}
+
+pub(super) fn overlaps(a: &Path, b: &Path) -> bool {
     let a = comparable(a);
     let b = comparable(b);
     a.starts_with(&b) || b.starts_with(&a)

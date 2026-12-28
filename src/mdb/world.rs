@@ -25,7 +25,8 @@ pub const CATA_STYP: i64 = 2;
 pub const DICT_STYP: i64 = 8;
 
 /// 按名称或 `RefNo` 定位的设计节点目标。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum DesignTarget {
     RefNo(RefNo),
     Name(String),

@@ -273,6 +273,7 @@ if (Test-Path -LiteralPath $pidArtifact) { throw 'Refusing an existing PID artif
 $env:L3_E3D_PID_FILE = $pidArtifact
 Assert-ProjectWriteRuntime $InstallDir
 if (@(Get-Process -Name des -ErrorAction SilentlyContinue).Count) { throw 'An E3D session appeared during preparation; the runner was not launched.' }
+Assert-GuardedWriteLaunch $InstallDir $Runner $copies.e3d
 & cmd /c $Runner ($macroPath -replace '\\', '/') *> (Join-Path $out 'e3d.runner.txt')
 $runnerExit = $LASTEXITCODE
 $logText = if (Test-Path (Join-Path $out 'e3d.log')) { Get-Content -Raw (Join-Path $out 'e3d.log') } else { '' }

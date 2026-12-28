@@ -39,6 +39,10 @@ mod move_space;
 const DESIGN_TEMPLATE_TYPE: u32 = 0x000B_0692;
 
 fn main() {
+    if std::env::args_os().skip(1).eq([std::ffi::OsStr::new("--version")]) {
+        println!("{} {}", env!("CARGO_BIN_NAME"), env!("CARGO_PKG_VERSION"));
+        return;
+    }
     if let Err(error) = run() {
         eprintln!("{error}");
         std::process::exit(2);
@@ -943,7 +947,7 @@ fn compare_db_command(mut args: impl Iterator<Item = String>) -> Result<(), Stri
     let path_a = path_a.ok_or("compare-db needs database A")?;
     let path_b = path_b.ok_or("compare-db needs database B")?;
     let schema = schema
-        .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31")));
+        .unwrap_or_else(|| PathBuf::from(e3d_io::schema::default_schema_31()));
     let binaries = schema.join("binaries");
     let attlib =
         AttlibData::parse_file(binaries.join("attlib.dat")).map_err(|e| format!("attlib: {e}"))?;
@@ -2611,7 +2615,7 @@ fn dump_command(options: &HashMap<String, String>) -> Result<(), String> {
     let schema = options
         .get("schema")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31")));
+        .unwrap_or_else(|| PathBuf::from(e3d_io::schema::default_schema_31()));
     let selector = match options.get("session") {
         Some(text) => SessionSelector::Exact(text.parse().map_err(|_| format!("--session {text}: not a session number"))?),
         None => SessionSelector::Latest,

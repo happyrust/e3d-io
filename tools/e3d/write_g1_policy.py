@@ -4,7 +4,7 @@ from pathlib import Path, PureWindowsPath
 import re
 from typing import NamedTuple
 
-from write_evidence import document_hash, input_pair, load, pinned_file, require
+from write_evidence import SHA, document_hash, input_pair, load, pinned_file, require
 from write_runtime_evidence import check_launch
 
 
@@ -20,7 +20,10 @@ def file_hash(path):
 
 def verifier_hash():
     tools = Path(__file__).resolve().parents[1]
-    paths = (tools / "mission/check_write_g1.py", Path(__file__).resolve(),
+    paths = (tools / "mission/check_write_g1.py", tools / "mission/check_write_readiness.py",
+             tools / "e3d/project_runtime.ps1", tools / "e3d/test_x5_runtime.ps1",
+             tools / "e3d/project_parity.ps1", tools / "e3d/trace_x5_sessions.ps1",
+             Path(__file__).resolve(),
              *(tools / "e3d" / name for name in (
                  "write_runtime_evidence.py", "x5_runtime.ps1",
                  "write_candidate.py", "write_evidence.py", "write_g1_x5.py", "write_g1_create.py", "write_x5_seed.py",
@@ -87,6 +90,19 @@ def check_runtime(trace, pid_file, pins, *, preflight=False, creation=False):
     return check_launch(trace.read_bytes(), pid_file.read_bytes(), pins["core"], pins["core3d"], macro=macro)
 
 
+def check_native_source(inputs):
+    """Local inventory may explain a blocked candidate, never support a native run."""
+    scope = inputs.get("scope", "")
+    kind = inputs.get("format", "")
+    require(isinstance(scope, str) and scope.strip().upper() != "LOCAL_ONLY"
+            and isinstance(kind, str) and not kind.strip().lower().startswith(
+                ("e3d-local-", "e3d-io-local-", "local-only-", "e3d-g1-readiness/"))
+            and inputs.get("native") != "NOT_RUN"
+            and inputs.get("historical_acceptance") != "NOT_RUN"
+            and inputs.get("historical_1198_acceptance") != "NOT_RUN",
+            "local diagnostics cannot qualify a native preflight")
+
+
 def check_preflight(files, pins, des, *, selected=None):
     """Cross-check the output of test_x5_runtime.ps1 without following its recorded paths."""
     proof = load(files["preflight.json"])
@@ -112,6 +128,10 @@ def check_preflight(files, pins, des, *, selected=None):
     require(all(p.is_absolute() and ".." not in p.parts for p in paths)
             and len(set(paths)) == 10 and all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes),
             "invalid TTY inputs")
+    require(hashes[3] not in hashes[:3] + hashes[4:], "launcher reused another TTY input")
+    reviewed = proof.get("runner_sha256")
+    require(isinstance(reviewed, str) and reviewed.lower() == hashes[3],
+            "missing or changed launcher digest in preflight")
     install = PureWindowsPath(proof["install"])
     project = paths[6].parent
     require(paths[:3] == [install / n for n in ("des.exe", "core.dll", "Core3D.dll")]
@@ -158,7 +178,6 @@ def check_rows(folder, env, claims, checked, paired):
     launches = {}
     samples = {}
     batch = None
-    create_mode = None
     move = None
     routes = {}
     change_captures = {}
@@ -183,7 +202,6 @@ def check_rows(folder, env, claims, checked, paired):
         require(row["session"] == session, f"wrong business session {key}")
         require("runtime_log" in row and "pid_file" in row, f"missing runtime evidence {key}")
         creation = key.startswith(f"x5/{env}/create/")
-        repeated = creation and "x5_create_sha256" in row
         actual = comparison["content"].get("base_session")
         require(type(actual) is int and actual == base, f"wrong base session {key}")
         paths = input_pair(comparison, key)
@@ -194,29 +212,24 @@ def check_rows(folder, env, claims, checked, paired):
         fingerprint = document_hash(comparison)
         require(len(sides) == 2, f"identical inputs {key}")
         if creation:
-            require(create_mode is None or create_mode == repeated, f"mixed X5 round sources {key}")
-            create_mode = repeated
-            if repeated:
-                from write_g1_create import audit, verify_round
-                if batch is None:
-                    batch = audit(folder / "x5/create", *x5_inputs(folder, checked.g1, pins))
-                # The V2 runner restores both working paths between rounds.
-                token = verify_round(row, batch, captures)
-                pin = checked.inputs.get("x5_variant")
-                require(not pin or (pin["batch"] != batch[0] and pin["token"] != token),
-                        "X5 preparation reused for scoring")
-                sides = {(session, path, token) for path in canonical}
-                fingerprint = (fingerprint, token)
-            else:
-                require(not any(len(path.parts) >= 5 and path.parts[-5] == "live"
-                                for path in map(PureWindowsPath, canonical)),
-                        f"missing X5 round evidence {key}")
+            require(isinstance(row.get("x5_create_sha256"), str) and SHA.fullmatch(row["x5_create_sha256"]),
+                    f"missing X5 round evidence {key}")
         launch = check_runtime(pinned_file(folder, row["runtime_log"]),
-                               pinned_file(folder, row["pid_file"]), pins, creation=repeated)
+                               pinned_file(folder, row["pid_file"]), pins, creation=creation)
         # A single native run can cover a DB pair or a branch continuation.
         # Each fresh creation requires its own process even at session 243.
         run = key if creation else key.rsplit("/", 1)[0]
         require(launches.setdefault(launch, run) == run, f"reused runtime trace {key}")
+        if creation:
+            from write_g1_create import scored_batch, verify_round
+            if batch is None:
+                batch = scored_batch(folder / "x5/create", x5_inputs(folder, checked.g1, pins),
+                                     checked.inputs.get("x5_variant"))
+            token = verify_round(row, batch, captures)
+            # Only the shared V2 runner restores both working paths between rounds.
+            if token is not None:
+                sides = {(session, path, token) for path in canonical}
+                fingerprint = (fingerprint, token)
         require(captures.isdisjoint(sides) and fingerprint not in comparisons, f"reused comparison {key}")
         captures.update(sides)
         comparisons.add(fingerprint)
@@ -270,6 +283,7 @@ def check_manifest(folder, doc, claims, *, paired=None):
             "invalid des.exe pin")
     token = project = None
     if g1["preflight"] is not None:
+        check_native_source(inputs)
         require(set(g1["preflight"]) == set(PREFLIGHT), "incomplete preflight")
         files = {n: pinned_file(folder, g1["preflight"][n]) for n in PREFLIGHT}
         token, project = check_preflight(files, pins, g1["des"])

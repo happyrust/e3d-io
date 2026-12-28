@@ -24,7 +24,7 @@ $nonce = [guid]::NewGuid().ToString('N')
 @("PARITY-BEGIN $nonce", "PIPE /1WCC1135", "Ref =24383/66458", "Type PIPE", "PARITY-END $nonce") |
     Set-Content "$root\read.log" -Encoding ascii
 @{ready=$true;session=242;runner_exit=0;install=$install;token=$nonce;
-    core_sha256=$hashes[1].Hash;core3d_sha256=$hashes[2].Hash} |
+    core_sha256=$hashes[1].Hash;core3d_sha256=$hashes[2].Hash;runner_sha256=$hashes[3].Hash} |
     ConvertTo-Json | Set-Content "$root\preflight.json" -Encoding utf8NoBOM
 $trace = Join-Path $root 'runtime.jsonl'
 $pidFile = Join-Path $root 'runner.pid'
@@ -37,6 +37,22 @@ $loaded = @(
 [IO.File]::WriteAllText($pidFile, "456")
 [IO.File]::WriteAllText($trace, $loaded)
 Assert-X5Preflight $root $install $runner $project $bin
+$proofPath = Join-Path $root 'preflight.json'
+$originalProof = [IO.File]::ReadAllBytes($proofPath)
+try {
+    $badPin = Read-X5PreflightJson $proofPath
+    $badPin.runner_sha256 = '0' * 64
+    $badPin | ConvertTo-Json | Set-Content -LiteralPath $proofPath -Encoding utf8NoBOM
+    try {
+        Assert-X5Preflight $root $install $runner $project $bin
+        throw 'Accepted an unreviewed launcher'
+    } catch {
+        if ($_.Exception.Message -notlike 'Launcher hash differs*') { throw }
+    }
+} finally {
+    [IO.File]::WriteAllBytes($proofPath, $originalProof)
+}
+Write-Output 'PASS preflight launcher receipt substitution refused'
 # The business macro must match its own PID file, even if preflight was valid.
 $ttyFile = Join-Path $root 'tty.pid'
 [IO.File]::WriteAllText($ttyFile, "457")

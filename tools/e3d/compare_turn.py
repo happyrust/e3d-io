@@ -280,7 +280,7 @@ def attributes(raw, head, turned):
     return rows
 
 
-def check(root, end):
+def check(root, end, *, retain_differences=False):
     head = end == "head"
     reports, maps = {}, {}
     branch = "24384/26732"
@@ -290,8 +290,10 @@ def check(root, end):
         reports[step] = {}
         for key, ses in (("design", 1214 + i), ("peer", 523 + i)):
             doc = value(folder / f"{key}.json")
-            reports[step][key] = check_session(folder / f"{key}.json", ses)
+            reports[step][key] = check_session(folder / f"{key}.json", ses, retain_differences=retain_differences)
             check_strict_details(doc)
+            if retain_differences and not reports[step][key]["pass"]:
+                continue
             for scope in ("elements", "record", "table", "base", "page1"):
                 require(
                     doc["content"][scope]["diff_count"]

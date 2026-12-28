@@ -106,6 +106,9 @@ def check_row(row, dbno, flags, phase, mode, first, origins):
     state = "original" if mode == "change" else "not_published"
     if published:
         state = "published"
+    elif phase == "bucket_synced" and first:
+        require(row.get("page1_changed") is True, "bucket was not synchronized")
+        state = "bucket_synced"
     elif flags[1] == "1":
         state = "staged"
     elif phase == "appended-peer" or (first and phase == "appended-primary"):
@@ -236,7 +239,79 @@ def verify_storage(text, origins, operations):
     return {"cases": sum(outcomes.values()), "outcomes": dict(outcomes), "restored_pairs": restored}
 
 
-def verify(text, *, project_files=None, manifest_sha256=None, storage_log=None):
+# Each project/5 cut is run in a fresh project with the same two preimages
+# as the change suite. Do not derive expected publication state from the log.
+MANAGED = {
+    "pipe/backup-primary": "backup-primary",
+    "reconnect/marker-primary": "marker-primary",
+    "branch/appended-primary": "appended-primary",
+    "pipe/project_staged": "staged",
+    "pipe/bucket_synced": "bucket_synced",
+    "reconnect/journal_tail-peer": "journal_tail-peer",
+    "branch/committed-primary": "committed-primary",
+    "pipe/published-primary": "published-primary",
+    "reconnect/publishing-peer": "publishing-peer",
+    "reconnect/committed-peer": "committed-peer",
+    "branch/published-peer": "published-peer",
+    "pipe/project_verified": "verified",
+    "reconnect/cleared-primary": "cleared-primary",
+    "branch/cleared-peer": "cleared-peer",
+    "branch/io-append-sync-peer": "append-rollback",
+    "reconnect/io-descriptor-short-peer": "committed-peer",
+    "reconnect/io-descriptor-sync-primary": "primary-only",
+    "reconnect/io-descriptor-sync-peer": "committed-peer",
+    "copy/exit": "unconfirmed-copy",
+    "copy/replacement": "unconfirmed-copy",
+}
+MANAGED_CUTS = {
+    **CUTS,
+    "marker-primary": ("not_committed", "1000", "0000"),
+    "bucket_synced": ("not_committed", "1110", "1100"),
+    "append-rollback": ("not_committed", "1000", "1000"),
+    "primary-only": ("partial", "1110", "1000"),
+    "unconfirmed-copy": ("indeterminate", "0111", "0111"),
+}
+
+
+def verify_managed(text, origins, operations):
+    """Validate the complete managed run, not a hand-picked subset of successful saves."""
+    text = normalize_completion(text, "interrupted_managed_connections", "managed-cut")
+    cases, journals = {}, set()
+    for line in text.splitlines():
+        if not line.startswith("managed-cut"):
+            continue
+        match = re.fullmatch(r"managed-cut ([a-z_/-]+): (.+)", line)
+        require(match, "malformed managed cut")
+        key, data = match.groups()
+        require(key in MANAGED and key not in cases, f"unknown or repeated managed cut {key}")
+        phase = MANAGED[key]
+        status, primary, peer = MANAGED_CUTS[phase]
+        event = json.loads(data, object_pairs_hook=distinct)
+        restored = status != "indeterminate" and phase != "backup-primary"
+        require(type(event) is dict and event.get("status") == status
+                and event.get("replay_allowed") is False and event.get("restored") is restored
+                and event.get("full_project") is (phase == "published-primary"),
+                f"unexpected recovery decision for {key}")
+        op, journal = event.get("operation_id"), event.get("journal_sha256")
+        require(type(op) is str and op.strip() and op not in operations
+                and is_digest(journal) and journal not in journals, f"invalid or reused receipt {key}")
+        journals.add(journal)
+        operations.add(op)
+        rows = event.get("databases")
+        if primary is None:
+            require("databases" in event and rows is None, f"untrusted truncated journal {key}")
+        else:
+            require(type(rows) is list and len(rows) == 2, f"missing managed participants {key}")
+            for i, (dbno, flags) in enumerate(zip((8000, 7997), (primary, peer))):
+                actual = "committed-primary" if phase == "primary-only" else phase
+                check_row(rows[i], dbno, flags, actual, "change", i == 0, origins)
+        cases[key] = event
+    require(cases.keys() == MANAGED.keys(), "missing managed cut")
+    return {"cuts": len(cases), "outcomes": dict(Counter(r["status"] for r in cases.values())),
+            "restored_pairs": sum(r["restored"] for r in cases.values()), "cases": cases}
+
+
+def verify(text, *, project_files=None, manifest_sha256=None, storage_log=None, managed_log=None):
     events = read_events(text)
     expected = {}
     for mode, (prefix, _, _, _) in MODES.items():
@@ -275,6 +350,8 @@ def verify(text, *, project_files=None, manifest_sha256=None, storage_log=None):
               "restored_pairs": len(events["restored"]), "replay_allowed": False, "cases": cases}
     if storage_log is not None:
         report["storage_faults"] = verify_storage(storage_log, origins, operations)
+    if managed_log is not None:
+        report["managed"] = verify_managed(managed_log, origins, operations)
     full = events["full-project"]
     strict = (project_files is not None or manifest_sha256 is not None
               or events["full-proof"] or events["replacement"])
@@ -308,6 +385,8 @@ def main():
                         help="pin the pre-operation map of relative paths to file SHA-256 digests")
     parser.add_argument("--storage-log", type=Path,
                         help="require the separate 12-case returned IO failure test on the same preimages")
+    parser.add_argument("--managed-log", type=Path,
+                        help="also require all project/5 interruption and copy publication cases")
     args = parser.parse_args()
     try:
         data = args.log.read_bytes()
@@ -322,8 +401,12 @@ def main():
             canonical = json.dumps(pins, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             digest = hashlib.sha256(canonical.encode()).hexdigest()
         faults = args.storage_log.read_bytes() if args.storage_log else None
+        managed = args.managed_log.read_bytes() if args.managed_log else None
         report = verify(data.decode("utf-8-sig"), project_files=count, manifest_sha256=digest,
-                        storage_log=faults.decode("utf-8-sig") if faults is not None else None)
+                        storage_log=faults.decode("utf-8-sig") if faults is not None else None,
+                        managed_log=managed.decode("utf-8-sig") if managed is not None else None)
+        if managed is not None:
+            report["managed"]["log_sha256"] = hashlib.sha256(managed).hexdigest()
         if faults is not None:
             report["storage_faults"]["log_sha256"] = hashlib.sha256(faults).hexdigest()
         report["log_sha256"] = hashlib.sha256(data).hexdigest()

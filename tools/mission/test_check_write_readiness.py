@@ -169,3 +169,96 @@ class Readiness(unittest.TestCase):
         self.assertEqual(result["phase_blockers"]["read_preflight"], [])
         self.assertFalse(result["isolation_verified"])
         self.assertFalse(result["licence_checked"])
+
+    def test_file_reused_for_unrelated_roles_is_not_an_installation(self):
+        for dest, src, label in (
+            (self.a/"Core3D.dll", self.a/"core.dll", "environments"),
+            (self.b/"core.dll", self.a/"des.exe", "environments"),
+            (self.bin/"e3d-write.exe", self.bin/"e3d-descriptor.exe", "binaries"),
+            (self.bin/"e3d-descriptor.exe", self.b/"Core3D.dll", "binaries"),
+        ):
+            with self.subTest(label=label), patch.object(readiness, "seed", side_effect=["a"*64, "b"*64]):
+                old = dest.read_bytes()
+                try:
+                    dest.write_bytes(src.read_bytes())
+                    result = self.run_check()
+                    self.assertEqual(result["status"], "BLOCKED")
+                    self.assertIn(label, result["phase_blockers"]["read_preflight"])
+                finally:
+                    dest.write_bytes(old)
+
+    def test_other_pending_files_also_block_a_project_copy(self):
+        for name in (".ams7998_0001.e3dio-pending", ".AMS1112_0001.E3DIO-PENDING"):
+            with self.subTest(name=name), patch.object(readiness, "seed", side_effect=["a"*64, "b"*64]):
+                marker = self.db / name
+                marker.write_text("manual review")
+                try:
+                    result = self.run_check()
+                    self.assertEqual(result["status"], "BLOCKED")
+                    self.assertIn("project", result["phase_blockers"]["read_preflight"])
+                    self.assertEqual(marker.read_text(), "manual review")
+                finally:
+                    marker.unlink()
+
+    def test_regular_project_files_and_an_unrelated_hard_link(self):
+        extra = self.db/"unscored"
+        extra.write_bytes(b"ok")
+        self.assertNotIn("project", self.run_check()["blockers"])
+        (self.base/"alias").hardlink_to(extra)
+        self.assertIn("project", self.run_check()["blockers"])
+
+    def test_runner_hash_is_checked_against_independent_input(self):
+        known = {n: readiness.digest(self.a/n) for n in readiness.PROGRAMS}
+        with patch.object(readiness, "RUNTIMES", {"one": known}), \
+                patch.object(readiness, "windows_state", return_value=(0, self.base, self.base)), \
+                patch("subprocess.run", side_effect=AssertionError("runner executed")):
+            result = readiness.launch_check(self.a, self.runner, self.params["runner_sha256"], self.project)
+            self.assertEqual(result["status"], "INSPECTED")
+            self.assertFalse(result["native_started"])
+            self.assertFalse(result["production_accepted"])
+            for wrong in (None, "1"*64, "xyz"):
+                with self.assertRaises(ValueError):
+                    readiness.launch_check(self.a, self.runner, wrong, self.project)
+            with self.assertRaises(ValueError):
+                readiness.launch_check(self.a, self.a/"des.exe", known["des.exe"], self.project)
+            with self.assertRaises(ValueError):
+                readiness.launch_check(self.b, self.runner, self.params["runner_sha256"], self.project)
+            for state in [(1,self.base,self.base), (False,self.base,self.base), (None,self.base,self.base),
+                          (0,None,self.base), (0,self.base,None), (0,self.base,self.runner)]:
+                with patch.object(readiness, "windows_state", return_value=state), self.assertRaises(ValueError):
+                    readiness.launch_check(self.a, self.runner, self.params["runner_sha256"], self.project)
+            self.runner.write_text("exit 97")
+            with self.assertRaises(ValueError):
+                readiness.launch_check(self.a, self.runner, self.params["runner_sha256"], self.project)
+
+    def test_launch_refuses_pending_and_unreviewed_project_settings(self):
+        known = {n: readiness.digest(self.a / n) for n in readiness.PROGRAMS}
+        with patch.object(readiness, "RUNTIMES", {"one": known}), \
+                patch.object(readiness, "windows_state", return_value=(0, self.base, self.base)), \
+                patch("subprocess.run", side_effect=AssertionError("launcher executed")):
+            marker = self.db / ".ams7998_0001.e3dio-pending"
+            marker.touch()
+            with self.assertRaises(ValueError):
+                readiness.launch_check(self.a, self.runner, self.params["runner_sha256"], self.project)
+            marker.unlink()
+            (self.project / "evarsAvevaMarineSample.bat").write_bytes(b"unexpected")
+            with self.assertRaises(ValueError):
+                readiness.launch_check(self.a, self.runner, self.params["runner_sha256"], self.project)
+
+    def test_pinned_file_sets_are_role_specific(self):
+        expected = {name: {key: readiness.digest(folder / key) for key in readiness.PROGRAMS}
+                    for name, folder in (("primary", self.a), ("secondary", self.b))}
+        self.assertNotIn("primary/version", self.run_check(expected_programs=expected)["blockers"])
+        (self.a/"core.dll").write_bytes(b"different release")
+        report = self.run_check(expected_programs=expected)
+        self.assertTrue(all("primary/version" in keys for keys in report["phase_blockers"].values()))
+
+    def test_variant_must_retain_the_preparation_rounds(self):
+        import json
+        pin = self.base/"variant.json"
+        data = {"database":"f"*64}
+        pin.write_text(json.dumps(data))
+        with patch.object(readiness, "validate_inputs"), patch.object(readiness, "verify_source"):
+            result = self.run_check(variant=(self.project, pin))
+            self.assertIn("variant", result["phase_blockers"]["x5_variant"])
+            self.assertEqual(result["phase_blockers"]["x5_prepare"], [])

@@ -6,7 +6,8 @@ mod rotation;
 use crate::spatial::aabb::{cross, dot, normalize, rotate_vec, vec_add_scaled, vec_len, vec_sub};
 pub use rotation::ElbowRotation;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum NozzleEnd {
     Head,
     Tail,
@@ -14,7 +15,8 @@ pub enum NozzleEnd {
 
 /// Replace one existing reciprocal NOZZ connection. Old and new are P1.
 /// The previous identity is mandatory so delayed requests cannot disconnect a different nozzle.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReconnectSpec {
     pub end: NozzleEnd,
     pub expected_old: DesignTarget,
@@ -46,6 +48,28 @@ pub struct ProjectReconnectReport {
     pub primary_commit: Option<TransactionCommit>,
     pub staged_spatial: Option<SpatialReport>,
     pub peer_commits: Vec<PeerCommitRecord>,
+}
+
+pub(super) struct ReconnectDraft<'a> {
+    pub(super) transaction: Transaction<'a>,
+    pub(super) protection: super::outlet::ConnectionGuards,
+    pub(super) primary_path: PathBuf,
+    pub(super) branch: RefNo,
+    pub(super) parent_pipe: RefNo,
+    pub(super) change: ReconnectChange,
+    pub(super) port_record: serde_json::Value,
+    pub(super) peers: BTreeMap<u32, (PathBuf, Vec<RefNo>)>,
+    pub(super) members: Vec<RefNo>,
+}
+
+pub(super) fn update_nozzles(tx: &mut Transaction<'_>, targets: &[RefNo], old: RefNo, branch: RefNo) -> Result<(), ProjectWriteError> {
+    for &id in targets {
+        require_wide(tx, id, "nozzle")?;
+        let owner = if id == old { RefNo::new(0, 0) } else { branch };
+        tx.set_value(id, "CREF", &DescriptorValue::RefNo(owner))?;
+        tx.preserve_existing_spamap(id);
+    }
+    Ok(())
 }
 
 fn invalid(message: impl Into<String>) -> ProjectWriteError {
@@ -115,7 +139,7 @@ pub(super) fn require_wide(
 }
 
 impl ResolvedEndAttrs {
-    fn matches_port(&self, frame: &WorldFrame, point: &ResolvedConnectionPoint) -> bool {
+    pub(super) fn matches_port(&self, frame: &WorldFrame, point: &ResolvedConnectionPoint) -> bool {
         self.href_or_tref == Some(point.target)
             && close(frame.point(self.pos_mm), point.world_pos_mm, 0.01)
             && close(self.dir, frame.inverse_dir(point.world_dir), 1e-6)
@@ -256,16 +280,17 @@ impl ProjectContext {
         self.reconnect_with_ports(target, spec, config, request, dry_run).map(|(report, _)|report)
     }
 
-    /// Return the captured port evidence to the CLI without changing the Rust report type.
-    #[doc(hidden)]
-    pub fn reconnect_with_ports(
-        &self,
-        target: &DesignTarget,
-        spec: &ReconnectSpec,
-        config: &ProjectOpenConfig,
-        request: &SessionRequest<'_>,
-        dry_run: bool,
-    ) -> Result<(ProjectReconnectReport, serde_json::Value), ProjectWriteError> {
+    fn check_connection_snapshot(&self, number: u32, sesno: u32) -> Result<(), ProjectWriteError> {
+        if self.db_set.pinned_sesno(number) != Some(sesno) {
+            return Err(invalid(format!("database {number} changed since it was opened")));
+        }
+        Ok(())
+    }
+
+    pub(super) fn prepare_reconnect<'a>(
+        &'a self, target: &DesignTarget, spec: &ReconnectSpec, config: &ProjectOpenConfig,
+        provider: &'a mut TemplateProvider, managed: Option<ConnectionScope<'_>>,
+    ) -> Result<ReconnectDraft<'a>, ProjectWriteError> {
         if config.peer_policy != PeerWritePolicy::RequireBoth
             || !matches!(config.spatial, SpatialPolicy::Require)
         {
@@ -308,7 +333,7 @@ impl ProjectContext {
         {
             return Err(invalid("stale, unchanged or shared endpoint"));
         }
-        let mut peers: BTreeMap<u32, (PathBuf, Vec<RefNo>)> = BTreeMap::new();
+        let mut writes = Participants::default();
         for (nozzle, expected) in [(&old, Some(branch)), (&new, None)] {
             let id = nozzle.refno;
             let path = self.validate_writable_single_extent(nozzle.db)?;
@@ -321,13 +346,10 @@ impl ProjectContext {
                     "NOZZ {id} has unexpected CREF or is occupied"
                 )));
             }
-            peers
-                .entry(nozzle.db.declared.dbno)
-                .or_insert_with(|| (path, vec![]))
-                .1
-                .push(id);
+            writes.add(dbno, id, nozzle.db.declared.dbno, path)?;
         }
-        let mut protection = self.protect_connections(
+        let Participants { local, peers } = writes;
+        let protection = self.protect_connections(
             (dbno, &primary_path),
             &peers,
             [Some(old_id), Some(new_id), other_end].into_iter().flatten(),
@@ -335,26 +357,16 @@ impl ProjectContext {
                 branch, old: old_id, fixed: other_end,
             }),
             config.peer_policy,
+            managed,
         )?;
-        let template = self.schema.template("DESI")?;
-        let mut provider = TemplateProvider::open(&template, None)?;
         let mut tx = self.open_transaction(
-            &primary_path,
+            managed.map_or(&primary_path, |scope| scope.primary),
             SessionSelector::Latest,
-            &mut provider,
+            provider,
             config,
         )?;
         let base = tx.base_sesno();
-        let check_snapshot = |number, sesno| {
-            if self.db_set.pinned_sesno(number) != Some(sesno) {
-                Err(invalid(format!(
-                    "database {number} changed since it was opened"
-                )))
-            } else {
-                Ok(())
-            }
-        };
-        check_snapshot(dbno, base)?;
+        self.check_connection_snapshot(dbno, base)?;
         if config.base_sesno.is_some_and(|n| n != base) {
             return Err(invalid("reconnect requires the current primary session"));
         }
@@ -552,24 +564,32 @@ impl ProjectContext {
                 })?;
             }
         }
-        let update =
-            |tx: &mut Transaction<'_>, targets: &[RefNo]| -> Result<(), ProjectWriteError> {
-                for &id in targets {
-                    require_wide(tx, id, "nozzle")?;
-                    let owner = if id == old_id {
-                        RefNo::new(0, 0)
-                    } else {
-                        branch
-                    };
-                    tx.set_value(id, "CREF", &DescriptorValue::RefNo(owner))?;
-                    tx.preserve_existing_spamap(id);
-                }
-                Ok(())
-            };
-        if let Some((_, ids)) = peers.remove(&dbno) {
-            update(&mut tx, &ids)?;
-        }
+        update_nozzles(&mut tx, &local, old_id, branch)?;
         let port_record = self.port_record(branch, head, &from, &to, fixed_point.as_ref())?;
+        Ok(ReconnectDraft {
+            transaction: tx, protection, primary_path, branch, parent_pipe,
+            change, port_record, peers, members: ids,
+        })
+    }
+
+    /// Return the captured port evidence to the CLI without changing the Rust report type.
+    #[doc(hidden)]
+    pub fn reconnect_with_ports(
+        &self,
+        target: &DesignTarget,
+        spec: &ReconnectSpec,
+        config: &ProjectOpenConfig,
+        request: &SessionRequest<'_>,
+        dry_run: bool,
+    ) -> Result<(ProjectReconnectReport, serde_json::Value), ProjectWriteError> {
+        let template = self.schema.template("DESI")?;
+        let mut provider = TemplateProvider::open(&template, None)?;
+        let ReconnectDraft {
+            transaction: tx, mut protection, primary_path, branch, parent_pipe,
+            change, port_record, peers, members: ids,
+        } = self.prepare_reconnect(target, spec, config, &mut provider, None)?;
+        let dbno = tx.dbno();
+        let base = tx.base_sesno();
         let mut journal = super::ProjectJournal::begin(
             self.journal_path.as_deref(),
             dry_run,
@@ -607,15 +627,15 @@ impl ProjectContext {
                     config,
                     SpatialPolicy::Off,
                 )?;
-                check_snapshot(number, tx.base_sesno())?;
-                update(&mut tx, &targets)?;
+                self.check_connection_snapshot(number, tx.base_sesno())?;
+                update_nozzles(&mut tx, &targets, change.old_nozzle, branch)?;
                 tx.stage_connection(request, &[], protection.writer(number)?)
                     .map(|(session, _)| session)
                     .map_err(|e| ProjectWriteError::transaction_failed(number, &path, e))
             })();
             match staged_peer {
                 Ok(peer) => {
-                    let result = check_snapshot(number, peer.previous().sesno);
+                    let result = self.check_connection_snapshot(number, peer.previous().sesno);
                     staged.add_peer(number, targets, peer);
                     if let Err(e) = result {
                         return staged.rollback(Err(e));

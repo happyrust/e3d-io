@@ -88,6 +88,8 @@ jobs:
           }
       - name: Verify change, reconnect, X5 and recovery evidence
         run: python -s -B tools/ci/write_tests.py evidence
+      - name: Check launch refusal without starting E3D
+        run: pwsh -NoProfile -File tools/e3d/test_write_launch_guard.ps1
       - name: Check PowerShell runtime records
         run: pwsh -NoProfile -File tools/e3d/test_write_runtime_evidence.ps1
       - name: Check the write status matrix

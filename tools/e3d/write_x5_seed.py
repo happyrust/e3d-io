@@ -9,7 +9,7 @@ import struct
 
 from write_evidence import document_hash, load, require, RULES_SHA256
 from write_session_pages import PAGE, check_row, descriptor, indexed_cache, session, word
-from write_g1_create import audit, TARGET
+from write_g1_create import audit, ROUNDS, TARGET
 
 
 def regular(path):
@@ -35,6 +35,12 @@ def validate_pin(pin):
             and (pin["format"] == "x5-native-seed/1" or
                  (isinstance(pin.get("start_sha256"), str) and re.fullmatch("[0-9a-f]{64}", pin["start_sha256"]))),
             "invalid frozen X5 variant")
+    if "preparation_tokens" in pin:
+        tokens = pin["preparation_tokens"]
+        require(isinstance(tokens, list) and len(tokens) == len(ROUNDS)
+                and all(isinstance(t, str) and re.fullmatch("[0-9a-f]{32}", t) for t in tokens)
+                and len(set(tokens)) == len(tokens) and tokens[pin["round"]-1] == pin["token"],
+                "invalid X5 preparation tokens")
 
 
 def project_identity(project):
@@ -184,6 +190,7 @@ def prepare(source, preflight, *, baseline=False):
     return dict(format="x5-native-seed/2", dbno=7999, branch=TARGET, session=243,
                 start_sha256=document_hash(initial),
                 round=number, token=row["token"], cache=native, preflight=document_hash(pins),
+                preparation_tokens=[rounds[str(n)]["token"] for n in ROUNDS],
                 batch=batch, database=archive["database"], project=archive["project"],
                 core=hashes["core"], reader=hashes["reader"])
 

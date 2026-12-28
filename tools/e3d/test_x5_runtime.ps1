@@ -36,6 +36,7 @@ if([IO.Path]::GetTempPath().TrimEnd('\') -ine $env:TEMP.TrimEnd('\') -or $env:TE
 Assert-ProjectWriteRuntime $InstallDir
 Assert-ProjectParityLiveEvars $Project (Split-Path $Project -Parent) AMS
 Wait-ProjectDesignIdle $WaitForIdleSeconds
+Assert-GuardedWriteLaunch $InstallDir $Runner $Project
 if(Get-ChildItem $Project -Recurse -Force -Attributes ReparsePoint|Select-Object -First 1){throw 'Linked project entry'}
 $desc="$Bin\e3d-descriptor.exe"
 $names='ams7999_0001','amssys','amscom'
@@ -43,6 +44,10 @@ $files=@("$InstallDir\des.exe","$InstallDir\core.dll","$InstallDir\Core3D.dll",$
 foreach($n in $names){$files+="$Project\ams000\$n"}
 foreach($path in $files){Assert-NoReparse $path}
 $hashes=Get-FileHash -LiteralPath $files
+$reviewed = $env:E3DIO_G1_RUNNER_SHA256
+if ($hashes[3].Hash -ine $reviewed -or @($hashes | Where-Object Hash -eq $reviewed).Count -ne 1) {
+    throw 'Launcher differs from reviewed file or duplicates another input'
+}
 if((Get-ProjectLatestSession $desc $files[7]) -ne 242){throw 'Expected 7999 session 242'}
 $size=(Get-ChildItem $Project -File -Recurse -Force|Measure-Object Length -Sum).Sum
 if([IO.DriveInfo]::new($Scratch.Substring(0,3)).AvailableFreeSpace -lt $size+1GB){throw 'Insufficient space for preflight'}
@@ -64,6 +69,8 @@ $env:L3_E3D_PROJECT_EVAR="$dst\evarsAvevaMarineSample.bat"
 $env:L3_E3D_MDB='/ALL'
 $env:L3_E3D_PID_FILE="$Scratch\runner.pid"
 Wait-ProjectDesignIdle $WaitForIdleSeconds
+if ($env:E3DIO_G1_RUNNER_SHA256 -ine $reviewed) { throw 'Launcher pin changed during copy' }
+Assert-GuardedWriteLaunch $InstallDir $Runner $dst
 Push-Location $Scratch
 try { & $Runner "$Scratch\read.mac" *> "$Scratch\runner.txt";$rc=$LASTEXITCODE } finally {Pop-Location}
 if(((Get-FileHash -LiteralPath $files).Hash -join ',') -cne ($hashes.Hash -join ',')){throw 'Input changed'}
@@ -71,7 +78,7 @@ $s=Get-ProjectLatestSession $desc "$dst\ams000\ams7999_0001"
 $raw=if(Test-Path $log){Get-Content $log -Raw}else{''}
 $ok=$rc -eq 0 -and $s -eq 242 -and (Test-X5ReadLog $raw $nonce)
 if($ok){Assert-X5RuntimeTrace $Scratch $hashes[1].Hash $hashes[2].Hash}
-[ordered]@{ready=$ok;session=$s;token=$nonce;runner_exit=$rc;install=$InstallDir;core_sha256=$hashes[1].Hash;core3d_sha256=$hashes[2].Hash}|
+[ordered]@{ready=$ok;session=$s;token=$nonce;runner_exit=$rc;install=$InstallDir;core_sha256=$hashes[1].Hash;core3d_sha256=$hashes[2].Hash;runner_sha256=$reviewed}|
     ConvertTo-Json|Set-Content "$Scratch\preflight.json" -Encoding utf8NoBOM
 if(!$ok){throw "No valid TTY preflight. Inspect $Scratch"}
 "PASS isolated AMS TTY preflight on $InstallDir"

@@ -716,7 +716,8 @@ pub(super) fn inspect(
         .iter()
         .map(|p| inspect(&p.database, p.phase, None))
         .collect();
-    let ok = failures.is_empty()
+    let confirmed = kind != "journal_confirmation_uncertain";
+    let ok = confirmed && failures.is_empty()
         && primary["status"] == "matched"
         && rows
             .iter()
@@ -746,7 +747,7 @@ pub(super) fn inspect(
     let all = || std::iter::once(&primary).chain(rows.iter());
     let references = change.roles.fixed_confirmed(target_ok)
         && all().all(|row| row["references_checked"] == true);
-    let publication = failures.is_empty()
+    let publication = confirmed && failures.is_empty()
         && all().all(|row| {
             row["session_status"] == "matched"
                 && row["content_status"] == "matched"

@@ -11,7 +11,8 @@ const MAX_SELECTION_DEPTH: usize = 12;
 const NUMERIC_TOLERANCE: f64 = 1e-3;
 
 /// One answer supplied by the caller for a `SELE` question (`STYP`, `SHOP`, `ANGL`, …).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum SpecAnswer {
     Text(String),
     Number(f64),
@@ -19,7 +20,8 @@ pub enum SpecAnswer {
 }
 
 /// Inputs for traversing a `SPEC -> SELE -> SPCO` selection tree.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SpecQuery {
     /// Component noun type (`TUBE`, `ELBO`, `FLAN`, `VALV`, `TEE`, …).
     pub component_type: String,

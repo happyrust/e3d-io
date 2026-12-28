@@ -248,30 +248,27 @@ impl StagedBranch {
         crate::write::equipment::storage::synced_for_test("committed", Some(primary_dbno));
         let mut committed = Vec::with_capacity(peers.len());
         let mut published = primary_dbno;
-        while let Some((peer, session)) = peers.next() {
+        loop {
             if let Some(log) = journal.as_mut() {
-                if let Err(e) = log
-                    .record("published", serde_json::json!({"dbno":published}))
-                    .and_then(|_| log.record("publishing", serde_json::json!({"dbno":peer.dbno})))
-                {
-                    let dbno = peer.dbno;
-                    let pending = std::iter::once((peer, session))
-                        .chain(peers)
-                        .collect::<Vec<_>>()
-                        .into_iter();
-                    return Err(ProjectWriteError::PartialCommit {
-                        primary_dbno,
-                        primary_sesno,
-                        committed_peers: committed
-                            .iter()
-                            .map(|p: &PeerCommitRecord| p.dbno)
-                            .collect(),
-                        failed_peer_dbno: dbno,
-                        detail: e.to_string(),
-                        recovery: recover(committed, None, pending),
-                    });
+                let next = peers.as_slice().first().map(|(p, _)| ("publishing", p.dbno));
+                for (phase, dbno) in std::iter::once(("published", published)).chain(next) {
+                    if let Err(e) = log.record(phase, serde_json::json!({"dbno":dbno})) {
+                        return Err(ProjectWriteError::PublicationJournal {
+                            primary_dbno,
+                            primary_sesno,
+                            operation_id: log.operation_id.clone().into_boxed_str(),
+                            journal: log.path.clone().into_boxed_path(),
+                            phase,
+                            dbno,
+                            detail: e.to_string(),
+                            recovery: recover(committed, None, peers),
+                        });
+                    }
                 }
             }
+            let Some((peer, session)) = peers.next() else {
+                break;
+            };
             published = peer.dbno;
             #[cfg(all(test, windows))]
             let session = super::connection_tests::interruption::arm(session, peer.dbno);
@@ -297,14 +294,6 @@ impl StagedBranch {
                     });
                 }
             }
-        }
-        if let Some(log) = journal.as_mut() {
-            log.record("published", serde_json::json!({"dbno":published}))
-                .map_err(|e| {
-                    ProjectWriteError::Journal(format!(
-                        "all database commits returned success, final log sync failed: {e}"
-                    ))
-                })?;
         }
         Ok((primary_report, committed))
     }

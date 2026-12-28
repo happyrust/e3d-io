@@ -77,6 +77,7 @@ impl ProjectContext {
         targets: impl IntoIterator<Item = RefNo>,
         reconnect: Option<ReconnectTargets>,
         policy: PeerWritePolicy,
+        managed: Option<ConnectionScope<'_>>,
     ) -> Result<ConnectionGuards, ProjectWriteError> {
         let targets: BTreeSet<_> = targets.into_iter().collect();
 
@@ -117,10 +118,14 @@ impl ProjectContext {
             unavailable: BTreeMap::new(),
             readers: Vec::new(),
         };
-        if !targets.is_empty() {
+        if !targets.is_empty() && managed.is_none() {
             guards.readers.extend(self.guard_catalogue_files()?);
         }
         for (n, path) in paths {
+            if let Some(scope) = managed {
+                scope.file(n, path)?;
+                continue;
+            }
             match PageFile::connection_writer(path) {
                 Ok(file) => {
                     guards.writers.insert(n, file);
@@ -139,14 +144,18 @@ impl ProjectContext {
         let mut templates = TemplateProvider::open(self.schema.template("DESI")?, None)?;
         let branches = BTreeSet::new();
         for (number, input) in candidates {
-            let mut db = match guards.writers.get(&number) {
-                Some(file) => input.open_participant(number, file.handle())?,
-                // Keep the explicit one-way fallback's last-readable-snapshot semantics.
-                None if guards.unavailable.contains_key(&number) => input.open_unlocked(number)?,
-                None => {
-                    let (db, guard) = input.open(number)?;
-                    guards.readers.push(guard);
-                    db
+            let mut db = if let Some(scope) = managed {
+                input.open_participant(number, scope.handle(number)?)?
+            } else {
+                match guards.writers.get(&number) {
+                    Some(file) => input.open_participant(number, file.handle())?,
+                    // Keep the explicit one-way fallback's last-readable-snapshot semantics.
+                    None if guards.unavailable.contains_key(&number) => input.open_unlocked(number)?,
+                    None => {
+                        let (db, guard) = input.open(number)?;
+                        guards.readers.push(guard);
+                        db
+                    }
                 }
             };
             if let Some(ReconnectTargets { branch, old, fixed }) = reconnect {

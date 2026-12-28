@@ -251,7 +251,7 @@ def verify_maps(root, end):
                 require(raw["entries"] == baseline, "nozzle geometry changed")
 
 
-def check(root, end="tail"):
+def check(root, end="tail", *, retain_differences=False):
     targets = route_data(end)[0]
     verify_reports(root, end)
     verify_native(root, end)
@@ -260,7 +260,7 @@ def check(root, end="tail"):
     sessions = {}
     for db, number, suffix in [("design", 1216, "ams8000_0001"), ("peer", 525, "ams7997_0001")]:
         path = root / f"{db}.json"
-        sessions[db] = check_session(path, number)
+        sessions[db] = check_session(path, number, retain_differences=retain_differences)
         pair = value(path)
         for side, name in zip(SIDES, ("input_a", "input_b")):
             require(
@@ -269,6 +269,8 @@ def check(root, end="tail"):
             )
         scopes = pair["summary"]["scopes"]
         check_strict_details(pair)
+        if retain_differences and not sessions[db]["pass"]:
+            continue
         for key in ("record", "table", "elements", "base", "page1"):
             report = pair["content"][key]
             require(

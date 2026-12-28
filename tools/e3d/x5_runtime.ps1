@@ -147,6 +147,10 @@ function Assert-X5Preflight([string]$Path,[string]$InstallDir,[string]$Runner,[s
             throw "Changed native input $($files[$i])"
         }
     }
+    if ($proof.runner_sha256 -isnot [string] -or $proof.runner_sha256 -ine $pins[3].Hash -or
+        @($pins | Where-Object Hash -eq $pins[3].Hash).Count -ne 1) {
+        throw 'Launcher hash differs from preflight or duplicates another input'
+    }
     if ($proof.core_sha256 -cne $pins[1].Hash -or $proof.core3d_sha256 -cne $pins[2].Hash) {
         throw 'Runtime hashes differ from preflight'
     }

@@ -4,8 +4,11 @@
 
 mod pipe;
 mod equipment_move;
-pub use equipment_move::{EquipmentMovePlan, ProjectChange, restore_project_backups, restore_project_copy, verify_equipment_move, verify_project_change};
+use equipment_move::ConnectionScope;
+pub use equipment_move::{verify_project_connection, ProjectConnection, EquipmentMovePlan, ProjectChange, restore_project_backups, restore_project_copy, verify_equipment_move, verify_project_change};
 mod outlet;
+mod participants;
+use participants::Participants;
 #[cfg(all(test, windows))]
 pub(super) mod connection_tests;
 mod reconnect;
@@ -132,7 +135,8 @@ pub struct ResolvedConnectionPoint {
 }
 
 /// Specification for a `BRAN` head or tail end.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum BranchEndSpec {
     /// No explicit head/tail values set beyond template defaults.
     Unset,
@@ -154,7 +158,8 @@ pub enum BranchEndSpec {
 }
 
 /// Specification for one member (`FTUB`, `ELBO`, …) inserted under the new `BRAN`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BranchMemberSpec {
     pub noun: String,
     pub name: Option<String>,
@@ -188,7 +193,8 @@ impl BranchMemberSpec {
 }
 
 /// Declarative specification for creating a `BRAN` (and optional members) under a `PIPE`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BranchCreateSpec {
     pub name: Option<String>,
     pub pspe: Option<DesignTarget>,
@@ -334,7 +340,8 @@ pub struct PeerCommitRecord {
 }
 
 /// One named pipe under a ZONE and its first branch, published in one design session.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipeCreateSpec {
     pub name: String,
     pub pspe: DesignTarget,
@@ -365,9 +372,19 @@ pub struct PipeBranchReport {
 struct Connections {
     pending_tees: HashMap<String, RefNo>,
     owners: HashMap<RefNo, RefNo>,
-    local: Vec<(RefNo, &'static str)>,
-    peers: BTreeMap<u32, (PathBuf, Vec<RefNo>)>,
+    writes: Participants,
     notices: Vec<OneWayPeerNotice>,
+}
+
+struct CreateDraft<'a> {
+    transaction: Transaction<'a>,
+    primary_path: PathBuf,
+    protection: outlet::ConnectionGuards,
+    zone: RefNo,
+    parent_pipe: RefNo,
+    pspe: Option<RefNo>,
+    branches: Vec<PipeBranchReport>,
+    connections: Connections,
 }
 
 struct BranchParent<'a> {
@@ -447,6 +464,19 @@ pub enum ProjectWriteError {
     NotASpec { refno: RefNo, noun: String },
     #[error("计算父节点 {parent} 的世界坐标系失败：{detail}")]
     ParentFrame { parent: RefNo, detail: String },
+    /// A database returned success, but recording its confirmation or the next
+    /// attempt failed. Rollback was attempted only on peers not yet committed.
+    #[error("主库 {primary_dbno} 已写入会话 {primary_sesno}，操作 {operation_id} 的库 {dbno} 日志记录 {phase} 失败：{detail}。{recovery}")]
+    PublicationJournal {
+        primary_dbno: u32,
+        primary_sesno: u32,
+        operation_id: Box<str>,
+        journal: Box<Path>,
+        phase: &'static str,
+        dbno: u32,
+        detail: String,
+        recovery: Box<BranchRecovery>,
+    },
     /// Read back the failed peer before repairing any missing CREF. Replaying
     /// create_branch would attempt to create another BRAN.
     #[error("多库部分提交：主库 {primary_dbno} 已写入会话 {primary_sesno}，已提交对端库 {committed_peers:?}，对端库 {failed_peer_dbno} 提交失败，需核实：{detail}。{recovery}")]
@@ -616,6 +646,15 @@ impl ProjectContext {
         };
 
         let binding = MdbBinding::bind(&declaration, &location.code, &location.db_dirs, &scans)?;
+        Self::from_binding(config, schema, location.code, binding)
+    }
+
+    fn from_binding(
+        config: &ProjectOpenConfig,
+        schema: SchemaPack,
+        code: String,
+        binding: MdbBinding,
+    ) -> Result<Self, ProjectWriteError> {
         let connection_inputs = binding.design_databases().into_iter()
             .map(|(n, path)| (n, super::integrity::DesignFile::new(path)))
             .collect();
@@ -647,7 +686,7 @@ impl ProjectContext {
             connection_inputs,
             connection_catalogues,
             journal_path: None,
-            location_code: location.code,
+            location_code: code,
             mdb_name: config.mdb.clone(),
             binding,
             db_set,
@@ -809,15 +848,15 @@ impl ProjectContext {
         })
     }
 
-    fn create_branch_in(
-        &self,
+    fn prepare_creation<'a>(
+        &'a self,
         parent: &DesignTarget,
         spec: &BranchCreateSpec,
         new_pipe: Option<(&PipeCreateSpec, &[BranchCreateSpec])>,
         config: &ProjectOpenConfig,
-        request: &SessionRequest<'_>,
-        dry_run: bool,
-    ) -> Result<(RefNo, ProjectBranchReport, Vec<PipeBranchReport>), ProjectWriteError> {
+        primary_templates: &'a mut TemplateProvider,
+        managed: Option<ConnectionScope<'_>>,
+    ) -> Result<CreateDraft<'a>, ProjectWriteError> {
         let pipe = new_pipe.map(|(p, _)| p);
         let additional = new_pipe.map_or(&[][..], |(_, b)| b);
         for branch in std::iter::once(spec).chain(additional) {
@@ -924,12 +963,10 @@ impl ProjectContext {
             }
         }
 
-        let desvir = self.schema.template("DESI")?;
-        let mut primary_templates = TemplateProvider::open(&desvir, None)?;
         let mut primary_tx = self.open_transaction(
-            &primary_path,
+            managed.map_or(&primary_path, |scope| scope.primary),
             primary_selector,
-            &mut primary_templates,
+            primary_templates,
             config,
         )?;
 
@@ -972,23 +1009,19 @@ impl ProjectContext {
         for input in std::iter::once(spec).chain(additional) {
             branches.push(self.append_branch(&mut primary_tx, &parent, input, &mut connections)?);
         }
-        let Connections {
-            owners,
-            local: local_crefs,
-            peers: cross_db_peers_by_db,
-            notices: mut one_way_notices,
-            pending_tees,
-        } = connections;
+        let owners = &connections.owners;
+        let pending_tees = &connections.pending_tees;
         let targets = owners
             .keys()
             .copied()
             .filter(|target| !pending_tees.values().any(|pending| pending == target));
-        let mut protection = self.protect_connections(
+        let protection = self.protect_connections(
             (primary_db.declared.dbno, &primary_path),
-            &cross_db_peers_by_db,
+            &connections.writes.peers,
             targets,
             None,
             config.peer_policy,
+            managed,
         )?;
         if !owners.is_empty() {
             if self.connection_frame(&primary_path, zone, SessionSelector::Latest)? != parent.frame {
@@ -996,8 +1029,43 @@ impl ProjectContext {
                     "parent frame changed for {zone}"
                 )));
             }
-            self.verify_new_connections(&branches, &owners, &pending_tees, config)?;
+            self.verify_new_connections(&branches, owners, pending_tees, config)?;
         }
+        Ok(CreateDraft {
+            transaction: primary_tx, primary_path,
+            protection,
+            zone,
+            parent_pipe: parent_refno,
+            pspe,
+            branches,
+            connections,
+        })
+    }
+
+    fn create_branch_in(
+        &self,
+        parent: &DesignTarget,
+        spec: &BranchCreateSpec,
+        new_pipe: Option<(&PipeCreateSpec, &[BranchCreateSpec])>,
+        config: &ProjectOpenConfig,
+        request: &SessionRequest<'_>,
+        dry_run: bool,
+    ) -> Result<(RefNo, ProjectBranchReport, Vec<PipeBranchReport>), ProjectWriteError> {
+        let pipe = new_pipe.map(|(p, _)| p);
+        let desvir = self.schema.template("DESI")?;
+        let mut primary_templates = TemplateProvider::open(&desvir, None)?;
+        let CreateDraft {
+            transaction: primary_tx, primary_path, mut protection, zone, parent_pipe: parent_refno,
+            pspe, mut branches, connections,
+        } = self.prepare_creation(parent, spec, new_pipe, config, &mut primary_templates, None)?;
+        let primary_dbno = primary_tx.dbno();
+        let Connections {
+            owners,
+            writes: Participants { local, peers: cross_db_peers_by_db },
+            notices: mut one_way_notices,
+            pending_tees,
+        } = connections;
+        let local_crefs: Vec<_> = local.into_iter().map(|id| (id, "CREF")).collect();
         let base_sesno = primary_tx.base_sesno();
         let journal = ProjectJournal::begin(
             self.journal_path.as_deref(),
@@ -1008,9 +1076,9 @@ impl ProjectContext {
             &cross_db_peers_by_db,
         )?;
         let (primary_staged, reminted) = primary_tx
-            .stage_connection(request, &local_crefs, protection.writer(primary_db.declared.dbno)?)
+            .stage_connection(request, &local_crefs, protection.writer(primary_dbno)?)
             .map_err(|err| {
-                ProjectWriteError::transaction_failed(primary_db.declared.dbno, &primary_path, err)
+                ProjectWriteError::transaction_failed(primary_dbno, &primary_path, err)
             })?;
         let parent_refno = if pipe.is_some() {
             remap_refno(parent_refno, &reminted)
@@ -1032,7 +1100,7 @@ impl ProjectContext {
             }
         }
         let first = &branches[0];
-        let mut staged = StagedBranch::new(primary_db.declared.dbno, first.branch, primary_staged);
+        let mut staged = StagedBranch::new(primary_dbno, first.branch, primary_staged);
         staged.journal = journal;
         staged.write_cref = first.write_cref;
         if pipe.is_some() {
@@ -1123,7 +1191,7 @@ impl ProjectContext {
         };
 
         let report = ProjectBranchReport {
-            primary_dbno: primary_db.declared.dbno,
+            primary_dbno,
             primary_path,
             parent_pipe: parent_refno,
             branch: first.branch,
@@ -1406,7 +1474,9 @@ impl ProjectContext {
         for (target, dbno, path) in peer_requests {
             if connections.pending_tees.values().any(|id| *id == target) {
                 primary_tx.set_value(target, "CREF", &DescriptorValue::RefNo(bran_refno))?;
-            } else if dbno == primary_tx.dbno() {
+                continue;
+            }
+            if dbno == primary_tx.dbno() {
                 if primary_tx.layout_of(target)? == StorageLayout::Compact {
                     match parent.policy {
                         PeerWritePolicy::RequireBoth => {
@@ -1448,16 +1518,9 @@ impl ProjectContext {
                     }
                 }
                 primary_tx.set_value(target, "CREF", &DescriptorValue::RefNo(bran_refno))?;
-                connections.local.push((target, "CREF"));
                 primary_tx.preserve_existing_spamap(target);
-            } else {
-                connections
-                    .peers
-                    .entry(dbno)
-                    .or_insert_with(|| (path, Vec::new()))
-                    .1
-                    .push(target);
             }
+            connections.writes.add(primary_tx.dbno(), target, dbno, path)?;
         }
 
         for (m, (id, _)) in spec.members.iter().zip(&created_members) {

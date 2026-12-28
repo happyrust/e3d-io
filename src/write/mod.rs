@@ -134,7 +134,7 @@ pub use batch::{
 pub use group::GpsetMember;
 pub use hierarchy::{validate_parent_child, HierarchyError};
 pub use project::{
-    BranchCreateSpec, BranchEndSpec, BranchMemberSpec, BranchRecovery, EquipmentMovePlan, OneWayPeerNotice,
+    BranchCreateSpec, BranchEndSpec, BranchMemberSpec, BranchRecovery, EquipmentMovePlan, OneWayPeerNotice, ProjectConnection,
     PeerCommitRecord, PeerWritePolicy, PendingPeer, ProjectBatchReport, ProjectBranchReport,
     PipeBranchReport, PipeCreateSpec, ProjectContext, ProjectOpenConfig, ProjectPipeReport, ProjectWriteError,
     NozzleEnd, ProjectReconnectReport, ReconnectChange, ReconnectSpec,

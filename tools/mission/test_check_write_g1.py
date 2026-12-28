@@ -34,6 +34,7 @@ class G1(unittest.TestCase):
                                  "x5_baseline": fixture.initial(1),
                                  "move_source_sha256": movement.move.source_identity(movement.inputs())})
         self.runs = []
+        self.creation_links = {}
         mock = patch.object(g.candidate, "source_state", return_value=("a" * 40, "b" * 64))
         mock.start()
         self.addCleanup(mock.stop)
@@ -71,7 +72,8 @@ class G1(unittest.TestCase):
             (proof / "runner.pid").write_text("456\n", encoding="ascii")
             self.runtime(proof / "runtime.jsonl", "read.mac", 456, hashes[1], hashes[2])
             self.write(proof / "preflight.json", dict(token=token, ready=True, runner_exit=0, session=242,
-                                                      install=install, core_sha256=hashes[1], core3d_sha256=hashes[2]))
+                                                      install=install, core_sha256=hashes[1], core3d_sha256=hashes[2],
+                                                      runner_sha256=hashes[3]))
             (proof / "read.log").write_text(
                 f"PARITY-BEGIN {token}\nRef =24383/66458\nType PIPE\nPARITY-END {token}\n", encoding="utf8")
             if change:
@@ -90,7 +92,8 @@ class G1(unittest.TestCase):
         (a, first), (b, second) = self.runs
         return g.verify(a, b, first, second)
 
-    def record(self, folder, key, *, db=None, session=None, capture=None, op=None, prior=100):
+    def record(self, folder, key, *, db=None, session=None, capture=None, op=None, prior=100,
+               generic=False):
         doc = g.load(folder / "manifest.json")
         number, expected, _ = dict(scenarios(folder.name))[key]
         session = session or expected or prior + 1
@@ -164,6 +167,13 @@ class G1(unittest.TestCase):
             result["change_sha256"] = change_hash
         result.update(runtime_log=dict(file=trace.name, sha256=self.digest(trace)),
                       pid_file=dict(file=pid.name, sha256=self.digest(pid)))
+        if not generic and key.startswith("x5/") and "/create/" in key and (folder / "preflight").exists():
+            if folder not in self.creation_links:
+                target = folder / "x5/create"
+                locations = fixture.creation_batch(self, folder, target, compare, independent=True,
+                                                   label=capture if capture != key else folder.name)
+                self.creation_links[folder] = fixture.creation_links(folder, locations)
+            result.update(self.creation_links[folder][int(key.split("/")[-1])])
         if expected is None:
             result.update(prior_session=prior, operation_id=identity)
         # Write the simulated files directly. The audit must reject bad evidence
@@ -175,16 +185,336 @@ class G1(unittest.TestCase):
         self.write(tmp, doc)
         tmp.replace(folder / "manifest.json")
 
-    def prepare_row(self, folder, key):
+    def prepare_row(self, folder, key, **options):
         # Make one complete capture, leaving it outside the candidate until record().
         manifest = folder / "manifest.json"
         original = manifest.read_bytes()
-        self.record(folder, key)
+        self.record(folder, key, **options)
         path = folder / "records" / (g.document_hash(key) + ".json")
         row = g.load(path)
         path.unlink()
         manifest.write_bytes(original)
         return row
+
+    def test_generic_path_cannot_replace_creation_originals(self):
+        from write_evidence import report
+        a = self.make("primary")
+        self.make("secondary")
+        key = "x5/primary/create/01"
+        row = self.prepare_row(a, key, generic=True)
+        # Unique, non-live paths and a matching PID used to bypass the V2 batch.
+        path = a / "unverified.json"
+        original = g.load(a / row["comparison"]["file"])
+        original.update(input_a="D:/unique/native/ams7999_0001", input_b="D:/unique/writer/ams7999_0001")
+        self.write(path, original)
+        row["comparison"] = dict(file=path.name, sha256=self.digest(path))
+        trace = a / "unverified.jsonl"
+        pid = a / "unverified.pid"
+        self.runtime(trace, "run.mac", 9232, row["pins"]["core"], row["pins"]["core3d"])
+        pid.write_text("9232")
+        row.update(runtime_log=dict(file=trace.name, sha256=self.digest(trace)),
+                   pid_file=dict(file=pid.name, sha256=self.digest(pid)))
+        manifest = a / "manifest.json"
+        before = manifest.read_bytes()
+        for status in ("PASS", "FAIL"):
+            with self.subTest(status=status), self.assertRaisesRegex(ValueError, "X5 round"):
+                g.candidate.record(a, dict(row, status=status))
+            self.assertEqual(manifest.read_bytes(), before)
+            self.assertFalse(list((a / "records").iterdir()))
+        # Also catch a hand-edited manifest at both local and paired inspection.
+        doc = g.load(manifest)
+        entry = a / "records/claimed.json"
+        self.write(entry, row)
+        doc["results"].append(dict(file="records/claimed.json", sha256=self.digest(entry)))
+        manifest.write_text(json.dumps(doc), encoding="utf8")
+        for check in (lambda: g.candidate.inspect(a), lambda: report(manifest), self.check):
+            with self.assertRaisesRegex(ValueError, "X5 round"):
+                check()
+
+    def test_per_round_collection_rechecks_all_originals(self):
+        folder = self.make("primary")
+        key = "x5/primary/create/01"
+        row = self.prepare_row(folder, key)
+        capture = folder / "x5/create"
+        external = self.root / "source"
+        capture.rename(external)
+        last = external / "round-20/live/x5-v2"
+        before = (folder / "manifest.json").read_bytes()
+        for name, old, new in (("e3d.mac", b"SAVEWORK", b"FINISH"),
+                               ("e3d-v2-branch.json", b'"CACHID"', b'"DUMMY"'),
+                               ("io-v2-branch.json", b'"BRAN"', b'"PIPE"'),
+                               ("diff_ams7999_0001.json", b'"SPAMAP"', b'"OTHER"'),
+                               ("runtime.jsonl", b"e3d.mac", b"run.mac"),
+                               ("project.report.json", b"101743", b"101745")):
+            path = last / name
+            original = path.read_bytes()
+            self.assertIn(old, original)
+            path.write_bytes(original.replace(old, new))
+            try:
+                with self.subTest(file=name), self.assertRaises((ValueError, KeyError)):
+                    g.collect_x5(folder, external, "create", row["candidate"])
+                self.assertFalse(capture.exists())
+                self.assertEqual(before, (folder / "manifest.json").read_bytes())
+            finally:
+                path.write_bytes(original)
+        result = g.collect_x5(folder, external, "create", row["candidate"])
+        self.assertEqual(result["passed"], 20)
+        row.update(result["rounds"]["1"])
+        self.assertEqual(g.candidate.record(folder, row)["cases"][key], "PASS")
+        (capture / "round-20/live/x5-v2/e3d.mac").unlink()
+        with self.assertRaises(OSError):
+            g.candidate.inspect(folder)
+
+    def test_incomplete_preparation_history_cannot_score_creations(self):
+        data = g.load(self.inputs)
+        seed = data["x5_variant"]
+        # An old variant still identifies the historical file, not all preparation runs.
+        seed.pop("preparation_tokens")
+        self.inputs.write_text(json.dumps(data), encoding="utf8")
+        folder = self.make("primary")
+        row = self.prepare_row(folder, "x5/primary/create/01")
+        with self.assertRaisesRegex(ValueError, "missing X5 preparation"):
+            g.candidate.record(folder, row)
+        self.assertFalse(list((folder / "records").iterdir()))
+        tokens = fixture.variant_pin()["preparation_tokens"]
+        for incorrect in (tokens[:19], tokens[::-1], tokens[:19]+tokens[:1], [False]+tokens[1:]):
+            seed["preparation_tokens"] = incorrect
+            self.inputs.write_text(json.dumps(data), encoding="utf8")
+            with self.subTest(invalid=incorrect), self.assertRaisesRegex(ValueError, "preparation"):
+                g.freeze(self.root / "unused", "secondary", self.root, self.writer, self.reader,
+                         self.schema, self.inputs, self.root)
+
+    def test_creation_rejects_any_preparation_token_before_publishing(self):
+        inputs = g.load(self.inputs)
+        variant = inputs["x5_variant"]
+        variant["preparation_tokens"][-1] = f"{5001:032x}"
+        self.inputs.write_text(json.dumps(inputs), encoding="utf8")
+        folder = self.make("primary")
+        key = "x5/primary/create/02"
+        row = self.prepare_row(folder, key)
+        capture = folder / "x5/create"
+        external = self.root / "original"
+        capture.rename(external)
+        with self.assertRaisesRegex(ValueError, "preparation"):
+            g.collect_x5(folder, external, "create", row["candidate"])
+        self.assertFalse(capture.exists())
+        external.rename(capture)
+        with self.assertRaisesRegex(ValueError, "preparation"):
+            g.candidate.record(folder, row)
+        self.assertFalse(list((folder / "records").iterdir()))
+
+    @staticmethod
+    def _difference(path, *, contradictory=False):
+        diff = g.load(path)
+        diff["summary"]["pass"] = contradictory
+        diff["summary"]["scopes"]["record"].update(diffs=1, unexempted=1)
+        diff["content"]["record"].update(compared=2, diff_count=1, unexempted_count=1, diffs=[
+            dict(refno="24384/26732", noun="BRAN", key="explicit:CACHID",
+                 a=[3072, 200], b=[3072, 1], exempt=False)])
+        path.write_text(json.dumps(diff), encoding="utf8")
+
+    def test_change_difference_retained_but_contradiction_blocked(self):
+        import subprocess
+        import sys
+        from write_evidence import report
+
+        folder = self.make("primary")
+        self.make("secondary")
+        key = "change/primary/disconnect-tail/copy/8000"
+        row = self.prepare_row(folder, key)
+        capture = folder / "changes/disconnect-tail/copy"
+        external = self.root / "original"
+        capture.rename(external)
+        before = (folder / "manifest.json").read_bytes()
+
+        def collect():
+            return subprocess.run(
+                [sys.executable, "-B", g.__file__, "collect-change", "--folder", folder,
+                 "--source", external, "--scenario", "disconnect-tail", "--mode", "copy",
+                 "--expected-id", row["candidate"]], cwd=self.root, capture_output=True)
+
+        self._difference(external / "design.json", contradictory=True)
+        bad = collect()
+        self.assertEqual(bad.returncode, 2, bad.stderr)
+        self.assertIn(b"BLOCKED", bad.stderr)
+        self.assertFalse(capture.exists())
+        self._difference(external / "design.json")
+        result = collect()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual((out["strict"], out["failed"]), (1, {key: {"record": 1}}))
+        self.assertEqual(before, (folder / "manifest.json").read_bytes())
+        self.assertTrue(capture.is_dir())
+        row.update(out["rows"][key], status="FAIL", engineering=False)
+        for field in ("change_sha256", "runtime_log", "comparison", "operation_id", "pins"):
+            bad_row = dict(row)
+            del bad_row[field]
+            with self.subTest(field=field), self.assertRaises((ValueError, KeyError)):
+                g.candidate.record(folder, bad_row)
+            self.assertEqual(before, (folder / "manifest.json").read_bytes())
+        recorded = g.candidate.record(folder, row)
+        for data in (recorded, g.candidate.inspect(folder), report(folder / "manifest.json"), self.check()["primary"]):
+            self.assertEqual(data["cases"][key], "FAIL")
+            self.assertEqual(data["status"], "FAIL")
+        (capture / "peer.json").unlink()
+        with self.assertRaises(OSError):
+            self.check()
+
+    def test_route_differences_are_scored_without_skipping_geometry(self):
+        import contextlib
+        import io
+        import sys
+        folder = self.make("primary")
+        self.make("secondary")
+        for kind, end, step in (("reconnect", "tail-offset", ""), ("reorient", "head", "turn/")):
+            with self.subTest(kind=kind):
+                key = f"{kind}/primary/{end}/{step}8000"
+                row = self.prepare_row(folder, key)
+                capture = folder / "routes" / kind / end
+                external = self.root / kind
+                capture.rename(external)
+                self._difference(external / step / "design.json")
+                before = (folder / "manifest.json").read_bytes()
+                checker = routing.routes.compare_reconnect if kind == "reconnect" else routing.routes.compare_turn
+                with patch.object(checker, "check", side_effect=ValueError("invalid geometry")):
+                    with self.assertRaisesRegex(ValueError, "invalid geometry"):
+                        g.collect_route(folder, external, kind, end, row["candidate"])
+                self.assertFalse(capture.exists())
+                stdout = io.StringIO()
+                command = [g.__file__, "collect-route", "--folder", str(folder), "--source", str(external),
+                           "--kind", kind, "--end", end, "--expected-id", row["candidate"]]
+                with patch.object(sys, "argv", command), contextlib.redirect_stdout(stdout):
+                    self.assertEqual(g.main(), 1)
+                out = json.loads(stdout.getvalue())
+                self.assertEqual(out["failed"], {key: {"record": 1}})
+                self.assertEqual(out["strict"], len(out["rows"]) - 1)
+                self.assertEqual(before, (folder / "manifest.json").read_bytes())
+                row.update(out["rows"][key])
+                for field in ("route_sha256", "pid_file", "comparison"):
+                    bad_row = dict(row, status="FAIL")
+                    del bad_row[field]
+                    with self.assertRaises((ValueError, KeyError)):
+                        g.candidate.record(folder, bad_row)
+                    self.assertEqual(before, (folder / "manifest.json").read_bytes())
+                # A caller claiming PASS must not override the recomputed mismatch.
+                if kind == "reorient":
+                    row.update(status="FAIL", engineering=False)
+                self.assertEqual(g.candidate.record(folder, row)["cases"][key], "FAIL")
+                self.assertEqual(self.check()["primary"]["cases"][key], "FAIL")
+                clean = key.replace("8000", "7997")
+                peer = dict(row, case=clean, status="PASS", engineering=True)
+                peer.update(out["rows"][clean])
+                self.assertEqual(g.candidate.record(folder, peer)["cases"][clean], "PASS")
+
+    def test_route_comparator_keeps_record_differences_only_for_g1(self):
+        import contextlib
+
+        folder = self.make("primary")
+        key = "reconnect/primary/tail-offset/8000"
+        self.prepare_row(folder, key)
+        base = folder / "routes/reconnect/tail-offset"
+        self._difference(base / "design.json")
+        peer = g.load(base / "peer.json")
+        peer["content"]["record"]["compared"] = 2
+        (base / "peer.json").write_text(json.dumps(peer), encoding="utf8")
+        self.route_patchers["reconnect"].stop()
+        comp = routing.routes.compare_reconnect
+        with contextlib.ExitStack() as stack:
+            for name in ("verify_reports", "verify_native", "verify_maps", "check_exports"):
+                stack.enter_context(patch.object(comp, name, return_value={}))
+            with self.assertRaisesRegex(ValueError, "record differs"):
+                comp.check(base, "tail-offset")
+            result = comp.check(base, "tail-offset", retain_differences=True)
+            self.assertFalse(result["sessions"]["design"]["pass"])
+            self.assertTrue(result["sessions"]["peer"]["pass"])
+
+    def test_failed_turn_still_reaches_the_actual_export_check(self):
+        folder = self.make("primary")
+        self.prepare_row(folder, "reorient/primary/head/create/8000")
+        base = folder / "routes/reorient/head"
+        self._difference(base / "create/design.json")
+        peer = g.load(base / "create/peer.json")
+        peer["content"]["record"]["compared"] = 2
+        (base / "create/peer.json").write_text(json.dumps(peer), encoding="utf8")
+        (base / "writer/create/attributes.log").write_bytes(b"wrong export")
+        self.route_patchers["reorient"].stop()
+        checker = routing.routes.compare_turn
+        with self.assertRaisesRegex(ValueError, "create design record"):
+            checker.check(base, "head")
+        with self.assertRaisesRegex(ValueError, "create attributes"):
+            checker.check(base, "head", retain_differences=True)
+
+    def test_route_and_change_failures_require_originals_even_without_links(self):
+        folder = self.make("primary")
+        before = (folder / "manifest.json").read_bytes()
+        for key in ("change/primary/delete-pipe/copy/8000", "reorient/primary/tail/return/7997",
+                    "reconnect/primary/head-offset/8000"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                g.candidate.record(folder, dict(case=key, status="FAIL", origin="current"))
+        self.assertEqual((folder / "manifest.json").read_bytes(), before)
+        self.assertFalse(list((folder / "records").iterdir()))
+
+    def test_change_strict_differences_all_scopes(self):
+        folder = self.make("primary")
+        key = "change/primary/disconnect-tail/copy/8000"
+        row = self.prepare_row(folder, key)
+        source = folder / "changes/disconnect-tail/copy"
+        path = source / "design.json"
+        self._difference(path)
+        diff = g.load(path)
+        for scope in SCOPES:
+            diff["summary"]["scopes"][scope].update(diffs=1, unexempted=1)
+            if scope not in ("page0", "session"):
+                diff["content"][scope].update(diff_count=1, unexempted_count=1)
+        for report in (diff["session"], diff["page0"], diff["content"]["page1"]):
+            report.update(diffs=[dict(word=1, a=1002, b=1003)], unexempted=[1])
+        diff["content"]["base"]["first_unexempted_pages"] = [12]
+        diff["content"]["elements"]["diffs"] = [dict(refno="24384/26732", a="modified", b="rewritten")]
+        table = diff["content"]["table"]
+        table["compared"][0].update(diffs=1, unexempted=1)
+        table["diffs"] = [dict(table="CLAIM", kind="value", key=[24384, 26732],
+                               exempt=False, a=[0, 100], b=[0, 101])]
+        changing.write(path, diff)
+        external = self.root / "all-scopes"
+        source.rename(external)
+        out = g.collect_change(folder, external, "disconnect-tail", "copy", row["candidate"])
+        self.assertEqual(out["failed"], {key: {scope: 1 for scope in SCOPES}})
+        row.update(out["rows"][key])
+        result = g.candidate.record(folder, row)
+        self.assertEqual(result["cases"][key], "FAIL")
+        self.assertEqual(set(result["diagnostics"][key]["unexempted"]), {f"{scope}: 1" for scope in SCOPES})
+        from write_evidence import render
+        report = self.root / "review"
+        render(result, report)
+        for suffix in ("md", "html"):
+            summary = (report / ("summary." + suffix)).read_text(encoding="utf8")
+            for scope in SCOPES:
+                self.assertIn(f"unexempted · {scope}: 1", summary)
+
+    def test_failed_record_requires_a_real_difference(self):
+        folder = self.make("primary")
+        key = "change/primary/delete-branch/copy/8000"
+        row = self.prepare_row(folder, key)
+        source = folder / "changes/delete-branch/copy"
+        path = source / "design.json"
+        self._difference(path)
+        original = g.load(path)
+        for defect in ("empty", "identical", "missing", "unreadable", "other_db", "no_records"):
+            record = original["content"]["record"]["diffs"][0]
+            changed = {"empty": {"exempt": False}, "identical": dict(record, a=record["b"]),
+                       "missing": {k: v for k, v in record.items() if k != "b"}, "no_records": record,
+                       "unreadable": dict(record, key="unreadable", a=None, b=None),
+                       "other_db": dict(record, refno="24381/57801")}[defect]
+            malformed = json.loads(json.dumps(original))
+            malformed["content"]["record"]["diffs"] = [changed]
+            if defect == "no_records":
+                malformed["content"]["record"]["compared"] = 0
+            path.write_text(json.dumps(malformed), encoding="utf8")
+            row.update(status="FAIL", change_sha256=g.document_hash(changing.changes.snapshot(source)),
+                       comparison=dict(file="changes/delete-branch/copy/design.json", sha256=self.digest(path)))
+            with self.subTest(defect=defect), self.assertRaises((ValueError, KeyError)):
+                g.candidate.record(folder, row)
+            self.assertFalse(list((folder / "records").iterdir()))
 
     def test_record_checks_the_g1_contract_before_publishing(self):
         a = self.make("primary")
@@ -225,6 +555,74 @@ class G1(unittest.TestCase):
                     self.assertFalse((a / name).exists())
         self.assertEqual(g.candidate.record(a, row)["cases"][key], "PASS")
 
+    def test_local_capture_formats_are_not_native_inputs(self):
+        for meta in ({"format": "local-only-move/1", "native": "NOT_RUN"},
+                     {"format": "e3d-local-x5-geometry/1", "native": "NOT_RUN"},
+                     {"format": "e3d-g1-readiness/1", "native_started": False},
+                     {"scope": "local_only"}, {"scope": " LOCAL_ONLY "},
+                     {"format": "e3d-local-inventory/1"}):
+            with self.subTest(meta=meta), self.assertRaises(ValueError):
+                g.check_native_source(meta)
+
+    def test_local_diagnostics_cannot_be_admitted_with_a_preflight(self):
+        for env, extra in [("primary", {"scope": "LOCAL_ONLY"}),
+                           ("secondary", {"format": "e3d-local-retained/1"})]:
+            data = g.load(self.inputs)
+            data.pop("scope", None)
+            self.inputs.write_text(json.dumps(dict(data, **extra)), encoding="utf8")
+            with self.subTest(env=env), self.assertRaisesRegex(ValueError, "local"):
+                self.make(env)
+            self.assertFalse((self.root/env).exists())
+
+    def test_local_inventory_is_allowed_only_as_blocked(self):
+        self.inputs.write_text(json.dumps({"scope": "LOCAL_ONLY"}), encoding="utf8")
+        self.make("primary", preflight=False)
+        self.make("secondary", preflight=False)
+        audit = self.check()
+        self.assertEqual(audit["status"], "BLOCKED")
+        self.assertEqual(audit["primary"]["counts"], {"NOT_RUN": 74})
+
+    def test_recheck_rejects_local_inventory_even_with_fresh_digest(self):
+        folder = self.make("primary")
+        path = folder / "manifest.json"
+        doc = g.load(path)
+        inputs = folder / doc["pins"]["inputs"]["file"]
+        data = g.load(inputs)
+        data["scope"] = "LOCAL_ONLY"
+        inputs.write_text(json.dumps(data), encoding="utf8")
+        doc["pins"]["inputs"]["sha256"] = self.digest(inputs)
+        doc["candidate"] = g.candidate.identity(doc)
+        path.write_text(json.dumps(doc), encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "local"):
+            g.candidate.inspect(folder)
+
+    def test_preflight_must_retain_the_reviewed_launcher_hash(self):
+        def change_launcher(proof):
+            path = proof / "inputs.json"
+            inputs = g.load(path)
+            inputs[3]["Hash"] = "0"*64
+            path.write_text(json.dumps(inputs), encoding="utf8")
+
+        def remove_review(proof):
+            path = proof / "preflight.json"
+            data = g.load(path)
+            data.pop("runner_sha256")
+            path.write_text(json.dumps(data), encoding="utf8")
+
+        for env, change in (("primary", change_launcher), ("secondary", remove_review)):
+            with self.subTest(env=env), self.assertRaisesRegex(ValueError, "launcher"):
+                self.make(env, change=change)
+            self.assertFalse((self.root/env).exists())
+
+    def test_preflight_launcher_cannot_reuse_a_runtime_or_cli(self):
+        def reuse(proof):
+            path = proof / "inputs.json"
+            items = g.load(path)
+            items[3]["Hash"] = items[4]["Hash"]
+            path.write_text(json.dumps(items), encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "launcher"):
+            self.make("primary", change=reuse)
+
     def test_record_never_promotes_a_candidate_without_preflight(self):
         a = self.make("primary", preflight=False)
         key = "x5/primary/create/01"
@@ -239,7 +637,7 @@ class G1(unittest.TestCase):
         from write_evidence import report
         a = self.make("primary")
         key = "x5/primary/create/01"
-        self.record(a, key, session=244)
+        self.record(a, key, session=244, generic=True)
         for inspect in (lambda: g.candidate.inspect(a), lambda: report(a / "manifest.json")):
             with self.assertRaisesRegex(ValueError, "wrong business session"):
                 inspect()
@@ -481,12 +879,12 @@ class G1(unittest.TestCase):
                           ("reorient/primary/head/return/7997", 523),
                           ("change/primary/delete-pipe/copy/8000", 100)):
             self.record(a, key)
-            diff = a / (g.document_hash(key) + ".json")
-            row = a / "records" / diff.name
+            row = a / "records" / (g.document_hash(key) + ".json")
+            diff = a / g.load(row)["comparison"]["file"]
             manifest = a / "manifest.json"
             compare, record, doc = (g.load(p) for p in (diff, row, manifest))
             original = diff.read_bytes()
-            item = next(x for x in doc["results"] if x["file"] == "records/" + diff.name)
+            item = next(x for x in doc["results"] if x["file"] == "records/" + row.name)
 
             def write_base(value):
                 if value is None:
@@ -1840,8 +2238,8 @@ class G1(unittest.TestCase):
             self.check()
 
     def change_comparison(self, folder, key, left, right):
-        diff = folder / (g.document_hash(key) + ".json")
-        row = folder / "records" / diff.name
+        row = folder / "records" / (g.document_hash(key) + ".json")
+        diff = folder / g.load(row)["comparison"]["file"]
         manifest = folder / "manifest.json"
         compare, record, doc = (g.load(p) for p in (diff, row, manifest))
         for p in (diff, row, manifest):
@@ -1859,8 +2257,10 @@ class G1(unittest.TestCase):
         first, second = "x5/primary/create/01", "x5/primary/create/02"
         self.record(a, first)
         self.record(a, second)
-        self.change_comparison(a, second, first.upper() + "/native/ams7999_0001", "other/ams7999_0001")
-        with self.assertRaisesRegex(ValueError, "reused comparison"):
+        earlier = g.load(a / "records" / (g.document_hash(first) + ".json"))
+        reused = g.load(a / earlier["comparison"]["file"])["input_a"]
+        self.change_comparison(a, second, reused.upper(), "other/ams7999_0001")
+        with self.assertRaisesRegex(ValueError, "mixed original root|reused comparison"):
             self.check()
 
     def reuse_runtime(self, folder, src, dst):

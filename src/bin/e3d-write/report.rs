@@ -84,7 +84,7 @@ pub(super) fn failure(mut stderr: impl Write, path: &Path, error: io::Error, mut
     } else if let Some(kind) = report["recovery"]["kind"].as_str() {
         let _ = writeln!(
             stderr,
-            "Database result {kind}. Verify the affected databases. Do not replay create_branch."
+            "Database result {kind}. Verify the affected databases. Do not replay the operation."
         );
     } else if report["dry_run"] == true && report["error"].is_null() {
         let _ = writeln!(stderr, "Dry run finished. Nothing committed.");
@@ -94,8 +94,15 @@ pub(super) fn failure(mut stderr: impl Write, path: &Path, error: io::Error, mut
             "Database operation failed. Check the result before retrying."
         );
     }
+    let reconnect = report["kind"] == "reconnect_nozzle";
     if let Some(data) = report.as_object_mut() {
         data.retain(|key, _| {
+            if reconnect {
+                return !matches!(
+                    key.as_str(),
+                    "ops" | "ops_file" | "user" | "comment" | "project" | "mdb"
+                );
+            }
             matches!(
                 key.as_str(),
                 "error"
@@ -105,8 +112,7 @@ pub(super) fn failure(mut stderr: impl Write, path: &Path, error: io::Error, mut
                     | "primary_dbno"
                     | "primary_appended_sha256"
                     | "primary_path"
-                    | "end" | "old_nozzle" | "new_nozzle" | "other_end"
-                    | "old_position_mm" | "new_position_mm" | "moved_member" | "member_position_mm" | "adjacent_move" | "rotation"
+                    | "journal"
                     | "branch"
                     | "parent_pipe"
                     | "kind"
@@ -160,6 +166,10 @@ mod tests {
     fn write_and_flush_errors_retain_the_database_result() {
         for report in [
             json!({"dry_run":true,"error":null,"commit":null}),
+            json!({"kind":"reconnect_nozzle","journal":"recovery.jsonl","error":null,"dry_run":false,
+                "spatial_policy":"require","spatial":{"policy":"require","skipped":[]},
+                "catalogues_mounted":["acp"],"branch_entries":[],"reconnect_evidence":"reconnect/2",
+                "reconnect_ports":{"format":"reconnect-ports/1"},"commit":{"written":{"sesno":17}}}),
             json!({"error":{"op":2,"message":"bad operation"},"dry_run":false}),
             json!({"error":null,"primary_dbno":7999, "branch":"24383/101744","parent_pipe":"24383/66458",
               "primary_appended_sha256":"a".repeat(64), "commit":{"written":{"sesno":16}},

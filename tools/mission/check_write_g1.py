@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "e3d"))
 import write_candidate as candidate
 from write_evidence import document_hash, load, require
 from write_g1_policy import (
-    ENVIRONMENTS, PREFLIGHT, change_bases, check_preflight, policy, verifier_hash, x5_inputs,
+    ENVIRONMENTS, PREFLIGHT, change_bases, check_native_source, check_preflight, policy, verifier_hash, x5_inputs,
 )
 
 
@@ -55,6 +55,7 @@ def freeze(folder, env, repo, writer, reader, schema, inputs, install, preflight
     require(input_hash == candidate.digest(inputs), "input changed during freeze")
     files = None
     if preflight:
+        check_native_source(meta)
         source = candidate.local(preflight)
         files = {n: candidate.local(source / n) for n in PREFLIGHT}
         identity["preflight"] = {n: {"file": "preflight/" + n, "sha256": candidate.digest(p)}
@@ -115,7 +116,7 @@ def collect_x5(folder, source, start, expected_id):
         context = x5_inputs(folder, checked.g1, checked.pins)
         if start == "create":
             from write_g1_create import collect as collect_batch
-            return collect_batch(folder, source, *context)
+            return collect_batch(folder, source, *context, variant=checked.inputs.get("x5_variant"))
         return collect(folder, source, start, *context, variant=checked.inputs.get("x5_variant"),
                        baseline=checked.inputs.get("x5_baseline"))
 
@@ -201,12 +202,11 @@ def main():
                     files.append({"Path": str(path), "Hash": candidate.digest(regular(path))})
             print(json.dumps({"move_source_sha256": source_identity(files), "files": len(files)}))
             return 0
-        if action == "collect-change":
-            print(json.dumps(collect_change(**args), ensure_ascii=False, indent=2))
-            return 0
-        if action == "collect-route":
-            print(json.dumps(collect_route(**args), ensure_ascii=False, indent=2))
-            return 0
+        if action in ("collect-change", "collect-route"):
+            collect = collect_change if action == "collect-change" else collect_route
+            result = collect(**args)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return int(bool(result["failed"]))
         if action == "collect-move":
             result = collect_move(**args)
             print(json.dumps(result, ensure_ascii=False, indent=2))

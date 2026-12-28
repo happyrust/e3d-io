@@ -77,7 +77,7 @@ fn inspect(options: &HashMap<String, String>) -> Result<Value, String> {
     let schema = options
         .get("schema")
         .map(String::as_str)
-        .unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31"));
+        .unwrap_or_else(|| e3d_io::schema::default_schema_31());
     let pack = SchemaPack::open(schema).map_err(|e| e.to_string())?;
     let mut reader = Reader {
         files,
@@ -118,8 +118,15 @@ fn inspect(options: &HashMap<String, String>) -> Result<Value, String> {
         && peers
             .iter()
             .all(|p| p["status"] == "matched" && p["content_status"] == "matched");
+    let status = if branch.kind == "journal_confirmation_uncertain" {
+        "indeterminate"
+    } else if verified {
+        "verified"
+    } else {
+        "unverified"
+    };
     Ok(json!({
-        "kind":branch.kind, "status":if verified {"verified"} else {"unverified"},
+        "kind":branch.kind, "status":status,
         "primary":primary, "peers":peers, "one_way_notices":one_way, "rollback_failures":failures,
     }))
 }

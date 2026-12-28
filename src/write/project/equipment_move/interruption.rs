@@ -3,6 +3,8 @@
 use super::*;
 use std::process::Command;
 
+mod managed;
+
 const CHILD: &str = "E3DIO_TEST_PUBLICATION_STOP";
 const CODE: i32 = 86;
 
@@ -45,6 +47,7 @@ fn run_child(source: &Path, home: &Path, schema: &Path, mode: &str, cut: &str) -
     original.copy_to(&project).unwrap();
     let cfg = ProjectOpenConfig::new(vec![checked(&project).unwrap()], "AMS", "/ALL", schema);
     let (plan, order) = match mode {
+        "branch" | "pipe" | "reconnect" => managed::plan(&cfg, &state, mode),
         "change" => {
             let target = DesignTarget::parse("/IO-EQUIP-065/B1").unwrap();
             let intent = ProjectChange::DisconnectBranchEnd {
@@ -84,7 +87,16 @@ fn run_child(source: &Path, home: &Path, schema: &Path, mode: &str, cut: &str) -
         n
     });
     let stop = cut.to_owned();
+    // A connection plan is rechecked on disposable files first. Interrupt
+    // the publication, not a same-named sync point inside that preview.
+    let active = std::cell::Cell::new(!matches!(mode, "branch" | "pipe" | "reconnect"));
     storage::on_sync_for_test(move |phase, dbno| {
+        if phase == "project_prepared" {
+            active.set(true);
+        }
+        if !active.get() {
+            return;
+        }
         let name = match dbno {
             Some(n) if order.first() == Some(&n) => format!("{phase}-primary"),
             Some(n) if order.get(1) == Some(&n) => format!("{phase}-peer"),
@@ -95,10 +107,10 @@ fn run_child(source: &Path, home: &Path, schema: &Path, mode: &str, cut: &str) -
             std::process::exit(CODE);
         }
     });
-    let result = if mode == "move" {
-        ProjectContext::commit_equipment_move_across_databases(&project, &plan)
-    } else {
-        ProjectContext::commit_project_change(&project, &plan)
+    let result = match mode {
+        "move" => ProjectContext::commit_equipment_move_across_databases(&project, &plan),
+        "change" => ProjectContext::commit_project_change(&project, &plan),
+        _ => ProjectContext::commit_project_connection(&project, &plan),
     };
     if let Some(n) = injection {
         assert!(FAULT.with(|slot| slot.get().is_none()));

@@ -3,7 +3,7 @@ from pathlib import PureWindowsPath
 import re
 
 from write_change_publication import files, checked_plan
-from write_evidence import document_hash, load, require, strict_result, SHA
+from write_evidence import document_hash, load, require, SHA
 import write_g1_capture as capture
 import write_change_facts as facts
 import write_change_macro
@@ -162,7 +162,7 @@ def validate(source, action, mode, checked, *, expected=None):
     require(writer.is_absolute() and ".." not in writer.parts, "invalid change destination")
     native = None
     rows = {}
-    comparisons = {}
+    comparisons, failed = {}, {}
     for db, role in PARTS.items():
         key = f"change/{checked.g1['environment']}/{action}/{mode}/{db}"
         names = {"comparison": f"{role}.json", "runtime_log": "native/change/runtime.jsonl",
@@ -180,13 +180,13 @@ def validate(source, action, mode, checked, *, expected=None):
             native = left.parents[2]
         require(left == native / relative, "mixed native change projects")
         tables = ("CLAIM", "SPAMAP") if action == "move-multi" else ()
-        require(strict_result(pair, base+1, key, tables), f"failed project change comparison {key}")
+        capture.score(failed, key, pair, base+1, tables)
         rows[key] = dict(change_sha256=identity, operation_id=op, prior_session=base, dbno=db, session=base+1,
                          **{field: dict(file=f"changes/{action}/{mode}/{file}", sha256=hashes[file])
                             for field, file in names.items()})
     facts.verify(source, action, plan, receipt, comparisons)
     require(snapshot(source) == hashes, "change capture changed during audit")
-    return dict(change_sha256=identity, operation_id=op, rows=rows)
+    return dict(change_sha256=identity, operation_id=op, rows=rows, strict=len(rows) - len(failed), failed=failed)
 
 
 def collect(folder, source, action, mode, checked):
@@ -205,6 +205,4 @@ def check_step(folder, row, checked, cache):
     if (action, mode) not in cache:
         cache[action, mode] = validate(folder / "changes" / action / mode, action, mode, checked,
                                        expected=row["change_sha256"])
-    wanted = cache[action, mode]["rows"][key]
-    require(all(row[field]["sha256"].lower() == value["sha256"] if isinstance(value, dict)
-                else row[field] == value for field, value in wanted.items()), f"wrong change capture {key}")
+    capture.check_binding(row, cache[action, mode], checked.diagnostics, "change")

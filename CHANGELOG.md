@@ -1,13 +1,30 @@
 # Changelog
 
-## [0.9.7] - 2026-12-08
-
-### Changed
-
-- Use `e3d_attlib::AttrSemantics` (`TYPE` / `DTYP` / `SIZE` / `ITYP` / `UNIT` along the `SYNO` chain via `e3d-attlib v0.1.1`) as the authority for descriptor extraction, `e3d-descriptor` CLI schema display, noun/UDA catalog inspection, and `SchemaTable`, replacing the single-section `ATGTDF` meta-field lookup and hard-coded attribute hints.
-- Update `e3d-io` picture attribute decoding (`JUST`, `ELDATA`, `IMGDAT`) to consume `DescriptorValue::Int` / `IntArray` symmetrically with the updated descriptor decoder.
-
 ## Unreleased
+
+## [0.10.0-rc.1] - 2026-12-28
+
+**写出候选版。** 相对 v0.9.7，重点是工程连接、失败恢复与原厂读回。只在隔离的 E3D 3.1 副本验证，不用于生产或在线多人写入。旧的 Unreleased 记录一并归档在下方，部分能力早于 v0.9.7。
+
+### 新增
+
+- 从 ZONE 建整管，按目录选型，支持多支管、三通及首尾管嘴改接。设备平移可联动受支持的支管。见[设备联动](docs/equipment-move.md)。
+- Windows Rust / CLI 增加 `project-connection-preview`、`project-connection-copy` 和显式 `project-connection-commit --in-place`。按参与库保留备份，`project/5` 日志支持只读核验和恢复到新目录。见[操作和恢复](docs/write-integrity.md)。
+- 普通 E3D TTY 支持一次复查九个写后状态：对照请求、磁盘记录、原厂属性和端口，核对两库会话时间、保存人、备注及连接一致性。见[实测记录](docs/evidence/2026-12-28-existing-tty.md)。
+- 两个 CLI 支持 `--version`。设置构建变量 `E3DIO_PORTABLE=1` 时，默认从程序目录下的 `schema/e3d31` 加载；未设置时保留源码构建的默认路径。
+
+### 修复与兼容
+
+- 同库管嘴的反向引用纳入主事务，避免重复发布。持锁复核占用、历史端口、固定端、规格、管段和空间记录。更换后按实际成员顺序检查阀组。
+- 修正 DELDSG 显式布尔值及计数引用数组重编号。补足跨库日志失败时的阶段、尝试和确认明细。报告写盘失败时保留标准错误回执。G1 拒绝基准会话错配及缺失的专项原件。
+- 旧 `project-apply` 和绑定未切换到 `project/5`。Rust 使用方须复核新增字段和枚举分支，报告文件不得复用。非 Windows 文件锁仅协调遵守锁协议的写入器。
+
+### 仍未解决
+
+- 跨库提交不是原子事务。部分发布或结果不明时先停止、保全日志并运行 `verify-recovery`，不要自动重放、删标记或覆盖原工程。
+- 普通读回不证明原厂逐字写出一致。X5 的 CACHID、平移的 PREVSP 仍有历史差异；双环境各 74 项严格对拍、原始 SDK S03/S04 和全工程增量闭环尚未完成。其他目录、版本、复杂几何不可据此推定支持。
+
+### Earlier implementation notes
 
 - Add guarded equipment translation with connected branches, single-DESI commits, independent cross-database project exports and read-only recovery. See [equipment move](docs/equipment-move.md).
 
@@ -83,6 +100,13 @@
 - A change of an element's own attribute with `DCHC` 4 raises the `CACHID` of every carrier beneath it and leaves their claims, as E3D 3.1 does for `ISPE` on a ZONE (AF-24: all 500 SCTN and 248 PNOD below ZONE 24384/47); that a carrier's own such change does the same below it is inferred.
 - New parity family `tools/e3d/parity_cases/references` (19 cases: type-16 `ISPE`, `GPITEM` `GPREF` change and target delete, type-17 `MDSYSF` set, grow and shrink, `GPWL` / `GPSET` / `GROU` / `GPITEM` creation, `GADD` / `GREM` / member delete, `GPRFTY` of an implied tube, `ISPE` on a ZONE with 1,633 descendants), 19/19 live. `examples/references_census.rs` is the sample census. `docs/evidence/2026-12-06-a6-references.md`.
 - An element made under the WORLD is numbered in the first extent page 1 lists, not in the primary extent, which holds only WORLD and MNUM and never grows (AF-10; E3D 3.1 gave a new SITE 24384/26731 where e3d-io gave 16192/2). That extent's page-1 counter rises with it; a database whose page 1 lists no extent keeps using the primary one. New parity family `tools/e3d/parity_cases/create` (9 nouns, 9/9 live); ten more nouns whose SPAMAP box e3d-io cannot compute yet are kept in `tools/e3d/parity_cases_blocked/create`. `docs/evidence/2026-12-06-a3-create.md`.
+
+## [0.9.7] - 2026-12-08
+
+### Changed
+
+- Use `e3d_attlib::AttrSemantics` (`TYPE` / `DTYP` / `SIZE` / `ITYP` / `UNIT` along the `SYNO` chain via `e3d-attlib v0.1.1`) as the authority for descriptor extraction, `e3d-descriptor` CLI schema display, noun/UDA catalog inspection, and `SchemaTable`, replacing the single-section `ATGTDF` meta-field lookup and hard-coded attribute hints.
+- Update `e3d-io` picture attribute decoding (`JUST`, `ELDATA`, `IMGDAT`) to consume `DescriptorValue::Int` / `IntArray` symmetrically with the updated descriptor decoder.
 
 ## 0.9.6 (2026-12-07)
 

@@ -183,7 +183,38 @@ pub(super) fn recovery_peers<'a>(
     let committed = list(recovery, "committed_peers")?;
     let unattempted = list(recovery, "unattempted_peers")?;
     let failed = recovery.get("failed_peer").ok_or("missing failed_peer")?;
-    let kind = match string(recovery, "kind")? {
+    let kind = string(recovery, "kind")?;
+    if kind == "journal_confirmation_uncertain"
+        || recovery.get("journal_phase").is_some()
+        || recovery.get("journal_dbno").is_some()
+    {
+        string(recovery, "operation_id")?;
+        string(recovery, "journal")?;
+        let dbno = number(recovery, "journal_dbno")?;
+        let logged = match string(recovery, "journal_phase")? {
+            "published" => match committed.last() {
+                Some(last) => number(last, "dbno")?,
+                None => number(recovery, "primary_dbno")?,
+            },
+            "publishing" => number(unattempted.first().ok_or("missing unattempted peer")?, "dbno")?,
+            _ => return Err("invalid journal failure phase".into()),
+        };
+        if dbno != logged
+            || !failed.is_null()
+            || recovery["replay_allowed"] != false
+            || !matches!(kind, "partial_commit" | "journal_confirmation_uncertain")
+        {
+            return Err("inconsistent journal failure evidence".into());
+        }
+    }
+    let kind = match kind {
+        "journal_confirmation_uncertain"
+            if recovery["primary_status"] == "committed"
+                && unattempted.is_empty()
+                && list(recovery, "rollback_failures")?.is_empty() =>
+        {
+            "journal_confirmation_uncertain"
+        }
         "partial_commit" if recovery["primary_status"] == "committed" => {
             if failed.is_null() && unattempted.is_empty() {
                 return Err("partial commit has no failed or unattempted peer".into());

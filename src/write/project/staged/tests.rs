@@ -390,55 +390,64 @@ fn second_peer_failure_retains_the_first_peer_commit() {
     assert!(recovery.rollback_failures.is_empty());
 }
 
+fn journaled(dir: &Path, path: &Path) -> StagedBranch {
+    use crate::write::project::ProjectJournal;
+    staged(dir).rollback(Ok(())).unwrap();
+    let targets = std::collections::BTreeMap::from([
+        (20, (dir.join("20"), vec![RefNo::new(8212, 42)])),
+        (30, (dir.join("30"), vec![RefNo::new(8222, 42)])),
+    ]);
+    let journal = ProjectJournal::begin(
+        Some(path),
+        false,
+        "create_branch",
+        crate::write::PeerWritePolicy::RequireBoth,
+        &dir.join("10"),
+        &targets,
+    )
+    .unwrap();
+    let restage = |n: u32| {
+        stage_empty_session(
+            dir.join(n.to_string()),
+            &SessionRequest {
+                user: "test",
+                comment: "staged",
+                clock: None,
+            },
+        )
+        .unwrap()
+    };
+    let mut batch = StagedBranch::new(10, BRANCH, restage(10));
+    for n in [20, 30] {
+        batch.add_peer(n, targets[&n].1.clone(), restage(n));
+    }
+    batch.journal = journal;
+    batch.write_cref = [true, true];
+    batch
+}
+
+fn point(dbno: u32) -> ResolvedConnectionPoint {
+    ResolvedConnectionPoint {
+        target: RefNo::new(8192 + dbno, 42),
+        dbno,
+        noun: "NOZZ".into(),
+        ppoint_number: 1,
+        world_pos_mm: [0.; 3],
+        world_dir: [1., 0., 0.],
+        bore_mm: 65.,
+        connection: None,
+    }
+}
+
 #[test]
 fn journal_precedes_each_publication_and_tracks_peer_failure() {
-    use crate::write::project::{read_journal, ProjectJournal, ResolvedConnectionPoint};
+    use crate::write::project::{read_journal, ProjectJournal};
     for failed in [0, 20, 30] {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        staged(dir).rollback(Ok(())).unwrap();
         let path = dir.join("recovery.jsonl");
-        let targets = std::collections::BTreeMap::from([
-            (20, (dir.join("20"), vec![RefNo::new(8212, 42)])),
-            (30, (dir.join("30"), vec![RefNo::new(8222, 42)])),
-        ]);
-        let journal = ProjectJournal::begin(
-            Some(&path),
-            false,
-            "create_branch",
-            crate::write::PeerWritePolicy::RequireBoth,
-            &dir.join("10"),
-            &targets,
-        )
-        .unwrap();
-        let restage = |n: u32| {
-            stage_empty_session(
-                dir.join(n.to_string()),
-                &SessionRequest {
-                    user: "test",
-                    comment: "staged",
-                    clock: None,
-                },
-            )
-            .unwrap()
-        };
-        let mut batch = StagedBranch::new(10, BRANCH, restage(10));
-        for n in [20, 30] {
-            batch.add_peer(n, targets[&n].1.clone(), restage(n));
-        }
-        batch.journal = journal;
-        batch.write_cref = [true, true];
+        let mut batch = journaled(dir, &path);
         assert_eq!(read_journal(&path).unwrap().len(), 1);
-        let point = |dbno: u32| ResolvedConnectionPoint {
-            target: RefNo::new(8192 + dbno, 42),
-            dbno,
-            noun: "NOZZ".into(),
-            ppoint_number: 1,
-            world_pos_mm: [0.; 3],
-            world_dir: [1., 0., 0.],
-            bore_mm: 65.,
-            connection: None,
-        };
         if failed != 0 {
             batch
                 .peers
@@ -480,7 +489,7 @@ fn journal_precedes_each_publication_and_tracks_peer_failure() {
             "create_branch",
             crate::write::PeerWritePolicy::RequireBoth,
             &dir.join("10"),
-            &targets
+            &Default::default()
         )
         .is_err());
         assert_eq!(original, fs::read(&path).unwrap());
@@ -650,5 +659,71 @@ fn every_failed_peer_keeps_only_its_confirmed_prefix() {
                 }
             }
         }
+    }
+}
+
+#[cfg(windows)]
+#[path = "../../../../tests/common/windows_byte_lock.rs"]
+mod windows_byte_lock;
+
+#[cfg(windows)]
+#[test]
+fn journal_write_failure_is_not_a_failed_peer_commit() {
+    use crate::write::equipment::storage;
+    use crate::write::project::read_journal;
+    use std::cell::RefCell;
+    use windows_byte_lock::RawByteLock;
+
+    for (after, trigger, phase, database, count, rows) in [
+        ("committed", 10, "published", 10, 0, 3),
+        ("published", 10, "publishing", 20, 0, 4),
+        ("committed", 20, "published", 20, 1, 5),
+        ("published", 20, "publishing", 30, 1, 6),
+        ("committed", 30, "published", 30, 2, 7),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let path = dir.join("recovery.jsonl");
+        let batch = journaled(dir, &path);
+        let log = path.clone();
+        let held = RefCell::new(None);
+        storage::on_sync_for_test(move |event, n| {
+            if (event, n) == (after, Some(trigger)) {
+                let offset = fs::metadata(&log).unwrap().len();
+                held.replace(Some(RawByteLock::acquire(&log, offset, false)));
+            }
+        });
+        let err = batch
+            .commit(PIPE, Some(&point(20)), Some(&point(30)), &[])
+            .unwrap_err();
+        storage::on_sync_for_test(|_, _| {});
+        let records = read_journal(&path).unwrap();
+        assert_eq!(records.len(), rows, "{phase} {database}");
+        assert_eq!(session(dir, 10), 3);
+        for (i, n) in [20, 30].into_iter().enumerate() {
+            assert_eq!(session(dir, n), 2 + u32::from(i < count));
+        }
+        let ProjectWriteError::PublicationJournal {
+            primary_dbno: 10,
+            primary_sesno: 3,
+            operation_id,
+            journal,
+            phase: failed_phase,
+            dbno,
+            recovery,
+            ..
+        } = err
+        else {
+            panic!("expected journal failure, got {err}")
+        };
+        assert_eq!(&*operation_id, records[0]["data"]["operation_id"]);
+        assert_eq!(&*journal, path.canonicalize().unwrap());
+        assert_eq!((failed_phase, dbno), (phase, database));
+        assert!(recovery.failed_peer.is_none());
+        assert!(recovery.rollback_failures.is_empty());
+        let committed: Vec<_> = recovery.committed_peers.iter().map(|p| p.dbno).collect();
+        let pending: Vec<_> = recovery.unattempted_peers.iter().map(|p| p.dbno).collect();
+        assert_eq!(committed, [20, 30][..count]);
+        assert_eq!(pending, [20, 30][count..]);
     }
 }

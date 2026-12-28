@@ -1,6 +1,68 @@
 # 写出安全回归与证据核对
 
+## 原厂采集前先检查启动条件
+
+[本地复验和现场步骤](evidence/2026-12-27-g1-local-recheck.md)说明如何区分原冻结、本地输入和原厂证据。受管原厂启动须在当前进程提供独立审核的 E3DIO_G1_RUNNER_SHA256，并检查真实 WER 归档位置。旧预检回执不补填新字段。
+
 开发基线为 74fd1b4。受管批次入口与专用连接操作分别验收。原始导入不用于绕过业务规则。
+
+## 受管连接：预演、发布与恢复（project/5）
+
+适用于 Windows 上独占的 E3D 3.1 **隔离工程副本**。先备份原工程，不要把安装目录、在线工程或生产库传给这些命令。命令会检查挂载范围、文件身份、待恢复标记和读写保护，不能替代人工确认隔离、授权或原厂 CLAIM。多库不是原子提交。
+
+| 操作文件的 kind | --target | 核对重点 |
+| --- | --- | --- |
+| `create_branch` | 已有 PIPE | 新 BRAN、成员顺序、两端、对端 CREF |
+| `create_pipe` | 已有 ZONE | 新 PIPE 和一条或多条 BRAN，含同次创建的三通 P3 |
+| `reconnect_nozzle` | 已有 BRAN | `end`、`expected_old`、`new`，原端、改接端、固定端与管路 |
+
+操作文件沿用 `project-apply` 的单操作写法，目标仅从命令行指定。新建要求两端均为 explicit 或双向 connect_to。示例：[多支管三通](../tools/e3d/pipe_tee.json)。不接受普通批次、单向引用、旧基线、跳过空间检查或绕过字典。旧的 `project-apply`、`project/3`、`project/4` 和设备移动入口不自动升级；旧版读取器不能核验 project/5。
+
+### 操作示例
+
+在已配置非系统盘临时目录的 PowerShell 中执行。假设 D 盘工作目录已存在，输入根仅含目标工程及其引用工程，状态、输出和 schema 与输入相互独立。下例的名称和编号仅对应本次准备的 AMS 工程，不能照搬到其他工程。
+
+```powershell
+$root   = 'D:\WriteLab\prepared'
+$schema = 'D:\WriteLab\schema\e3d31'
+$ops    = 'D:\WriteLab\reconnect.json'
+$state  = 'D:\WriteLab\review'
+$out    = 'D:\WriteLab\published'  # 必须不存在
+# reconnect.json（UTF-8）：
+# {"kind":"reconnect_nozzle","end":"tail","expected_old":"24381/57801","new":"24381/57803"}
+$raw = & e3d-write project-connection-preview --root $root --schema $schema --project AMS --mdb /ALL --target /IO-EQUIP-065/B1 --ops $ops --state-dir $state
+if ($LASTEXITCODE -ne 0) { throw ($raw -join "`n") }
+$preview = $raw | ConvertFrom-Json
+$preview | ConvertTo-Json -Depth 50
+```
+
+人工核对 `target`、`action`、`impact`、`databases`、`readback` 和所需空间。`backup_bytes` 是所有参与库的原像总大小，`copy_bytes` 是完整输入文件总大小，另预留追加页、临时预演和日志空间。使用 `plan` 返回的原始文件路径，不能把标准输出另存成计划。**二选一**：
+
+```powershell
+# 推荐：发布新副本。核验的是 $out，不是 $root。
+$raw = & e3d-write project-connection-copy --root $root --plan $preview.plan --output $out
+# 或者，确认 $root 本身就是可弃用的隔离副本后，改用下行；此时核验根也改成 $root。
+# $raw = & e3d-write project-connection-commit --root $root --plan $preview.plan --in-place
+$code = $LASTEXITCODE
+$receipt = $raw | ConvertFrom-Json
+if ($code -ne 0) { throw ($raw -join "`n") }
+& e3d-descriptor verify-recovery --root $out --schema $schema --journal $receipt.journal
+```
+
+预演只在状态目录内的参与库临时副本暂存、发布并读回。正式操作按 DBNO 升序持锁，对照全部文件、schema、各设计库身份与有序目录输入，再在临时副本重算预演。在所有参与库完成备份、标记和暂存后，先发主库，再发按 DBNO 升序排列的外部库；同库改接只推进一个会话。单库遵守 [ADR-0003](adr/0003-page-1-in-place-bucket-write.md)，先同步页 1、后发布页 0。读回确认后才清理本次拥有的标记。新副本先在目标同级的私有目录准备，改名后再核对完整文件集与已发布参与库，禁止覆盖已有输出。
+
+### 失败处理
+
+- 发布命令退出 0 才能按回执继续。退出 1 表示拒绝，检查原因后再预演；退出 2、断电、进程中断、回执缺失或写入失败时，先停止编辑，保留原始输出、stderr、操作目录、备份、现场文件和所有标记。查找计划同目录的 `journal.jsonl`。副本改名前用实际中间目录作核验根，改名后用最终目录。不要根据日志中未经核实的路径自动开库。
+- `verify-recovery` 在 `verified` 时返回 0；`partial`（部分发布）、`not_committed`（未见新会话）或 `indeterminate`（证据不足）返回 2。核对每库的 `state`、`old_head_visible`、`page1_changed`、`append_verified`、`publication_attempted`、`publication_confirmed`、`pending_marker`。看到旧会话不等于文件未变。缺少最后一次确认，不能仅凭新会话可读判成功。
+- 恢复必须有完整、已确认且逐库匹配的备份，且核验为 verified、partial 或 not_committed。**状态不明仅诊断**。恢复只输出新目录，不回写现场、不清标记、不重放。下例按需单独运行。完整工程还要求其余文件和目录与原清单一致。
+
+```powershell
+& e3d-write project-restore-copy --root $out --schema $schema --journal $receipt.journal --output D:\WriteLab\original-dbs
+& e3d-write project-restore-copy --root $out --schema $schema --journal $receipt.journal --output D:\WriteLab\original-project --full-project
+```
+
+Rust 从 `e3d_io::write` 引入 `ProjectConnection`、`ProjectContext`。依次调用 `preview_project_connection` 和 `export_project_connection_copy` 或 `commit_project_connection`。只读核验与恢复函数在 `e3d_io::write::project`：`verify_project_connection`、`restore_project_backups`、`restore_project_copy`。计划校验和用于发现改动，不是防伪签名；状态目录必须由调用方保护。没有为旧语言绑定增加新入口。
 
 ## 首次保存与逐会话证据
 
@@ -43,6 +105,8 @@ Windows 本地并发回归在完成非系统盘隔离、设置 E3DIO_EQUIPMENT_M
 ## 改接和发布状态
 
 改接时从已绑定的设计库逐项核对现有支管的反向连接。只允许原管嘴和已确认的固定端指回这条支管。多出的管嘴或三通反向引用、未能核实的固定端和其他支管占用都会拒绝写入。
+
+旧入口在数据库已提交而日志同步失败时，返回 PublicationJournal。请保存 operation_id、journal、journal_phase 和 journal_dbno。未尝试的对端仍列为 unattempted_peers，不假设该库发生了写入错误。最后一个库已经返回成功、末条日志未确认时，回执为 journal_confirmation_uncertain。报告写入失败时，从 stderr 的 e3d-write result JSON 行保留完整证据，不要再次执行操作。
 
 project/3 日志核验在各库行中区分 publication_attempted 和 publication_confirmed。前者表示已记录发布尝试，后者表示对应确认已持久化且与读盘结果一致。只读核验会区分未发布、部分提交、状态不明和已确认。各库新会话都能打开，但最后一条确认缺失时，仍须保留现场并停止重放。原子性、页 1 同步先于页 0 发布的顺序和显式单向兼容规则未变。
 

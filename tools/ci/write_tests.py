@@ -19,6 +19,7 @@ EXTERNAL = (
     "write::project::connection_tests::",
     "write::project::equipment_move::interruption::interrupted_project_publication",
     "write::project::equipment_move::interruption::publication_storage_faults",
+    "write::project::equipment_move::interruption::managed::interrupted_managed_connections",
 )
 
 
@@ -52,19 +53,34 @@ def rust():
     ], pattern, 2)
 
 
-def connections():
-    """Run the external Windows concurrency suite on a prepared disposable AMS source."""
+def prepare_project_tests(suite):
     if os.name != "nt" or not os.environ.get("E3DIO_EQUIPMENT_MOVE_ROOT"):
-        raise SystemExit("connections requires Windows and E3DIO_EQUIPMENT_MOVE_ROOT")
+        raise SystemExit(f"{suite} requires Windows and E3DIO_EQUIPMENT_MOVE_ROOT")
     target = os.environ.get("CARGO_TARGET_DIR")
     if not target or Path(target).resolve().drive.upper() == "C:":
         raise SystemExit("Set CARGO_TARGET_DIR to a non-system location for the recovery reader")
-    subprocess.run(["cargo", "build", "--locked", "--release", "--bin", "e3d-descriptor"],
-                   cwd=ROOT, check=True)
+    os.environ["E3DIO_REQUIRE_FIXTURES"] = "1"
+    subprocess.run(["cargo", "build", "--locked", "--release", "--bins"], cwd=ROOT, check=True)
     os.environ["E3DIO_TEST_RECOVERY_CLI"] = str(Path(target).resolve() / "release/e3d-descriptor.exe")
+
+
+def connections():
+    """Run the external Windows concurrency suite on a prepared disposable AMS source."""
+    prepare_project_tests("connections")
     check("Connection races", ["cargo", "test", "--locked", "--release", "--lib",
           "write::project::connection_tests::", "--", "--ignored", "--nocapture", "--test-threads=1"],
           r"^test result: ok\. (\d+) passed; 0 failed; 0 ignored;")
+
+
+def managed():
+    """Exercise the public managed connection commands and subprocess interruptions."""
+    prepare_project_tests("managed")
+    cargo = ["cargo", "test", "--release", "--locked"]
+    serial = ["--nocapture", "--test-threads=1"]
+    pattern = r"^test result: ok\. (\d+) passed; 0 failed; 0 ignored;"
+    check("Managed commands", cargo + ["--test", "managed_connection", "--", "--include-ignored", *serial], pattern)
+    check("Local and remote connections", cargo + ["--test", "reconnect_local", "--", "--include-ignored", *serial], pattern)
+    check("Interrupted connections", cargo + ["--lib", "interrupted_managed_connections", "--", "--ignored", *serial], pattern)
 
 
 def evidence():
@@ -75,10 +91,10 @@ def evidence():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("rust", "evidence", "connections"))
+    parser.add_argument("suite", choices=("rust", "evidence", "connections", "managed"))
     suite = parser.parse_args().suite
     if os.name == "nt":
         tmp = Path(tempfile.gettempdir())
         if tmp.drive.upper() == "C:" or any(Path(os.environ[k]).resolve() != tmp for k in ("TMP", "TEMP", "TMPDIR")):
             raise SystemExit("Set TEMP, TMP and TMPDIR to the same non-system directory")
-    {"rust": rust, "evidence": evidence, "connections": connections}[suite]()
+    {"rust": rust, "evidence": evidence, "connections": connections, "managed": managed}[suite]()

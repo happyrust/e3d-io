@@ -60,6 +60,48 @@ def proof_lines(mode, digest="f"*64, **changes):
 
 
 class PublicationLog(unittest.TestCase):
+    def test_managed_receipts_require_the_full_set_and_matching_preimages(self):
+        lines = []
+        for i, (key, phase) in enumerate(check.MANAGED.items()):
+            status, primary, peer = check.MANAGED_CUTS[phase]
+            rows = None
+            if primary is not None:
+                rows = []
+                for j, (n, flags) in enumerate(zip((8000, 7997), (primary, peer))):
+                    published = (flags[3] == "1" or (j == 0 and phase in {"committed-primary", "primary-only"})
+                                 or (j == 1 and phase == "committed-peer"))
+                    bucket = j == 0 and phase == "bucket_synced"
+                    state = ("published" if published else "bucket_synced" if bucket else
+                             "staged" if flags[1] == "1" else "indeterminate"
+                             if j == 0 and phase == "appended-primary" else "original")
+                    changed = state != "original"
+                    rows.append(dict(dbno=n, state=state, old_head_visible=not published,
+                                     session=n + int(published), bytes=8 if changed else 4,
+                                     sha256=("b" if changed else "a")*64, page1_changed=bucket,
+                                     **{f: bit == "1" for f, bit in zip(check.FLAGS, flags)}))
+            event = dict(operation_id=f"op-{i}", journal_sha256=f"{i:064x}", databases=rows,
+                         status=status, replay_allowed=False, full_project=phase == "published-primary",
+                         restored=status != "indeterminate" and phase != "backup-primary")
+            lines.append(f"managed-cut {key}: {json.dumps(event)}")
+        lines.extend(["test write::project::interrupted_managed_connections ... ok",
+                      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out"])
+        text = "\n".join(lines)
+        proof = check.verify(exercise(), managed_log=text)["managed"]
+        self.assertEqual(proof["cuts"], 20)
+        self.assertEqual(proof["restored_pairs"], 9)
+        self.assertEqual(proof["outcomes"], {"not_committed": 5, "indeterminate": 10,
+                                             "partial": 4, "verified": 1})
+        for bad in ("\n".join(lines[1:]), text+"\n"+lines[4],
+                    text.replace('"op-1"', '"op-0"'), text.replace("a"*64, "d"*64, 1),
+                    text.replace('"page1_changed": true', '"page1_changed": false'),
+                    text.replace('"replay_allowed": false', '"replay_allowed": true', 1),
+                    text.replace('"restored": false', '"restored": true', 1),
+                    text.replace('"full_project": true', '"full_project": false'),
+                    text.replace('"session": 8000', '"session": 8001', 1),
+                    text.replace('"publication_confirmed": true', '"publication_confirmed": false', 1)):
+            with self.assertRaises(ValueError):
+                check.verify(exercise(), managed_log=bad)
+
     def test_complete(self):
         result = check.verify(exercise())
         self.assertEqual(result["cuts"], 40)

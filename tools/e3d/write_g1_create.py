@@ -1,4 +1,4 @@
-"""Offline binding for repeat_x5_v2.ps1, which resets the same two paths on every run."""
+"""Validate shared-workspace and per-round X5 captures with the same V2 evidence rules."""
 import hashlib
 import json
 from pathlib import Path, PureWindowsPath
@@ -129,7 +129,10 @@ def audit(source, preflight, check_runtime, pins, originals, *, output=None, pre
     require({p.name for p in source.glob("round-*.json")} == {f"round-{n}.json" for n in ROUNDS},
             "incomplete X5 creation rounds")
     tokens, launches, rounds = set(), set(), {}
-    origin = None
+    independent = meta.get("independent_roots", False)
+    require(type(independent) is bool and not (preparation and independent),
+            "invalid X5 working root mode")
+    origins = set()
     ordered_ops = json.dumps(load(SPEC / "project.json")["ops"])
     for n in ROUNDS:
         key = f"X5 creation round {n}"
@@ -139,16 +142,21 @@ def audit(source, preflight, check_runtime, pins, originals, *, output=None, pre
                 and record["exit"] in (0, 1) and record["inputs_sha256"] == hashes["inputs.json"].upper()
                 and re.fullmatch(r"x5-v2(?:\\run-[a-f0-9]{32})?", directory), f"invalid {key}")
         root = Path("live", *directory.split("\\"))
+        if independent:
+            root = Path(f"round-{n}") / root
         diff = load(take(root / "diff_ams7999_0001.json"))
         left = PureWindowsPath(diff["input_a"])
         require(left.is_absolute() and ".." not in left.parts and len(left.parents) >= 4,
                 f"wrong native path {key}")
-        if origin is None:
-            origin = left.parents[3]
-        require(re.fullmatch(r"[A-Za-z]:\\[a-zA-Z0-9 _\\.-]+\\live", str(origin))
+        origin = left.parents[3]
+        require(re.fullmatch(r"[D-Zd-z]:\\[a-zA-Z0-9 _\\.-]+", str(origin))
+                and all(not part.endswith((" ", ".")) for part in origin.parts[1:])
+                and (independent or (len(origin.parts) >= 3 and origin.name == "live"))
                 and diff["input_a"] == str(origin / "e3d" / DB)
                 and diff["input_b"] == str(origin / "io" / DB),
                 f"mixed original root {key}")
+        origins.add(origin)
+        require(len(origins) == (n if independent else 1), f"mixed or reused X5 original root {key}")
         passed = strict_result(diff, 243, key, ("SPAMAP",))
         require(type(diff["content"]["base_session"]) is int and diff["content"]["base_session"] == 242
                 and passed == (record["exit"] == 0), f"wrong comparison {key}")
@@ -185,8 +193,21 @@ def audit(source, preflight, check_runtime, pins, originals, *, output=None, pre
         names = {"runtime_log": "runtime.jsonl", "pid_file": pid, "comparison": "diff_ams7999_0001.json"}
         links = {k: {"file": "x5/create/" + (root / name).as_posix(),
                      "sha256": hashes[(root / name).as_posix()]} for k, name in names.items()}
-        rounds[str(n)] = dict(token=token, passed=passed, cache=[a[1], b[1]], files=links)
+        rounds[str(n)] = dict(token=token, passed=passed, cache=[a[1], b[1]], files=links,
+                              independent=independent)
     return document_hash(hashes), rounds
+
+
+def scored_batch(source, context, variant, *, output=None):
+    require(variant and "preparation_tokens" in variant,
+            "missing X5 preparation tokens; recompute variant from original preparation")
+    preflight = {name: {"sha256": item["sha256"]} for name, item in context[0].items()}
+    require(document_hash(preflight) != variant["preflight"], "reused X5 preparation preflight")
+    digest, rounds = audit(source, *context, output=output)
+    require(digest != variant["batch"] and
+            set(variant["preparation_tokens"]).isdisjoint(r["token"] for r in rounds.values()),
+            "X5 preparation reused for scoring")
+    return digest, rounds
 
 
 def verify_round(row, batch, captures):
@@ -198,10 +219,12 @@ def verify_round(row, batch, captures):
     token = step["token"]
     require(("x5-token", token) not in captures, f"reused X5 round {key}")
     captures.add(("x5-token", token))
-    return token
+    return None if step["independent"] else token
 
 
-def collect(folder, source, *context):
+def collect(folder, source, *context, variant):
+    require(source.resolve(strict=True) == source and not source.is_relative_to(folder)
+            and not folder.is_relative_to(source), "overlapping X5 source and candidate")
     parent = folder / "x5"
     require(parent.resolve() == parent, "linked X5 output")
     parent.mkdir(exist_ok=True)
@@ -209,7 +232,7 @@ def collect(folder, source, *context):
     require(not dest.exists() and not dest.is_symlink(), "X5 creation already present")
     with tempfile.TemporaryDirectory(dir=parent) as tmp:
         stage = Path(tmp) / "new"
-        digest, rounds = audit(source, *context, output=stage)
+        digest, rounds = scored_batch(source, context, variant, output=stage)
         require((digest, rounds) == audit(stage, *context) == audit(source, *context),
                 "X5 creation files changed during collection")
         stage.rename(dest)

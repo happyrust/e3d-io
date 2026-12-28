@@ -6,6 +6,8 @@ use serde_json::{json, Value};
 use std::fs::{self, File};
 
 mod change;
+mod connection;
+pub use connection::{verify_project_connection, ProjectConnection};
 mod geometry;
 #[cfg(all(test, windows))]
 mod interruption;
@@ -19,6 +21,25 @@ use geometry::{discover, Impact};
 use snapshot::Snapshot;
 
 type Result<T> = std::result::Result<T, ProjectWriteError>;
+
+/// The complete MDB is already guarded. The primary transaction may instead
+/// open a verified temporary copy during preview; all checks use the source.
+#[derive(Clone, Copy)]
+pub(super) struct ConnectionScope<'a> {
+    pub(super) primary: &'a Path,
+    snapshot: &'a Snapshot,
+}
+
+impl ConnectionScope<'_> {
+    pub(super) fn handle(&self, number: u32) -> Result<&File> {
+        Ok(self.snapshot.design(number)?.handle())
+    }
+    pub(super) fn file(&self, number: u32, path: &Path) -> Result<&File> {
+        let input = self.snapshot.design(number)?;
+        ensure(input.path == checked(path)?, "connection binding changed")?;
+        Ok(input.handle())
+    }
+}
 
 // Only the publisher has the live database handles and their own pending markers.
 type Published<'a> = BTreeMap<u32, (&'a File, &'a storage::PendingMarker)>;

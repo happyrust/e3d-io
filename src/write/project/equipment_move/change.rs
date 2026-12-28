@@ -581,7 +581,7 @@ impl ProjectContext {
             storage::destination(state).map_err(bad)?
         };
         ensure(
-            !state.starts_with(root) && !state.starts_with(&cfg.schema),
+            !restore::within(&state, root) && !restore::within(&state, &cfg.schema),
             "state must be outside project and schema",
         )?;
         let snap = Snapshot::open(&cfg, None)?;
@@ -657,6 +657,16 @@ impl ProjectContext {
 /// Verify the immutable receipt, backup bytes, publication prefix and both
 /// sides of every endpoint. Do not open any path taken directly from a log.
 pub fn verify_project_change(root: &Path, journal: &Path, schema: &Path) -> Result<Value> {
+    verify_guarded_project(root, journal, schema, FORMAT)
+}
+
+pub(super) fn verify_guarded_project(
+    root: &Path,
+    journal: &Path,
+    schema: &Path,
+    format: &str,
+) -> Result<Value> {
+    let connection = format == connection::FORMAT;
     let root = checked(root)?;
     let schema = checked(schema)?;
     let journal = checked(journal)?;
@@ -664,7 +674,7 @@ pub fn verify_project_change(root: &Path, journal: &Path, schema: &Path) -> Resu
         .parent()
         .ok_or_else(|| bad("missing state directory"))?;
     ensure(
-        !dir.starts_with(&root) && !dir.starts_with(&schema),
+        !restore::within(dir, &root) && !restore::within(dir, &schema),
         "overlapping state directory",
     )?;
     let _guard = storage::reader(&journal).map_err(bad)?;
@@ -672,19 +682,33 @@ pub fn verify_project_change(root: &Path, journal: &Path, schema: &Path) -> Resu
     let first = &records[0];
     let begin = &first["data"];
     ensure(
-        first["phase"] == "project_prepared" && begin["format"] == FORMAT,
-        "not a project/4 journal",
+        first["phase"] == "project_prepared" && begin["format"] == format,
+        format!("not a {format} journal"),
     )?;
     let digest = string(begin, "plan_sha256")?;
     ensure(
         digest.len() == 64 && digest.bytes().all(|v| v.is_ascii_hexdigit()),
         "invalid plan digest",
     )?;
-    let receipt = checked(&dir.join(format!("change-{digest}.json")))?;
+    let prefix = if connection { "connection" } else { "change" };
+    let receipt = checked(&dir.join(format!("{prefix}-{digest}.json")))?;
     let _pin = storage::reader(&receipt).map_err(bad)?;
-    let plan = load(&receipt)?;
-    let wanted = order(&plan)?;
-    let impact = ChangeSet::decode(&plan)?;
+    let (plan, wanted, impact) = if connection {
+        let plan = connection::load(&receipt)?;
+        let wanted = connection::order(&plan)?;
+        ensure(
+            journal == dir.join("journal.jsonl")
+                && begin["action"] == plan["action"]
+                && begin["readback"] == plan["readback"],
+            "wrong managed connection receipt",
+        )?;
+        (plan, wanted, None)
+    } else {
+        let plan = load(&receipt)?;
+        let wanted = order(&plan)?;
+        let impact = ChangeSet::decode(&plan)?;
+        (plan, wanted, Some(impact))
+    };
     let copy = begin["copy"]
         .as_bool()
         .ok_or_else(|| bad("missing copy mode"))?;
@@ -718,6 +742,30 @@ pub fn verify_project_change(root: &Path, journal: &Path, schema: &Path) -> Resu
         .as_array()
         .ok_or_else(|| bad("missing participants"))?;
     ensure(n == originals.len(), "participant mismatch")?;
+    if connection {
+        let total = originals.iter().try_fold(0u64, |sum, row| {
+            let source = &row["source"];
+            let id = number(row, "dbno")?.to_string();
+            ensure(
+                string(&begin["design_ids"], &id)? == string(source, "file_id")?,
+                "wrong participant file identity",
+            )?;
+            sum.checked_add(
+                source["bytes"]
+                    .as_u64()
+                    .ok_or_else(|| bad("missing backup length"))?,
+            )
+            .ok_or_else(|| bad("backup size overflow"))
+        })?;
+        ensure(plan["backup_bytes"] == total, "wrong backup length")?;
+        if !copy {
+            ensure(
+                begin["design_ids"] == plan["identities"]
+                    && begin["catalogue_inputs"] == plan["catalogue_inputs"],
+                "wrong frozen design or catalogue identities",
+            )?;
+        }
+    }
     // file_id is stable when a staged directory is renamed on the same
     // volume. A byte-equivalent database in another project is not evidence.
     let original_root = Path::new(string(begin, "root")?);
@@ -754,7 +802,10 @@ pub fn verify_project_change(root: &Path, journal: &Path, schema: &Path) -> Resu
             begin["schema"]["DESI"] == hash(&schema.join("binaries/desvir.dat"))?,
             "wrong recovery schema",
         )?;
-        impact.check_old_identity(dir, &schema)?;
+        match &impact {
+            Some(change) => change.check_old_identity(dir, &schema)?,
+            None => connection::check_old(&plan, dir, &schema)?,
+        }
     }
     let incomplete = publication.incomplete(finalised);
     let status = if let Some((state, _)) = incomplete {
@@ -784,11 +835,22 @@ pub fn verify_project_change(root: &Path, journal: &Path, schema: &Path) -> Resu
                 "incorrect MDB binding",
             )?;
         }
-        impact.validate(&ctx)?;
+        match impact {
+            Some(change) => change.validate(&ctx)?,
+            None => {
+                check.check_catalogues(&ctx, &root, &plan, copy)?;
+                ensure(
+                    check.identities()? == begin["design_ids"]
+                        && check.catalogue_inputs(&ctx, &root)? == begin["catalogue_inputs"],
+                    "published design or catalogue identity changed",
+                )?;
+                connection::validate(&ctx, &plan)?;
+            }
+        }
         "verified"
     };
     Ok(
-        json!({"status":status,"journal_format":FORMAT,"operation_id":begin["operation_id"],
+        json!({"status":status,"journal_format":format,"operation_id":begin["operation_id"],
         "databases":publication.databases,"impact":plan["impact"],"finalised":finalised,
         "reason":incomplete.map(|(_, reason)|reason),"replay_allowed":false}),
     )

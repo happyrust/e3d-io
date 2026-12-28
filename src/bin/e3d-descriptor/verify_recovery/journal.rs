@@ -16,6 +16,11 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
     }
     let records = e3d_io::write::project::read_journal(journal).map_err(|e| e.to_string())?;
     let first = &records[0]["data"];
+    if first["format"] == "project/5" {
+        return e3d_io::write::project::verify_project_connection(
+            Path::new(required(options, "root")?), journal, Path::new(required(options, "schema")?),
+        ).map_err(|e|e.to_string());
+    }
     if first["format"] == "project/4" {
         return e3d_io::write::project::verify_project_change(
             Path::new(required(options, "root")?),
@@ -293,7 +298,7 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
             options
                 .get("schema")
                 .map(String::as_str)
-                .unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31")),
+                .unwrap_or_else(|| e3d_io::schema::default_schema_31()),
         )
         .map_err(|e| e.to_string())?;
         let mut templates =
@@ -470,7 +475,7 @@ pub(super) fn inspect(options: &HashMap<String, String>, journal: &Path) -> Resu
                     details_confirmed = false;
                 } else if declared == "reconnect/2" && status == "verified" {
                     checks.check_ports(root, Path::new(options.get("schema").map(String::as_str)
-                        .unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"),"/schema/e3d31"))), &proof["ports"],branch,&roles);
+                        .unwrap_or_else(|| e3d_io::schema::default_schema_31())), &proof["ports"],branch,&roles);
                     if checks.third && target_ok.is_none(){target_ok=Some(true);}
                     details_confirmed &= checks.errors.is_empty();
                 }

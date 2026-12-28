@@ -600,9 +600,26 @@ fn evidence_detail(evidence: &DatabaseVersionEvidence) -> String {
     )
 }
 
-/// The schema root carried by this checkout/build.
+/// Portable builds use the pack next to the executable, not the working directory.
 pub fn bundled_schema_root() -> PathBuf {
+    if option_env!("E3DIO_PORTABLE") == Some("1") {
+        return std::env::current_exe()
+            .expect("cannot locate the running program; pass --schema")
+            .with_file_name("schema");
+    }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("schema")
+}
+
+/// Default E3D 3.1 pack shared by writer and recovery commands.
+pub fn default_schema_31() -> &'static str {
+    static PACK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PACK.get_or_init(|| {
+        bundled_schema_root()
+            .join("e3d31")
+            .into_os_string()
+            .into_string()
+            .expect("invalid schema path; pass --schema")
+    })
 }
 
 fn table_identity(

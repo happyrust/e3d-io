@@ -122,7 +122,7 @@ pub(super) fn phases<'a>(records: &'a [Value], order: &[u32], copy: bool) -> Res
     let first = records.next().ok_or_else(|| bad("empty project journal"))?;
     let begin = &first["data"];
     let names = match string(begin, "format")? {
-        "project/4" => [
+        "project/4" | connection::FORMAT => [
             "project_prepared",
             "project_backed_up",
             "project_staged",
@@ -319,7 +319,10 @@ impl<'a> Publication<'a> {
         let mut append_verified = false;
         let state = if storage::matches_copy(prior, actual).is_ok() {
             ensure(!confirmed, "published database reverted")?;
-            if self.begin["format"] == "project/4" {
+            if matches!(
+                self.begin["format"].as_str(),
+                Some("project/4" | connection::FORMAT)
+            ) {
                 "original"
             } else {
                 "not_published"
@@ -570,7 +573,7 @@ pub(super) fn verify(root: &Path, journal: &Path, schema: Option<&Path>) -> Resu
     } else {
         let schema = schema
             .map(Path::to_owned)
-            .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/schema/e3d31")));
+            .unwrap_or_else(|| PathBuf::from(crate::schema::default_schema_31()));
         let cfg = ProjectOpenConfig::new(
             vec![root.clone()],
             string(begin, "project")?,

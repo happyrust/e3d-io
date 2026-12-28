@@ -252,7 +252,7 @@ impl Snapshot {
         let root = &cfg.roots[0];
         ensure(root.is_dir(), "project root is not a directory")?;
         ensure(
-            !cfg.schema.starts_with(root) && !root.starts_with(&cfg.schema),
+            !restore::overlaps(&cfg.schema, root),
             "project and schema must be separate",
         )?;
         let ctx = ProjectContext::open(cfg)?;
@@ -339,11 +339,52 @@ impl Snapshot {
         Ok(snap)
     }
 
-    pub(super) fn copy_to(&self, dst: &Path) -> Result<()> {
-        copy_tree(&self.files, &self.manifest, self.bytes, dst).map(drop)
+    /// Rebind only participants to disposable copies. Non-participants and
+    /// catalogues stay protected by this snapshot for the whole preview.
+    pub(super) fn with_preview_files<T>(
+        &self,
+        dir: &Path,
+        mut run: impl FnMut(&mut dyn FnMut(u32) -> Result<PathBuf>) -> Result<T>,
+    ) -> Result<T> {
+        let root = dir.join("preview");
+        fs::create_dir(&root)?;
+        let mut cleanup = PartialCopy::new(&root);
+        let mut copy = |number: u32| {
+            let input = self.design(number)?;
+            let rel = PathBuf::from(format!("preview-{number}.db"));
+            let dst = root.join(&rel);
+            storage::space(
+                &root,
+                input.handle().metadata()?.len().saturating_add(1024 * 1024),
+            )
+            .map_err(bad)?;
+            let fp = storage::publish_copy(
+                &input.path,
+                input.handle(),
+                &dst,
+                &input.fingerprint()?,
+                false,
+            )
+            .map_err(bad)?;
+            cleanup
+                .created
+                .insert(rel, string(&fp, "file_id")?.to_owned());
+            Ok(dst)
+        };
+        let result = run(&mut copy);
+        drop(cleanup);
+        ensure(
+            !root.try_exists()?,
+            format!("preview cleanup incomplete: {}", root.display()),
+        )?;
+        result
     }
 
-    // Recovery must preserve the identity of every file we created. The
+    pub(super) fn copy_to(&self, dst: &Path) -> Result<BTreeMap<PathBuf, String>> {
+        copy_tree(&self.files, &self.manifest, self.bytes, dst)
+    }
+
+    // Publication and recovery must preserve every file we created. The
     // design-only identities in a write plan have a separate, narrower scope.
     pub(super) fn verify_copy_ids(&self, created: &BTreeMap<PathBuf, String>) -> Result<()> {
         ensure(
@@ -515,6 +556,34 @@ impl Snapshot {
                 "file_id":storage::file_id(input.handle()).map_err(bad)?}));
         }
         Ok(json!(rows))
+    }
+
+    pub(super) fn check_catalogues(
+        &self,
+        ctx: &ProjectContext,
+        root: &Path,
+        plan: &Value,
+        copy: bool,
+    ) -> Result<()> {
+        let mut actual = self.catalogue_inputs(ctx, root)?;
+        let mut expected = plan["catalogue_inputs"].clone();
+        if !copy {
+            return ensure(actual==expected, "catalogue identity, session or mount order changed since preview; create a new plan");
+        }
+        for rows in [&mut actual, &mut expected] {
+            for item in rows
+                .as_array_mut()
+                .ok_or_else(|| bad("missing catalogue inputs"))?
+            {
+                item.as_object_mut()
+                    .ok_or_else(|| bad("invalid catalogue input"))?
+                    .remove("file_id");
+            }
+        }
+        ensure(
+            actual == expected,
+            "copied catalogue binding differs from preview",
+        )
     }
 
     pub(super) fn identities(&self) -> Result<Value> {
