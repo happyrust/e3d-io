@@ -89,8 +89,9 @@ def check_entry(install, entry):
     return runtime
 
 
-def check_exit(output, code, project, program):
+def check_exit(output, code, project, program, *, mdb="/ALL"):
     """The detached helper removes its PID file after a normal wait. Check stdout instead."""
+    require(mdb in ("/ALL", "/E3DIO"), "unknown MDB for receipt")
     require(type(code) is int and code == 0, "entry macro driver failed")
     receipt = re.compile(
         r"^\s*(?:e3d\s+project\s+(?:root|evars)\b|===\s*e3d\s+tty\b|detached\s+pid\b)", re.I
@@ -104,7 +105,7 @@ def check_exit(output, code, project, program):
         == [
             f"E3D project root: {project}",
             f"E3D project evars: {project / EVAR}",
-            f"=== E3D TTY project=AMS mdb=/ALL macro={program.as_posix()} ===",
+            f"=== E3D TTY project=AMS mdb={mdb} macro={program.as_posix()} ===",
             lines[3],
             lines[3] + " exit=0",
             "=== E3D TTY EXIT CODE: 0 ===",

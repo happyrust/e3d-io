@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+
+- 新增 e3d-mdb rebuild、verify-rebuild 和 register，支持完整 AMS 业务库当前快照及 SYS 副本登记。原厂读回、新 DB 和跨库保存结果见[实测](docs/evidence/2026-12-28-full-mdb.md)。
+
 ## [0.10.0-rc.3] - 2026-12-28
 
 **本地诊断候选，未发布。** [实测、复算与限制](docs/evidence/2026-12-28-rc3-layout.md)。

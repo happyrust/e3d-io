@@ -232,12 +232,13 @@ def orientation(label):
     return [sign * 90, 0, math.degrees(math.atan2(sign * x, -sign * y))]
 
 
-def read_sessions(lines, targets, labels, sessions, details):
+def read_sessions(lines, targets, labels, sessions, details, *, mdb="/ALL"):
     require(
         len(lines) >= 6
         and lines[0] == "Number ProjAMS"
         and lines[1].startswith("Name ")
-        and lines[4:6] == ["ID ProjAMS", "MDB: /ALL"]
+        and mdb in ("/ALL", "/E3DIO")
+        and lines[4:6] == ["ID ProjAMS", "MDB: " + mdb]
         and lines[2].startswith("Description ")
         and lines[3].startswith("Message "),
         "wrong AMS or MDB",
@@ -266,7 +267,7 @@ def read_sessions(lines, targets, labels, sessions, details):
         verify_stamp(block[7], details[db], db)
 
 
-def parse_log(raw, case, token, sessions, details):
+def parse_log(raw, case, token, sessions, details, *, mdb="/ALL"):
     """Take identity, values and order from TTY, never from the writer's response."""
     require(re.fullmatch("[a-f0-9]{32}", token), "invalid invocation token")
     lines = raw.decode("utf-8-sig").splitlines()
@@ -286,7 +287,7 @@ def parse_log(raw, case, token, sessions, details):
         [lines[i][8:] for i in starts] == names(case) and starts[0] > 1 and starts[-1] < check,
         "missing, duplicate or reordered object",
     )
-    read_sessions(lines[1 : starts[0]], targets, nozzles, sessions, details)
+    read_sessions(lines[1 : starts[0]], targets, nozzles, sessions, details, mdb=mdb)
     clean = ["END", "*--* NO DATA INCONSISTENCIES *--*"]
     ce = ["BRANCH " + BRANCH] * 2 + clean
     for label, target in zip(nozzles, targets, strict=True):

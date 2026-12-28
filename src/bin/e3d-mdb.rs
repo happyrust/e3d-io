@@ -26,7 +26,7 @@ use e3d_io::SchemaPack;
 use serde_json::{json, Value};
 
 const USAGE: &str = "用法：
-  e3d-mdb locate --root <搜索根> [--root <搜索根>]... <项目码或项目目录名>...
+  e3d-mdb register --sys FILE --out NEW_SYS --schema DIR --from /ALL --name /E3DIO\n  e3d-mdb rebuild --source FILE --out FILE\n  e3d-mdb verify-rebuild --source FILE --out FILE\n  e3d-mdb locate --root <搜索根> [--root <搜索根>]... <项目码或项目目录名>...
   e3d-mdb mdbs --schema <schema 包目录> --sys <SYS 库文件>
   e3d-mdb declare --schema <schema 包目录> --sys <SYS 库文件> <MDB 名>
   e3d-mdb bind --schema <schema 包目录> --root <搜索根>... --project <项目码或目录名> [--name <元素名>]... <MDB 名>";
@@ -103,6 +103,9 @@ fn main() -> ExitCode {
         return usage();
     };
     match command.as_deref() {
+        Some("register") => register(rest),
+        Some("rebuild") => rebuild(rest, true),
+        Some("verify-rebuild") => rebuild(rest, false),
         Some("locate") => locate(rest),
         Some("mdbs") => mdbs(rest),
         Some("declare") => declare(rest),
@@ -326,7 +329,10 @@ fn bind(args: Args) -> ExitCode {
         .databases
         .iter()
         .map(|bound| {
-            let header = bound.path.as_deref().map(|path| binding.database_mark_of(path));
+            let header = bound
+                .path
+                .as_deref()
+                .map(|path| binding.database_mark_of(path));
             let matches = match &header {
                 Some(Ok(dbno)) => Some(*dbno == bound.declared.dbno),
                 _ => None,
@@ -433,5 +439,51 @@ fn bind(args: Args) -> ExitCode {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+fn rebuild(args: Args, write: bool) -> ExitCode {
+    let (Some(src), Some(dst)) = (args.one("source"), args.one("out")) else {
+        return usage();
+    };
+    if args.named.len() != 2 || !args.positional.is_empty() {
+        return usage();
+    }
+    let action = if write {
+        e3d_io::write::rebuild::rebuild
+    } else {
+        e3d_io::write::rebuild::verify
+    };
+    match action(Path::new(src), Path::new(dst)) {
+        Ok(report) => {
+            print(&report);
+            ExitCode::SUCCESS
+        }
+        Err(err) => fail(err),
+    }
+}
+
+fn register(args: Args) -> ExitCode {
+    let (Some(src), Some(out), Some(from), Some(to)) = (
+        args.one("sys"),
+        args.one("out"),
+        args.one("from"),
+        args.one("name"),
+    ) else {
+        return usage();
+    };
+    if args.named.len() != 5 || !args.positional.is_empty() {
+        return usage();
+    }
+    let pack = match schema(&args) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    match e3d_io::write::register_mdb::register(Path::new(src), Path::new(out), &pack, from, to) {
+        Ok(report) => {
+            print(&report);
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(e),
     }
 }
