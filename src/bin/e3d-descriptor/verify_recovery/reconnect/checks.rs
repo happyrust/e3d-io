@@ -55,7 +55,7 @@ impl Checks {
         published: bool,
         mut fixed: Value,
     ) -> Value {
-        let state = |ok, available| {
+        let state = |ok: bool, available: bool| {
             if !available {
                 "not_recorded"
             } else if ok {

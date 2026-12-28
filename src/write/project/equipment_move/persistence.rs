@@ -1,6 +1,6 @@
 use super::*;
 use snapshot::schema_hashes;
-use std::{collections::BTreeSet, io};
+use std::collections::BTreeSet;
 
 pub(super) fn decode_order(plan: &Value) -> Result<Vec<u32>> {
     let rows = plan["databases"]
@@ -355,7 +355,7 @@ pub(super) fn publish_directory(src: &Path, dst: &Path) -> Result<()> {
         let b: Vec<_> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
         // SAFETY: both names are terminated. No REPLACE_EXISTING or cross-volume move.
         if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 8) } == 0 {
-            return Err(io::Error::last_os_error().into());
+            return Err(std::io::Error::last_os_error().into());
         }
     }
     #[cfg(not(windows))]
