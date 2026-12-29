@@ -1,31 +1,8 @@
 use super::{id, list, string, RefNo, SessionPage, Value};
-use crate::{read_spamap, DbView, SessionSelector, SpamapRead};
 use std::collections::BTreeSet;
 
 use e3d_io::index::SpamapEntry as Entry;
 type Changes = BTreeSet<(bool, Entry)>;
-
-fn snapshot(
-    path: &str,
-    session: &SessionPage,
-    objects: &BTreeSet<RefNo>,
-) -> Result<BTreeSet<Entry>, String> {
-    let mut view =
-        DbView::open_at(path, SessionSelector::Exact(session.sesno)).map_err(|e| e.to_string())?;
-    if view.session().page != session.page {
-        return Err("SPAMAP session page changed".into());
-    }
-    let mut entries = BTreeSet::new();
-    if let SpamapRead::Table { table, .. } = read_spamap(&mut view).map_err(|e| e.to_string())? {
-        for item in table.entries() {
-            let owner = item.refno();
-            if objects.contains(&owner) && !entries.insert(*item) {
-                return Err(format!("duplicate stored SPAMAP entry for {owner}"));
-            }
-        }
-    }
-    Ok(entries)
-}
 
 fn entry(row: &Value, owner: RefNo) -> Result<Entry, String> {
     let key: [u32; 4] =
@@ -146,15 +123,12 @@ fn verify_disk(
     objects: &BTreeSet<RefNo>,
     reported: &Changes,
 ) -> Result<usize, String> {
-    let before = snapshot(path, previous, objects)?;
-    let after = snapshot(path, current, objects)?;
-    let actual: Changes = before
-        .difference(&after)
-        .map(|e| (false, *e))
-        .chain(after.difference(&before).map(|e| (true, *e)))
-        .collect();
-    if &actual != reported {
-        return Err("reconnect changes disagree with stored SPAMAP history".into());
-    }
-    Ok(actual.len())
+    e3d_io::index::spamap::verify_spamap_changes(
+        path.as_ref(),
+        (previous.sesno, Some(previous.page)),
+        (current.sesno, Some(current.page)),
+        objects,
+        reported,
+    )?;
+    Ok(reported.len())
 }

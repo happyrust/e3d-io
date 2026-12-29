@@ -26,6 +26,7 @@ from check_write_readiness import (
     RUNTIMES,
     launch_check,
     check_windows,
+    design_idle,
     windows_state,
 )
 from pml_probe import guarded_probe, inspect_probe, preflight_choice, query
@@ -34,6 +35,7 @@ from pml_report import audit_html
 from pml_session import committed_sessions
 from pml_snapshot import DBS, DESIGN, FILES, identity, inventory, pack, rebuild, workspace
 from pml_route import (
+    AMS_SYS,
     ORDER,
     BENDS,
     BRANCH_ID,
@@ -734,6 +736,7 @@ def disk_inputs(bundle, selection):
         require(ev["case"] == case, "swapped cases")
         regular(bundle / case / "post-write.zip")
     pins = load(regular(bundle / "source.json"))
+    require(pins.get("ams000/amssys") == AMS_SYS, "unverified AMS SYS; supply trusted fixture identity")
     if not selection:
         require(
             len({e["token"] for e in receipts.values()}) == len(cases)
@@ -962,6 +965,7 @@ def run_batch(args, stack):
             results.append(response)
             if describe(response):
                 break
+            require(not live or design_idle(), "cannot confirm Design is idle after capture")
             for name in DESIGN.values():
                 regular(project / name).unlink()
     record_batch(out, results)

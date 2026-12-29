@@ -30,7 +30,7 @@ def read_case(folder, ev, pins, copy, tokens, host):
     observed = load(regular(folder / "host.json"))
     require(
         not observed["blockers"]
-        and observed["active_design_processes"] == 0
+        and tty.idle_count(observed["active_design_processes"])
         and observed["entry_files"] == tty.ENTRY_FILES
         and observed["setup_files"] == tty.SETUP_FILES
         and observed["runtime_files"] in cli.RUNTIMES.values()
@@ -146,6 +146,74 @@ def check_batch(batch, report):
     )
 
 
+def copy_inputs(folder, originals):
+    # Each copy is independently published from the matching in-place preimage.
+    require(tuple(originals) == ORDER, "wrong reference sequence")
+    rows = {}
+    pins = None
+    for case, original in originals.items():
+        single, source = cli.disk_inputs(folder, case)
+        if pins is None:
+            pins = source
+        sample = single[case]
+        require(
+            source == pins
+            and sample.get("protocol") == original.get("protocol") == PROTOCOL
+            and sample["publication"] == "copy"
+            and original["publication"] == "in-place"
+            and sample["previous_hashes"] == original["previous_hashes"]
+            and sample["sessions"] == original["sessions"]
+            and sample["records"] == original["records"],
+            f"{case}: copy from a different write state",
+        )
+        rows[case] = sample
+    all_rows = list(rows.values()) + list(originals.values())
+    for key in ("token", "operation_id"):
+        require(len({v[key] for v in all_rows}) == len(all_rows), f"reused copy {key}")
+    return rows, pins
+
+
+def copy_sequence(root, cases, pins, source, programs, results, used, host):
+    inputs = root / "copy-input"
+    extra, copy_pins = copy_inputs(inputs, cases)
+    require(copy_pins == pins, "wrong copy baseline")
+    require(not used.intersection({v["token"] for v in extra.values()}), "copy token collision")
+    used.update(v["token"] for v in extra.values())
+    baseline = dict(source)
+    rows = []
+    for original in results:
+        case = original["case"]
+        ev = extra[case]
+        require(
+            ev["reader_sha256"] == programs["e3d-descriptor.exe"]
+            and ev["points_sha256"] == programs["pml_points.exe"],
+            "wrong copy readers",
+        )
+        validate_source(inputs / case, ev, baseline)
+        row, _ = read_case(local(root / "copy-tty" / case), ev, pins, True, used, host)
+        rows.append(row)
+        if row["comparison"] == "DIFFERENT":
+            break
+        require(row["comparisons"] == original["comparisons"], "copy differs from in-place")
+        baseline.update({f"{AMS}/{name}": cases[case]["databases"][k] for k, name in tty.DESIGN.items()})
+    summary = dict(
+        scope="ENTRY_TTY_ONLY",
+        cases=[compact(row) for row in rows],
+        not_run=list(cases)[len(rows) :],
+        fields=sum(row["fields"] for row in rows),
+        check_ce=sum(row["ce"] for row in rows),
+        differences=sum(not f["matched"] for row in rows for f in row["comparisons"]),
+        comparison=rows[-1]["comparison"],
+        complete_sequence=len(rows) == len(cases),
+    )
+    check_batch(load(regular(root / "copy-tty" / "summary.json")), summary)
+    require(
+        not summary["complete_sequence"] or (summary["fields"], summary["check_ce"]) == (987, 35),
+        "incomplete copy coverage",
+    )
+    return summary, rows
+
+
 def verify(root, single=False):
     inputs = local(root / "input")
     cases, pins = cli.disk_inputs(inputs, "create" if single else None)
@@ -185,7 +253,12 @@ def verify(root, single=False):
         if row["comparison"] != "MATCH":
             break
     sample = None
-    if not single and len(results) == len(ORDER) and results[-1]["comparison"] == "MATCH":
+    full_copy = not single and (root / "copy-input" / "create").exists()
+    copy_rows = []
+    complete = not single and len(results) == len(ORDER) and results[-1]["comparison"] == "MATCH"
+    if full_copy and complete:
+        copy_report, copy_rows = copy_sequence(root, cases, pins, source, programs, results, used, host)
+    elif complete:
         copy, other = cli.disk_inputs(root / "copy-input", "tail-offset")
         extra = copy["tail-offset"]
         original = cases["tail-offset"]
@@ -208,8 +281,7 @@ def verify(root, single=False):
         sample, _ = read_case(local(root / "copy-tty"), extra, pins, True, used, host)
         require(
             sample["comparison"] == "DIFFERENT"
-            or sample["comparisons"]
-            == next(v["comparisons"] for v in results if v["case"] == "tail-offset"),
+            or sample["comparisons"] == next(v["comparisons"] for v in results if v["case"] == "tail-offset"),
             "copy readback differs from in-place",
         )
     cases_report = [compact(row) for row in results]
@@ -240,12 +312,16 @@ def verify(root, single=False):
     )
     report["programs"] = programs
     report["copy_differences"] = len(report["copy"]["mismatches"]) if sample else None
+    if full_copy:
+        report["format"] = "ams-managed-tty/2"
+        report["copy"] = copy_report if copy_rows else None
+        report["copy_differences"] = copy_report["differences"] if copy_rows else None
     report["overall"] = "DIFFERENT" if bad or report["copy_differences"] else "MATCH"
     if (root / "summary.json").exists():
         require(
             canonical(load(regular(root / "summary.json"))) == canonical(report), "changed managed summary"
         )
-    return report, results, sample
+    return report, results, copy_rows if full_copy else sample
 
 
 def export(root, out, single=False):
@@ -254,6 +330,15 @@ def export(root, out, single=False):
     detail = dict(
         report, environment="project/5 · AMS /ALL · Design TTY", receipt_sha256=digest(out / "summary.json")
     )
+    if isinstance(sample, list):
+        if sample:
+            copied = report["copy"]
+            detail["extra"] = (
+                f"副本独立核验：{len(sample)} 步，{copied['fields']} 项，"
+                f"差异 {copied['differences']} 项，CHECK CE {copied['check_ce']} 次。"
+            )
+            rows = rows + [dict(r, case="副本 / " + r["case"]) for r in sample]
+        sample = None
     if sample:
         detail["extra"] = (
             f"副本抽测另计：{sample['fields']} 项，差异 {report['copy_differences']} 项，CHECK CE {sample['ce']} 次。"

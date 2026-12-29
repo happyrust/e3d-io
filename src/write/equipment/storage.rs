@@ -21,7 +21,10 @@ pub(crate) fn hash(path: &Path) -> Result<String> {
     hash_stream(&mut File::open(path)?, None).map(|(digest, _)| digest)
 }
 
-fn hash_stream(input: &mut File, mut copy: Option<&mut File>) -> Result<(String, u64)> {
+pub(in crate::write) fn hash_stream(
+    input: &mut File,
+    mut copy: Option<&mut File>,
+) -> Result<(String, u64)> {
     let mut sha = Sha256::new();
     let mut buffer = vec![0; 256 * 1024];
     let mut count = 0;

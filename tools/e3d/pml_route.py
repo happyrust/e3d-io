@@ -7,6 +7,24 @@ from compare_equipment import BRANCH, OWNERS, PIPE, TARGETS, nozzle_names, route
 from pml_session import verify_stamp
 from write_evidence import require
 
+# Frozen from the AMS /ALL SYS declaration, independently of the returned text.
+# DBNO, FINO and project are checked before a full-MDB query.
+AMS_SYS = "039d32edbad691f366999c55ab65050d1919d0dcc4676b507fc1f0480c14bd89"
+AMS_ROUTE = {"8000": "MASTER/DESIN", "7997": "MASTER/HVAC"}
+
+
+def check_binding(rows):
+    for db, name in AMS_ROUTE.items():
+        matches = [v for v in rows if v["dbno"] == int(db)]
+        require(len(matches) == 1, f"missing or duplicate AMS route database {db}")
+        row = matches[0]
+        require(
+            row["project"] == "AMS" and row["file_number"] == int(db) and row["styp"] == 1
+            and row["name"] == "*" + name,
+            f"unexpected AMS route binding {db}",
+        )
+
+
 ZONE = "24384/47"
 SPEC = "13245/838763"
 TUBE = "13245/838807"
@@ -255,9 +273,8 @@ def read_sessions(lines, targets, labels, sessions, details, *, mdb="/ALL"):
         require(block[:2] == [title, "Ref =" + ref], f"wrong session target for {db}")
         require(
             len(block) == 8
-            and block[2].startswith("Dbname ")
-            and block[2][7:]
-            and block[3] == f"Db {block[2][7:]}, number {db}"
+            and block[2] == f"Dbname {AMS_ROUTE[db]}"
+            and block[3] == f"Db {AMS_ROUTE[db]}, number {db}"
             and not block[4].strip()
             and block[5] == f"Last saved session number {sessions[db]}"
             and block[6] == f"Session {sessions[db]}:"

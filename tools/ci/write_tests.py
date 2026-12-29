@@ -46,11 +46,12 @@ def rust():
     pattern = r"^test result: ok\. (\d+) passed; 0 failed; 0 ignored;"
     exclude = [arg for name in EXTERNAL for arg in ("--skip", name)]
     check("Writer library", cargo + ["--lib", "--", "write::", *exclude, *serial], pattern)
-    check("CLI", cargo + ["--bin", "e3d-write", "--bin", "e3d-descriptor", "--", *serial], pattern, 2)
+    check("CLI", cargo + ["--bin", "e3d-write", "--bin", "e3d-descriptor",
+          "--bin", "e3d-mdb", "--", *serial], pattern, 3)
     check("Creation and recovery", cargo + [
-        "--test", "write_stage12_create", "--test", "write_recovery_json", "--",
+        "--test", "write_stage12_create", "--test", "write_recovery_json", "--test", "rebuild_snapshot", "--",
         "--skip", "ams0001_is_written_word_for_word_but_for_e3d_ios_own_words", *serial,
-    ], pattern, 2)
+    ], pattern, 3)
 
 
 def prepare_project_tests(suite):

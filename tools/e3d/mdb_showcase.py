@@ -87,7 +87,7 @@ def inspect(args, project):
 
 def make(args):
     """Start with a verified snapshot. Build and check the overlay before publishing a fresh folder."""
-    require(os.name == "nt" and not gate.tty.design_processes(), "idle Windows Design environment required")
+    require(os.name == "nt" and gate.tty.design_idle(), "idle Windows Design environment required")
     model = local(args.model)
     manifest = regular(model / "manifest.json")
     require(digest(manifest) == args.expected_sha256, "snapshot manifest digest differs")
@@ -132,6 +132,7 @@ def make(args):
             source["comparison"]["elements_b"] == 0 and digest(empty) == source["output_sha256"],
             "target is not the empty snapshot",
         )
+        require(gate.tty.design_idle(), 'unknown or busy Design state')
         empty.unlink()
         full.copy_one(model / "new-db/ams7998_0001", empty, pin["unit"]["sha256"])
         report = inspect(args, stage)
@@ -144,7 +145,7 @@ def make(args):
             "unexpected demonstration write",
         )
         require(
-            not gate.tty.design_processes()
+            gate.tty.design_idle()
             and not os.path.lexists(dest)
             and digest(manifest) == args.expected_sha256
             and gate.inventory_guard(model, pin) == files,

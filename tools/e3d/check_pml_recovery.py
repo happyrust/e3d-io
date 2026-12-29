@@ -329,6 +329,7 @@ def run(args):
     with write_root(args.source, originals) as work:
         mdb = work / "mdb"
         project = mdb / AMS
+        require(tty.design_idle(), "cannot confirm Design is idle before restoring participants")
         for n in DESIGN.values():
             require(digest(project / n) == pins[n], "wrong temporary seed")
             regular(project / n).unlink()

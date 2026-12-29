@@ -1,8 +1,6 @@
 //! Managed connection writes. Only an operation (not an arbitrary list of
 //! mutations) can be frozen. Rebuild its drafts against the guarded MDB.
 use super::*;
-use crate::index::{read_spamap, SpamapRead};
-use crate::session::DbView;
 use std::collections::BTreeSet;
 
 mod readback;

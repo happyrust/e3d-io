@@ -448,7 +448,7 @@ def move_result(raw, token, ev, lift, heads, details, disk):
 def reopen(args, project, out, n, files):
     """Only the isolated query root is writable by Design; no SAVEWORK in this macro."""
     require(
-        not tty.design_processes()
+        tty.design_idle()
         and project.parent.parent == Path(os.environ["TEMP"])
         and project.parent.name.startswith("e3dio-pml-"),
         "not idle or not a private TTY root",
@@ -471,7 +471,7 @@ def reopen(args, project, out, n, files):
                 with (out / name).open("xb") as f:
                     f.write(regular(stage / name).read_bytes())
     override = regular(project.parent / "custom_evars.bat")
-    require(not tty.design_processes() and override.read_bytes() == tty.CUSTOM_EVARS, "unfinished read")
+    require(tty.design_idle() and override.read_bytes() == tty.CUSTOM_EVARS, "unfinished read")
     override.unlink()
     after = {k: identity(project / k) for k in files}
     check_read(before, after)
@@ -495,7 +495,8 @@ def install_bytes(project, name, data):
     require(
         project.parent.parent == Path(os.environ["TEMP"])
         and project.parent.name.startswith("e3dio-pml-")
-        and name in (*DESIGN.values(), DB, "ams000/amssys", tty.COMMUNICATION),
+        and name in (*DESIGN.values(), DB, "ams000/amssys", tty.COMMUNICATION)
+        and tty.design_idle(),
         "not a private query participant",
     )
     path = regular(project / name)

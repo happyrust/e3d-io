@@ -123,7 +123,11 @@ fn refusal_does_not_replace_an_existing_or_pending_database() {
     assert!(rebuild::rebuild(&src, &src).is_err());
     assert_eq!(fs::read(&out).unwrap(), b"existing");
     let other = dir.path().join("other");
-    fs::write(dir.path().join(".input.e3dio-pending"), b"stop").unwrap();
+    let pending = dir.path().join(".other.e3dio-pending");
+    fs::write(&pending, b"stop").unwrap();
+    assert!(rebuild::rebuild(&src, &other).is_err());
+    assert!(!other.exists());
+    fs::rename(pending, dir.path().join(".input.e3dio-pending")).unwrap();
     assert!(rebuild::rebuild(&src, &other).is_err());
     assert!(!other.exists());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
@@ -151,6 +155,8 @@ fn cli_refuses_corrupt_master_and_rejects_corrupt_output() {
     assert!(cli("verify-rebuild"));
     let mut data = fs::read(&out).unwrap();
     let at = data.windows(8).position(|v| v == b"/RECOVER").unwrap();
+    fs::write(&out, [&data[..], &[1]].concat()).unwrap();
+    assert!(!cli("verify-rebuild"));
     data[at + 1] = b'X';
     fs::write(&out, data).unwrap();
     assert!(!cli("verify-rebuild"));
@@ -160,4 +166,121 @@ fn cli_refuses_corrupt_master_and_rejects_corrupt_output() {
     let target = dir.path().join("new");
     assert!(rebuild::rebuild(&src, &target).is_err());
     assert!(!target.exists());
+}
+
+#[test]
+fn hardlinked_source_is_read_only_but_not_its_own_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("source");
+    let alias = dir.path().join("alias");
+    let out = dir.path().join("snapshot");
+    fixture(&src);
+    let before = fs::read(&src).unwrap();
+    fs::hard_link(&src, &alias).unwrap();
+    let report = rebuild::rebuild(&alias, &out).unwrap();
+    assert_eq!(rebuild::verify(&src, &out).unwrap(), report);
+    let duplicate = dir.path().join("duplicate");
+    fs::hard_link(&out, &duplicate).unwrap();
+    assert!(rebuild::verify(&out, &duplicate).is_err());
+    assert_eq!(fs::read(&alias).unwrap(), before);
+    assert_eq!(fs::read(&src).unwrap(), before);
+}
+
+#[test]
+fn register_refuses_invalid_names_and_non_sys_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("source");
+    let out = dir.path().join("copy");
+    let pack = e3d_io::SchemaPack::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("schema/e3d31"))
+        .unwrap();
+    let register = |from, to| e3d_io::write::register_mdb::register(&src, &out, &pack, from, to);
+    let invalid = |from, to| {
+        let err = register(from, to).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+    };
+    for name in [
+        "",
+        "/",
+        "ALL",
+        "/1A",
+        "/UP-1",
+        "/lower",
+        "/ABCDEFGHIJKLMNOPQ",
+    ] {
+        invalid("/ALL", name);
+        invalid(name, "/OTHER");
+    }
+    invalid("/ALL", "/ALL");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    fixture(&src);
+    let before = fs::read(&src).unwrap();
+    invalid("/ALL", "/NEW_1");
+    assert_eq!(fs::read(&src).unwrap(), before);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn preflight_checks_the_actual_index_without_creating_a_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("input_0001");
+    fixture(&src);
+    let original = fs::read(&src).unwrap();
+    let run = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_e3d-mdb"))
+            .args(["preflight", "--source"])
+            .arg(&src)
+            .output()
+            .unwrap()
+    };
+    let checked = run();
+    assert!(checked.status.success(), "{:?}", checked.stderr);
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(report["format"], "e3d-snapshot-input/1");
+    assert!(report["inventory"]["records"].as_u64().unwrap() > 0);
+    assert_eq!(fs::read(&src).unwrap(), original);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    let sibling = dir.path().join("input_0003");
+    fs::write(&sibling, []).unwrap();
+    assert!(!run().status.success());
+    fs::remove_file(sibling).unwrap();
+    let mut damaged = original;
+    let page = e3d_io::ReadOnlyEngine::open(&src)
+        .unwrap()
+        .session()
+        .index_root
+        .page;
+    damaged[page as usize * 2048..][..2048].fill(0);
+    fs::write(&src, &damaged).unwrap();
+    assert!(!run().status.success());
+    assert_eq!(fs::read(&src).unwrap(), damaged);
+}
+
+#[test]
+fn spatial_readback_rejects_a_different_page_and_a_fictitious_registration() {
+    use e3d_io::index::spamap::{verify_spamap_changes, SpamapEntry};
+    use e3d_io::page::PageId;
+    use std::collections::BTreeSet;
+
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("source");
+    fixture(&src);
+    let mut db = ReadOnlyEngine::open(&src).unwrap();
+    let page = db.session().page;
+    let id = db.find_by_name("/UNIT").unwrap().unwrap();
+    let objects = BTreeSet::from([id]);
+    let verify = |current, changes: &BTreeSet<_>| {
+        verify_spamap_changes(&src, (2, None), (3, Some(current)), &objects, changes)
+    };
+    assert!(verify(page, &BTreeSet::new()).unwrap().is_empty());
+    assert!(verify(PageId::new(1, 0), &BTreeSet::new())
+        .unwrap_err()
+        .contains("page changed"));
+    let change = SpamapEntry {
+        key: [0, id.word0, id.word1, 0],
+        value: [0; 7],
+    };
+    assert!(verify(page, &BTreeSet::from([(true, change)])).is_err());
 }

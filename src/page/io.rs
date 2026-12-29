@@ -276,6 +276,18 @@ impl PageReader {
         &self.extents.primary_extent().file
     }
 
+    /// Read the next contiguous run during a pinned single-extent snapshot scan.
+    pub(super) fn read_run(&self, id: PageId, buf: &mut [u8]) -> Result<(), PageIoError> {
+        let extent = self.extents.resolve(id)?;
+        let size = self.extents.page_size;
+        read_exact_at(&extent.file, &extent.path, id, buf, id.byte_offset(size))?;
+        self.counters.record_demand(size.bytes());
+        for _ in 1..buf.len() / size.bytes() {
+            self.counters.record_prefetch();
+        }
+        Ok(())
+    }
+
     /// Path of the primary extent.
     pub fn path(&self) -> &Path {
         &self.extents.primary_extent().path

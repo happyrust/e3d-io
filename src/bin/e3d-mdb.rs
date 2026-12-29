@@ -26,7 +26,7 @@ use e3d_io::SchemaPack;
 use serde_json::{json, Value};
 
 const USAGE: &str = "用法：
-  e3d-mdb register --sys FILE --out NEW_SYS --schema DIR --from /ALL --name /E3DIO\n  e3d-mdb rebuild --source FILE --out FILE\n  e3d-mdb verify-rebuild --source FILE --out FILE\n  e3d-mdb locate --root <搜索根> [--root <搜索根>]... <项目码或项目目录名>...
+  e3d-mdb register --sys FILE --out NEW_SYS --schema DIR --from /ALL --name /E3DIO\n  e3d-mdb preflight --source FILE\n  e3d-mdb rebuild --source FILE --out FILE\n  e3d-mdb verify-rebuild --source FILE --out FILE\n  e3d-mdb locate --root <搜索根> [--root <搜索根>]... <项目码或项目目录名>...
   e3d-mdb mdbs --schema <schema 包目录> --sys <SYS 库文件>
   e3d-mdb declare --schema <schema 包目录> --sys <SYS 库文件> <MDB 名>
   e3d-mdb bind --schema <schema 包目录> --root <搜索根>... --project <项目码或目录名> [--name <元素名>]... <MDB 名>";
@@ -104,6 +104,7 @@ fn main() -> ExitCode {
     };
     match command.as_deref() {
         Some("register") => register(rest),
+        Some("preflight") => preflight(rest),
         Some("rebuild") => rebuild(rest, true),
         Some("verify-rebuild") => rebuild(rest, false),
         Some("locate") => locate(rest),
@@ -442,6 +443,22 @@ fn bind(args: Args) -> ExitCode {
     }
 }
 
+fn preflight(args: Args) -> ExitCode {
+    let Some(src) = args.one("source") else {
+        return usage();
+    };
+    if args.named.len() != 1 || !args.positional.is_empty() {
+        return usage();
+    }
+    match e3d_io::write::rebuild::preflight(Path::new(src)) {
+        Ok(report) => {
+            print(&report);
+            ExitCode::SUCCESS
+        }
+        Err(err) => fail(err),
+    }
+}
+
 fn rebuild(args: Args, write: bool) -> ExitCode {
     let (Some(src), Some(dst)) = (args.one("source"), args.one("out")) else {
         return usage();
@@ -485,5 +502,35 @@ fn register(args: Args) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => fail(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_commands_reject_duplicate_and_unexpected_arguments() {
+        let parse =
+            |args: &str| Args::parse(args.split_whitespace().map(String::from).collect()).unwrap();
+        let usage = ExitCode::from(2);
+        assert_eq!(preflight(parse("--source a --out b")), usage);
+        assert_eq!(preflight(parse("--source a --source b")), usage);
+        for write in [true, false] {
+            assert_eq!(rebuild(parse("--source a --out b --out c"), write), usage);
+            assert_eq!(rebuild(parse("--source a --out b extra"), write), usage);
+        }
+        assert_eq!(
+            register(parse(
+                "--sys a --out b --schema s --from /A --name /B --name /C"
+            )),
+            usage
+        );
+        assert_eq!(
+            register(parse(
+                "--sys a --out b --schema s --from /A --name /B --extra c"
+            )),
+            usage
+        );
     }
 }

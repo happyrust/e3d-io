@@ -68,6 +68,22 @@ enum PlanKind {
     MultiMove,
 }
 
+fn uncertain_write(
+    plan: &Value,
+    journal: &Path,
+    reason: impl std::fmt::Display,
+) -> ProjectWriteError {
+    let operation = match plan["format"].as_str() {
+        Some(connection::FORMAT) => plan["impact"]["kind"].as_str().unwrap_or("connection"),
+        Some("project/4") => "project change",
+        _ => "equipment move",
+    };
+    ProjectWriteError::MoveUncertain {
+        journal: journal.to_owned(),
+        reason: format!("{operation}: {reason}"),
+    }
+}
+
 fn guarded_publish(
     cfg: &ProjectOpenConfig,
     snap: &mut Snapshot,
@@ -138,10 +154,7 @@ fn guarded_publish(
     }
     storage::space(dir, needed.saturating_add(1024 * 1024)).map_err(bad)?;
     snap.check_tree(&cfg.roots[0])?;
-    let uncertain = |e: crate::write::equipment::Error| ProjectWriteError::MoveUncertain {
-        journal: journal.clone(),
-        reason: e.to_string(),
-    };
+    let uncertain = |e: crate::write::equipment::Error| uncertain_write(plan, &journal, e);
     let mut begin = json!({"format":plan["format"],"operation_id":op,"copy":copy,
         "project":plan["project"],"mdb":plan["mdb"],"destination":destination,"root":cfg.roots[0],
         "session":plan["session"],"plan_sha256":plan_digest,
@@ -336,10 +349,7 @@ fn guarded_publish(
     })();
     drop(backups);
     work.map(|report| (report, log))
-        .map_err(|err| ProjectWriteError::MoveUncertain {
-            journal,
-            reason: err.to_string(),
-        })
+        .map_err(|err| uncertain_write(plan, &journal, err))
 }
 
 pub(super) fn publish_directory(src: &Path, dst: &Path) -> Result<()> {
@@ -437,10 +447,11 @@ fn execute_plan(
     }
     let journal = dir.join("journal.jsonl");
     if journal.try_exists()? {
-        return Err(ProjectWriteError::MoveUncertain {
-            journal,
-            reason: "operation already attempted".into(),
-        });
+        return Err(uncertain_write(
+            &plan,
+            &journal,
+            "operation already attempted",
+        ));
     }
     let writes = order.iter().copied().collect();
     let mut snapshot = Snapshot::open(
@@ -507,23 +518,25 @@ fn execute_plan(
         work.verify_copy_ids(&created)?;
         guarded_publish(&clone, &mut work, &plan, dir, Some(&dest), &plan_digest)
     })();
-    let (mut result, mut log) = result.map_err(|e| {
-        if dir.join("journal.jsonl").exists() {
-            ProjectWriteError::MoveUncertain {
-                journal: dir.join("journal.jsonl"),
-                reason: format!("{e}; isolated copy {}", temp.display()),
-            }
-        } else {
-            bad(format!("{e}; incomplete copy {}", temp.display()))
-        }
+    let isolated = |e: ProjectWriteError| {
+        uncertain_write(
+            &plan,
+            &journal,
+            format!("{e}; isolated copy {}", temp.display()),
+        )
+    };
+    let (mut result, mut log) = result.map_err(|e| match e {
+        ProjectWriteError::MoveUncertain { journal, reason } => ProjectWriteError::MoveUncertain {
+            journal,
+            reason: format!("{reason}; isolated copy {}", temp.display()),
+        },
+        e if journal.exists() => isolated(e),
+        e => bad(format!("{e}; incomplete copy {}", temp.display())),
     })?;
     snapshot
         .recheck(src)
         .and_then(|_| publish_directory(&temp, &dest))
-        .map_err(|e| ProjectWriteError::MoveUncertain {
-            journal: dir.join("journal.jsonl"),
-            reason: format!("{e}; isolated copy {}", temp.display()),
-        })?;
+        .map_err(isolated)?;
     // The source locks stay held while the public name and every output
     // file are checked. A failed final check leaves the attempted copy visible
     // as indeterminate, never as a reusable plan.
@@ -552,17 +565,23 @@ fn execute_plan(
             ensure(copy.manifest == expected, "output dependencies changed")?;
             Ok(copy)
         })
-        .map_err(|e| ProjectWriteError::MoveUncertain {
-            journal: dir.join("journal.jsonl"),
-            reason: format!("output {} could not be verified: {e}", dest.display()),
+        .map_err(|e| {
+            uncertain_write(
+                &plan,
+                &journal,
+                format!("output {} could not be verified: {e}", dest.display()),
+            )
         })?;
     log.record("copy_published", json!({"output":dest}))
-        .map_err(|e| ProjectWriteError::MoveUncertain {
-            journal: dir.join("journal.jsonl"),
-            reason: format!(
-                "copy placed at {}, final journal sync failed: {e}",
-                dest.display()
-            ),
+        .map_err(|e| {
+            uncertain_write(
+                &plan,
+                &journal,
+                format!(
+                    "copy placed at {}, final journal sync failed: {e}",
+                    dest.display()
+                ),
+            )
         })?;
     drop(final_copy);
     result["output"] = json!(dest);
@@ -795,5 +814,23 @@ mod tests {
                 start + u32::from(!bucket)
             );
         }
+    }
+}
+
+#[test]
+fn uncertain_operation_is_not_always_an_equipment_move() {
+    for (protocol, kind, expected) in [
+        ("project/3", "", "equipment move"),
+        ("project/4", "", "project change"),
+        ("project/5", "create_pipe", "create_pipe"),
+        ("project/5", "create_branch", "create_branch"),
+        ("project/5", "reconnect_nozzle", "reconnect_nozzle"),
+    ] {
+        let plan = json!({"format": protocol, "impact": {"kind": kind}});
+        let error = uncertain_write(&plan, Path::new("journal.jsonl"), "test");
+        assert!(error
+            .to_string()
+            .contains(&format!("{expected}: test; inspect journal")));
+        assert!(error.to_string().ends_with("do not replay"));
     }
 }

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -16,7 +17,7 @@ from pml_managed import PROTOCOL, check_intent, plain_path
 from pml_route import BRANCH, ORDER, scenario
 from pml_snapshot import DESIGN, pack
 from write_evidence import load, obj, require
-from verify_managed_pml import export
+from verify_managed_pml import copy_inputs, export
 
 
 def command(exe, name, args, folder):
@@ -132,12 +133,20 @@ def write_cases(args, out, cases):
     cli.save(bundle / "source.json", pins)
     cli.save(out / "baseline.json", originals)
     before = originals
+    samples = None
+    if len(cases) > 1:
+        samples = cli.fresh(out / "copy-input")
+        cli.save(samples / "source.json", pins)
     with write_root(args.source, originals) as work:
         for case in cases:
-            if case == "tail-offset":
-                samples = cli.fresh(out / "copy-input")
-                cli.save(samples / "source.json", pins)
-                sample, _ = publish(args, work, case, cli.fresh(samples / case), before, copy=True)
+            args.active_case = case
+            if samples:
+                args.active_mode = "copy"
+                sample, snapshot = publish(args, work, case, cli.fresh(samples / case), before, copy=True)
+                copy = local(work / "sample-copy")
+                require(tty.design_idle() and tree_hashes(copy) == snapshot, "unsafe copy reset")
+                shutil.rmtree(copy)
+            args.active_mode = "in-place"
             ev, before = publish(args, work, case, cli.fresh(bundle / case), before)
             if case == "create":
                 initial = ev["records"]
@@ -146,15 +155,47 @@ def write_cases(args, out, cases):
                     all(ev["records"][k] == v for k, v in initial.items()),
                     "did not return to initial route",
                 )
-            if case == "tail-offset":
+            if samples:
                 require(
                     ev["operation_id"] != sample["operation_id"]
+                    and ev["previous_hashes"] == sample["previous_hashes"]
                     and ev["records"] == sample["records"]
                     and ev["sessions"] == sample["sessions"],
                     "copy differs from in-place",
                 )
             print(case, ev["sessions"], ev["disk"], len(ev["comparisons"]), flush=True)
+            args.active_case = None
     return bundle
+
+
+def blocked_summary(args, out, cases, reason):
+    """A completed disk write is not a successful native query. Never retry here."""
+    batches = {}
+    for mode, name in (("in-place", "tty"), ("copy", "copy-tty")):
+        if mode == "copy" and len(cases) == 1:
+            continue
+        path = out / name / "summary.json"
+        if path.is_file():
+            batches[mode] = load(regular(path))
+        else:
+            batches[mode] = dict(cases=[], not_run=list(cases), comparison="NOT_RUN")
+    cli.save(
+        out / "summary.json",
+        dict(
+            format="ams-managed-tty/2",
+            protocol=PROTOCOL,
+            overall="BLOCKED",
+            blocked_mode=args.active_mode,
+            blocked_case=args.active_case or batches[args.active_mode].get("blocked_case"),
+            stage=args.stage,
+            reason=reason,
+            batches=batches,
+            replay_allowed=False,
+            scope="ENTRY_TTY_ONLY",
+            g1_accepted=False,
+            production_accepted=False,
+        ),
+    )
 
 
 def main(argv=None):
@@ -164,6 +205,9 @@ def main(argv=None):
         parser.add_argument("--" + k, type=Path, required=True)
     parser.add_argument("--allow-system-wer", action="store_true")
     args = parser.parse_args(argv)
+    out = None
+    cases = ORDER if args.case == "all" else ("create",)
+    args.active_case, args.active_mode, args.stage = None, "in-place", "write"
     try:
         cli.safe_environment()
         require(os.name == "nt", "managed connections require Windows")
@@ -172,12 +216,9 @@ def main(argv=None):
             local(args.install), regular(args.entry), allow_system_wer=args.allow_system_wer
         )
         require(not host["blockers"], f"TTY not ready: {host['blockers']}")
-        programs = {
-            n: digest(binary / n) for n in ("e3d-write.exe", "e3d-descriptor.exe", "pml_points.exe")
-        }
+        programs = {n: digest(binary / n) for n in ("e3d-write.exe", "e3d-descriptor.exe", "pml_points.exe")}
         args.writer_hash = programs["e3d-write.exe"]
         out = cli.fresh(args.out, source.parent, schema, binary, args.install, args.entry.parent)
-        cases = ORDER if args.case == "all" else ("create",)
         cli.save(out / "programs.json", programs)
         bundle = write_cases(args, out, cases)
         require(
@@ -198,32 +239,30 @@ def main(argv=None):
         ]
         if args.allow_system_wer:
             common.append("--allow-system-wer")
-        code = tty.main(
-            [str(v) for v in [*common, "--case", args.case, "--bundle", bundle, "--out", out / "tty"]]
-        )
-        if not code and args.case == "all":
+        args.stage = "readback"
+        try:
             code = tty.main(
-                [
-                    str(v)
-                    for v in [
-                        *common,
-                        "--case",
-                        "tail-offset",
-                        "--bundle",
-                        out / "copy-input",
-                        "--out",
-                        out / "copy-tty",
-                    ]
-                ]
+                [str(v) for v in [*common, "--case", args.case, "--bundle", bundle, "--out", out / "tty"]]
             )
+        except SystemExit as exc:
+            raise ValueError(f"entry readback failed ({exc.code})") from exc
+        if not code and args.case == "all":
+            args.active_mode = "copy"
+            copied, pins = copy_inputs(out / "copy-input", cli.disk_inputs(bundle, None)[0])
+            run = argparse.Namespace(**{**vars(args), "bundle": out / "copy-input", "out": out / "copy-tty"})
+            code = tty.run_sequence(run, copied, pins)
         if code == 2:
+            blocked_summary(args, out, cases, "native readback blocked")
             return code
+        args.stage = "verify"
         require(
             all(digest(binary / name) == h for name, h in programs.items()),
             "programs changed during readback",
         )
         return export(out, out, args.case == "create")
-    except tty.ERRORS as exc:
+    except tty.ERRORS + (KeyboardInterrupt,) as exc:
+        if out is not None and not os.path.lexists(out / "summary.json"):
+            blocked_summary(args, out, cases, str(exc) or type(exc).__name__)
         parser.exit(2, f"BLOCKED: {exc}\n")
 
 

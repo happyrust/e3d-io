@@ -180,7 +180,7 @@ def native(args, project, out, *, create=None, move=None, aligned=False):
                 with (out / n).open("xb") as dst:
                     dst.write(regular(folder / n).read_bytes())
     check_native_log(regular(out / "attributes.log").read_bytes(), token, create, move, aligned)
-    require(tty.design_processes() == 0, "Design did not stop")
+    require(tty.design_idle(), "Design did not stop")
     override = regular(project.parent / "custom_evars.bat")
     require(override.read_bytes() == tty.CUSTOM_EVARS, "changed project override")
     override.unlink()
@@ -390,7 +390,7 @@ def replace_private(src, dst, expected, project):
         and project.parent.name.startswith("e3dio-pml-")
         and dst.parent == project / "ams000"
         and dst.name in ("ams7999_0001", "amssys", "amscom")
-        and tty.design_processes() == 0,
+        and tty.design_idle(),
         "cannot reset private diagnostic",
     )
     regular(dst).unlink()
@@ -464,7 +464,7 @@ def moves(args, pins, ev, out):
         mdb = work / "mdb"
         for k, n in DESIGN.items():
             dest = mdb / AMS / n
-            require(digest(dest) == pins[n], "unexpected move participant")
+            require(tty.design_idle() and digest(dest) == pins[n], "unexpected or busy move participant")
             regular(dest).unlink()
             copy_file(b / n, dest)
             require(digest(dest) == ev["databases"][k] == digest(a / n), "different initial states")
@@ -522,7 +522,7 @@ def moves(args, pins, ev, out):
                 require(proof["status"] == "verified" and not proof["replay_allowed"], "unverified move")
                 cli.save(step / "recovery.json", proof)
                 for k, n in DESIGN.items():
-                    require(digest(b / n) == ev["databases"][k], "changed private move source")
+                    require(tty.design_idle() and digest(b / n) == ev["databases"][k], "changed or busy private move source")
                     regular(b / n).unlink()
                     copy_file(mdb / AMS / n, b / n)
                     require(digest(b / n) == digest(mdb / AMS / n), "move work file mismatch")

@@ -1,4 +1,4 @@
-"""Build or independently verify one detached AMS MDB. Never edit the source project."""
+"""Build or independently verify a detached flat MDB. Never edit the source project."""
 
 import argparse
 import json
@@ -22,7 +22,7 @@ from write_evidence import require, load, obj
 PROJECTS = {
     "AMS": ("AvevaMarineSample", "6c72d8eef6a03515b295eb3ae99eeb01030c6ac37b87526f4c7035f0d96b69e3"),
     "ACP": ("AvevaCatalogue", "804cd1bc7ac0f96a82b298d0400187c0f3b8b47f3bc3bf917f53c6d2f40a8972"),
-    "APS": ("AvevaPlantSample", "27eb1aee66c01c6497851e6e80334ebe5b734367bb8d556534ec40f292edb1cb"),
+    "APS": ("AvevaPlantSample", tty.APS_EVARS),
     "SCB": ("SCB", "eb51af2eb9671c3dc0ca0b54573d8694b60cefd2b94a968f65e2a145e60ed242"),
     "ZDJ": ("ZDJ", "c8f2b4495aff720e58e123160f873e1e2beb15994a7f328b8ab129a5a5531438"),
 }
@@ -50,36 +50,58 @@ def query(tool, *args):
     return json.loads(run(tool, *args), object_pairs_hook=obj)
 
 
-def members(binding):
+def member_key(row):
+    code, number = row["project"], row["file_number"]
+    require(
+        code in PROJECTS
+        and type(number) is int
+        and 0 < number <= 0x3FFFF
+        and type(row["dbno"]) is int
+        and 0 < row["dbno"] <= 0x3FFFF
+        and type(row["styp"]) is int
+        and row["styp"] in KINDS
+        and isinstance(row["name"], str)
+        and row["name"].startswith("*"),
+        f"unsupported DB identity, type or project: {row.get('dbno')}",
+    )
+    return code, number
+
+
+def members(binding, *, project="AMS", fixed=True):
     header = binding["declaration"]
     rows = binding["databases"]
     require(
-        binding["project"] == "AMS"
-        and header["complete"]
+        binding["project"] == project
+        and header["complete"] is True
         and not header["problems"]
         and header["named_matches"] == 1
         and not header["dbset_entries"]
         and header["undecoded"] == 0
-        and header["curd_entries"] == header["decoded"] == len(rows) == binding["bound"] == 71
+        and header["curd_entries"] == header["decoded"] == len(rows) == binding["bound"]
         and binding["unbound"] == 0
         and not binding["problems"]
         and not binding["header_mismatches"]
         and not binding["resolver"]["problems"]
         and binding["resolver"]["pins"] == len(rows)
-        and binding["design_databases"] == 29
         and isinstance(binding["sites"], list)
-        and len(binding["sites"]) == 39,
-        "incomplete or different AMS /ALL declaration",
+        and rows
+        and binding["design_databases"] == sum(r["styp"] == 1 for r in rows),
+        "incomplete flat MDB declaration or binding",
     )
+    if fixed:
+        require(
+            project == "AMS"
+            and len(rows) == 71
+            and binding["design_databases"] == 29
+            and len(binding["sites"]) == 39,
+            "unexpected AMS fixture",
+        )
     require(len({x["dbno"] for x in rows}) == len(rows), "duplicate DB number")
     result = []
     for r in rows:
+        member_key(r)
         require(
-            r["styp"] in KINDS
-            and r["project"] in PROJECTS
-            and type(r["dbno"]) is int
-            and r["dbno"] == r["header_dbno"]
-            and r["path"],
+            type(r["header_dbno"]) is int and r["dbno"] == r["header_dbno"] and r["path"],
             "unbound or mismatched DB",
         )
         result.append(
@@ -88,103 +110,169 @@ def members(binding):
     return result
 
 
-def binding(args, base, name):
-    b = query(args.mdb, "bind", "--root", base, "--project", "AMS", "--schema", args.schema, name)
+def profile(args):
+    code = getattr(args, "code", "AMS")
+    source = getattr(args, "from_mdb", "/ALL")
+    target = getattr(args, "new_mdb", NAME)
     require(
-        b["declaration"]["mdb"] == name and Path(b["project_dir"]) == base / PROJECTS["AMS"][0],
+        code in PROJECTS
+        and all(re.fullmatch(r"/[A-Z][A-Z0-9_]{0,15}", n) for n in (source, target))
+        and source != target,
+        "invalid project or MDB names",
+    )
+    system = f"{PROJECTS[code][0]}/{code.lower()}000/{code.lower()}sys"
+    return code, source, target, system, (code, source) == ("AMS", "/ALL")
+
+
+def check_member_path(base, row, p):
+    code, number = member_key(row)
+    require(
+        local(p).is_file()
+        and p.parent == base / PROJECTS[code][0] / (code + "000")
+        and re.fullmatch(code + r"0*" + str(number) + r"(?:_0001)?", p.name, re.I),
+        "member outside declared project",
+    )
+    # A second extent must be refused before constructing the output, not skipped.
+    if p.name.lower().endswith("_0001"):
+        sibling = re.compile(re.escape(p.name[:-4]) + r"[0-9]{4,}", re.I)
+        require(
+            not any(x != p and sibling.fullmatch(x.name) for x in p.parent.iterdir()),
+            f"multi-extent database {row['dbno']}",
+        )
+    return p
+
+
+def binding(args, base, name):
+    code, _, _, _, fixed = profile(args)
+    b = query(args.mdb, "bind", "--root", base, "--project", code, "--schema", args.schema, name)
+    require(
+        b["declaration"]["mdb"] == name and Path(b["project_dir"]) == base / PROJECTS[code][0],
         "wrong declaration origin",
     )
-    members(b)
+    members(b, project=code, fixed=fixed)
     for row in b["databases"]:
-        p = local(Path(row["path"]))
-        code = row["project"]
-        require(
-            p.parent == base / PROJECTS[code][0] / (code + "000")
-            and p.is_file()
-            and re.fullmatch(code + r"0*" + str(row["file_number"]) + r"(?:_0001)?", p.name, re.I),
-            "member outside declared project",
-        )
+        check_member_path(base, row, Path(row["path"]))
     return b
 
 
-def inventory(args):
-    b = binding(args, args.source, "/ALL")
-    fixed = {}
-    for code, (project, pin) in PROJECTS.items():
-        evars = Path(project) / ("evars" + project + ".bat")
-        require(input_hash(args.source / evars) == pin, "unverified evars " + project)
-        fixed[evars.as_posix()] = pin
-        for suffix in ("sys", "com", "mis"):
-            p = Path(project) / (code.lower() + "000") / (code.lower() + suffix)
-            fixed[p.as_posix()] = input_hash(args.source / p)
-    rows = members(b)
-    for r, source in zip(rows, b["databases"], strict=True):
-        r.update(file=Path(source["path"]).relative_to(args.source).as_posix())
+def membership(args, root, sysfile, ref):
     fields = query(
         args.reader,
         "extract",
         "--db",
-        args.source / SYS,
+        root / sysfile,
         "--schema",
         args.schema,
         "--template-type",
         "SYST",
         "--refno",
-        b["declaration"]["root"],
+        ref,
     )
-    attrs = obj((v["name"], v["value"]) for v in fields["attributes"] if v["name"] in ("CURD", "DBLS"))
+    attrs = obj(
+        (v["name"], v["value"]) for v in fields["attributes"] if v["name"] in ("CURD", "DBLS", "NAME")
+    )
     curd = [v["display"] for v in attrs["CURD"]]
     dbls = [v["display"] for v in attrs["DBLS"]]
     require(
-        len(curd) == len(set(curd)) == 71 and len(dbls) == len(set(dbls)) == 72 and set(curd) < set(dbls),
-        "unexpected registered/current membership",
+        curd and len(curd) == len(set(curd)) and len(dbls) == len(set(dbls)) and set(curd) <= set(dbls),
+        "inconsistent current or registered membership",
     )
-    (extra,) = set(dbls) - set(curd)
+    return attrs["NAME"], curd, dbls
+
+
+def deferred(args, ref):
+    code, _, _, sysfile, _ = profile(args)
     hidden = query(
         args.reader,
         "extract",
         "--db",
-        args.source / SYS,
+        args.source / sysfile,
         "--schema",
         args.schema,
         "--template-type",
         "SYST",
         "--refno",
-        extra,
+        ref,
     )
     h = obj(
         (v["name"], v["value"])
         for v in hidden["attributes"]
         if v["name"] in ("DBNO", "NAME", "STYP", "PROJ", "FINO")
     )
-    require(
-        hidden["noun_name"] == "DB"
-        and h["DBNO"] == 1
-        and h["STYP"]["raw"] == 1
-        and not h["PROJ"]
-        and h["NAME"] == "*MASTER/AMS_DESI01"
-        and h.get("FINO") in (None, 0, 1),
-        "unrecognized deferred DB",
+    require(hidden["noun_name"] == "DB", "only direct DB membership is supported")
+    ext = h.get("PROJ") or None
+    row = dict(
+        dbno=h["DBNO"],
+        file_number=h.get("FINO") or h["DBNO"],
+        project=ext or code,
+        name=h["NAME"],
+        styp=h["STYP"]["raw"],
+        declared_project=ext,
     )
-    rows.append(
-        dict(
-            dbno=1,
-            file_number=1,
-            project="AMS",
-            name=h["NAME"],
-            styp=1,
-            declared_project=None,
-            file="AvevaMarineSample/ams000/ams0001_0001",
+    owner, number = member_key(row)
+    parent = local(args.source / PROJECTS[owner][0] / (owner.lower() + "000"))
+    found = [
+        p for p in parent.iterdir() if re.fullmatch(owner + r"0*" + str(number) + r"(?:_0001)?", p.name, re.I)
+    ]
+    require(len(found) == 1, f"missing or ambiguous deferred DB {number}")
+    row["file"] = check_member_path(args.source, row, found[0]).relative_to(args.source).as_posix()
+    return row
+
+
+def inventory(args):
+    code, name, target, sysfile, fixed = profile(args)
+    decl = query(args.mdb, "declare", "--sys", args.source / sysfile, "--schema", args.schema, name)
+    require(
+        decl["complete"] is True
+        and not decl["problems"]
+        and decl["named_matches"] == 1
+        and decl["dbset_entries"] == 0,
+        "incomplete or indirect declaration (DBSET not supported)",
+    )
+    unsupported = sorted({str(r["styp"]) for r in decl["databases"] if r["styp"] not in KINDS})
+    require(not unsupported, "unsupported STYP: " + ", ".join(unsupported))
+    names = query(args.mdb, "mdbs", "--sys", args.source / sysfile, "--schema", args.schema)["mdbs"]
+    require(not any(row["name"].upper() == target for row in names), "destination MDB name in use")
+    b = binding(args, args.source, name)
+    rows = members(b, project=code, fixed=fixed)
+    for r, src in zip(rows, b["databases"], strict=True):
+        r["file"] = Path(src["path"]).relative_to(args.source).as_posix()
+    stored, curd, dbls = membership(args, args.source, sysfile, b["declaration"]["root"])
+    require(
+        stored == name
+        and len(curd) == len(rows)
+        and curd == [v["element"] for v in decl["databases"]]
+        and [r["dbno"] for r in rows] == [v["dbno"] for v in decl["databases"]],
+        "wrong current DB order",
+    )
+    active = set(curd)
+    rows.extend(deferred(args, r) for r in dbls if r not in active)
+    require(
+        len(rows) == len(dbls) == len({r["file"].casefold() for r in rows}) == len({r["dbno"] for r in rows}),
+        "duplicate database or file",
+    )
+    if fixed:
+        require(
+            len(dbls) == 72
+            and rows[-1]["dbno"] == 1
+            and rows[-1]["name"] == "*MASTER/AMS_DESI01"
+            and rows[-1]["project"] == "AMS"
+            and rows[-1]["file_number"] == rows[-1]["styp"] == 1,
+            "unrecognized deferred AMS DB",
         )
-    )
-    require(
-        len({r["file"].lower() for r in rows}) == len({r["dbno"] for r in rows}) == 72,
-        "duplicate participant",
-    )
+    support = {}
+    for owner in sorted({code, *(r["project"] for r in rows)}):
+        project, pin = PROJECTS[owner]
+        evars = Path(project) / ("evars" + project + ".bat")
+        require(input_hash(args.source / evars) == pin, "unverified evars " + project)
+        support[evars.as_posix()] = pin
+        for suffix in ("sys", "com", "mis"):
+            p = Path(project) / (owner.lower() + "000") / (owner.lower() + suffix)
+            support[p.as_posix()] = input_hash(args.source / p)
     for r in rows:
         path = args.source / r["file"]
         r.update(source_sha256=input_hash(path), source_bytes=path.stat().st_size)
-    return dict(current=curd, registered=dbls, sites=b["sites"], members=rows, support=fixed)
+    return dict(current=curd, registered=dbls, sites=b["sites"], members=rows, support=support)
 
 
 def copy_one(source, dest, expected):
@@ -228,47 +316,36 @@ def facts(args, src, dest, member, write):
 
 
 def bind_result(args, out, base):
-    new = binding(args, out, NAME)
-    old = binding(args, out, "/ALL")
+    code, original, target, sysfile, fixed = profile(args)
+    new = binding(args, out, target)
+    old = binding(args, out, original)
+    current = base["members"][: len(base["current"])]
     expected = [
         {k: v for k, v in row.items() if k not in ("file", "source_bytes", "source_sha256")}
-        for row in base["members"][:-1]
+        for row in current
     ]
     require(
-        members(old) == members(new) == expected
+        members(old, project=code, fixed=fixed) == members(new, project=code, fixed=fixed) == expected
         and new["sites"] == old["sites"] == base["sites"]
         and new["declaration"]["root"] != old["declaration"]["root"],
         "wrong ordered MDB binding",
     )
-    for source, row in zip(base["members"], new["databases"]):
+    for source, row in zip(current, new["databases"], strict=True):
         require(regular(out / source["file"]) == Path(row["path"]), "unexpected bound file")
-    doc = query(
-        args.reader,
-        "extract",
-        "--db",
-        out / SYS,
-        "--schema",
-        args.schema,
-        "--template-type",
-        "SYST",
-        "--refno",
-        new["declaration"]["root"],
-    )
-    attrs = obj((v["name"], v["value"]) for v in doc["attributes"] if v["name"] in ("CURD", "DBLS", "NAME"))
-    require(
-        attrs["NAME"] == NAME
-        and [v["display"] for v in attrs["CURD"]] == base["current"]
-        and [v["display"] for v in attrs["DBLS"]] == base["registered"],
-        "written membership differs",
-    )
+    for declared, name in ((old, original), (new, target)):
+        require(
+            membership(args, out, sysfile, declared["declaration"]["root"])
+            == (name, base["current"], base["registered"]),
+            "written membership differs",
+        )
     return dict(
-        name=NAME,
+        name=target,
         refno=new["declaration"]["root"],
         sys_session=new["declaration"]["sys_sesno"],
         current=len(expected),
         registered=len(base["registered"]),
         sites=len(new["sites"]),
-        sys_sha256=digest(out / SYS),
+        sys_sha256=digest(out / sysfile),
     )
 
 
@@ -280,9 +357,13 @@ def prepare(args):
     args.reader = regular(args.bin / BINARIES[1])
     args.writer = regular(args.bin / BINARIES[2])
     require(os.name == "nt", "Windows offline materialization only")
-    require(not tty.design_processes(), "Design must be idle")
+    require(tty.design_idle(), "Design must be idle")
+    profile(args)
+    if getattr(args, "action", None) == "preflight":
+        return
     require(
-        args.out.is_absolute()
+        args.out is not None
+        and args.out.is_absolute()
         and args.out.name not in ("", ".", "..")
         and re.fullmatch("[A-Za-z0-9_-]+", args.out.name),
         "use a simple new output folder",
@@ -385,11 +466,12 @@ def create_unit(args, folder):
 
 
 def evaluate(args, out, base, programs, *, write):
+    code, original, target_mdb, sysfile, fixed = profile(args)
     project = out / "project"
     if write:
         project.mkdir()
         for name, pin in base["support"].items():
-            if name == SYS:
+            if name == sysfile:
                 continue
             dest = project / name
             dest.parent.mkdir(exist_ok=True, parents=True)
@@ -398,20 +480,20 @@ def evaluate(args, out, base, programs, *, write):
             args.mdb,
             "register",
             "--sys",
-            args.source / SYS,
+            args.source / sysfile,
             "--out",
-            project / SYS,
+            project / sysfile,
             "--schema",
             args.schema,
             "--from",
-            "/ALL",
+            original,
             "--name",
-            NAME,
+            target_mdb,
         )
         require(
-            reg["current"] == 71
-            and reg["registered"] == 72
-            and reg["name"] == NAME
+            reg["current"] == len(base["current"])
+            and reg["registered"] == len(base["registered"])
+            and reg["name"] == target_mdb
             and reg["written"] == reg["previous"] + 1,
             "invalid new declaration",
         )
@@ -427,16 +509,18 @@ def evaluate(args, out, base, programs, *, write):
         "unexpected project file",
     )
     require(
-        all(digest(project / p) == h for p, h in base["support"].items() if p != SYS),
+        all(digest(project / p) == h for p, h in base["support"].items() if p != sysfile),
         "changed system dependency",
     )
     mounted = bind_result(args, project, base)
-    unit = create_unit(args, out / "new-db") if write else verify_unit(args, out / "new-db")
+    unit = None
+    if fixed:
+        unit = create_unit(args, out / "new-db") if write else verify_unit(args, out / "new-db")
     require(
         inventory(args) == base and programs == {name: digest(args.bin / name) for name in BINARIES},
         "source or tool changed during run",
     )
-    require(not tty.design_processes(), "Design started while collecting evidence")
+    require(tty.design_idle(), "Design started while collecting evidence")
     comparisons = [v["comparison"] for v in results if v["kind"] == "DESI"]
     totals = dict(
         by_kind=dict(Counter(v["kind"] for v in results)),
@@ -448,7 +532,8 @@ def evaluate(args, out, base, programs, *, write):
         output_bytes=sum(r["output_bytes"] for r in results),
     )
     return dict(
-        format=FORMAT,
+        format=FORMAT if fixed else "flat-mdb-snapshot/1",
+        **({} if fixed else dict(project=code, from_mdb=original)),
         programs=programs,
         source=base,
         results=results,
@@ -461,10 +546,47 @@ def evaluate(args, out, base, programs, *, write):
     )
 
 
+def preflight(args, base):
+    """Probe the whole source, including deferred members and the live CLAIM tree."""
+    for member in base["members"]:
+        require(tty.design_idle(), "Design must be idle during preflight")
+        path = args.source / member["file"]
+        try:
+            checked = query(args.mdb, "preflight", "--source", path)
+            require(
+                checked["format"] == "e3d-snapshot-input/1"
+                and checked["dbno"] == member["dbno"]
+                and checked["kind"] == KINDS[member["styp"]]
+                and checked["inventory"]["records"] > 0
+                and checked["history_preserved"] is False
+                and input_hash(path) == member["source_sha256"],
+                "inconsistent snapshot input",
+            )
+        except tty.ERRORS as error:
+            raise ValueError(f"DB {member['dbno']}: {error}") from error
+    require(tty.design_idle(), "Design started during preflight")
+    print(
+        json.dumps(
+            dict(
+                project=args.code,
+                mdb=args.from_mdb,
+                registered=len(base["registered"]),
+                current=len(base["current"]),
+                sites=len(base["sites"]),
+                kinds=Counter(KINDS[r["styp"]] for r in base["members"]),
+                scope="flat-current-snapshot",
+                history_preserved=False,
+            )
+        ),
+        flush=True,
+    )
+
+
 def build(args):
     programs = prepare(args)
     require(not os.path.lexists(args.out), "output must be new")
     base = inventory(args)
+    preflight(args, base)
     required = sum((args.source / n).stat().st_size for n in base["support"]) + sum(
         n["source_bytes"] for n in base["members"]
     )
@@ -478,8 +600,10 @@ def build(args):
     finally:
         if temp.exists():
             require(
-                local(temp).parent == args.out.parent and temp.name.startswith(".e3dio-building-"),
-                "unexpected staging root",
+                tty.design_idle()
+                and local(temp).parent == args.out.parent
+                and temp.name.startswith(".e3dio-building-"),
+                f"inspect retained staging root: {temp}",
             )
             for _ in tree_files(temp):
                 pass
@@ -503,11 +627,19 @@ def verify(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("action", choices=("build", "verify"))
-    for name in ("bin", "source", "schema", "out"):
+    parser.add_argument("action", choices=("build", "verify", "preflight"))
+    parser.add_argument("--project", dest="code", choices=sorted(PROJECTS), default="AMS")
+    parser.add_argument("--from", dest="from_mdb", default="/ALL")
+    parser.add_argument("--name", dest="new_mdb", default=NAME)
+    parser.add_argument("--out", type=Path)
+    for name in ("bin", "source", "schema"):
         parser.add_argument("--" + name, required=True, type=Path)
     args = parser.parse_args()
     try:
+        if args.action == "preflight":
+            prepare(args)
+            preflight(args, inventory(args))
+            return
         result = build(args) if args.action == "build" else verify(args)
         print(json.dumps({"mdb": result["mdb"], "totals": result["totals"]}))
     except tty.ERRORS as e:

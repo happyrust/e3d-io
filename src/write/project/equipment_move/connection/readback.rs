@@ -3,45 +3,31 @@ use super::*;
 use crate::index::SpamapEntry;
 use crate::{record::element::ParsedElement, write::attr::checked_reference};
 
-fn entries(path: &Path, sesno: u32, objects: &BTreeSet<RefNo>) -> Result<BTreeSet<SpamapEntry>> {
-    let mut db = DbView::open_at(path, SessionSelector::Exact(sesno))?;
-    let mut result = BTreeSet::new();
-    if let SpamapRead::Table { table, .. } = read_spamap(&mut db).map_err(bad)? {
-        for item in table
-            .entries()
-            .iter()
-            .filter(|x| objects.contains(&x.refno()))
-        {
-            ensure(result.insert(*item), "duplicate SPAMAP entry")?;
-        }
-    }
-    Ok(result)
-}
-
 fn spatial(path: &Path, row: &Value, objects: &BTreeSet<RefNo>) -> Result<Value> {
-    let before = entries(path, number(row, "previous")?, objects)?;
-    let after = entries(path, number(row, "written")?, objects)?;
-    let changes: BTreeSet<_> = before
-        .difference(&after)
-        .map(|v| ("remove", *v))
-        .chain(after.difference(&before).map(|v| ("register", *v)))
-        .collect();
     let mut expected = BTreeSet::new();
     for item in rows(row, "spatial_changes")? {
         let entry = SpamapEntry {
             key: serde_json::from_value(item["key"].clone()).map_err(bad)?,
             value: serde_json::from_value(item["value"].clone()).map_err(bad)?,
         };
+        let adding = match string(item, "action")? {
+            "register" => true,
+            "remove" => false,
+            _ => return Err(bad("invalid spatial action")),
+        };
         ensure(
-            entry.refno() == refno(item, "refno")?
-                && expected.insert((string(item, "action")?, entry)),
+            entry.refno() == refno(item, "refno")? && expected.insert((adding, entry)),
             "invalid spatial change",
         )?;
     }
-    ensure(
-        expected == changes,
-        "SPAMAP changes differ from stored history",
-    )?;
+    let after = crate::index::spamap::verify_spamap_changes(
+        path,
+        (number(row, "previous")?, None),
+        (number(row, "written")?, None),
+        objects,
+        &expected,
+    )
+    .map_err(bad)?;
     Ok(json!(after
         .iter()
         .map(|x| json!([x.key, x.value]))

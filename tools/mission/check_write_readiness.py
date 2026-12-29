@@ -66,7 +66,11 @@ def digest(path):
 def check_project(project):
     """The TTY copies the whole project, not just the three scored database files."""
     require(local(project).name == "AvevaMarineSample", "expected AvevaMarineSample")
-    stack = [project]
+    check_project_tree(project)
+
+
+def check_project_tree(project):
+    stack = [local(project)]
     while stack:
         directory = stack.pop()
         with os.scandir(directory) as entries:
@@ -240,15 +244,46 @@ def inspect_pair(primary, secondary, project, binary, *, runner=None, runner_sha
 
 
 def design_processes():
-    # Only inspect process names. Never attach to a session or run a supplied executable.
-    path = ctypes.create_unicode_buffer(32768)
-    count = ctypes.WinDLL("kernel32").GetSystemDirectoryW(path, len(path))
-    if not 0 < count < len(path):
+    """Count executable names from a single local snapshot, without tasklist's WMI latency."""
+    from ctypes import wintypes as w
+
+    class ProcessEntry(ctypes.Structure):
+        _fields_ = [
+            ("size", w.DWORD), ("usage", w.DWORD), ("pid", w.DWORD),
+            ("heap", ctypes.c_size_t), ("module", w.DWORD), ("threads", w.DWORD),
+            ("parent", w.DWORD), ("priority", w.LONG), ("flags", w.DWORD), ("exe", w.WCHAR * 260),
+        ]
+
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api.CreateToolhelp32Snapshot.argtypes = (w.DWORD, w.DWORD)
+    api.CreateToolhelp32Snapshot.restype = w.HANDLE
+    api.CloseHandle.argtypes = (w.HANDLE,)
+    for fn in (api.Process32FirstW, api.Process32NextW):
+        fn.argtypes = (w.HANDLE, ctypes.POINTER(ProcessEntry))
+        fn.restype = w.BOOL
+    handle = api.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+    if handle in (None, w.HANDLE(-1).value):
         return None
-    proc = subprocess.run([str(Path(path.value) / "tasklist.exe"), "/FO", "CSV", "/NH"],
-                          capture_output=True, timeout=20)
-    names = re.findall(rb'^"([^"]+)","[0-9]+",', proc.stdout, re.M)
-    return sum(name.lower() == b"des.exe" for name in names) if proc.returncode == 0 and names else None
+    try:
+        entry = ProcessEntry()
+        entry.size = ctypes.sizeof(entry)
+        if not api.Process32FirstW(handle, ctypes.byref(entry)):
+            return None
+        count = 0
+        while True:
+            count += entry.exe.lower() == "des.exe"
+            if not api.Process32NextW(handle, ctypes.byref(entry)):
+                return count if ctypes.get_last_error() == 18 else None  # ERROR_NO_MORE_FILES
+    finally:
+        api.CloseHandle(handle)
+
+
+def idle_count(count):
+    return type(count) is int and count == 0
+
+
+def design_idle():
+    return idle_count(design_processes())
 
 
 def windows_state():

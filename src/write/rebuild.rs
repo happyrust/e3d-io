@@ -2,7 +2,7 @@
 //! Unlike the text dump, no attribute is translated to display text here.
 
 use std::collections::HashSet;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -12,6 +12,9 @@ use crate::page::PageId;
 use crate::record::hunk::{is_hunk_type, read_hunk, HunkRef};
 use crate::refno::RefNo;
 use sha2::{Digest, Sha256};
+
+pub(super) mod publication;
+use publication::{Input, Stamp};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const WORDS: usize = 512;
@@ -138,14 +141,20 @@ struct Walk<'a, 'b> {
     last: u32,
     sink: Option<&'a mut Sink<'b>>,
     hash: Sha256,
+    encoded: [u8; BYTES],
     counts: Inventory,
     checking: bool,
 }
 impl Walk<'_, '_> {
     fn feed(&mut self, values: &[u32]) {
         self.hash.update((values.len() as u64).to_be_bytes());
-        for v in values {
-            self.hash.update(v.to_be_bytes())
+        // Keep the logical stream byte-for-byte identical without a hash call per word.
+        for words in values.chunks(WORDS) {
+            let bytes = &mut self.encoded[..words.len() * 4];
+            for (dst, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+                *dst = word.to_be_bytes();
+            }
+            self.hash.update(bytes);
         }
     }
     fn reencode(&mut self, r: RefNo, page: u32, packed: u32) -> Result<(u32, u32)> {
@@ -330,25 +339,14 @@ fn id(n: u32) -> PageId {
     PageId::new(PRIMARY, n)
 }
 
-pub(super) fn pending(path: &Path) -> Result<()> {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("invalid DB path")?;
-    let marker = path.with_file_name(format!(".{name}.e3dio-pending"));
-    match marker.symlink_metadata() {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        _ => Err("pending recovery or inaccessible pending marker".into()),
-    }
-}
-
 fn visit(
     path: &Path,
+    stamp: &Stamp,
     output: Option<&mut File>,
     check_output: bool,
 ) -> Result<(u32, String, u32, Inventory)> {
-    pending(path)?;
     let mut db = ReadOnlyEngine::open(path)?;
+    stamp.check_handle(db.pages_mut().reader().primary_file())?;
     let descriptor = db.descriptor().clone();
     let kind = descriptor.db_type_name().ok_or("missing type")?;
     ensure(
@@ -366,6 +364,10 @@ fn visit(
             && session.claim.ext == PRIMARY,
         "only ordinary 2048-byte single extents are supported",
     )?;
+    // Don't speculate on scattered input records. Re-encoded output follows index order.
+    if check_output {
+        db.pages_mut().enable_snapshot_scan();
+    }
     let mut head = db.read_page(0)?.to_vec();
     let bucket = db.read_page(1)?.to_vec();
     ensure(
@@ -412,7 +414,7 @@ fn visit(
     )?;
     if check_output {
         ensure(
-            db.readable_page_count() == session.page.page + 1
+            stamp.len == (u64::from(session.page.page) + 1) * BYTES as u64
                 && [94, 95, 96].iter().all(|i| word(&head, *i) == 0),
             "extra pages or unexpected counters",
         )?;
@@ -466,6 +468,7 @@ fn visit(
         last: session.end.page,
         sink: sink.as_mut(),
         hash: Sha256::new(),
+        encoded: [0; BYTES],
         counts: Inventory::default(),
         checking: check_output,
     };
@@ -515,7 +518,6 @@ fn visit(
         s.output.seek(SeekFrom::Start(0))?;
         s.output.write_all(&head)?;
         s.output.flush()?;
-        s.output.get_ref().sync_all()?;
     }
     for i in [10, 94, 95, 96] {
         put_word(&mut head, i, 0);
@@ -525,8 +527,12 @@ fn visit(
     Ok((descriptor.db_mark, kind, session.sesno, visit.counts))
 }
 
-fn checked(source: (u32, String, u32, Inventory), out: &Path) -> Result<serde_json::Value> {
-    let (no, kind, ses, counts) = visit(out, None, true)?;
+fn checked(
+    source: (u32, String, u32, Inventory),
+    out: &Path,
+    stamp: &Stamp,
+) -> Result<serde_json::Value> {
+    let (no, kind, ses, counts) = visit(out, stamp, None, true)?;
     ensure(
         no == source.0 && kind == source.1 && counts == source.3,
         "snapshot inventory or logical data changed",
@@ -537,55 +543,36 @@ fn checked(source: (u32, String, u32, Inventory), out: &Path) -> Result<serde_js
     )
 }
 
-/// Open both complete physical files and compare their indexed contents, including formulas and spatial keys.
-pub fn verify(source: &Path, out: &Path) -> Result<serde_json::Value> {
-    ensure(
-        source.canonicalize()? != out.canonicalize()?,
-        "source equals output",
-    )?;
-    let before = fingerprint(source)?;
-    let report = checked(visit(source, None, false)?, out)?;
-    ensure(
-        before == fingerprint(source)?,
-        "source changed during comparison",
-    )?;
-    Ok(report)
+/// Check the same record and index constraints as rebuild, without creating any output.
+pub fn preflight(source: &Path) -> Result<serde_json::Value> {
+    let source = Input::open(source)?;
+    let (dbno, kind, session, inventory) = visit(source.path, &source.stamp, None, false)?;
+    source.confirm()?;
+    Ok(serde_json::json!({
+        "format":"e3d-snapshot-input/1", "dbno":dbno, "kind":kind,
+        "source_session":session, "inventory":inventory, "history_preserved":false
+    }))
 }
 
-pub(super) fn fingerprint(path: &Path) -> Result<[u8; 32]> {
-    pending(path)?;
-    ensure(
-        path.symlink_metadata()?.is_file(),
-        "expected a regular file",
+/// Open both complete physical files and compare their indexed contents, including formulas and spatial keys.
+pub fn verify(source: &Path, out: &Path) -> Result<serde_json::Value> {
+    let source = Input::open(source)?;
+    let out = Input::open(out)?;
+    source.distinct(&out)?;
+    let report = checked(
+        visit(source.path, &source.stamp, None, false)?,
+        out.path,
+        &out.stamp,
     )?;
-    let mut file = File::open(path)?;
-    let mut hash = Sha256::new();
-    io::copy(&mut file, &mut hash)?;
-    Ok(hash.finalize().into())
+    source.confirm()?;
+    out.confirm()?;
+    Ok(report)
 }
 
 /// Write to a new sibling and publish without overwriting a pre-existing output.
 pub fn rebuild(source: &Path, out: &Path) -> Result<serde_json::Value> {
-    pending(out)?;
-    ensure(!out.try_exists()?, "output already exists")?;
-    let name = out
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("invalid output path")?;
-    let tmp = out.with_file_name(format!(".{name}.{}.building", std::process::id()));
-    let mut file = OpenOptions::new().create_new(true).write(true).open(&tmp)?;
-    let result = (|| {
-        let initial = fingerprint(source)?;
-        let src = visit(source, Some(&mut file), false)?;
-        drop(file);
-        let report = checked(src, &tmp)?;
-        pending(source)?;
-        pending(out)?;
-        let final_state = fingerprint(source)?;
-        ensure(initial == final_state, "source changed")?;
-        std::fs::hard_link(&tmp, out)?;
-        Ok(report)
-    })();
-    std::fs::remove_file(tmp)?;
-    result
+    publication::publish(source, out, |source, stage| {
+        let src = visit(source.path, &source.stamp, Some(stage.file), false)?;
+        stage.validate(|stamp| checked(src, stage.path, stamp))
+    })
 }

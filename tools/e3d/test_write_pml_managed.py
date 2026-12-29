@@ -9,7 +9,19 @@ import pml_managed as managed
 class ManagedTests(unittest.TestCase):
     def test_success_requires_both_publications_and_final_confirmation(self):
         phases = [
-            ("project_prepared", {"copy": False, "destination": None}),
+            (
+                "project_prepared",
+                dict(
+                    copy=False,
+                    destination=None,
+                    databases=[dict(dbno=n) for n in (8000, 7997)],
+                    impact=dict(
+                        kind="create_pipe",
+                        parent_pipe=check.PIPE_ID,
+                        branches=[dict(branch=check.BRANCH_ID, head=None, tail={"target": "24381/1"})],
+                    ),
+                ),
+            ),
             ("project_backed_up", {"count": 2}),
             ("project_staged", {}),
             ("publishing", {"dbno": 8000}),
@@ -48,3 +60,44 @@ class ManagedTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check.expectations(name, {**op, "new": op["expected_old"]})
             self.assertTrue(wanted)
+
+    def test_primary_then_distinct_changed_peers_never_stationary_only(self):
+        for before, after, expected in (
+            (8000, 8000, [8000]),
+            (8000, 7999, [8000, 7999]),
+            (7997, 8000, [8000, 7997]),
+            (7997, 7997, [8000, 7997]),
+            (7999, 7997, [8000, 7997, 7999]),
+        ):
+            for head in (False, True):
+                new = f"{after + 16384}/2"
+                fixed = "22387/1"
+                ports = [dict(target=new), dict(target=fixed)]
+                branch = dict(branch=check.BRANCH_ID, head=ports[not head], tail=ports[head])
+                impact = dict(
+                    kind="reconnect_nozzle",
+                    parent_pipe=check.PIPE_ID,
+                    old_nozzle=f"{before + 16384}/1",
+                    new_nozzle=new,
+                    head=head,
+                    fixed=fixed,
+                    branches=[branch],
+                )
+                self.assertEqual(managed.publication_order(impact), expected)
+                begin = dict(
+                    copy=False, destination=None, databases=[dict(dbno=n) for n in expected], impact=impact
+                )
+                phases = [
+                    ("project_prepared", begin),
+                    ("project_backed_up", {"count": len(expected)}),
+                    ("project_staged", {}),
+                    *((phase, {"dbno": db}) for db in expected for phase in ("publishing", "published")),
+                    ("project_verified", {"count": len(expected)}),
+                ]
+                items = [dict(phase=phase, data=data) for phase, data in phases]
+                managed.complete(items)
+                with self.assertRaises(ValueError):
+                    managed.complete(items[:-1] + [dict(phase="project_verified", data={"count": True})])
+                begin["databases"].append({"dbno": 6003})
+                with self.assertRaises(ValueError):
+                    managed.complete(items)

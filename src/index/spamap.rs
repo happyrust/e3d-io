@@ -22,7 +22,7 @@
 //! refno is the second and third key word. The first lookup indexes the
 //! entries in memory, O(entries); each one after costs its own entries.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
 use super::keyed::{self, KeyedPageError, KEY_DWORDS, TABLE_PAGE_TYPE};
@@ -64,6 +64,48 @@ impl SpamapEntry {
     pub fn flags(&self) -> u32 {
         self.value[6]
     }
+}
+
+/// Compare changes for the selected route against both on-disk sessions.
+/// A reported page pins the session as well as its number. The boolean is
+/// true for a registration and false for a removal. Return the current entries.
+pub fn verify_spamap_changes(
+    path: &std::path::Path,
+    previous: (u32, Option<PageId>),
+    current: (u32, Option<PageId>),
+    objects: &BTreeSet<RefNo>,
+    reported: &BTreeSet<(bool, SpamapEntry)>,
+) -> Result<BTreeSet<SpamapEntry>, String> {
+    let snapshot = |(number, page): (u32, Option<PageId>)| {
+        let mut view = DbView::open_at(path, crate::session::SessionSelector::Exact(number))
+            .map_err(|e| e.to_string())?;
+        if page.is_some_and(|p| p != view.session().page) {
+            return Err("SPAMAP session page changed".to_owned());
+        }
+        let mut entries = BTreeSet::new();
+        if let SpamapRead::Table { table, .. } =
+            read_spamap(&mut view).map_err(|e| e.to_string())?
+        {
+            for item in table.entries() {
+                let owner = item.refno();
+                if objects.contains(&owner) && !entries.insert(*item) {
+                    return Err(format!("duplicate stored SPAMAP entry for {owner}"));
+                }
+            }
+        }
+        Ok(entries)
+    };
+    let before = snapshot(previous)?;
+    let after = snapshot(current)?;
+    let actual: BTreeSet<_> = before
+        .difference(&after)
+        .map(|e| (false, *e))
+        .chain(after.difference(&before).map(|e| (true, *e)))
+        .collect();
+    if &actual != reported {
+        return Err("SPAMAP changes differ from stored history".into());
+    }
+    Ok(after)
 }
 
 /// What one session says about SPAMAP.

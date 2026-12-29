@@ -145,12 +145,15 @@ class Binding(unittest.TestCase):
             "Session 2:",
             " Date: 12:00 28 Dec 2026 User: e3dio Description: Current model rebuilt by e3d-io",
         ]
-        native.check_sites(lines, sites)
+        members = [dict(styp=1, name="*MASTER/SCBDESI", dbno=6003)]
+        native.check_sites(lines, sites, members)
+        with self.assertRaises(ValueError):
+            native.check_sites(lines, sites, [dict(members[0], name="*MASTER/WRONG")])
         for i in (0, 2, 3, 4, 6, 7, 8):
             candidate = lines.copy()
             candidate[i] = "wrong"
             with self.subTest(i=i), self.assertRaises(ValueError):
-                native.check_sites(candidate, sites)
+                native.check_sites(candidate, sites, members)
 
 
 if __name__ == "__main__":

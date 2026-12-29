@@ -7,10 +7,9 @@ from pathlib import PureWindowsPath
 from check_write_readiness import digest, regular
 from pml_route import BENDS, BRANCH_ID, PIPE_ID, ZONE, scenario
 from pml_snapshot import DESIGN
-from write_evidence import load, require, obj
+from write_evidence import load, require, obj, reference_dbno
 
 PROTOCOL = "project/5"
-ORDER = (8000, 7997)
 
 
 def plain_path(value):
@@ -18,17 +17,48 @@ def plain_path(value):
     return PureWindowsPath(value.removeprefix("\\\\?\\"))
 
 
+def publication_order(impact):
+    """The unchanged endpoint is a read dependency, not a published peer."""
+    primary = reference_dbno(impact["parent_pipe"])
+    branches = impact["branches"]
+    require(isinstance(branches, list) and branches, "empty managed branch set")
+    for branch in branches:
+        require(reference_dbno(branch["branch"]) == primary, "foreign branch")
+    if impact["kind"] == "reconnect_nozzle":
+        require(len(branches) == 1 and type(impact["head"]) is bool, "invalid reconnect")
+        side, other = ("head", "tail") if impact["head"] else ("tail", "head")
+        current, fixed = branches[0][side], branches[0][other]
+        targets = [impact["old_nozzle"], impact["new_nozzle"]]
+        require(
+            targets[0] != targets[1]
+            and current["target"] == targets[1]
+            and impact["fixed"] == (None if fixed is None else fixed["target"])
+            and impact["fixed"] not in targets,
+            "inconsistent reconnect endpoints",
+        )
+    else:
+        require(impact["kind"] in ("create_pipe", "create_branch"), "unsupported connection")
+        targets = [b[side]["target"] for b in branches for side in ("head", "tail") if b[side] is not None]
+    peers = {reference_dbno(ref) for ref in targets} - {primary}
+    return [primary, *sorted(peers)]
+
+
 def complete(items):
     """A capture can only be made after the final verification, including the copy rename."""
     require(items and items[0]["phase"] == "project_prepared", "missing preparation")
     begin = items[0]["data"]
     require(type(begin["copy"]) is bool, "invalid publication mode")
+    order = publication_order(begin["impact"])
+    require(
+        canonical([row["dbno"] for row in begin["databases"]]) == canonical(order),
+        "unexpected prepared participants",
+    )
     phases = [
         ("project_prepared", None),
-        ("project_backed_up", {"count": 2}),
+        ("project_backed_up", {"count": len(order)}),
         ("project_staged", None),
-        *((phase, {"dbno": db}) for db in ORDER for phase in ("publishing", "published")),
-        ("project_verified", {"count": 2}),
+        *((phase, {"dbno": db}) for db in order for phase in ("publishing", "published")),
+        ("project_verified", {"count": len(order)}),
     ]
     if begin["copy"]:
         require(isinstance(begin["destination"], str) and begin["destination"], "missing copy destination")
@@ -37,7 +67,7 @@ def complete(items):
         require(begin["destination"] is None, "unexpected copy destination")
     for item, (phase, data) in zip(items, phases, strict=True):
         require(
-            item["phase"] == phase and (data is None or item["data"] == data),
+            item["phase"] == phase and (data is None or canonical(item["data"]) == canonical(data)),
             "incomplete or reordered publication",
         )
 
@@ -49,7 +79,10 @@ def participants(proof):
         "managed publication not confirmed",
     )
     rows = proof["databases"]
-    require([v["dbno"] for v in rows] == list(ORDER), "wrong participant order")
+    require(
+        canonical([v["dbno"] for v in rows]) == canonical(publication_order(proof["impact"])),
+        "wrong participant order",
+    )
     for row in rows:
         require(
             row["state"] == "published"

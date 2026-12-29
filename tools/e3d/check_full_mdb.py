@@ -1,4 +1,4 @@
-"""Independent E3D Design acceptance of an AMS rebuild, a new DB, and cross-DB writes."""
+"""Design TTY checks for AMS /ALL with native handoff or read-only APS /SDNF snapshots."""
 
 import argparse
 import os
@@ -63,10 +63,9 @@ def receipt(lines, code, project, mac):
 
 
 def launch(args, project, out, commands):
-    require(not tty.design_processes(), "Design is busy")
+    require(tty.design_idle(), "Design is busy")
     require(
-        project.parent.parent == Path(tempfile.gettempdir())
-        and project.parent.name.startswith("e3dio-pml-"),
+        project.parent.parent == Path(tempfile.gettempdir()) and project.parent.name.startswith("e3dio-pml-"),
         "not a private root",
     )
     token = secrets.token_hex(16)
@@ -90,9 +89,12 @@ def launch(args, project, out, commands):
     with mac.open("xb") as f:
         f.write(body)
     out = cli.fresh(out)
-    env = tty.environment(project, args.install, mac)
+    project_code = getattr(args, "code", "AMS")
+    env = tty.environment(project, args.install, mac, project_code=project_code)
     env["L3_E3D_MDB"] = full.NAME
     for code, (name, pin) in full.PROJECTS.items():
+        if code not in getattr(args, "owners", full.PROJECTS):
+            continue
         target = project.parent / name
         require(digest(target / f"evars{name}.bat") == pin, "unverified project setup")
         env[code + "000"] = str(local(target / (code + "000")))
@@ -108,7 +110,8 @@ def launch(args, project, out, commands):
             [str(cmd), "/d", "/v:off", "/c", tty.batch_path(args.entry), mac.as_posix()],
             cwd=stage,
             env=env,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             timeout=300,
         )
     finally:
@@ -116,18 +119,12 @@ def launch(args, project, out, commands):
             if (stage / name).is_file():
                 with (out / name).open("xb") as dest:
                     dest.write(regular(stage / name).read_bytes())
-    lines = [
-        s
-        for s in result.stdout.decode("ascii", "replace").splitlines()
-        if s.startswith(("=== E3D TTY", "detached pid=", "E3D project root:", "E3D project evars:"))
-    ]
-    cli.save(out / "driver.json", dict(exit_code=result.returncode, lines=lines))
-    pid = receipt(lines, result.returncode, project, mac)
+    pid = tty.checked_driver(
+        result.stdout, result.returncode, project, mac, out, mdb=full.NAME, project_code=project_code
+    )
     override = regular(project.parent / "custom_evars.bat")
     require(
-        override.read_bytes() == tty.CUSTOM_EVARS
-        and not tty.design_processes()
-        and regular(mac).read_bytes() == body,
+        override.read_bytes() == tty.CUSTOM_EVARS and tty.design_idle() and regular(mac).read_bytes() == body,
         "changed invocation or Design did not exit",
     )
     override.unlink()
@@ -139,8 +136,12 @@ def launch(args, project, out, commands):
     require(
         lines[0] == prefix + "-BEGIN " + token
         and lines[-1] == prefix + "-END " + token
-        and lines[1] == "Number ProjAMS"
-        and lines[5:7] == ["ID ProjAMS", "MDB: " + full.NAME]
+        and (
+            lines[1] == "Number ProjAMS"
+            if project_code == "AMS"
+            else re.fullmatch(r"Number APS [0-9]+(?:\.[0-9]+){3}", lines[1])
+        )
+        and lines[5:7] == ["ID Proj" + project_code, "MDB: " + full.NAME]
         and not any(re.search(r"^\s*\(\d+,\d+\)|PML-ERR", s, re.I) for s in lines),
         "unrelated session or PML error",
     )
@@ -149,9 +150,7 @@ def launch(args, project, out, commands):
     print(out.name, pid, len(lines), flush=True)
     # The writer requires a project-only root. Archive evidence outside it before cleanup.
     require(
-        local(stage).parent == project.parent
-        and stage.name == "read-" + token
-        and not tty.design_processes(),
+        local(stage).parent == project.parent and stage.name == "read-" + token and tty.design_idle(),
         "cannot remove an active or unrelated Design stage",
     )
     for _ in tree_files(stage):
@@ -202,21 +201,59 @@ def query_sites(sites):
     return lines
 
 
-def check_sites(lines, sites):
+def check_sites(lines, sites, members):
+    names = {row["dbno"]: row["name"].removeprefix("*") for row in members if row["styp"] == 1}
     starts = [i for i, s in enumerate(lines) if s.startswith("AT ")]
-    require(len(starts) == len(sites) and starts[0] == 0, "missing site query")
+    require(starts and len(starts) == len(sites) and starts[0] == 0, "missing site query")
     for i, end, site in zip(starts, starts[1:] + [len(lines)], sites, strict=True):
         block = lines[i:end]
         require(
-            block[0] == "AT " + site["site"]
+            len(block) == 9
+            and block[0] == "AT " + site["site"]
             and block[2] == "Ref =" + site["site"]
             and block[3] == "Name " + (site["name"] or f"SITE {site['ordinal']} of WORLD /*")
-            and block[4].endswith(", number " + str(site["dbno"]))
+            and site["dbno"] in names
+            and block[4] == f"Db {names[site['dbno']]}, number {site['dbno']}"
             and block[6:8] == ["Last saved session number 2", "Session 2:"]
-            and len(block) == 9
             and "User: e3dio Description: Current model rebuilt by e3d-io" in block[8],
             "wrong native site/session: " + site["site"],
         )
+
+
+def dependency_commands():
+    # Design does not always expose DRAW references. Do not select an unavailable CE.
+    commands = ["=15200/2", "Q REFNO", "Q NAME", "Q SESSION"]
+    for attr in ("REFNO", "NAME", "DBNAME"):
+        commands.extend([f"Q {attr} OF =15934/3", "handle any", "$P PADD-ERROR $!!error.text", "endhandle"])
+    return commands
+
+
+def check_dependencies(lines):
+    require(
+        len(lines) == 11
+        and lines[:7]
+        == [
+            "CMPWORLD /WEIGHT-CMPW",
+            "Ref =15200/2",
+            "Name /WEIGHT-CMPW",
+            "Db MASTER/PROP, number 7008",
+            "",
+            "Last saved session number 2",
+            "Session 2:",
+        ]
+        and "User: e3dio Description: Current model rebuilt by e3d-io" in lines[7],
+        "wrong native property or session",
+    )
+    if lines[8:] == ["Ref =15934/3", "Name /TT/Update_Project_Libraries", "Dbname MPROJECT/APPUPDPADD"]:
+        return {"PROP": "MATCH", "PADD": "MATCH"}
+    require(
+        all(
+            re.fullmatch(r"PADD-ERROR \(2,107\)\s+Undefined reference =15934/3 \(DB number 7742\)", row)
+            for row in lines[8:]
+        ),
+        "unrecognized DRAW query result",
+    )
+    return {"PROP": "MATCH", "PADD": "NOT_VISIBLE_IN_DESIGN"}
 
 
 def connect(args, project, out):
@@ -416,7 +453,7 @@ def safe_clear(folder):
     require(
         local(folder).parent == Path(tempfile.gettempdir())
         and folder.name.startswith(("e3dio-pml-", "e3dio-state-"))
-        and not tty.design_processes(),
+        and tty.design_idle(),
         f"inspect retained folder: {folder}",
     )
     for _ in tree_files(folder):
@@ -429,14 +466,18 @@ def inventory_guard(path, doc):
         v["file"]: r["output_sha256"] for v, r in zip(doc["source"]["members"], doc["results"], strict=True)
     }
     files.update(doc["source"]["support"])
-    files[full.SYS] = doc["mdb"]["sys_sha256"]
+    aps = doc["format"] == "flat-mdb-snapshot/1"
+    system = "AvevaPlantSample/aps000/apssys" if aps else full.SYS
+    require(system in files, "missing project SYS")
+    files[system] = doc["mdb"]["sys_sha256"]
     require(
-        len(files) == 92
+        len(files) == len(doc["source"]["members"]) + len(doc["source"]["support"])
         and {k.casefold(): h for k, h in files.items()}
         == {k.casefold(): h for k, h in tree_hashes(path / "project").items()},
         "unexpected MDB input file",
     )
-    require(digest(path / "new-db/ams7998_0001") == doc["unit"]["sha256"], "changed new DB")
+    if not aps:
+        require(digest(path / "new-db/ams7998_0001") == doc["unit"]["sha256"], "changed new DB")
     return files
 
 
@@ -449,19 +490,32 @@ def accept(args):
     args.mdb = regular(args.bin / "e3d-mdb.exe")
     args.writer = regular(args.bin / "e3d-write.exe")
     pins = load(regular(args.model / "manifest.json"))
+    require(args.expected_sha256 == digest(args.model / "manifest.json"), "wrong independent model digest")
+    aps = pins["format"] == "flat-mdb-snapshot/1"
+    args.code, args.from_mdb = ("APS", "/SDNF") if aps else ("AMS", "/ALL")
     require(
-        pins["format"] == full.FORMAT
+        (
+            pins.get("project") == "APS" and pins.get("from_mdb") == "/SDNF" and pins["unit"] is None
+            if aps
+            else pins["format"] == full.FORMAT
+            and pins["mdb"]["current"] == 71
+            and pins["mdb"]["registered"] == 72
+        )
         and pins["programs"] == {n: digest(args.bin / n) for n in full.BINARIES}
         and pins["mdb"]["name"] == full.NAME
-        and pins["mdb"]["current"] == 71
-        and pins["mdb"]["registered"] == 72,
+        and pins["history_preserved"] is False
+        and pins["mdb"]["current"] == len(pins["source"]["current"])
+        and pins["mdb"]["registered"] == len(pins["source"]["registered"]) == len(pins["source"]["members"]),
         "wrong input manifest",
     )
-    require(args.expected_sha256 == digest(args.model / "manifest.json"), "wrong independent model digest")
+    args.owners = {args.code, *(m["project"] for m in pins["source"]["members"])}
+    require(args.owners <= full.PROJECTS.keys(), "unknown dependencies")
     programs = {**pins["programs"], "pml_points.exe": digest(regular(args.bin / "pml_points.exe"))}
     args.host = tty.inspect_host(args.install, args.entry, allow_system_wer=args.allow_system_wer)
     require(not args.host["blockers"], "unsafe host or active Design")
     files = inventory_guard(args.model, pins)
+    if not aps:
+        pml_route.check_binding(pins["source"]["members"])
     args.participants = tuple(files)
     require(
         shutil.disk_usage(tempfile.gettempdir()).free
@@ -471,7 +525,7 @@ def accept(args):
     out = cli.fresh(args.out, args.model, args.bin, args.schema, args.install, args.entry.parent)
     cli.save(out / "host.json", args.host)
     project_root = local(Path(tempfile.mkdtemp(prefix="e3dio-pml-")))
-    project = project_root / "AvevaMarineSample"
+    project = project_root / full.PROJECTS[args.code][0]
     runs = {}
     try:
         for path in tree_files(args.model / "project"):
@@ -481,111 +535,115 @@ def accept(args):
         require(
             tree_hashes(project_root) == tree_hashes(args.model / "project"), "private root not identical"
         )
-        require(
-            full.bind_result(args, project_root, pins["source"]) == pins["mdb"], "new registration moved"
-        )
-        proof_root = local(Path(tempfile.mkdtemp(prefix="e3dio-state-")))
-        try:
-            # Each native run creates its own receipts; don't mix these with writer dependencies.
-            runs["sites"], lines, _ = launch(
-                args, project, out / "sites", query_sites(pins["source"]["sites"])
-            )
-            check_sites(lines, pins["source"]["sites"])
-            runs["deps"], lines, _ = launch(
-                args,
-                project,
-                out / "deps",
-                [
-                    "=13245/838807",
-                    "Q REFNO",
-                    "Q NAME",
-                    "Q SESSION",
-                    "=13292/58",
-                    "Q NAME",
-                    "Q REFNO",
-                    "Q SESSION",
-                ],
-            )
-            require(
-                lines[:4]
-                == [
-                    "SPCOMPONENT /UAC1/CPP00124:P,65",
-                    "Ref =13245/838807",
-                    "Name /UAC1/CPP00124:P,65",
-                    "Db LCATA/CATA, number 5053",
-                ]
-                and lines[8:12]
-                == [
-                    "UDA /FQ56/UDASUP/VISIBLE",
-                    "Name /FQ56/UDASUP/VISIBLE",
-                    "Ref =13292/58",
-                    "Db CNPESTD/DICT, number 5100",
-                ]
-                and lines.count("Last saved session number 2") == 2,
-                "wrong catalogue or dictionary",
-            )
-            # Restore only the two participating files and the private SYS/COM login state before writing.
-            for rel in (
-                full.SYS,
-                "AvevaMarineSample/ams000/amscom",
-                *("AvevaMarineSample/" + p for p in DESIGN.values()),
-            ):
-                target = regular(project_root / rel)
-                target.unlink()
-                full.copy_one(args.model / "project" / rel, target, files[rel])
-            proof = connect(args, project, proof_root)
-            cli.save(out / "connection.json", proof)
-            runs["pipe"] = launch_pipe(args, project, out / "pipe", 3)
-            runs["save-pipe"], lines, _ = launch(args, project, out / "save-pipe", SAVE_PIPE)
-            require(
-                "Description NATIVE ACCEPTED" in lines
-                and "Last saved session number 4" in lines
-                and lines.count("*--* NO DATA INCONSISTENCIES *--*") == 1,
-                "pipe handoff failed",
-            )
-            runs["reopen-pipe"] = launch_pipe(args, project, out / "reopen-pipe", 4)
-            field = cli.query(
-                args.reader,
-                "extract",
-                "--db",
-                project / DESIGN["8000"],
-                "--schema",
-                args.schema,
-                "--session",
-                4,
-                "--refno",
-                pml_route.BRANCH_ID,
-            )
-            require(
-                [f["value"] for f in field["attributes"] if f["name"] == "DESC"] == ["NATIVE ACCEPTED"],
-                "pipe update not persisted",
-            )
-            runs["confirm-pipe"], lines, _ = launch(args, project, out / "confirm-pipe", AFTER_PIPE)
-            require(
-                "Description NATIVE ACCEPTED" in lines
-                and "Last saved session number 4" in lines
-                and lines.count("*--* NO DATA INCONSISTENCIES *--*") == 1,
-                "pipe not reopened",
-            )
-            unit = regular(project_root / full.EMPTY)
-            unit.unlink()
-            full.copy_one(args.model / "new-db/ams7998_0001", unit, pins["unit"]["sha256"])
-            require(full.verify_unit(args, unit.parent) == pins["unit"], "wrong standalone DB")
-            runs["unit"], lines, _ = launch(args, project, out / "unit", UNIT)
-            check_unit(lines, 3)
-            runs["save-unit"], lines, _ = launch(args, project, out / "save-unit", EDIT)
-            require(
-                "Description P101 NATIVE SAVED" in lines and "Last saved session number 4" in lines,
-                "native equipment save failed",
-            )
-            runs["reopen-unit"], lines, _ = launch(args, project, out / "reopen-unit", UNIT)
-            check_unit(lines, 4)
-            updated = full.verify_unit(args, unit.parent, 4, 1600)
-            cli.save(out / "unit-after.json", updated)
-            previous = full.verify_unit(args, unit.parent, 3)
-            require(previous["records"] == pins["unit"]["records"], "lost earlier snapshot")
-        finally:
-            safe_clear(proof_root)
+        require(full.bind_result(args, project_root, pins["source"]) == pins["mdb"], "new registration moved")
+        sites = pins["source"]["sites"]
+        for key in ("sites", "reopen-sites") if aps else ("sites",):
+            runs[key], lines, _ = launch(args, project, out / key, query_sites(sites))
+            check_sites(lines, sites, pins["source"]["members"][: pins["mdb"]["current"]])
+        if not aps:
+            proof_root = local(Path(tempfile.mkdtemp(prefix="e3dio-state-")))
+            try:
+                runs["deps"], lines, _ = launch(
+                    args,
+                    project,
+                    out / "deps",
+                    [
+                        "=13245/838807",
+                        "Q REFNO",
+                        "Q NAME",
+                        "Q SESSION",
+                        "=13292/58",
+                        "Q NAME",
+                        "Q REFNO",
+                        "Q SESSION",
+                    ],
+                )
+                require(
+                    lines[:4]
+                    == [
+                        "SPCOMPONENT /UAC1/CPP00124:P,65",
+                        "Ref =13245/838807",
+                        "Name /UAC1/CPP00124:P,65",
+                        "Db LCATA/CATA, number 5053",
+                    ]
+                    and lines[8:12]
+                    == [
+                        "UDA /FQ56/UDASUP/VISIBLE",
+                        "Name /FQ56/UDASUP/VISIBLE",
+                        "Ref =13292/58",
+                        "Db CNPESTD/DICT, number 5100",
+                    ]
+                    and lines.count("Last saved session number 2") == 2,
+                    "wrong catalogue or dictionary",
+                )
+                runs["other-deps"], lines, _ = launch(
+                    args, project, out / "other-deps", dependency_commands()
+                )
+                dependency_status = check_dependencies(lines)
+                # Restore only the two participating files and the private SYS/COM login state before writing.
+                require(tty.design_idle(), "unknown or busy Design state")
+                for rel in (
+                    full.SYS,
+                    "AvevaMarineSample/ams000/amscom",
+                    *("AvevaMarineSample/" + p for p in DESIGN.values()),
+                ):
+                    target = regular(project_root / rel)
+                    target.unlink()
+                    full.copy_one(args.model / "project" / rel, target, files[rel])
+                proof = connect(args, project, proof_root)
+                cli.save(out / "connection.json", proof)
+                runs["pipe"] = launch_pipe(args, project, out / "pipe", 3)
+                runs["save-pipe"], lines, _ = launch(args, project, out / "save-pipe", SAVE_PIPE)
+                require(
+                    "Description NATIVE ACCEPTED" in lines
+                    and "Last saved session number 4" in lines
+                    and lines.count("*--* NO DATA INCONSISTENCIES *--*") == 1,
+                    "pipe handoff failed",
+                )
+                runs["reopen-pipe"] = launch_pipe(args, project, out / "reopen-pipe", 4)
+                field = cli.query(
+                    args.reader,
+                    "extract",
+                    "--db",
+                    project / DESIGN["8000"],
+                    "--schema",
+                    args.schema,
+                    "--session",
+                    4,
+                    "--refno",
+                    pml_route.BRANCH_ID,
+                )
+                require(
+                    [f["value"] for f in field["attributes"] if f["name"] == "DESC"] == ["NATIVE ACCEPTED"],
+                    "pipe update not persisted",
+                )
+                runs["confirm-pipe"], lines, _ = launch(args, project, out / "confirm-pipe", AFTER_PIPE)
+                require(
+                    "Description NATIVE ACCEPTED" in lines
+                    and "Last saved session number 4" in lines
+                    and lines.count("*--* NO DATA INCONSISTENCIES *--*") == 1,
+                    "pipe not reopened",
+                )
+                require(tty.design_idle(), "unknown or busy Design state")
+                unit = regular(project_root / full.EMPTY)
+                unit.unlink()
+                full.copy_one(args.model / "new-db/ams7998_0001", unit, pins["unit"]["sha256"])
+                require(full.verify_unit(args, unit.parent) == pins["unit"], "wrong standalone DB")
+                runs["unit"], lines, _ = launch(args, project, out / "unit", UNIT)
+                check_unit(lines, 3)
+                runs["save-unit"], lines, _ = launch(args, project, out / "save-unit", EDIT)
+                require(
+                    "Description P101 NATIVE SAVED" in lines and "Last saved session number 4" in lines,
+                    "native equipment save failed",
+                )
+                runs["reopen-unit"], lines, _ = launch(args, project, out / "reopen-unit", UNIT)
+                check_unit(lines, 4)
+                updated = full.verify_unit(args, unit.parent, 4, 1600)
+                cli.save(out / "unit-after.json", updated)
+                previous = full.verify_unit(args, unit.parent, 3)
+                require(previous["records"] == pins["unit"]["records"], "lost earlier snapshot")
+            finally:
+                safe_clear(proof_root)
     finally:
         safe_clear(project_root)
     require(len({r["token"] for r in runs.values()}) == len(runs), "reused log")
@@ -597,13 +655,14 @@ def accept(args):
         "input or host changed",
     )
     result = dict(
-        format="ams-full-native/1",
+        format="aps-sdnf-native/1" if aps else "ams-full-native/1",
         mdb=full.NAME,
         runs=runs,
         sites=len(pins["source"]["sites"]),
         model_sha256=args.expected_sha256,
         programs=programs,
-        unit_after=updated["sha256"],
+        unit_after=None if aps else updated["sha256"],
+        dependency_queries={} if aps else {"CATA": "MATCH", "DICT": "MATCH", **dependency_status},
         readback="MATCH",
         g1_accepted=False,
         production_accepted=False,
@@ -620,7 +679,7 @@ def main():
     parser.add_argument("--expected-sha256", required=True)
     try:
         result = accept(parser.parse_args())
-        print("MATCH", result["mdb"], len(result["runs"]), "Design invocations")
+        print("MATCH", result["mdb"], len(result["runs"]), "Design invocations", result["dependency_queries"])
     except tty.ERRORS as error:
         parser.exit(2, f"BLOCKED: {error}" + "\n")
 

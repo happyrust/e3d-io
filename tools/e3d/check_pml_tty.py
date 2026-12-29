@@ -20,8 +20,10 @@ import check_pml_readback as cli
 from check_write_readiness import (
     RUNTIMES,
     check_project,
+    check_project_tree,
     check_windows,
     design_processes as windows_design_processes,
+    idle_count,
     digest,
     local,
     regular,
@@ -89,13 +91,19 @@ def check_entry(install, entry):
     return runtime
 
 
-def check_exit(output, code, project, program, *, mdb="/ALL"):
+APS_EVARS = "27eb1aee66c01c6497851e6e80334ebe5b734367bb8d556534ec40f292edb1cb"
+
+
+def driver_receipt(output, code, project, program, *, mdb="/ALL", project_code="AMS"):
     """The detached helper removes its PID file after a normal wait. Check stdout instead."""
-    require(mdb in ("/ALL", "/E3DIO"), "unknown MDB for receipt")
-    require(type(code) is int and code == 0, "entry macro driver failed")
-    receipt = re.compile(
-        r"^\s*(?:e3d\s+project\s+(?:root|evars)\b|===\s*e3d\s+tty\b|detached\s+pid\b)", re.I
+    require(
+        (project_code, mdb) in (("AMS", "/ALL"), ("AMS", "/E3DIO"), ("APS", "/E3DIO")),
+        "unknown project or MDB for receipt",
     )
+    evar = EVAR if project_code == "AMS" else "evarsAvevaPlantSample.bat"
+    require(type(code) is int, "invalid entry macro driver status")
+    require(code == 0, f"entry macro driver failed: 0x{code & 0xFFFFFFFF:08X}")
+    receipt = re.compile(r"^\s*(?:e3d\s+project\s+(?:root|evars)\b|===\s*e3d\s+tty\b|detached\s+pid\b)", re.I)
     lines = [s for s in output.decode("ascii", "replace").splitlines() if receipt.match(s)]
     require(len(lines) == 6, "missing or repeated TTY receipt")
     match = re.fullmatch(r"detached pid=([1-9][0-9]*)", lines[3])
@@ -104,15 +112,26 @@ def check_exit(output, code, project, program, *, mdb="/ALL"):
         and lines
         == [
             f"E3D project root: {project}",
-            f"E3D project evars: {project / EVAR}",
-            f"=== E3D TTY project=AMS mdb={mdb} macro={program.as_posix()} ===",
+            f"E3D project evars: {project / evar}",
+            f"=== E3D TTY project={project_code} mdb={mdb} macro={program.as_posix()} ===",
             lines[3],
             lines[3] + " exit=0",
             "=== E3D TTY EXIT CODE: 0 ===",
         ],
         "wrong project, MDB, macro, PID or Design exit sequence",
     )
-    return int(match[1])
+    return {"exit_code": code, "lines": lines}
+
+
+def checked_driver(output, code, project, program, folder, *, mdb="/ALL", project_code="AMS"):
+    receipt = driver_receipt(output, code, project, program, mdb=mdb, project_code=project_code)
+    cli.save(folder / "driver.json", receipt)
+    return int(receipt["lines"][3].split("=")[1])
+
+
+def check_exit(output, code, project, program, *, mdb="/ALL"):
+    receipt = driver_receipt(output, code, project, program, mdb=mdb)
+    return int(receipt["lines"][3].split("=")[1])
 
 
 CUSTOM_EVARS = (
@@ -121,13 +140,22 @@ CUSTOM_EVARS = (
 )
 
 
-def environment(project, install, program):
+def environment(project, install, program, *, project_code="AMS"):
     """Only per-process overrides. Keep the existing entry's normal sign-in unchanged."""
-    require(
-        project.name == "AvevaMarineSample" and digest(project / EVAR) == EVARS,
-        "wrong AMS project settings",
-    )
-    check_project(project)
+    if project_code == "APS":
+        evar = "evarsAvevaPlantSample.bat"
+        require(
+            project.name == "AvevaPlantSample" and digest(project / evar) == APS_EVARS,
+            "wrong APS project settings",
+        )
+        check_project_tree(project)
+    else:
+        evar = EVAR
+        require(
+            project_code == "AMS" and project.name == "AvevaMarineSample" and digest(project / evar) == EVARS,
+            "wrong AMS project settings",
+        )
+        check_project(project)
     parent = local(project.parent)
     require(
         parent.name.startswith("e3dio-pml-") and parent.parent == Path(os.environ["TEMP"]),
@@ -143,7 +171,18 @@ def environment(project, install, program):
         batch_path(p)
     # Keep the existing sign-in but never print it or pass shell syntax through the BAT.
     require(not re.search(r'["&|<>()^%!\r\n]', os.environ.get("L3_E3D_LOGIN", "")), "unsafe BAT input")
-    drop = ("AVEVA_DESIGN_", "PDMS", "AMS", "L3_E3D_", "MDS_SUPPORT_", "PSMODULEANALYSISCACHEPATH")
+    drop = (
+        "AVEVA_DESIGN_",
+        "PDMS",
+        "AMS",
+        "APS",
+        "ACP",
+        "SCB",
+        "ZDJ",
+        "L3_E3D_",
+        "MDS_SUPPORT_",
+        "PSMODULEANALYSISCACHEPATH",
+    )
     env = {
         k: v for k, v in os.environ.items() if k.upper() == "L3_E3D_LOGIN" or not k.upper().startswith(drop)
     }
@@ -171,9 +210,7 @@ def environment(project, install, program):
     windows = Path(os.environ["SystemRoot"]) if os.name == "nt" else Path("/windows")
     system = windows / "System32"
     env.update(
-        PATH=os.pathsep.join(
-            map(str, (system, windows, system / "Wbem", system / "WindowsPowerShell/v1.0"))
-        ),
+        PATH=os.pathsep.join(map(str, (system, windows, system / "Wbem", system / "WindowsPowerShell/v1.0"))),
         AVEVA_DESIGN_INSTALLED_DIR=str(install) + "\\",
         AVEVA_DESIGN_PLOTS=dirs["plots"] + "\\",
         AVEVA_DESIGN_REP_DIR=dirs["reports"] + "\\",
@@ -184,13 +221,13 @@ def environment(project, install, program):
         XDG_CONFIG_HOME=dirs["appdata"],
         L3_E3D_INSTALL_DIR=str(install),
         L3_E3D_PROJECTS_DIR=str(parent),
-        L3_E3D_PROJECT="AMS",
+        L3_E3D_PROJECT=project_code,
         L3_E3D_PROJECT_NAME=project.name,
         L3_E3D_MDB="/ALL",
-        L3_E3D_PROJECT_EVAR=str(project / EVAR),
+        L3_E3D_PROJECT_EVAR=str(project / evar),
         L3_E3D_PID_FILE=str(work / "tty.pid"),
         L3_E3D_TIMEOUT_SECONDS="180",
-        AMS000=str(project / "ams000"),
+        **{project_code + "000": str(project / (project_code.lower() + "000"))},
         TEMP=dirs["tmp"],
         TMP=dirs["tmp"],
         TMPDIR=dirs["tmp"],
@@ -241,8 +278,7 @@ def launch(install, entry, project, program, expected, host):
         return inspect_host(install, entry, allow_system_wer=host.get("allow_system_wer", False)) == host
 
     require(
-        regular(program).read_bytes() == expected
-        and not os.path.lexists(program.parent / "attributes.log"),
+        regular(program).read_bytes() == expected and not os.path.lexists(program.parent / "attributes.log"),
         "changed macro or reused log",
     )
     require(unchanged(), "unsafe host, busy Design or changed runtime")
@@ -263,21 +299,8 @@ def launch(install, entry, project, program, expected, host):
         stderr=subprocess.STDOUT,
         timeout=260,
     )
-    # Keep only the specific receipt lines; the rest of stdout may contain sensitive settings.
-    lines = proc.stdout.decode("ascii", "replace").splitlines()
-    receipt = [
-        v
-        for v in lines
-        if v
-        in (
-            f"E3D project root: {project}",
-            f"E3D project evars: {project / EVAR}",
-            f"=== E3D TTY project=AMS mdb=/ALL macro={program.as_posix()} ===",
-        )
-        or re.fullmatch(r"detached pid=[0-9]+(?: exit=[0-9]+)?|=== E3D TTY EXIT CODE: -?[0-9]+ ===", v)
-    ]
-    cli.save(program.parent / "driver.json", dict(exit_code=proc.returncode, lines=receipt))
-    pid = check_exit(proc.stdout, proc.returncode, project, program)
+    # Validate the entire transcript first. Only the six approved lines may leave this process.
+    pid = checked_driver(proc.stdout, proc.returncode, project, program, program.parent)
     require(
         unchanged() and regular(program).read_bytes() == expected,
         "host or macro changed during readback",
@@ -427,6 +450,10 @@ def query_inputs(source, project, *, _diagnostic_db=None):
             f.chmod(stat.S_IREAD)
         yield
     finally:
+        require(
+            os.name != "nt" or design_idle(),
+            f"cannot confirm Design is idle; inspect retained workspace {project.parent}",
+        )
         for name, info in protected.items():
             f = regular(project / name)
             require(os.path.samestat(info, f.stat()), f"replaced private file {name}")
@@ -438,8 +465,7 @@ def query_inputs(source, project, *, _diagnostic_db=None):
                 "AMS dictionary changed during query",
             )
         require(digest(copy) == DICTIONARY_PIN, "TTY changed the copied dictionary")
-        if os.name != "nt" or windows_design_processes() == 0:
-            copy.unlink()
+        copy.unlink()
 
 
 COM_SLOTS = {"52": (*range(12, 19), 49, 50, 57), "89": (49, 50, 57), "119": (49, 50, 57)}
@@ -496,6 +522,10 @@ def design_processes():
     return windows_design_processes()
 
 
+def design_idle():
+    return idle_count(design_processes())
+
+
 def session(args, ev, pins):
     """Expose the rebuilt copy for one operator-led query; never start, stop or attach to Design."""
     ticket = checked_request(args, ev)
@@ -513,7 +543,7 @@ def session(args, ev, pins):
         ),
         "keep logs and reports outside the inputs",
     )
-    require(design_processes() == 0, "close Design before staging the private copy")
+    require(design_idle(), "close Design before staging the private copy")
     with workspace(source, pins, native=True) as project:
         folder = args.bundle / args.case
         rebuild(source, folder, ev, project, pins)
@@ -528,7 +558,7 @@ def session(args, ev, pins):
                 f'Run: $M "{(args.prepared / "readback.mac").as_posix()}"\n'
                 "Close that TTY without saving. Press Enter only after it has closed: "
             )
-            require(design_processes() == 0, "Design still active; cannot confirm the final state")
+            require(design_idle(), "Design still active; cannot confirm the final state")
             states = post_read(project, args, ev, pins)
     return compare_supplied(args, ev, states, ticket)
 
@@ -583,9 +613,7 @@ def run_entry(args, ev, pins, shared=None):
                     for name in ("run.mac", "attributes.log", "driver.json"):
                         path = stage / name
                         if path.exists():
-                            require(
-                                regular(path).stat().st_size <= 1024 * 1024, "oversized driver evidence"
-                            )
+                            require(regular(path).stat().st_size <= 1024 * 1024, "oversized driver evidence")
                             with (out / name).open("xb") as f:
                                 f.write(path.read_bytes())
                 cli.save(out / "states.json", post_read(project, args, ev, pins))
@@ -612,68 +640,83 @@ def run_entry(args, ev, pins, shared=None):
             print(json.dumps(result, ensure_ascii=False))
 
 
+def reset_query_copy(project, source, pins, out):
+    require(design_idle(), "Design still active after query")
+    # Only this run created these files; all source files are read-only inputs.
+    custom = regular(project.parent / "custom_evars.bat")
+    require(custom.read_bytes() == CUSTOM_EVARS, "unexpected override after TTY")
+    custom.unlink()
+    # Use a fresh, independent COM file for each login. Never alter the installed project.
+    com = regular(project / COMMUNICATION)
+    states = cli.load(regular(out / "states.json"))
+    require(digest(com) == states["dependencies"][COMMUNICATION]["after"], "stale COM file")
+    com.unlink()
+    with local(source / COMMUNICATION).open("rb") as src, com.open("xb") as dst:
+        shutil.copyfileobj(src, dst)
+    require(digest(com) == pins[COMMUNICATION], "wrong COM copy")
+    for key, name in DESIGN.items():
+        require(identity(project / name) == states["after"][key], "private design changed after TTY")
+        regular(project / name).unlink()
+
+
 def run_sequence(args, cases, pins):
     """One dependency copy. Close Design before replacing either private design file."""
     source, bundle = local(args.source), local(args.bundle)
     install, entry = local(args.install), regular(args.entry)
     out = cli.fresh(args.out, source, bundle, local(args.bin), local(args.schema), install, entry.parent)
-    host = inspect_host(install, entry, allow_system_wer=args.allow_system_wer)
-    if host["blockers"]:
-        cli.save(out / "blocked.json", host)
-        print(json.dumps(host))
-        return 2
-    require(tuple(cases) == cli.ORDER, "incomplete or reordered TTY batch")
     results = []
+    blocked = reason = None
     tokens = {ev["token"] for ev in cases.values()}
-    with workspace(source, pins, native=True) as project:
-        for case, ev in cases.items():
-            step = argparse.Namespace(**{**vars(args), "case": case, "out": out / case})
-            code = run_entry(step, ev, pins, shared=project)
-            result = cli.load(regular(step.out / "result.json"))
-            require(
-                code in (0, 1)
-                and result.get("status") == "COMPARED"
-                and result.get("case") == case
-                and result.get("native_started") is True
-                and result.get("comparison") == ("DIFFERENT" if code else "MATCH")
-                and result.get("operation_id") == ev["operation_id"],
-                f"{case}: incomplete TTY capture",
-            )
-            require(cli.load(regular(step.out / "host.json")) == host, "host changed between steps")
-            require(result["token"] not in tokens, "repeated TTY token")
-            tokens.add(result["token"])
-            results.append(result)
-            if code or case == cli.ORDER[-1]:
-                break
-            require(design_processes() == 0, "Design still active after query")
-            # Only this run created these files; all source files are read-only inputs.
-            custom = regular(project.parent / "custom_evars.bat")
-            require(custom.read_bytes() == CUSTOM_EVARS, "unexpected override after TTY")
-            custom.unlink()
-            # Use a fresh, independent COM file for each login. Never alter the installed project.
-            com = regular(project / COMMUNICATION)
-            states = cli.load(regular(step.out / "states.json"))
-            require(digest(com) == states["dependencies"][COMMUNICATION]["after"], "stale COM file")
-            com.unlink()
-            with local(source / COMMUNICATION).open("rb") as src, com.open("xb") as dst:
-                shutil.copyfileobj(src, dst)
-            require(digest(com) == pins[COMMUNICATION], "wrong COM copy")
-            for key, name in DESIGN.items():
+    code = 2
+    try:
+        host = inspect_host(install, entry, allow_system_wer=args.allow_system_wer)
+        if host["blockers"]:
+            cli.save(out / "blocked.json", host)
+            raise ValueError(str(host["blockers"]))
+        require(tuple(cases) == cli.ORDER, "incomplete or reordered TTY batch")
+        with workspace(source, pins, native=True) as project:
+            for case, ev in cases.items():
+                blocked = case
+                step = argparse.Namespace(**{**vars(args), "case": case, "out": out / case})
+                code = run_entry(step, ev, pins, shared=project)
+                result = cli.load(regular(step.out / "result.json"))
+                if code == 2:
+                    raise ValueError(result.get("reason") or str(result.get("blockers", "blocked")))
                 require(
-                    identity(project / name) == states["after"][key], "private design changed after TTY"
+                    code in (0, 1)
+                    and result.get("status") == "COMPARED"
+                    and result.get("case") == case
+                    and result.get("native_started") is True
+                    and result.get("comparison") == ("DIFFERENT" if code else "MATCH")
+                    and result.get("operation_id") == ev["operation_id"],
+                    f"{case}: incomplete TTY capture",
                 )
-                regular(project / name).unlink()
+                require(cli.load(regular(step.out / "host.json")) == host, "host changed between steps")
+                require(result["token"] not in tokens, "repeated TTY token")
+                tokens.add(result["token"])
+                results.append(result)
+                blocked = None
+                if code or case == cli.ORDER[-1]:
+                    break
+                reset_query_copy(project, source, pins, step.out)
+    except ERRORS + (KeyboardInterrupt,) as exc:
+        code = 2
+        reason = str(exc) or type(exc).__name__
+        if exc.__context__ is not None:
+            reason = f"{exc.__context__}; {reason}"
     summary = dict(
         format="ams-entry-batch/1",
         scope="ENTRY_TTY_ONLY",
         g1_accepted=False,
         production_accepted=False,
         cases=[v["case"] for v in results],
-        not_run=list(cases)[len(results) :],
+        not_run=list(cases)[len(results) + int(blocked is not None) :],
         fields=sum(len(v["comparisons"]) for v in results),
         differences=sum(not field["matched"] for v in results for field in v["comparisons"]),
-        comparison="DIFFERENT" if code else "MATCH",
+        comparison=("MATCH", "DIFFERENT", "BLOCKED")[code],
     )
+    if code == 2:
+        summary.update(reason=reason, blocked_case=blocked)
     cli.save(out / "summary.json", summary)
     print(json.dumps(summary))
     return code

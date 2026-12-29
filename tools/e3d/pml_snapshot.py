@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 from contextlib import contextmanager
 
-from check_write_readiness import EVARS, database, digest, local, regular, design_processes
+from check_write_readiness import EVARS, database, digest, local, regular, design_processes, idle_count
 from write_evidence import obj, require
 from write_session_pages import PAGE
 
@@ -193,7 +193,8 @@ def workspace(source, pins, *, native=False, probe_only=False):
             require(inventory(source, probe_only=probe_only) == expected, "source changed during verification")
     finally:
         require(local(work).parent == temp and work.name.startswith("e3dio-pml-"), "lost temporary root")
-        if native and os.name == "nt" and design_processes() != 0:
+        active = design_processes() if native and os.name == "nt" else 0
+        if not idle_count(active):
             raise RuntimeError(f"cannot confirm Design is idle; inspect retained workspace {work}")
         # Do not follow reparse points or remove an unrelated hard link.
         for p, dirs, files in os.walk(work, topdown=True, followlinks=False, onerror=stop_cleanup):

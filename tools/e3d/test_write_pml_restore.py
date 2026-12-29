@@ -66,6 +66,11 @@ class RestoredEvidence(unittest.TestCase):
             "journal_format": "project/5",
             "replay_allowed": False,
             "finalised": True,
+            "impact": dict(
+                kind="create_pipe",
+                parent_pipe=cli.PIPE_ID,
+                branches=[dict(branch=cli.BRANCH_ID, head=None, tail={"target": "24381/1"})],
+            ),
             "databases": [dict(base, dbno=n) for n in (8000, 7997)],
         }
         self.assertEqual(len(managed.participants(proof)), 2)

@@ -432,9 +432,9 @@ pub struct ProjectBatchReport {
 /// Errors raised by project-level MDB routing and write coordination.
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectWriteError {
-    #[error("equipment move stopped: {reason}; inspect journal {journal}, do not replay")]
+    #[error("project write stopped: {reason}; inspect journal {journal}, do not replay")]
     MoveUncertain { journal: PathBuf, reason: String },
-    #[error("equipment move: {0}")]
+    #[error("project write: {0}")]
     InvalidMove(String),
     #[error("project journal: {0}")]
     Journal(String),

@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from check_write_readiness import local, regular, digest
+from check_write_readiness import local, regular, digest, design_idle
 from pml_snapshot import FILES, stop_cleanup
 from write_evidence import require
 
@@ -87,6 +87,7 @@ def write_root(source, originals):
         yield work
     finally:
         require(local(work).parent == temp and work.name.startswith("e3dio-write-"), "lost private root")
+        require(os.name != "nt" or design_idle(), f"cannot confirm Design is idle; inspect retained workspace {work}")
         for _ in tree_files(work):
             pass
         shutil.rmtree(work)

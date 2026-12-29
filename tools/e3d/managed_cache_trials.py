@@ -135,7 +135,7 @@ def run(args, project, seed, key, root):
                         stream.write(regular(folder / name).read_bytes())
         override = regular(project.parent / "custom_evars.bat")
         require(
-            override.read_bytes() == tty.CUSTOM_EVARS and not tty.design_processes(),
+            override.read_bytes() == tty.CUSTOM_EVARS and tty.design_idle(),
             "busy or changed setup",
         )
         override.unlink()

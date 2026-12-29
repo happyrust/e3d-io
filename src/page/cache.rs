@@ -35,9 +35,59 @@ pub struct PageCache {
     hand: usize,
     hits: u64,
     misses: u64,
+    scan: Option<ScanWindow>,
+}
+
+// Opt-in only: an ordinary lookup must never speculate or retain unrequested pages.
+struct ScanWindow {
+    bytes: Vec<u8>,
+    first: u32,
+    end: u32,
+}
+
+impl ScanWindow {
+    fn read(
+        &mut self,
+        source: &PageReader,
+        id: PageId,
+        dst: &mut [u8],
+    ) -> Result<(), E3dReaderError> {
+        let page = id.page;
+        let len = dst.len();
+        // Speculate only on consecutive misses. A short tail must not mask a demand error.
+        if page == self.end && page < source.physical_page_count() {
+            let n = (source.physical_page_count() - page).min((self.bytes.len() / len) as u32);
+            self.first = page;
+            if source
+                .read_run(id, &mut self.bytes[..n as usize * len])
+                .is_ok()
+            {
+                self.end = page + n;
+            }
+        }
+        if (self.first..self.end).contains(&page) {
+            let start = (page - self.first) as usize * len;
+            dst.copy_from_slice(&self.bytes[start..start + len]);
+        } else {
+            source.read_with_intent(id, dst, ReadIntent::Demand)?;
+            if self.first == self.end || page >= self.end {
+                self.first = page.saturating_add(1);
+                self.end = self.first;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl PageCache {
+    pub(crate) fn enable_snapshot_scan(&mut self) {
+        self.scan = Some(ScanWindow {
+            bytes: vec![0; 8 * self.page_bytes],
+            first: 0,
+            end: 0,
+        });
+    }
+
     pub fn new(source: PageReader, capacity: usize) -> Self {
         let page_bytes = source.page_size().bytes();
         let capacity = capacity.max(1);
@@ -50,6 +100,7 @@ impl PageCache {
             hand: 0,
             hits: 0,
             misses: 0,
+            scan: None,
         }
     }
 
@@ -130,8 +181,19 @@ impl PageCache {
 
         // Split the borrow: the read takes `&self.source` while filling
         // `&mut self.slots[slot].buf`.
-        let Self { source, slots, .. } = self;
-        source.read_with_intent(id, &mut slots[slot].buf, intent)?;
+        let Self {
+            source,
+            slots,
+            scan,
+            ..
+        } = self;
+        let dst = &mut slots[slot].buf;
+        match scan.as_mut() {
+            Some(window) if id.ext == PageId::PRIMARY && matches!(intent, ReadIntent::Demand) => {
+                window.read(source, id, dst)?;
+            }
+            _ => source.read_with_intent(id, dst, intent)?,
+        }
 
         self.slots[slot].id = Some(id);
         self.slots[slot].referenced = true;
@@ -190,6 +252,37 @@ mod tests {
 
     fn cache(dir: &Path, pages: usize, capacity: usize) -> PageCache {
         PageCache::new(PageReader::open(db_file(dir, pages)).unwrap(), capacity)
+    }
+
+    #[test]
+    fn snapshot_scan_matches_random_access_through_eviction_tail_and_eof() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let mut scan = cache(a.path(), 71, 3);
+        let mut reference = cache(b.path(), 71, 3);
+        scan.enable_snapshot_scan();
+        for n in (0..71).chain([2, 3, 70, 69, 1, 65, 66, 67]) {
+            assert_eq!(scan.get_page(n).unwrap(), reference.get_page(n).unwrap());
+        }
+        assert!(scan.get_page(71).is_err());
+        assert!(scan.stats().prefetched_pages > 0);
+        assert_eq!(reference.stats().prefetched_pages, 0);
+        assert!(scan.cached_count() <= 3);
+    }
+
+    #[test]
+    fn a_short_speculative_read_does_not_fill_the_window_with_stale_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut scan = cache(dir.path(), 20, 3);
+        scan.enable_snapshot_scan();
+        assert_eq!(scan.get_page(0).unwrap()[0], 0);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.path().join("ams1000_0001"))
+            .unwrap();
+        file.set_len((9 * PAGE_BYTES) as u64).unwrap();
+        assert_eq!(scan.get_page(8).unwrap()[0], 8);
+        assert!(scan.get_page(9).is_err());
     }
 
     #[test]
